@@ -13,10 +13,10 @@ destination shown to the user cannot silently change at launch.
 For a terminal interrupted or failed reference run, **Resume interrupted run…**
 performs bounded discovery and verifies the source manifest, protected inputs,
 terminal evidence, complete output inventory, and checkpoint before presenting a
-successor. Starting it creates a new immutable run beside the source; the source
-run is never reopened or modified. Deformetrica 4.3 restores parameters and the
-iteration number but reinitializes the objective baseline, gradient, and
-line-search state, so recovery is not an exact optimizer-trajectory continuation.
+successor. Starting it creates a new immutable run beside the source. The
+review identifies whether the checkpoint contains the gradient and step sizes
+for the next optimizer update and whether previous distance measurements are
+available. See [continuing a saved atlas](ATLAS_MORPHOSPACE_STOP.md).
 
 Since v116, a completed native gradient-ascent run that reaches its iteration
 cap has a separate **Continue +300 iterations** action. The retained terminal

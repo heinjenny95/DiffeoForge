@@ -15,6 +15,7 @@ import pytest
 
 from diffeoforge import reference_morphospace_native as native
 from diffeoforge.reference_checkpoint_schedule import SITECUSTOMIZE
+from diffeoforge.reference_optimizer_state import OPTIMIZER_KEY, has_optimizer_state
 
 
 class Exponential:
@@ -35,7 +36,7 @@ def _adapt(monkeypatch, mode, *, long_window=400, unlimited_iterations=False):
             self.current_iteration = origin
             self.max_iterations = maximum
             self.convergence_tolerance = 0.1
-            self.current_parameters = {"iteration": origin}
+            self.current_parameters = {"iteration": origin, "momenta": np.zeros(1)}
             self.callback_ret = True
             self.callback = None
             self.invocations = 0
@@ -45,6 +46,7 @@ def _adapt(monkeypatch, mode, *, long_window=400, unlimited_iterations=False):
             self.cancel_at = None
             self.printed = []
             self.gradient_iterations = []
+            self.step_initializations = 0
             self.exports = []
             self.dataset = SimpleNamespace(subject_ids=[f"specimen-{i}" for i in range(subjects)])
             self.base_momenta = np.zeros((subjects, 1, 3))
@@ -62,6 +64,10 @@ def _adapt(monkeypatch, mode, *, long_window=400, unlimited_iterations=False):
         def _set_parameters(self, parameters):
             self.momenta = self.pattern(self.base_momenta.copy(), parameters["iteration"])
 
+        def _initialize_step_size(self, gradient):
+            self.step_initializations += 1
+            return {"momenta": 0.01}
+
         def _evaluate_model_fit(self, parameters, with_grad=False):
             self._set_parameters(parameters)
             iteration = parameters["iteration"]
@@ -70,7 +76,8 @@ def _adapt(monkeypatch, mode, *, long_window=400, unlimited_iterations=False):
             objective = -40.0 if iteration == 0 else -10.0 + iteration * 0.005
             if with_grad:
                 self.gradient_iterations.append(iteration)
-                gradient = math.nan if iteration == self.numerical_failure else 0.01
+                gradient = (math.nan if iteration == self.numerical_failure
+                            else 0.01 / (1 + iteration))
                 return objective, 0.0, {"momenta": np.array([gradient])}
             if iteration == self.bad_trial:
                 objective = -math.inf
@@ -99,16 +106,20 @@ def _adapt(monkeypatch, mode, *, long_window=400, unlimited_iterations=False):
             self.print()
             initial_log_likelihood = self.current_log_likelihood
             last_log_likelihood = initial_log_likelihood
+            self.step = self._initialize_step_size(gradient)
             while self.callback_ret and self.current_iteration < self.max_iterations:
                 assert gradient["momenta"].shape == (1,)
                 self.current_iteration += 1
-                new_parameters = {"iteration": self.current_iteration}
+                new_parameters = {"iteration": self.current_iteration,
+                                  "momenta": self.current_parameters["momenta"]
+                                  + self.step["momenta"] * gradient["momenta"]}
                 new_attachment, new_regularity = self._evaluate_model_fit(new_parameters)
                 found_min = (self.current_iteration != self.line_search_failure
                              and new_attachment > -math.inf)
                 if not found_min:
                     self._set_parameters(self.current_parameters)
                     break
+                self.step = {"momenta": self.step["momenta"] * 1.001}
                 self.current_attachment = new_attachment
                 self.current_regularity = new_regularity
                 self.current_log_likelihood = new_attachment + new_regularity
@@ -140,7 +151,8 @@ def _adapt(monkeypatch, mode, *, long_window=400, unlimited_iterations=False):
     source = textwrap.dedent(inspect.getsource(Gradient.update))
     monkeypatch.setattr(native, "UPDATE_SHA256", hashlib.sha256(source.encode()).hexdigest())
 
-    def install(subjects=3, *, reference=None, require_saved=False, previous_reference=None):
+    def install(subjects=3, *, reference=None, require_saved=False, previous_reference=None,
+                optimizer_state=False, history_sha256=None, objective_origin=None):
         from diffeoforge.reference_checkpoint_schedule import render_adapter
 
         config = {
@@ -160,7 +172,8 @@ def _adapt(monkeypatch, mode, *, long_window=400, unlimited_iterations=False):
         # Make a failed hook raise during tests instead of exiting the Python process.
         source = render_adapter(morphospace_source=native.adapter_source(
             config, labels, reference=reference, require_saved=require_saved,
-            previous_reference=previous_reference,
+            previous_reference=previous_reference, optimizer_state=optimizer_state,
+            history_sha256=history_sha256, objective_origin=objective_origin,
         ))
         exec(source.replace("os._exit(1)", "raise"), scope)
         return scope
@@ -170,6 +183,174 @@ def _adapt(monkeypatch, mode, *, long_window=400, unlimited_iterations=False):
 
 def _report(folder):
     return json.loads((folder / native.REPORT_NAME).read_text(encoding="utf-8"))
+
+
+def _staged_optimizer(monkeypatch, folder, mode, maximum, *, checkpoint=None, history_sha256=None):
+    folder.mkdir()
+    gradient, install = _adapt(monkeypatch, mode)
+    install(optimizer_state=checkpoint is not None, history_sha256=history_sha256)
+    state = pickle.loads(checkpoint) if checkpoint else None
+    origin = state["current_iteration"] if state else 0
+    estimator = gradient(folder, origin=origin, maximum=maximum)
+    if state:
+        estimator.current_parameters = state["current_parameters"]
+        estimator._set_parameters(estimator.current_parameters)
+        Path(estimator.state_file).write_bytes(checkpoint)
+    return estimator
+
+
+@pytest.mark.parametrize("recorded_boundary", [True, False])
+def test_off_grid_stage_uses_original_quality_windows(monkeypatch, tmp_path, recorded_boundary):
+    from diffeoforge.mesh import sha256_file
+    from diffeoforge.reference_morphospace_history import MorphospaceHistory, stage_history
+
+    continuous = _staged_optimizer(monkeypatch, tmp_path / "continuous", "iteration_target", 450)
+    continuous.update()
+    continuous.write()
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    (second / "resume").mkdir()
+    one = _staged_optimizer(monkeypatch, first / "output", "iteration_target", 431)
+    one.update()
+    one.write()
+    report = _report(first / "output")
+    rows = report["observations"]
+    history = MorphospaceHistory(0, 431, dict(report, observations=(
+        rows if recorded_boundary else rows[:-1])))
+    assert history.next_full_check == 450
+    checkpoint = Path(one.state_file)
+    history_digest = stage_history(history, first, second, report["policy"],
+                                   sha256_file(checkpoint), [])
+    two = _staged_optimizer(monkeypatch, second / "output", "morphospace_stability", 900,
+                            checkpoint=checkpoint.read_bytes(), history_sha256=history_digest)
+    two.update()
+    two.write()
+    resumed = _report(second / "output")
+    prefix = report["observations"]
+    assert resumed["joint_origin_iteration"] == 0
+    assert resumed["observations"][:-1] == prefix
+    assert resumed["terminal"]["reason"] == "morphospace_stable"
+    end = resumed["observations"][-1]
+    assert (end["iteration"], end["previous_iteration"],
+            end["long_window"]["previous_iteration"]) == (450, 250, 50)
+    assert end == _report(tmp_path / "continuous")["observations"][-1]
+    assert all(sha256_file(second / "output" / row["checkpoint"]["path"])
+               == row["checkpoint"]["sha256"] for row in prefix)
+
+
+@pytest.mark.parametrize("first_mode", ["iteration_target", "optimizer_convergence"])
+def test_saved_optimizer_reproduces_uninterrupted_steps(monkeypatch, tmp_path, first_mode):
+    direct = _staged_optimizer(monkeypatch, tmp_path / "direct", "iteration_target", 83)
+    direct.update()
+    direct.write()
+    first = _staged_optimizer(monkeypatch, tmp_path / "first", first_mode, 41)
+    first.update()
+    first.write()
+    boundary = first.current_iteration
+    assert boundary == (2 if first_mode == "optimizer_convergence" else 41)
+    checkpoint = Path(first.state_file)
+    assert has_optimizer_state(checkpoint)
+    assert first.gradient_iterations == list(range(boundary + 1))
+    second = _staged_optimizer(monkeypatch, tmp_path / "second", "iteration_target", 83,
+                               checkpoint=checkpoint.read_bytes())
+    second.update()
+    second.write()
+    assert second.step_initializations == 0
+    assert second.gradient_iterations == list(range(boundary + 1, 84))
+    expected = pickle.loads(Path(direct.state_file).read_bytes())
+    actual = pickle.loads(Path(second.state_file).read_bytes())
+    assert actual["current_iteration"] == expected["current_iteration"] == 83
+    np.testing.assert_array_equal(
+        actual["current_parameters"]["momenta"], expected["current_parameters"]["momenta"])
+    left, right = actual[OPTIMIZER_KEY], expected[OPTIMIZER_KEY]
+    assert left["step"] == right["step"]
+    for k in ("parameters_sha256", "attachment", "regularity", "initial_log_likelihood"):
+        assert left[k] == right[k]
+    np.testing.assert_array_equal(left["gradient"]["momenta"], right["gradient"]["momenta"])
+
+
+@pytest.mark.parametrize("corruption", ["stale", "parameters", "signature", "step", "gradient"])
+def test_invalid_full_optimizer_state_rejected(monkeypatch, tmp_path, corruption):
+    first = _staged_optimizer(monkeypatch, tmp_path / "first", "iteration_target", 3)
+    first.update()
+    state = pickle.loads(Path(first.state_file).read_bytes())
+    saved = state[OPTIMIZER_KEY]
+    if corruption == "stale":
+        saved["iteration"] -= 1
+    elif corruption == "parameters":
+        state["current_parameters"]["momenta"] += 1
+    elif corruption == "signature":
+        saved["signature"] = "0" * 64
+    elif corruption == "step":
+        saved["step"]["momenta"] = 0
+    else:
+        saved["gradient"]["momenta"] = np.array([np.nan])
+    second = _staged_optimizer(monkeypatch, tmp_path / "second", "iteration_target", 6,
+                               checkpoint=pickle.dumps(state))
+    with pytest.raises(RuntimeError, match="Optimizer state differs|Invalid saved optimizer"):
+        second.update()
+    assert second.gradient_iterations == []
+    assert not _report(tmp_path / "second")["observations"]
+
+
+def test_periodic_state_tracks_accepted_gradient_and_steps(monkeypatch, tmp_path):
+    first = _staged_optimizer(monkeypatch, tmp_path / "first", "iteration_target", 83)
+    checkpoint = Path(first.state_file)
+    captured = []
+
+    def capture_periodic():
+        if first.current_iteration == 41:
+            captured.append(checkpoint.read_bytes())
+        return True
+
+    first.callback = capture_periodic
+    first.update()
+    state = pickle.loads(captured[0])
+    assert state["current_iteration"] == 40
+    assert state[OPTIMIZER_KEY]["gradient"]["momenta"][0] == 0.01 / 41
+    second = _staged_optimizer(monkeypatch, tmp_path / "second", "iteration_target", 83,
+                               checkpoint=captured[0])
+    second.update()
+    np.testing.assert_array_equal(second.current_parameters["momenta"],
+                                  first.current_parameters["momenta"])
+    assert 40 not in second.gradient_iterations
+
+
+def test_terminal_derivative_failure_preserves_fit_without_stale_optimizer(monkeypatch, tmp_path):
+    estimator = _staged_optimizer(monkeypatch, tmp_path / "first", "iteration_target", 8)
+    estimator.numerical_failure = 8
+    estimator.update()
+    estimator.write()
+    assert _report(tmp_path / "first")["terminal"]["export"] == "complete"
+    checkpoint = Path(estimator.state_file)
+    assert pickle.loads(checkpoint.read_bytes())["current_iteration"] == 8
+    assert not has_optimizer_state(checkpoint)
+
+
+def test_legacy_checkpoint_starts_one_new_search_with_original_objective(monkeypatch, tmp_path):
+    first = tmp_path / "legacy_resume"
+    first.mkdir()
+    gradient, install = _adapt(monkeypatch, "iteration_target")
+    origin = dict(version=1, origin_iteration=0, initial_log_likelihood=-20000.125,
+                  origin_checkpoint_sha256="a" * 64, convergence_tolerance=1e-6)
+    install(objective_origin=origin)
+    estimator = gradient(first, origin=38, maximum=41)
+    checkpoint = Path(estimator.state_file)
+    checkpoint.write_bytes(pickle.dumps(dict(
+        current_parameters=estimator.current_parameters, current_iteration=38)))
+    estimator.update()
+    assert estimator.step_initializations == 1
+    assert estimator.gradient_iterations == [38, 39, 40, 41]
+    assert pickle.loads(checkpoint.read_bytes())[OPTIMIZER_KEY][
+        "initial_log_likelihood"] == origin["initial_log_likelihood"]
+    second = _staged_optimizer(monkeypatch, tmp_path / "new_resume", "iteration_target", 44,
+                               checkpoint=checkpoint.read_bytes())
+    second.update()
+    assert second.step_initializations == 0
+    assert second.gradient_iterations == [42, 43, 44]
+    assert pickle.loads(Path(second.state_file).read_bytes())[OPTIMIZER_KEY][
+        "initial_log_likelihood"] == origin["initial_log_likelihood"]
 
 
 @pytest.mark.parametrize("saved", [False, True])
@@ -466,7 +647,26 @@ def test_failure_and_cancellation_keep_true_accepted_iteration(
     report = _report(tmp_path)
     assert report["terminal"]["reason"] == reason
     assert report["terminal"]["iteration"] == accepted
-    assert pickle.loads(Path(estimator.state_file).read_bytes())["current_iteration"] == accepted
+    checkpoint = Path(estimator.state_file)
+    state = pickle.loads(checkpoint.read_bytes())
+    assert state["current_iteration"] == accepted
+    if failure == "numerical_failure":
+        # At iteration 51 the model was accepted, but its derivative was nonfinite.
+        assert OPTIMIZER_KEY not in state
+    else:
+        # A rejected/interrupted proposal must restore the previous parameter values,
+        # objective, derivative and the step sizes from before the failed search.
+        saved = state[OPTIMIZER_KEY]
+        assert saved["iteration"] == accepted
+        assert saved["attachment"] == -10.0 + accepted * 0.005
+        assert saved["gradient"]["momenta"][0] == 0.01 / (accepted + 1)
+        resumed = _staged_optimizer(monkeypatch, tmp_path / "resumed", "iteration_target",
+                                    53, checkpoint=checkpoint.read_bytes())
+        resumed.update()
+        direct = _staged_optimizer(monkeypatch, tmp_path / "direct", "iteration_target", 53)
+        direct.update()
+        np.testing.assert_array_equal(resumed.current_parameters["momenta"],
+                                      direct.current_parameters["momenta"])
 
 
 def test_cancel_during_flow_export_is_distinct_from_stable_fit(monkeypatch, tmp_path):

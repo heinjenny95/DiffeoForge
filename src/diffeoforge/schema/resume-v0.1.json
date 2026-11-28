@@ -198,35 +198,10 @@
         "backend_version": {
           "const": "4.3.0"
         },
-        "restored": {
-          "enum": [
-            [
-              "current_parameters",
-              "current_iteration"
-            ],
-            [
-              "current_parameters",
-              "current_iteration",
-              "objective_baseline"
-            ]
-          ]
-        },
-        "reinitialized": {
-          "enum": [
-            [
-              "objective_baseline",
-              "gradient",
-              "line_search_step_sizes"
-            ],
-            [
-              "gradient",
-              "line_search_step_sizes"
-            ]
-          ]
-        },
-        "trajectory_continuity": {
-          "const": "not_guaranteed"
-        }
+        "restored": {"type": "array"},
+        "objective_origin_iteration": {"type": "integer", "minimum": 0},
+        "reinitialized": {"type": "array"},
+        "trajectory_continuity": {"enum": ["not_guaranteed", "optimizer_state_restored"]}
       }
     },
     "precision_transition": {
@@ -352,52 +327,30 @@
       "then": {"not": {"required": ["convergence_reference"]}}
     },
     {
-      "if": {
-        "required": [
-          "convergence_reference"
-        ]
-      },
+      "if": {"properties": {"semantics": {"properties": {
+        "trajectory_continuity": {"const": "optimizer_state_restored"}
+      }}}},
       "then": {
-        "properties": {
-          "semantics": {
-            "properties": {
-              "restored": {
-                "const": [
-                  "current_parameters",
-                  "current_iteration",
-                  "objective_baseline"
-                ]
-              },
-              "reinitialized": {
-                "const": [
-                  "gradient",
-                  "line_search_step_sizes"
-                ]
-              }
-            }
-          }
-        }
+        "not": {"required": ["precision_transition"]},
+        "properties": {"semantics": {"properties": {
+          "restored": {"const": ["current_parameters", "current_iteration", "objective_baseline",
+                                "gradient", "line_search_step_sizes"]},
+          "reinitialized": {"const": []}
+        }}}
       },
       "else": {
-        "properties": {
-          "semantics": {
-            "properties": {
-              "restored": {
-                "const": [
-                  "current_parameters",
-                  "current_iteration"
-                ]
-              },
-              "reinitialized": {
-                "const": [
-                  "objective_baseline",
-                  "gradient",
-                  "line_search_step_sizes"
-                ]
-              }
-            }
-          }
-        }
+        "if": {"anyOf": [
+          {"required": ["convergence_reference"]},
+          {"properties": {"semantics": {"required": ["objective_origin_iteration"]}}}
+        ]},
+        "then": {"properties": {"semantics": {"properties": {
+          "restored": {"const": ["current_parameters", "current_iteration", "objective_baseline"]},
+          "reinitialized": {"const": ["gradient", "line_search_step_sizes"]}
+        }}}},
+        "else": {"properties": {"semantics": {"properties": {
+          "restored": {"const": ["current_parameters", "current_iteration"]},
+          "reinitialized": {"const": ["objective_baseline", "gradient", "line_search_step_sizes"]}
+        }}}}
       }
     }
   ]

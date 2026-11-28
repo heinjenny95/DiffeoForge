@@ -233,11 +233,17 @@ def assess_reference_resume_production_readiness(
         cells=template_faces, source_bytes=int(template_geometry["bytes"]),
     )
     observed_output_bytes = int(evidence.result["outputs"]["total_bytes"])
-    projected_output_bytes = max(geometric_projection, observed_output_bytes)
+    history = evidence.morphospace_history
+    history_bytes = history.field_bytes if history else 0
+    # Geometric projections exclude measured fields; observed output already
+    # includes them when the source actually published its history.
+    if history and history.field_directory == "resume":
+        observed_output_bytes += history_bytes
+    projected_output_bytes = max(geometric_projection + history_bytes, observed_output_bytes)
     # The source already exists. Recheck that one complete immutable successor
     # still fits before any copied input or checkpoint is written.
     required_free_bytes = (
-        input_bytes + projected_output_bytes + MINIMUM_FREE_DISK_RESERVE_BYTES
+        input_bytes + history_bytes + projected_output_bytes + MINIMUM_FREE_DISK_RESERVE_BYTES
     )
     output_root = evidence.source_run.parent
     free_bytes = _free_bytes(output_root, observed_free_bytes)

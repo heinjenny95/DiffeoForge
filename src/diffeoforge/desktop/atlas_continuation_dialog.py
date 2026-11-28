@@ -125,14 +125,15 @@ class AtlasContinuationDialog(QDialog):
                 "as soon as the selected tolerance is met, even with a higher iteration limit."
             )
         elif quality:
-            first = self.source.checkpoint_iteration + 200
             detail = (
-                f"The first full comparison is at iteration {first}. "
+                "Earlier verified measurements count towards the comparison windows. "
                 "Stop when distance changes are below 1% for the cohort and 2% for every "
                 "specimen. A 400-iteration comparison also applies once available."
             )
             if capped and options["quality_iterations"] < 200:
-                detail += " This budget ends before the first full comparison."
+                detail += (
+                    " Without saved measurements this budget ends before the first full comparison."
+                )
         else:
             detail = (
                 "Continue to the chosen iteration even if an objective or morphospace "

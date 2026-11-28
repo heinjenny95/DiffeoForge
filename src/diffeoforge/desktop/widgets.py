@@ -1669,9 +1669,11 @@ class _IterationExtensionWorker(QRunnable):
                 checkpoint_bytes=evidence.checkpoint_bytes,
                 source_config_path=request.config_path,
                 source_config_sha256=request.expected_config_sha256,
-                convergence_origin_iteration=(evidence.atlas_convergence_reference or {}).get(
-                    "origin_iteration"
-                ),
+                convergence_origin_iteration=(evidence.atlas_convergence_reference
+                                             or evidence.continuation_origin_reference
+                                             or {}).get("origin_iteration"),
+                optimizer_state=evidence.optimizer_state,
+                morphospace_history=evidence.morphospace_history,
             )
             plan = getattr(request, "tolerance_continuation", None)
             maximum = None
@@ -9036,31 +9038,36 @@ class DiffeoForgeWindow(QMainWindow):
         self.run_stop_rule_label.hide()
         quality = request.quality_continuation
         origin = result.convergence_origin_iteration
+        plan = request.tolerance_continuation
         resume_detail = (
-            f"The convergence test keeps the objective from iteration {origin}. "
-            "Deformetrica recalculates the gradient and line-search step sizes."
-            if origin is not None else
-            "Deformetrica resets its objective baseline, gradient and line-search step sizes."
+            "The optimizer restores the saved gradient and line-search step sizes."
+            if result.optimizer_state else
+            "This checkpoint requires Deformetrica to recalculate its gradient and "
+            "initialize its line-search step sizes."
         )
-        if quality is not None:
-            resume_detail = (
-                "The joint fit resumes with the saved template, control points and momenta. "
-                "Deformetrica recalculates its gradient and line-search steps. "
-                "Morphospace comparisons start at the restored checkpoint."
+        if origin is not None:
+            resume_detail += f" The convergence test keeps the objective from iteration {origin}."
+        elif result.optimizer_state:
+            resume_detail += " The convergence test keeps the saved objective reference."
+        elif getattr(plan, "source_reason", None):
+            resume_detail += (
+                f" The reference is the objective at iteration {plan.checkpoint_iteration}."
             )
-        elif getattr(request.tolerance_continuation, "stage_mode", None) == ITERATION_TARGET:
-            resume_detail = (
-                "The joint fit continues to the requested iteration even if an objective or "
-                "morphospace threshold is met earlier. Cancellation or a technical stop can "
-                "end the run."
+        if getattr(plan, "stage_mode", None) == ITERATION_TARGET:
+            resume_detail += (
+                " The joint fit continues to the requested iteration even if an objective "
+                "or morphospace threshold is met earlier. Cancellation or a technical stop "
+                "can end the run."
             )
-        elif origin is None and getattr(request.tolerance_continuation, "source_reason", None):
-            checkpoint = request.tolerance_continuation.checkpoint_iteration
-            resume_detail = (
-                f"The original objective reference is unavailable. The tolerance test starts "
-                f"from the objective at iteration {checkpoint}. Deformetrica recalculates "
-                "the gradient and line-search steps."
+        history = result.morphospace_history
+        if history is not None:
+            resume_detail += (
+                f" Verified morphospace measurements from iteration {history.origin_iteration} "
+                f"carry forward. Next full comparison at iteration {history.next_full_check}."
             )
+        elif quality is not None:
+            first = quality.checkpoint_iteration + 200
+            resume_detail += f" First full comparison at iteration {first}."
         self._review = ProjectReviewResult(
             engine=DesktopEngine.DEFORMETRICA_REFERENCE,
             project_name=result.project_name,
@@ -9074,8 +9081,7 @@ class DiffeoForgeWindow(QMainWindow):
             workload=(),
             warnings=("Resume restores parameters and iteration. " + resume_detail,),
             scientific_boundary=(
-                "Checkpoint recovery preserves the model state but does not guarantee an "
-                "identical optimizer trajectory."
+                "Numerical reproducibility depends on the runtime and precision."
             ),
         )
         self.run_title_label.setText("Resume interrupted Deformetrica atlas")
@@ -9168,9 +9174,9 @@ class DiffeoForgeWindow(QMainWindow):
                 f"{budget}\nNew run: {self._wrappable_path(request.destination)}"
             )
             self.run_boundary_label.setText(
-                resume_detail + f" First full comparison at iteration {start + 200}. "
-                "Stop when the change in distances is below 1% for the cohort and below "
-                "2% for every specimen. The 400-iteration window also applies once available."
+                resume_detail + " Stop when the change in distances is below 1% for the cohort "
+                "and below 2% for every specimen. The 400-iteration window also applies once "
+                "available."
             )
             self.run_progress_bar.setFormat("Continuation not started")
         if request.final_export_only:

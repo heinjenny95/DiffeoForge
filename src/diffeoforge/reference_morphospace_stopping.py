@@ -24,6 +24,7 @@ from diffeoforge.reference_atlas_stop import (
     OPTIMIZER_CONVERGENCE,
     atlas_iteration_limit,
 )
+from diffeoforge.reference_morphospace_history import read_history_seed
 from diffeoforge.reference_morphospace_native import REPORT_NAME, manifest_subject_labels
 from diffeoforge.strict_json import load_strict_json_object
 
@@ -211,15 +212,27 @@ def read_morphospace_stability(
     last_iteration = None
     rows = report["observations"]
     terminal = report["terminal"]
+    seed = read_history_seed(run, manifest)
+    inherited_off_cadence = set()
+    if seed is not None:
+        prefix = seed["observations"]
+        _require(seed["joint_origin_iteration"] == origin and seed["subject_labels"] == list(labels)
+                 and seed["deformation_kernel_width"] == width and rows[:len(prefix)] == prefix,
+                 "does not retain the verified observations of the source atlas")
+        inherited_off_cadence.update(row["iteration"] for row in prefix)
+        inherited_off_cadence.add(seed["checkpoint_iteration"])
+    scheduled = origin
     for index, row in enumerate(rows):
         _require(isinstance(row, dict), "has an invalid observation record")
         iteration = row.get("iteration")
         _require(type(iteration) is int and (iteration == origin if index == 0 else
                  iteration > last_iteration), "contains an invalid accepted iteration")
         is_terminal_observation = index == len(rows) - 1
-        scheduled = origin + index * interval
-        _require(iteration == scheduled or (is_terminal_observation and iteration < scheduled),
+        _require(iteration == scheduled or (iteration < scheduled and
+                 (is_terminal_observation or iteration in inherited_off_cadence)),
                  "contains an observation outside the saved check cadence")
+        if iteration == scheduled:
+            scheduled += interval
         _require(_number(row.get("objective")) and _number(row.get("weighted_fit_error")),
                  "has an invalid accepted objective or weighted fit error")
         checkpoint = row.get("checkpoint")

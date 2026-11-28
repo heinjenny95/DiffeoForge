@@ -60,16 +60,29 @@ Review the new settings and destination, then choose **Start atlas continuation*
 
 The total limit includes the saved iterations. Starting at 600 and choosing
 850 allows 250 more accepted steps. Cancellation and technical stops such as
-an exhausted line search can end any stage sooner. Restoring the model
-reinitializes the gradient and line search, so a staged run can follow a
-different path from a single uninterrupted run.
+an exhausted line search can end any stage sooner. Beginning with dev254,
+compact joint atlas checkpoints can store the gradient at the accepted
+iteration, the step size for each optimized parameter block, the accepted
+objective terms and the original objective reference. A compatible successor
+uses them for its first update. This applies when switching stopping rules
+as well as when extending an iteration limit. At a terminal step, preparing
+the checkpoint can require one additional gradient evaluation.
 
 Staged numerical continuations carry forward the earliest verified objective
 reference available in the chain, including through changes of stopping rule.
 For legacy data without a recoverable reference, review identifies the saved
-iteration at which the new reference starts. Each new morphospace stage builds
-its distance comparisons from the restored checkpoint. Its first full short
-window requires 200 new accepted iterations. The quality threshold describes
+iteration at which the new reference starts. An older checkpoint without
+a saved gradient and step sizes restores its parameters and iteration and
+initializes its next update afresh. Review identifies the available state
+before launch. Floating-point behavior can vary across runtimes and devices.
+
+A successor carries forward the verified joint morphospace observations and
+matching field files up to the selected checkpoint. For example, if measurements
+started at 0 and a tolerance stop occurred at 211, a successor can use the
+measurements at 25 and 225 for its next full 200-iteration comparison. It can
+use 0 and 400 for the first full 400-iteration comparison. When a source
+has no usable earlier measurements, the first full short window requires
+200 new accepted iterations. The quality threshold describes
 stability of the measured distances over those windows. The final surface fit
 still needs anatomical review.
 
@@ -96,8 +109,9 @@ resuming an interrupted open-ended run.
 
 In both morphospace stopping modes, the live display and saved result show
 the stability comparisons. At termination, both report their available spans. A partial
-comparison cannot satisfy a required full window. Resuming from a saved
-checkpoint starts a new comparison history at that checkpoint.
+comparison cannot satisfy a required full window. A successor with retained
+measurements keeps their original cadence, including when the previous stage
+stopped between scheduled measurements.
 
 ## The +300 shortcut
 
@@ -110,14 +124,14 @@ Subsequent capped extensions and interrupted successors carry the same
 reference in their protected provenance and checkpoints. For a legacy run
 that already restarted its optimizer before this feature, the first extension
 preserves the reference of the recorded segment. The desktop shows its origin
-iteration before launch. Deformetrica reevaluates the gradient and initializes
-its line search from the resumed fit. Final surface export remains enabled.
+iteration before launch. The successor also uses the saved gradient and
+line-search step sizes when present. Final surface export remains enabled.
 
 After a verified native tolerance stop, the
 explicit +300 action prepares a new run using the exact saved state and
 one-tenth of the source tolerance. The new ceiling is the saved accepted
-iteration plus 300. Deformetrica restarts the optimizer and resets its
-objective reference, gradient, and line-search step sizes. The successor
+iteration plus 300. A checkpoint with saved optimizer state retains its
+objective reference, gradient and line-search step sizes. The successor
 records both settings and binds the source checkpoint and log.
 
 ## What the run measures

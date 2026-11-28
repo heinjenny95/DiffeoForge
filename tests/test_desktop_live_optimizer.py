@@ -66,6 +66,7 @@ def test_run_window_observes_progress_and_clears_engine_bound_history(app, monke
     from diffeoforge.desktop import widgets
     from diffeoforge.desktop.project_setup import DesktopEngine
     from diffeoforge.desktop.reference_worker_protocol import DesktopReferenceWorkerEvent
+    from diffeoforge.reference_morphospace_history import MorphospaceHistory
 
     window = widgets.DiffeoForgeWindow()
     window._review = SimpleNamespace(engine=DesktopEngine.DEFORMETRICA_REFERENCE)
@@ -107,6 +108,10 @@ def test_run_window_observes_progress_and_clears_engine_bound_history(app, monke
         terminal_status="completed", checkpoint_bytes=123,
         source_config_path=request.config_path, source_config_sha256=request.expected_config_sha256,
         convergence_origin_iteration=0,
+        optimizer_state=True,
+        morphospace_history=MorphospaceHistory(
+            0, 300, {"policy": {"check_interval": 25, "window_iterations": 200}}
+        ),
     )
     from test_desktop_reference_prelaunch import _review
 
@@ -126,6 +131,10 @@ def test_run_window_observes_progress_and_clears_engine_bound_history(app, monke
     assert not request.destination.exists()
     window._iteration_extension_ready((request, result, 300))
     assert "keeps the objective from iteration 0" in window.run_boundary_label.text()
+    assert "restores the saved gradient and line-search step sizes" in (
+        window.run_boundary_label.text()
+    )
+    assert "Next full comparison at iteration 325" in window.run_boundary_label.text()
     assert "300 → 600" in window.run_summary_label.text()
     assert "Start +300" in window.start_atlas_button.text()
     window._sync_ready_state()

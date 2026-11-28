@@ -60,6 +60,11 @@ from diffeoforge.reference_atlas_stop import (
     atlas_iteration_limit,
     stop_policy,
 )
+from diffeoforge.reference_morphospace_history import (
+    MorphospaceHistory,
+    stage_history,
+    verified_history,
+)
 from diffeoforge.reference_quality_continuation import (
     COMPLETED_STAGE_REASONS,
     ORIGIN_PATH,
@@ -111,6 +116,8 @@ class ResumeSourceEvidence:
     atlas_convergence_reference: dict | None = None
     quality_continuation: QualityContinuation | None = None
     continuation_origin_reference: dict | None = None
+    optimizer_state: bool = False
+    morphospace_history: MorphospaceHistory | None = None
 
 
 @dataclass(frozen=True)
@@ -1456,6 +1463,11 @@ def _load_resume_provenance(run_directory: Path) -> Mapping[str, Any] | None:
         raise ConfigurationError(f"Protected resume checkpoint size mismatch: {staged_path}")
     if sha256_file(staged_path) != checkpoint["sha256"]:
         raise ConfigurationError(f"Protected resume checkpoint checksum mismatch: {staged_path}")
+    if provenance["semantics"]["trajectory_continuity"] == "optimizer_state_restored":
+        from diffeoforge.reference_optimizer_state import has_optimizer_state
+
+        if not has_optimizer_state(staged_path):
+            raise ConfigurationError("The protected checkpoint lacks a gradient or step sizes.")
     if "tolerance_continuation" in provenance:
         from diffeoforge.reference_final_export_recovery import checkpoint_iteration
 
@@ -2302,6 +2314,11 @@ def inspect_resume_source(
     inventory_path, inventory = _read_output_inventory(source_run, source_result)
     checkpoint_path, checkpoint_hash = _verified_resume_checkpoint(source_run, inventory)
     config = source_manifest["effective_config"]
+    from diffeoforge.reference_optimizer_state import has_optimizer_state
+
+    optimizer_state = bool(config["project"].get("atlas_stop")) and has_optimizer_state(
+        checkpoint_path
+    )
     origin_reference = None
     atlas_reference = None
     if (not staged and quality_stop is None and not after_tolerance
@@ -2320,6 +2337,7 @@ def inspect_resume_source(
         )
         if after_tolerance else None
     )
+    report = None
     if staged:
         from diffeoforge.reference_morphospace_stopping import read_morphospace_stability
 
@@ -2371,6 +2389,9 @@ def inspect_resume_source(
         atlas_convergence_reference=atlas_reference,
         quality_continuation=quality,
         continuation_origin_reference=origin_reference,
+        optimizer_state=optimizer_state,
+        morphospace_history=(verified_history(source_run, inventory, checkpoint_path, report)
+                             if config["project"].get("atlas_stop") else None),
     )
 
 
@@ -2396,7 +2417,9 @@ def prepare_resume_run(
     if precision not in {None, "float64"}:
         raise ConfigurationError("Resume precision can only explicitly promote to float64.")
     if after_tolerance and (convergence_reference is not None or precision is not None):
-        raise ConfigurationError("Tolerance continuation uses a fresh native objective reference.")
+        raise ConfigurationError(
+            "Use the checkpoint precision and objective reference with the tighter tolerance."
+        )
     if after_tolerance and checkpoint_mode not in {None, "compact_final_export"}:
         raise ConfigurationError("Tolerance continuation requires a reviewable final export.")
     if (quality_stop is not None or iteration_limit is not None) and any(
@@ -2538,6 +2561,10 @@ def prepare_resume_run(
             config["optimization"]["max_iterations"] = old_maximum + additional_iterations
         validate_reference_config(config)
         copied_artifacts: list[Path] = []
+        restore_optimizer = (
+            evidence.optimizer_state and precision is None
+            and config["output"].get("checkpoint_mode") == "compact_final_export"
+        )
         from diffeoforge.reference_atlas_handoff import (
             EARLY_CHECK,
             INITIAL_SCREEN,
@@ -2596,6 +2623,13 @@ def prepare_resume_run(
         from diffeoforge.reference_singleton_compat import SITECUSTOMIZE, needs_adapter
 
         singleton_source = SITECUSTOMIZE if needs_adapter(config) else ""
+        history_hash = None
+        if (evidence.morphospace_history is not None and precision is None
+                and config["output"].get("checkpoint_mode") == "compact_final_export"):
+            history_hash = stage_history(
+                evidence.morphospace_history, source_run, temp_directory,
+                config["project"]["atlas_stop"], checkpoint_hash, copied_artifacts,
+            )
         rendered_adapter = (
             render_adapter(
                 singleton_source, adapter_source(config),
@@ -2611,6 +2645,9 @@ def prepare_resume_run(
                     reference=atlas_reference, require_saved=inherited_reference is not None,
                     previous_reference=(inherited_reference if optimizer_tolerance is not None
                                         else None),
+                    optimizer_state=restore_optimizer,
+                    objective_origin=evidence.continuation_origin_reference,
+                    history_sha256=history_hash,
                 ),
             )
             if compact(config) else singleton_source
@@ -2689,8 +2726,17 @@ def prepare_resume_run(
             }
         if convergence_reference is not None:
             provenance["convergence_reference"] = convergence_reference
-            provenance["semantics"]["restored"].append("objective_baseline")
-            provenance["semantics"]["reinitialized"].remove("objective_baseline")
+        semantics = provenance["semantics"]
+        objective_origin = evidence.continuation_origin_reference
+        if objective_origin is not None:
+            semantics["objective_origin_iteration"] = objective_origin["origin_iteration"]
+        if convergence_reference is not None or objective_origin is not None or restore_optimizer:
+            semantics["restored"].append("objective_baseline")
+            semantics["reinitialized"].remove("objective_baseline")
+        if restore_optimizer:
+            semantics["restored"].extend(["gradient", "line_search_step_sizes"])
+            semantics["reinitialized"] = []
+            semantics["trajectory_continuity"] = "optimizer_state_restored"
         if precision is not None:
             provenance["precision_transition"] = {
                 "source_precision": "float32",

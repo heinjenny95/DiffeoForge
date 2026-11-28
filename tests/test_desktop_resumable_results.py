@@ -45,6 +45,8 @@ def test_resumable_discovery_returns_only_fully_verified_reference_source(
             terminal_status="interrupted",
             checkpoint_bytes=123_456,
             atlas_convergence_reference={"origin_iteration": 0},
+            optimizer_state=True,
+            morphospace_history=None,
         ),
     )
 
@@ -56,6 +58,7 @@ def test_resumable_discovery_returns_only_fully_verified_reference_source(
     assert discovered[0].subject_count == 300
     assert discovered[0].checkpoint_bytes == 123_456
     assert discovered[0].convergence_origin_iteration == 0
+    assert discovered[0].optimizer_state
     assert discovered[0].source_config_path == source_config.resolve()
 
 
@@ -215,6 +218,8 @@ def test_recover_abandoned_run_returns_verified_resume_source(
             terminal_status="interrupted",
             checkpoint_bytes=123_456,
             atlas_convergence_reference=None,
+            optimizer_state=False,
+            morphospace_history=None,
         ),
     )
 

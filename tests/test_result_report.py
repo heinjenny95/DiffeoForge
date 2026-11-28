@@ -224,4 +224,11 @@ def test_resume_report_discloses_reinitialized_optimizer_state(tmp_path: Path) -
     result_path.write_text(json.dumps(result), encoding="utf-8")
     report = collect_run_report(run_directory)
     assert any("objective from iteration 0" in notice for notice in report.notices)
+
+    result["resume"] = {"semantics": {"trajectory_continuity": "optimizer_state_restored"}}
+    result_path.write_text(json.dumps(result), encoding="utf-8")
+    report = collect_run_report(run_directory)
+    assert any("restored the saved gradient" in notice and "step sizes" in notice
+               for notice in report.notices)
+    assert any("retained the saved objective baseline" in notice for notice in report.notices)
     assert all("new objective baseline" not in notice for notice in report.notices)

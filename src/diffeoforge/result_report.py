@@ -17,6 +17,7 @@ import yaml
 from diffeoforge.config import ConfigurationError
 from diffeoforge.mesh import sha256_file
 from diffeoforge.reference_atlas_stop import atlas_iteration_limit
+from diffeoforge.reference_morphospace_history import read_history_seed
 from diffeoforge.runs import run_status
 
 _REPORT_MARKER = '<meta name="generator" content="DiffeoForge result report">'
@@ -391,16 +392,32 @@ def collect_run_report(run_directory: Path | str) -> RunReport:
     resume = result.get("resume")
     if isinstance(resume, dict) and resume:
         reference = resume.get("convergence_reference")
-        objective = (
-            f"The tolerance test used the objective from iteration {reference['origin_iteration']}."
-            if isinstance(reference, dict) and type(reference.get("origin_iteration")) is int
-            else "The optimizer initialized a new objective baseline."
-        )
-        notices.append(
-            f"Deformetrica restored the model parameters and iteration. {objective} "
+        semantics = resume.get("semantics", {})
+        optimizer_restored = semantics.get("trajectory_continuity") == "optimizer_state_restored"
+        origin = (reference.get("origin_iteration") if isinstance(reference, dict)
+                  else semantics.get("objective_origin_iteration"))
+        if type(origin) is int:
+            objective = f"The reference is the objective from iteration {origin}."
+        elif optimizer_restored:
+            objective = "The optimizer retained the saved objective baseline."
+        else:
+            objective = "The optimizer initialized a new objective baseline."
+        update = (
+            "It restored the saved gradient and line-search step sizes at that accepted iteration."
+            if optimizer_restored else
             "It recalculated the gradient and line-search step sizes. "
             "Exact optimization-trajectory continuity is not guaranteed."
         )
+        notices.append(
+            f"Deformetrica restored the model parameters and iteration. {objective} {update}"
+        )
+        history = read_history_seed(run_path, manifest)
+        if history is not None:
+            notices.append(
+                f"The successor inherited {len(history['observations'])} morphospace observations "
+                f"from iterations {history['joint_origin_iteration']} through "
+                f"{history['observations'][-1]['iteration']}."
+            )
     if not convergence:
         notices.append(
             "No objective observations were parsed. Inspect logs/deformetrica.log before "

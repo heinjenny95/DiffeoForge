@@ -181,6 +181,27 @@ def _retained_report(
     return run, report
 
 
+def test_legacy_short_window_fields_reconstruct_full_long_comparison(tmp_path):
+    from diffeoforge.reference_morphospace_history import (
+        HISTORY_PATH,
+        MorphospaceHistory,
+        stage_history,
+    )
+
+    source, report = _retained_report(tmp_path, full_window=True)
+    legacy = dict(report, policy=dict(report["policy"]), observations=[
+        {key: value for key, value in row.items() if key != "long_window"}
+        for row in report["observations"]
+    ])
+    legacy["policy"].pop("long_window_iterations")
+    destination = tmp_path / "successor"
+    (destination / "resume").mkdir(parents=True)
+    stage_history(MorphospaceHistory(0, 400, legacy), source, destination, report["policy"],
+                  sha256_file(source / "output/deformetrica-state.p"), [])
+    rows = json.loads((destination / HISTORY_PATH).read_text())["observations"]
+    assert rows == report["observations"]
+
+
 def test_reopen_exact_saved_accepted_window_without_unpickling(tmp_path):
     run, report = _retained_report(tmp_path)
     before = {path: sha256_file(path) for path in run.rglob("*") if path.is_file()}

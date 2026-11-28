@@ -158,6 +158,7 @@ def test_dense_target_counts_as_input_once_per_run_and_never_as_export_geometry(
         }}
 
     evidence = SimpleNamespace(
+        morphospace_history=None,
         source_run=tmp_path / "source",
         manifest={"input_count": {"subjects": 2}, "effective_config": mixed.config,
                   "inputs": [entry("template", mixed.template),
@@ -171,7 +172,14 @@ def test_dense_target_counts_as_input_once_per_run_and_never_as_export_geometry(
     )
     evidence.result["outputs"]["total_bytes"] = fresh.projected_output_bytes * 2
     larger_export = assess_reference_resume_production_readiness(evidence, observed_free_bytes=0)
-    assert larger_export.required_free_bytes - resumed.required_free_bytes == fresh.projected_output_bytes
+    extra = larger_export.required_free_bytes - resumed.required_free_bytes
+    assert extra == fresh.projected_output_bytes
+    evidence.morphospace_history = SimpleNamespace(field_directory="output", field_bytes=12345)
+    both = assess_reference_resume_production_readiness(evidence, observed_free_bytes=0)
+    assert both.required_free_bytes == larger_export.required_free_bytes + 12345
+    evidence.result["outputs"]["total_bytes"] = 0
+    both = assess_reference_resume_production_readiness(evidence, observed_free_bytes=0)
+    assert both.required_free_bytes == resumed.required_free_bytes + 2 * 12345
 
 
 @pytest.mark.parametrize("subjects", [94, 300])
@@ -182,6 +190,7 @@ def test_resume_rechecks_successor_disk_below_and_above_production_threshold(
     source_run.mkdir(parents=True)
     geometry = {"cells": 10_000, "bytes": 600_000}
     evidence = SimpleNamespace(
+        morphospace_history=None,
         source_run=source_run,
         manifest={
             "effective_config": {

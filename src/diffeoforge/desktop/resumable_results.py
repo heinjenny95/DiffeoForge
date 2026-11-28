@@ -6,6 +6,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from diffeoforge.reference_morphospace_history import MorphospaceHistory
 from diffeoforge.runs import (
     RESUMABLE_STATES,
     ResumeSourceEvidence,
@@ -31,6 +32,8 @@ class ResumableReferenceRun:
     source_config_path: Path
     source_config_sha256: str
     convergence_origin_iteration: int | None = None
+    optimizer_state: bool = False
+    morphospace_history: MorphospaceHistory | None = None
 
 
 @dataclass(frozen=True)
@@ -167,6 +170,8 @@ def _resumable_from_evidence(evidence: ResumeSourceEvidence) -> ResumableReferen
         convergence_origin_iteration=(evidence.atlas_convergence_reference or {}).get(
             "origin_iteration"
         ),
+        optimizer_state=evidence.optimizer_state,
+        morphospace_history=evidence.morphospace_history,
     )
 
 

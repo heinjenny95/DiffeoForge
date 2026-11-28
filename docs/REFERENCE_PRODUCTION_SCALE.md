@@ -62,10 +62,10 @@ export and invokes the original writer without another optimizer iteration.
 Its storage check also applies to cohorts below the production-scale threshold;
 the general desktop launch threshold above remains unchanged.
 
-Resume creates a new immutable successor. The source remains outside the write
-path. Deformetrica restores parameters and iteration from its checkpoint, but
-version 4.3 reinitializes objective, gradient, and line-search state; the continued
-optimizer trajectory therefore need not be identical to an uninterrupted one.
+Resume creates a new immutable successor. In compact joint atlases, DiffeoForge
+can also restore the saved gradient, per-block step sizes and morphospace
+observations. An older checkpoint can require fresh optimizer initialization.
+See [continuing a saved atlas](ATLAS_MORPHOSPACE_STOP.md).
 
 The desktop's **Recover after crashâ€¦** action covers power loss and hard parent
 termination that leave the latest lifecycle event at `started`. It requires an

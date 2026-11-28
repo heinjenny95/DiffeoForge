@@ -1,3 +1,4 @@
+import errno
 import hashlib
 import json
 import pickle
@@ -260,6 +261,20 @@ def _finish_two_joint_steps(
         name = f"morphospace-checkpoints/iteration-{row['iteration']}.npz"
         snapshots[offset] = row["checkpoint"] = {**old, "path": name}
         files["output/" + name] = (sample / "output" / old["path"]).read_bytes()
+    seed_path = run / "resume/morphospace-history.json"
+    if seed_path.exists():
+        seed = json.loads(seed_path.read_text())
+        prefix = seed["observations"]
+        report["joint_origin_iteration"] = seed["joint_origin_iteration"]
+        final = report["observations"][-1]
+        for window in (final, final["long_window"]):
+            window.update(previous_iteration=prefix[0]["iteration"],
+                          previous_checkpoint=prefix[0]["checkpoint"],
+                          window_iterations=final["iteration"] - prefix[0]["iteration"])
+        report["observations"] = [*prefix, final]
+        for row in prefix:
+            field = row["checkpoint"]["path"]
+            files["output/" + field] = (run / "resume" / field).read_bytes()
     checkpoint = pickle.dumps({"current_iteration": origin + 2})
     report["terminal"].update(
         iteration=origin + 2,
@@ -409,3 +424,49 @@ def test_completed_uncapped_stability_run_accepts_a_later_target(tmp_path, monke
     ):
         successor = prepare_resume_run(source, run_id=name, **settings)
         assert atlas_iteration_limit(verify_prepared_run(successor)["effective_config"]) == 417
+
+
+def test_interrupted_stage_reuses_sealed_history_after_disk_full(tmp_path, monkeypatch):
+    from diffeoforge.reference_morphospace_history import HISTORY_PATH
+
+    sample, report = _retained_report(tmp_path, reason="iteration_limit")
+    source = prepare_run(tmp_path / "atlas.yaml", run_id="capped")
+    _finish_two_joint_steps(source, 0, sample, report, monkeypatch)
+    first = prepare_resume_run(source, run_id="first", iteration_limit=9)
+    checkpoint = (first / "resume/source-checkpoint.p").read_bytes()
+    abandon_prepared_run(first, checkpoint=checkpoint)
+    recover_run(first, reason="Synthetic interruption during startup", confirm_process_stopped=True)
+    before = _run_hashes(first)
+    evidence = runs.inspect_resume_source(first)
+    assert evidence.morphospace_history.field_directory == "resume"
+    assert evidence.morphospace_history.report["observations"] == report["observations"]
+    original_copy = runs._copy_and_verify
+
+    def full_disk(path, target, digest):
+        if target.parent.name == "morphospace-checkpoints":
+            target.write_bytes(b"partial")
+            raise OSError(errno.ENOSPC, "Disk full")
+        return original_copy(path, target, digest)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(runs, "_copy_and_verify", full_disk)
+        with pytest.raises(OSError, match="Disk full"):
+            prepare_resume_run(first, run_id="retry")
+    assert not (first.parent / "retry").exists()
+    assert not list(first.parent.glob(".diffeoforge-preparing-retry*"))
+    recovered = prepare_resume_run(first, run_id="retry")
+    seed = json.loads((recovered / HISTORY_PATH).read_text())
+    assert seed["observations"] == report["observations"]
+    assert _run_hashes(first) == before
+
+
+def test_interrupted_history_excludes_fields_newer_than_restored_checkpoint(tmp_path):
+    from diffeoforge.reference_morphospace_history import verified_history
+
+    run, report = _retained_report(tmp_path, interrupted=True, full_window=True)
+    checkpoint = tmp_path / "checkpoint.p"
+    checkpoint.write_bytes(pickle.dumps({"current_iteration": 132}))
+    history = verified_history(run, {"files": []}, checkpoint)
+    assert history.report["observations"] == report["observations"][:6]
+    assert (history.origin_iteration, history.checkpoint_iteration, history.next_full_check) == (
+        0, 132, 200)

@@ -7,6 +7,7 @@ from diffeoforge.reference_convergence_context import (
     UPDATE_SHA256,
     validate_context,
 )
+from diffeoforge.reference_optimizer_state import OPTIMIZER_SOURCE, optimizer_model_signature
 
 REPORT_NAME = "morphospace-stability.json"
 LIVE_PREFIX = "DiffeoForge morphospace stability: "
@@ -22,7 +23,8 @@ def manifest_subject_labels(manifest):
 
 
 def adapter_source(config, subject_labels, *, reference=None, require_saved=False,
-                   previous_reference=None):
+                   previous_reference=None, optimizer_state=False, history_sha256=None,
+                   objective_origin=None):
     """Stage the same metric used by host atlas analysis in the native runtime."""
     policy = config.get("project", {}).get("atlas_stop")
     if policy is None:
@@ -40,6 +42,9 @@ def adapter_source(config, subject_labels, *, reference=None, require_saved=Fals
 
     width = config["model"]["deformation"]["kernel_width"]
     hooks = ""
+    if objective_origin is not None:
+        objective_origin = validate_context(
+            objective_origin, objective_origin["convergence_tolerance"])
     if reference is not None:
         if policy["mode"] != "optimizer_convergence":
             raise ValueError("Atlas objective reference requires optimizer convergence stopping")
@@ -52,7 +57,12 @@ def adapter_source(config, subject_labels, *, reference=None, require_saved=Fals
             require_saved = old
         hooks = ADAPTER_SOURCE + "\n_df_install_reference_dump()\n"
     return (
-        hooks + "\n" + metric_source() + NATIVE_SOURCE
+        hooks + "\n" + metric_source() + OPTIMIZER_SOURCE + NATIVE_SOURCE
+        + f"\n_df_ms_history_sha256 = {history_sha256!r}\n"
+        + f"\n_df_opt_signature = {optimizer_model_signature(config, labels)!r}\n"
+        + f"_df_opt_restore = {optimizer_state!r}\n"
+        + f"_df_opt_objective_origin = {objective_origin!r}\n"
+        + "_df_opt_install_dump(_df_ms_ga)\n"
         + f"\n_df_ms_install_update({policy!r}, {labels!r}, {width!r}, {UPDATE_SHA256!r}, "
         f"{reference!r}, {require_saved!r})\n"
     )
@@ -70,8 +80,10 @@ import logging as _df_ms_logging
 import math as _df_ms_math
 import os as _df_ms_os
 import pathlib as _df_ms_pathlib
+import shutil as _df_ms_shutil
 import tempfile as _df_ms_tempfile
 import textwrap as _df_ms_textwrap
+import time as _df_ms_time
 import types as _df_ms_types
 import numpy as _df_ms_np
 from deformetrica.core.estimators.gradient_ascent import GradientAscent as _df_ms_ga
@@ -98,7 +110,15 @@ def _df_ms_atomic(path, write):
             write(stream)
             stream.flush()
             _df_ms_os.fsync(stream.fileno())
-        _df_ms_os.replace(temporary, str(path))
+        # A monitor or Windows indexer can briefly hold the previous report open.
+        for attempt in range(4):
+            try:
+                _df_ms_os.replace(temporary, str(path))
+                break
+            except PermissionError:
+                if attempt == 3:
+                    raise
+                _df_ms_time.sleep(0.01 * 2 ** attempt)
     finally:
         if _df_ms_os.path.exists(temporary):
             _df_ms_os.unlink(temporary)
@@ -127,6 +147,54 @@ class _df_ms_Session:
         self.reason = None
         self.candidate = False
         self.finite_trial = False
+        if _df_ms_history_sha256 is not None:
+            self.restore_history()
+
+    def restore_history(self):
+        stage = self.root.parent / "resume"
+        seed_path = stage / "morphospace-history.json"
+        if _df_ms_digest(seed_path) != _df_ms_history_sha256:
+            raise RuntimeError("The staged morphospace history changed")
+        seed = _df_ms_json.loads(seed_path.read_text(encoding="utf-8"))
+        if (seed["version"] != 1 or seed["checkpoint_iteration"] != self.accepted
+                or tuple(seed["subject_labels"]) != self.labels
+                or seed["deformation_kernel_width"] != self.width
+                or _df_ms_digest(self.estimator.state_file) != seed["checkpoint_sha256"]):
+            raise RuntimeError("The staged field history belongs to a different atlas checkpoint")
+        self.origin = seed["joint_origin_iteration"]
+        self.observations = seed["observations"]
+        oldest = self.accepted - self.policy.get("long_window_iterations",
+                                                  self.policy["window_iterations"])
+        for row in self.observations:
+            index, checkpoint = row["iteration"], row["checkpoint"]
+            distances = None
+            if checkpoint is not None:
+                relative = "morphospace-checkpoints/iteration-%d.npz" % index
+                if checkpoint["path"] != relative:
+                    raise RuntimeError("Invalid staged morphospace checkpoint location")
+                target = self.root / relative
+                _df_ms_shutil.copyfile(stage / relative, target)
+                if _df_ms_digest(target) != checkpoint["sha256"]:
+                    raise RuntimeError("The archived morphospace field changed")
+                if index >= oldest:
+                    with _df_ms_np.load(str(target), allow_pickle=False) as arrays:
+                        if index == self.accepted:
+                            model = self.estimator.statistical_model
+                            if (not _df_ms_np.array_equal(arrays["momenta"], model.get_momenta())
+                                    or not _df_ms_np.array_equal(
+                                        arrays["control_points"], model.get_control_points())):
+                                raise RuntimeError("Restored atlas and saved field differ")
+                        if "distances" in arrays:
+                            distances = arrays["distances"]
+                        else:
+                            distances = distance_matrix(
+                                arrays["momenta"], arrays["control_points"], self.width)
+            if index >= oldest:
+                self.cache[index] = checkpoint, distances
+        if self.observations[-1]["iteration"] == self.accepted:
+            self.publish()
+            _df_ms_logger.info("DiffeoForge morphospace stability: %s",
+                               _df_ms_json_bytes(self.observations[-1]).decode("ascii").strip())
 
     def publish(self):
         payload = dict(version=1, policy=self.policy, subject_labels=self.labels,
@@ -171,13 +239,16 @@ class _df_ms_Session:
                     and _df_ms_np.issubdtype(controls.dtype, _df_ms_np.floating)
                     and _df_ms_np.isfinite(momenta).all() and _df_ms_np.isfinite(controls).all()
                     and tuple(estimator.dataset.subject_ids) == self.labels):
-                _df_ms_atomic(target, lambda stream: _df_ms_np.savez(
-                    stream, momenta=momenta, control_points=controls))
+                arrays = dict(momenta=momenta, control_points=controls)
+                try:
+                    distances = distance_matrix(momenta, controls, self.width)
+                except (TypeError, ValueError, ArithmeticError, _df_ms_np.linalg.LinAlgError):
+                    distances = None
+                if distances is not None:
+                    arrays["distances"] = distances
+                _df_ms_atomic(target, lambda stream: _df_ms_np.savez(stream, **arrays))
                 checkpoint = dict(path=target.relative_to(self.root).as_posix(),
                                   sha256=_df_ms_digest(target))
-                distances = distance_matrix(
-                    momenta.astype(_df_ms_np.float64, copy=False),
-                    controls.astype(_df_ms_np.float64, copy=False), self.width)
         except (AttributeError, TypeError, ValueError, ArithmeticError,
                 _df_ms_np.linalg.LinAlgError):
             distances = None
@@ -201,7 +272,15 @@ class _df_ms_Session:
 
     def finish(self, reason, export):
         checkpoint_sha256 = None
+        if self.observations and getattr(self, "opt_accepted_state", None) is None:
+            # A restoration failure before local acceptance leaves only the
+            # imported observations. No locally verified terminal point exists.
+            self.publish()
+            return
         if self.observations:
+            (self.accepted, self.estimator.current_parameters, self.estimator.current_attachment,
+             self.estimator.current_regularity, self.estimator.current_log_likelihood,
+             _) = self.opt_accepted_state
             self.estimator.current_iteration = self.accepted
             self.estimator._set_parameters(self.estimator.current_parameters)
             row = self.snapshot()
@@ -245,6 +324,7 @@ def _df_ms_exhausted(estimator):
 def _df_ms_initial(estimator, gradient):
     _df_ms_check_objective(estimator.current_attachment, estimator.current_regularity)
     _df_ms_check_gradient(gradient)
+    _df_opt_remember_accepted(estimator, None)
     estimator._df_ms_session.snapshot()
 
 
@@ -252,7 +332,9 @@ def _df_ms_accept(estimator):
     session = estimator._df_ms_session
     if int(estimator.current_iteration) != session.accepted + 1:
         raise RuntimeError("Accepted atlas iteration is not sequential")
+    _df_opt_remember_accepted(estimator, estimator.step)
     session.accepted = int(estimator.current_iteration)
+    session.opt_gradient = None
     if (session.accepted - session.origin) % session.policy["check_interval"] == 0:
         session.candidate = session.can_stop(session.snapshot())
 
@@ -299,6 +381,13 @@ def _df_ms_rebind(original, expected_sha256, unlimited_iterations,
                              and _df_ms_ast.dump(node.test) == wanted)
 
     function = _df_ms_ast.parse(source).body[0]
+    first_fit = function.body[find(function.body, exact(
+        "self.current_attachment, self.current_regularity, gradient = "
+        "self._evaluate_model_fit(self.current_parameters, with_grad=True)"))]
+    first_fit.value = _df_ms_ast.parse("_df_opt_initial_fit(self)", mode="eval").body
+    first_steps = function.body[find(function.body, exact(
+        "self.step = self._initialize_step_size(gradient)"))]
+    first_steps.value = _df_ms_ast.parse("_df_opt_initial_steps(self, gradient)", mode="eval").body
     initial = find(function.body, exact("self.print()"))
     function.body.insert(initial, statement("_df_ms_initial(self, gradient)"))
     loop = function.body[find(function.body, lambda node: isinstance(node, _df_ms_ast.While))]
@@ -326,7 +415,19 @@ def _df_ms_rebind(original, expected_sha256, unlimited_iterations,
     loop.body.insert(callback + 1, statement("if _df_ms_after_callback(self): break"))
     gradient = loop.body[find(loop.body, conditional(
         "not self.current_iteration == self.max_iterations"))]
-    gradient.body.append(statement("_df_ms_check_gradient(gradient)"))
+    gradient.body.append(statement("_df_opt_next_gradient(self, gradient)"))
+    # Compact checkpoint writes within update contain no mesh export. Delay
+    # them until the gradient belongs to this accepted point. The final dump
+    # handles capped or interrupted endpoints separately.
+    periodic = find(loop.body, lambda node: isinstance(node, _df_ms_ast.If)
+                    and any(exact("self.write()")(part) for part in node.body))
+    write = loop.body.pop(periodic)
+    ready = _df_ms_ast.parse("self._df_ms_session.opt_gradient is not None", mode="eval").body
+    write.test = _df_ms_ast.BoolOp(op=_df_ms_ast.And(), values=[ready, write.test])
+    dump = find(loop.body, lambda node: isinstance(node, _df_ms_ast.If)
+                and any(exact("self._dump_state_file()")(part) for part in node.body))
+    # Both native periodic operations dump the same compact state.
+    loop.body[dump] = write
 
     if unlimited_iterations:
         expected_loop = _df_ms_ast.parse(
@@ -345,10 +446,23 @@ def _df_ms_rebind(original, expected_sha256, unlimited_iterations,
     if reference is not None:
         namespace["_df_preserved_reference"] = _df_bind_reference(
             function, reference, require_saved)
+    first_objective = function.body[find(function.body, lambda node:
+        isinstance(node, _df_ms_ast.Assign) and isinstance(node.targets[0], _df_ms_ast.Name)
+        and node.targets[0].id == "initial_log_likelihood")]
+    original_value = first_objective.value
+    first_objective.value = _df_ms_ast.parse(
+        "_df_opt_initial_objective(self, None, " + str(reference is not None) + ")",
+        mode="eval").body
+    first_objective.value.args[1] = original_value
+    last = function.body[find(function.body, lambda node:
+        isinstance(node, _df_ms_ast.Assign) and isinstance(node.targets[0], _df_ms_ast.Name)
+        and node.targets[0].id == "last_log_likelihood")]
+    last.value = _df_ms_ast.parse("self.current_log_likelihood", mode="eval").body
     module = _df_ms_ast.fix_missing_locations(_df_ms_ast.Module(body=[carrier], type_ignores=[]))
     namespace.update({name: globals()[name] for name in (
         "_df_ms_initial", "_df_ms_check_objective", "_df_ms_accept", "_df_ms_tolerance",
-        "_df_ms_after_callback", "_df_ms_check_gradient", "_df_ms_trial", "_df_ms_exhausted")})
+        "_df_ms_after_callback", "_df_opt_initial_fit", "_df_opt_initial_steps",
+        "_df_opt_initial_objective", "_df_opt_next_gradient", "_df_ms_trial", "_df_ms_exhausted")})
     exec(compile(module, "<diffeoforge-morphospace-stop>", "exec"), namespace)
     code = namespace["_df_UpdateCarrier"].update.__code__
     if code.co_freevars != original.__code__.co_freevars:
@@ -374,6 +488,7 @@ def _df_ms_install_update(policy, labels, width, expected_sha256,
         session = estimator._df_ms_session = _df_ms_Session(estimator, policy, labels, width)
         try:
             result = replacement(estimator, *args, **kwargs)
+            _df_opt_prepare_terminal(estimator)
         except KeyboardInterrupt:
             session.finish("cancelled", "not_started")
             raise

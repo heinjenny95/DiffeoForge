@@ -343,6 +343,7 @@ def test_reference_resume_prelaunch_binds_verified_source_and_successor(
         source_run=source_run,
         tolerance_continuation=None,
         quality_continuation=None,
+        morphospace_history=None,
         manifest={
             "source_config": {"sha256": digest},
             "effective_config": effective_config,

@@ -106,6 +106,7 @@ from diffeoforge.report import (
 )
 from diffeoforge.result_report import collect_run_report, write_result_report
 from diffeoforge.runs import (
+    RESUME_PROVENANCE_PATH,
     execute_run,
     prepare_resume_run,
     prepare_run,
@@ -5667,11 +5668,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             run_directory = prepare_resume_run(args.source_run, run_id=args.run_id)
             print(f"Prepared resume run: {run_directory}")
-            print(
-                "WARNING: Deformetrica 4.3 restores parameters and iteration but "
-                "reinitializes gradients and line-search step sizes; exact trajectory "
-                "continuity is not guaranteed."
-            )
+            receipt = json.loads((run_directory / RESUME_PROVENANCE_PATH).read_text("utf-8"))
+            if receipt["semantics"]["trajectory_continuity"] == "optimizer_state_restored":
+                print("The saved objective reference, gradient and step sizes carry forward.")
+            else:
+                print("The optimizer will recalculate its gradient and initialize its step sizes.")
             print(
                 "SECURITY: Continue only with a trusted source run; Deformetrica loads "
                 "the checkpoint as a Python Pickle."

@@ -1,5 +1,15 @@
 # Development continuity
 
+## dev254 — continue the accepted optimizer step and morphospace history
+
+Compatible compact joint atlas checkpoints retain the native objective reference,
+accepted objective terms, gradient and per-block line-search step sizes.
+Successors carry verified cohort and specimen distance measurements up to the
+chosen checkpoint and use the original cadence for the 200- and 400-iteration
+windows. The desktop distinguishes a checkpoint with saved optimizer state from
+an earlier checkpoint that requires gradient and step-size initialization.
+See [atlas stopping and continuation](ATLAS_MORPHOSPACE_STOP.md).
+
 ## dev253 — choose and compare atlas stopping rules
 
 Atlas review offers the native Deformetrica 4.3 tolerance (1e-4) and a stricter
