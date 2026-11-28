@@ -69,6 +69,7 @@ def test_insufficient_space_does_not_create_or_mutate_a_run(tmp_path, monkeypatc
     manifest = {
         "input_count": {"subjects": 2},
         "effective_config": {
+            "project": {},
             "optimization": {"max_iterations": 4},
             "model": {"deformation": {"timepoints": 3}},
         },
