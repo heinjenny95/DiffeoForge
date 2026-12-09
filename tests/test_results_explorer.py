@@ -1,0 +1,122 @@
+"""Saved scientific values are shared by the graph, table, inspector and export."""
+
+import hashlib
+import json
+import os
+from types import SimpleNamespace
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+
+def test_saved_axes_specimen_selection_and_review_reset(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+
+    from diffeoforge.desktop import results_explorer as module
+
+    app = QApplication.instance() or QApplication([])
+    csv = tmp_path / "scores.csv"
+    csv.write_text("subject_label,PC1,PC2,PC3\na,1,2,3\nb,4,5,6\n")
+    summary = tmp_path / "summary.json"
+    summary.write_text(
+        json.dumps({"explained_variance_ratio": [0.6, 0.3, 0.1], "sample_labels": ["a", "b"]})
+    )
+    monkeypatch.setattr(
+        module,
+        "verify_result_artifact",
+        lambda _, key: {"pca-scores": csv, "pca-summary": summary}[key],
+    )
+    review = SimpleNamespace(
+        pca_pending=False,
+        run_directory=tmp_path,
+        registration_qc=[SimpleNamespace(subject_name="b")],
+    )
+    view = module.ResultsExplorer()
+    view.set_review(review)
+    assert view.plot.rows == [[1, 2, 3], [4, 5, 6]]
+    assert view.plot.axes == (0, 1)
+    view.y_axis.setCurrentIndex(2)
+    assert view.plot.axes == (0, 2)
+    view.plot.selected.emit(1)
+    assert view.table.currentRow() == 1 and view.inspect.isEnabled()
+    requests = []
+    view.inspect_requested.connect(lambda name, path: requests.append((name, path)))
+    view.inspect.click()
+    assert requests == [("b", tmp_path)]
+    review.pca_pending = True
+    view.set_review(review)
+    assert not view.plot.rows and not view.inspect.isEnabled() and not view.export.isEnabled()
+    view.close()
+    app.processEvents()
+
+
+def test_single_axis_and_inconsistent_score_table(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+
+    from diffeoforge.desktop import results_explorer as module
+
+    app = QApplication.instance() or QApplication([])
+    scores, summary = tmp_path / "scores.csv", tmp_path / "pca.json"
+    scores.write_text("subject_label,PC1\nsample,0\n")
+    summary.write_text('{"sample_labels":["sample"],"explained_variance_ratio":[1]}')
+    monkeypatch.setattr(
+        module, "verify_result_artifact", lambda _, key: scores if key == "pca-scores" else summary
+    )
+    review = SimpleNamespace(pca_pending=False, registration_qc=[])
+    view = module.ResultsExplorer()
+    view.set_review(review)
+    assert view.plot.axes == (0, 0) and not view.y_axis.isEnabled()
+    scores.write_text("subject_label,PC1\nsample,nan\n")
+    view.set_review(review)
+    assert not view.plot.rows and "unavailable" in view.status.text()
+    view.close()
+    app.processEvents()
+
+
+def test_changed_endpoint_is_refused_before_rendering(tmp_path):
+    from diffeoforge.desktop.axis_shape_view import checked_file
+
+    path = tmp_path / "sample.vtk"
+    path.write_bytes(b"same length")
+    digest = {"sha256": hashlib.sha256(path.read_bytes()).hexdigest(), "bytes": path.stat().st_size}
+    assert checked_file(tmp_path, path.name, digest) == path
+    path.write_bytes(b"other bytes")
+    with pytest.raises(ValueError, match="changed"):
+        checked_file(tmp_path, path.name, digest)
+
+
+@pytest.mark.parametrize(
+    "ids,limits",
+    [
+        ([-1, 1, 2], [0, 1]),
+        ([0.0, 1.0, 2.0], [0, 1]),
+        ([0, 1, 3], [0, 1]),
+        ([0, 1, 2], [2, 1]),
+        ([0, 1, 2], [0, float("nan")]),
+    ],
+)
+def test_maps_reject_invalid_display_binding(tmp_path, monkeypatch, ids, limits):
+    import numpy as np
+
+    from diffeoforge.analysis import pca_media_rendering as render
+    from diffeoforge.desktop import axis_shape_view as view
+
+    def record(path):
+        return {
+            "path": str(path),
+            "bytes": path.stat().st_size,
+            "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        }
+
+    mean = tmp_path / "mean-momenta.vtk"
+    mean.write_bytes(b"geometry read by the test double")
+    np.save(tmp_path / "proxy-source-vertex-ids.npy", ids)
+    rendering = tmp_path / "rendering.json"
+    rendering.write_text(json.dumps({"displacement_range": limits}))
+    records = {p.name: record(p) for p in (rendering, tmp_path / "proxy-source-vertex-ids.npy")}
+    monkeypatch.setattr(view, "read_axis_shapes", lambda *_: ([], None, 1.0, None))
+    monkeypatch.setattr(render, "read_mesh", lambda _: object())
+    monkeypatch.setattr(render, "points", lambda _: np.eye(3))
+    with pytest.raises(ValueError, match="map scale|display vertex"):
+        view.read_axis_maps(tmp_path, records, tmp_path, [record(mean)], 1, False)

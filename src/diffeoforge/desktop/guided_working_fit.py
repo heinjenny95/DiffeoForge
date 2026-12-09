@@ -62,7 +62,7 @@ def viewer(window, origin, parent, candidate, pairs, fit, context):
             dialog.layout().addWidget(label)
     dialog.problem_regions = deepcopy(context["problem_regions"])
     dialog.cleared_region_subjects = set(context["cleared_region_subjects"])
-    edit = QPushButton("Mark / edit multiple areas on this starting fit…")
+    edit = QPushButton("Mark / edit multiple areas on this starting fit")
     edit.setObjectName("secondary")
     edit.clicked.connect(dialog._mark_region)
     dialog.layout().addWidget(edit)

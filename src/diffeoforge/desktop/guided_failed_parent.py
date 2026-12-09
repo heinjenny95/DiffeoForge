@@ -50,7 +50,7 @@ def render(window, snapshot, candidate, layout, guidance, action):
     selector = QComboBox()
     selector.setObjectName("retainedAdjustment-" + identifier)
     selector.setAccessibleName("Different test for " + evidence["parent_label"])
-    selector.addItem("Choose a different test from the retained fit…", None)
+    selector.addItem("Choose a different test from the retained fit", None)
     for request, proposal in proposals.items():
         if proposal.get("available"):
             if (request == "other_method"

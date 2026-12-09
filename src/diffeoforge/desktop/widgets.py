@@ -49,6 +49,7 @@ from diffeoforge.analysis.method_labels import shape_method_description
 from diffeoforge.analysis.slicer_json import import_landmark_json_folder
 from diffeoforge.config import load_config
 from diffeoforge.desktop.activity import ActivityPool
+from diffeoforge.desktop.workflow_shell import WorkflowDetails, navigation_icon, product_mark
 from diffeoforge.desktop.aspect_svg_widget import AspectRatioSvgWidget
 from diffeoforge.desktop.calibration_comparison_widget import (
     CalibrationComparisonCanvas3D,
@@ -63,10 +64,11 @@ from diffeoforge.desktop.gpa_visualization import (
     build_existing_alignment_visual,
     build_gpa_alignment_visual,
 )
+from diffeoforge.desktop.atlas_review_controls import AtlasStartButtons, AtlasStopFields
 from diffeoforge.desktop.info_disclosure import InfoDisclosure
 from diffeoforge.desktop.landmark_3d_widget import InteractiveMeshCanvas3D
 from diffeoforge.desktop.landmark_editor import LandmarkEditorDialog
-from diffeoforge.desktop.live_optimizer_plot import LiveOptimizerPlot
+from diffeoforge.desktop.live_optimizer_plot import LiveOptimizerPlot, MorphospaceWindows
 from diffeoforge.desktop.mesh_preview import (
     DEFAULT_EDGE_BUDGET,
     MeshPreviewError,
@@ -80,6 +82,7 @@ from diffeoforge.desktop.parameter_guidance import (
     ParameterGuidance,
 )
 from diffeoforge.desktop.pilot_subject_picker import PilotSubjectPicker
+from diffeoforge.desktop.pilot_specimen_list import PilotSpecimenList
 from diffeoforge.desktop.preview_mesh_loader import PreviewMeshLoader
 from diffeoforge.desktop.project_review import ProjectReviewResult, review_project
 from diffeoforge.desktop.project_setup import (
@@ -521,7 +524,7 @@ class _ExpandableParameterHelp(QWidget):
         )
         # Compatibility alias used by existing callers and tests.
         self.text_label = self.text_browser
-        reference = QPushButton("Detailed reference…")
+        reference = QPushButton("Detailed reference")
         reference.clicked.connect(self._show_reference)
         panel_layout.addWidget(reference)
         panel_layout.addWidget(self.text_browser)
@@ -1940,11 +1943,11 @@ class _FormControlWheelGuard(QObject):
 class DiffeoForgeWindow(QMainWindow):
     """Project creation window backed by the Qt-independent setup service."""
 
-    def __init__(self, *, recording_allowed: bool = True) -> None:
+    def __init__(self) -> None:
         super().__init__()
         self.setObjectName("diffeoforgeWindow")
         self.setWindowTitle(f"DiffeoForge {display_version()}")
-        self.resize(1120, 780)
+        self.resize(1360, 850)
         self.setMinimumSize(900, 650)
         from diffeoforge.desktop.appearance import AppearanceController
 
@@ -2085,12 +2088,8 @@ class DiffeoForgeWindow(QMainWindow):
         self._restore_recent_project_inputs()
         self._sync_ready_state()
 
-        from diffeoforge.desktop.process_recorder import ProcessRecorder
-
-        self.process_recorder = ProcessRecorder(self, allowed=recording_allowed)
-        self._rail_layout.insertWidget(self._rail_layout.count() - 1, self.process_recorder.panel)
-
     def _build_ui(self) -> None:
+        self._workflow_detail_widgets: dict[int, QWidget] = {}
         root = QWidget()
         root_layout = QHBoxLayout(root)
         root_layout.setContentsMargins(0, 0, 0, 0)
@@ -2121,20 +2120,33 @@ class DiffeoForgeWindow(QMainWindow):
         self._pca_auto_attempted = set()
         self._visualization_media_by_run = {}
         root_layout.addWidget(self.page_stack, 1)
+        detail = getattr(self.visualization_panel, "workflow_details", None)
+        if detail is not None:
+            self._workflow_detail_widgets[6] = detail
+        self.workflow_details = WorkflowDetails(self, self._workflow_detail_widgets)
+        self.page_stack.currentChanged.connect(self.workflow_details.show_step)
+        root_layout.addWidget(self.workflow_details)
         self.setCentralWidget(root)
+
+    def resizeEvent(self, event):  # noqa: N802
+        super().resizeEvent(event)
+        if hasattr(self, "workflow_details"):
+            self.workflow_details.adapt_to_width(event.size().width())
+
 
     def _build_rail(self) -> QWidget:
         rail = QFrame()
         rail.setObjectName("rail")
-        rail.setFixedWidth(250)
+        rail.setFixedWidth(222)
         layout = QVBoxLayout(rail)
-        self._rail_layout = layout
-        layout.setContentsMargins(28, 28, 28, 28)
-        layout.setSpacing(7)
+        layout.setContentsMargins(14, 24, 14, 18)
+        layout.setSpacing(5)
 
         brand_row = QHBoxLayout()
-        mark = QLabel("DF")
-        mark.setObjectName("brandMark")
+        mark = QLabel()
+        mark.setPixmap(product_mark())
+        mark.setAccessibleName("DiffeoForge logo")
+        mark.setObjectName("productMark")
         mark.setAlignment(Qt.AlignmentFlag.AlignCenter)
         mark.setFixedSize(36, 36)
         brand = QLabel("DiffeoForge")
@@ -2144,11 +2156,7 @@ class DiffeoForgeWindow(QMainWindow):
         brand_row.addWidget(brand)
         brand_row.addStretch()
         layout.addLayout(brand_row)
-        caption = QLabel("Reproducible surface-atlas workflows")
-        caption.setObjectName("railCaption")
-        caption.setWordWrap(True)
-        layout.addWidget(caption)
-        layout.addSpacing(38)
+        layout.addSpacing(25)
 
         steps = (
             "1  Data & engine",
@@ -2164,6 +2172,7 @@ class DiffeoForgeWindow(QMainWindow):
             step_label = text.split("  ", 1)[1]
             button = QPushButton(text.replace("&", "&&"))
             button.setObjectName("stepActive" if index == 0 else "stepFuture")
+            button.setIcon(navigation_icon(index))
             button.setProperty("stepLabel", step_label)
             button.setAccessibleName(f"Go to step {index + 1}: {step_label}")
             button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -2175,7 +2184,9 @@ class DiffeoForgeWindow(QMainWindow):
         boundary.setObjectName("railCaption")
         boundary.setWordWrap(True)
         layout.addWidget(boundary)
-        appearance_button = QPushButton("Appearance…")
+        appearance_button = QPushButton("Appearance")
+        appearance_button.setObjectName("appearanceButton")
+        appearance_button.setIcon(navigation_icon(7))
         appearance_button.clicked.connect(self.appearance.show_dialog)
         layout.addWidget(appearance_button)
         return rail
@@ -2192,71 +2203,48 @@ class DiffeoForgeWindow(QMainWindow):
         layout.setContentsMargins(24, 24, 24, 24)
         layout.setSpacing(15)
 
-        eyebrow = QLabel("STEP 1 OF 7")
-        eyebrow.setObjectName("eyebrow")
-        title = QLabel("New atlas project")
+        title = QLabel("Data & engine")
         title.setObjectName("title")
-        subtitle = QLabel(
-            "Select the engine, meshes, coordinate unit, and optional alignment inputs."
-        )
-        subtitle.setObjectName("subtitle")
-        subtitle.setWordWrap(True)
-        layout.addWidget(eyebrow)
         layout.addWidget(title)
-        layout.addWidget(subtitle)
 
-        boundary = QFrame()
-        boundary.setObjectName("boundary")
-        boundary_layout = QHBoxLayout(boundary)
-        boundary_layout.setContentsMargins(13, 9, 13, 9)
-        boundary_text = QLabel(
-            'Choose a mesh folder and check alignment to begin.'
-        )
-        boundary_text.setObjectName("boundaryText")
-        boundary_text.setWordWrap(True)
-        boundary_layout.addWidget(boundary_text)
-        layout.addWidget(boundary)
         resume_row = QWidget()
         resume_layout = QHBoxLayout(resume_row)
         resume_layout.setContentsMargins(0, 0, 0, 0)
         resume_layout.setSpacing(10)
-        resume_label = QLabel("Returning to an existing analysis?")
-        resume_label.setObjectName("hint")
-        self.load_last_project_button = QPushButton("Load last project paths")
-        self.load_last_project_button.setObjectName("secondary")
+        self.load_last_project_button = QPushButton("Load last paths")
+        self.load_last_project_button.setObjectName("actionLink")
         self.load_last_project_button.setToolTip(
             "Fill all input paths from the last available project. "
             "Validation starts only when clicked."
         )
         self.load_last_project_button.clicked.connect(self._load_last_project_inputs)
         self.load_last_project_button.setEnabled(False)
-        self.recent_projects_button = QPushButton("Recent projects…")
-        self.recent_projects_button.setObjectName("secondary")
+        self.recent_projects_button = QPushButton("Recent projects")
+        self.recent_projects_button.setObjectName("actionLink")
         self.recent_projects_button.setToolTip(
             "Fill the fields below with the inputs of a recently opened project. "
             "Nothing is loaded, verified, or changed until you choose explicitly."
         )
         self.recent_projects_button.clicked.connect(self._select_recent_project)
         self.recent_projects_button.hide()
-        self.open_completed_run_button = QPushButton("Open results…")
-        self.open_completed_run_button.setObjectName("secondary")
+        self.open_completed_run_button = QPushButton("Open results")
+        self.open_completed_run_button.setObjectName("actionLink")
         self.open_completed_run_button.setToolTip(
             "Find completed atlases in known projects, or add a project folder to search."
         )
         self.open_completed_run_button.clicked.connect(self._select_completed_run)
-        self.resume_interrupted_run_button = QPushButton("Resume interrupted run…")
-        self.resume_interrupted_run_button.setObjectName("secondary")
+        self.resume_interrupted_run_button = QPushButton("Resume interrupted run")
+        self.resume_interrupted_run_button.setObjectName("actionLink")
         self.resume_interrupted_run_button.setToolTip(
             'Continue an interrupted run from its verified checkpoint in a new run folder.'
         )
         self.resume_interrupted_run_button.clicked.connect(self._select_interrupted_run)
-        self.recover_abandoned_run_button = QPushButton("Recover after crash…")
-        self.recover_abandoned_run_button.setObjectName("secondary")
+        self.recover_abandoned_run_button = QPushButton("Recover after crash")
+        self.recover_abandoned_run_button.setObjectName("actionLink")
         self.recover_abandoned_run_button.setToolTip(
             'Recover a run after a power loss or hard stop. Its processes must already be stopped.'
         )
         self.recover_abandoned_run_button.clicked.connect(self._select_abandoned_run)
-        layout.addWidget(resume_label)
         history_row = QWidget()
         history_layout = QHBoxLayout(history_row)
         history_layout.setContentsMargins(0, 0, 0, 0)
@@ -2268,7 +2256,8 @@ class DiffeoForgeWindow(QMainWindow):
         resume_layout.addWidget(self.open_completed_run_button)
         resume_layout.addWidget(self.resume_interrupted_run_button)
         resume_layout.addWidget(self.recover_abandoned_run_button)
-        self.saved_export_button = QPushButton("Recover final export…")
+        self.saved_export_button = QPushButton("Recover final export")
+        self.saved_export_button.setObjectName("actionLink")
         self.saved_export_button.setToolTip(
             "Export a stopped saved state in a new run, without more optimization."
         )
@@ -2293,7 +2282,7 @@ class DiffeoForgeWindow(QMainWindow):
         self.continue_parameter_button.setObjectName("primary")
         self.continue_parameter_button.clicked.connect(self._continue_to_parameter_setting)
         self.new_project_instead_button = QPushButton("Set up new project instead")
-        self.new_project_instead_button.setObjectName("secondary")
+        self.new_project_instead_button.setObjectName("actionLink")
         self.new_project_instead_button.setToolTip(
             "Keep the existing project unchanged and continue with the inputs above. "
             "Choose a different project folder, or explicitly confirm replacement later."
@@ -2325,38 +2314,10 @@ class DiffeoForgeWindow(QMainWindow):
         layout.setContentsMargins(24, 24, 24, 24)
         layout.setSpacing(15)
 
-        eyebrow = QLabel("STEP 2 OF 7")
-        eyebrow.setObjectName("eyebrow")
         title = QLabel("Parameter setting")
         title.setObjectName("title")
-        subtitle = QLabel(
-            "Analyze the aligned meshes, choose or calibrate engine parameters, "
-            "and create the reproducible project configuration."
-        )
-        subtitle.setObjectName("subtitle")
-        subtitle.setWordWrap(True)
-        layout.addWidget(eyebrow)
         layout.addWidget(title)
-        layout.addWidget(subtitle)
 
-        boundary = QFrame()
-        boundary.setObjectName("boundary")
-        boundary_layout = QVBoxLayout(boundary)
-        boundary_layout.setContentsMargins(13, 9, 13, 9)
-        boundary_text = QLabel(
-            "Choose the next action below to prepare your pilot."
-        )
-        boundary_text.setObjectName("boundaryText")
-        boundary_text.setWordWrap(True)
-        boundary_layout.addWidget(boundary_text)
-        boundary_layout.addWidget(
-            InfoDisclosure(
-                "Workflow details",
-                "Analyze aligned meshes, fit the pilot, review its reconstructions, then test "
-                "the combined settings. Accepted fits require your visual review.",
-            )
-        )
-        layout.addWidget(boundary)
         layout.addWidget(parameter_form_card)
         self.active_parameter_project_label = QLabel()
         self.active_parameter_project_label.setWordWrap(True)
@@ -2374,7 +2335,7 @@ class DiffeoForgeWindow(QMainWindow):
         footer.setObjectName("footer")
         footer_outer = QVBoxLayout(footer)
         footer_outer.setContentsMargins(28, 14, 28, 14)
-        self.review_saved_reference_pilot_button = QPushButton("Open saved pilot & density test…")
+        self.review_saved_reference_pilot_button = QPushButton("Open saved pilot")
         self.review_saved_reference_pilot_button.setObjectName("secondary")
         self.review_saved_reference_pilot_button.setToolTip(
             "Open the saved pilot, including completed results and the optional "
@@ -2410,7 +2371,7 @@ class DiffeoForgeWindow(QMainWindow):
         self.skip_reference_pilot_button.hide()
         footer_layout.addWidget(self.skip_reference_pilot_button)
         self.new_parameter_workflow_button = QPushButton(
-            "Set up new project or calibration instead…"
+            "New project or calibration"
         )
         self.new_parameter_workflow_button.setObjectName("secondary")
         self.new_parameter_workflow_button.setToolTip(
@@ -2441,7 +2402,7 @@ class DiffeoForgeWindow(QMainWindow):
         calibration_layout = QVBoxLayout(calibration)
         calibration_layout.setContentsMargins(24, 22, 24, 24)
         calibration_layout.setSpacing(10)
-        calibration_title = QLabel("3. Run and review the automatic pilot calibration")
+        calibration_title = QLabel("Run and review the automatic pilot calibration")
         calibration_title.setObjectName("sectionTitle")
         self.reference_calibration_execution_status = QLabel(
             "Complete the aligned-mesh analysis and build the calibration plan first."
@@ -2457,7 +2418,7 @@ class DiffeoForgeWindow(QMainWindow):
         )
         calibration_detail.setObjectName("reviewDetail")
         calibration_detail.setWordWrap(True)
-        self.open_reference_calibration_button = QPushButton("Prepare & start pilot calibration…")
+        self.open_reference_calibration_button = QPushButton("Prepare pilot calibration")
         self.open_reference_calibration_button.setObjectName("secondary")
         self.open_reference_calibration_button.clicked.connect(
             self._prepare_or_open_reference_calibration
@@ -2504,7 +2465,7 @@ class DiffeoForgeWindow(QMainWindow):
         self.saved_reference_status_report_edit.textChanged.connect(
             self._saved_reference_status_inputs_changed
         )
-        choose = QPushButton("Browse…")
+        choose = QPushButton("Browse")
         choose.setObjectName("secondary")
         choose.clicked.connect(self._choose_saved_reference_status_report)
         form.addRow(
@@ -2578,21 +2539,12 @@ class DiffeoForgeWindow(QMainWindow):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         container = QWidget()
         layout = QVBoxLayout(container)
-        layout.setContentsMargins(52, 40, 52, 24)
+        layout.setContentsMargins(24, 24, 24, 24)
         layout.setSpacing(15)
 
-        eyebrow = QLabel("STEP 3 OF 7")
-        eyebrow.setObjectName("eyebrow")
-        title = QLabel("Review parameters and workload")
+        title = QLabel("Review parameters")
         title.setObjectName("title")
-        subtitle = QLabel(
-            "Inspect the stored values and auditable compute operations before any engine starts."
-        )
-        subtitle.setObjectName("subtitle")
-        subtitle.setWordWrap(True)
-        layout.addWidget(eyebrow)
         layout.addWidget(title)
-        layout.addWidget(subtitle)
 
         boundary = QFrame()
         boundary.setObjectName("boundary")
@@ -2602,8 +2554,6 @@ class DiffeoForgeWindow(QMainWindow):
         self.review_boundary_label.setObjectName("boundaryText")
         self.review_boundary_label.setWordWrap(True)
         boundary_layout.addWidget(self.review_boundary_label)
-        layout.addWidget(boundary)
-
         summary = QFrame()
         summary.setObjectName("card")
         summary_layout = QVBoxLayout(summary)
@@ -2618,7 +2568,11 @@ class DiffeoForgeWindow(QMainWindow):
         self.review_summary_label.setWordWrap(True)
         summary_layout.addWidget(summary_title)
         summary_layout.addWidget(self.review_summary_label)
-        layout.addWidget(summary)
+        review_details = QWidget()
+        details_layout = QVBoxLayout(review_details)
+        details_layout.setContentsMargins(0, 0, 0, 0)
+        details_layout.addWidget(boundary)
+        details_layout.addWidget(summary)
 
         self.pilot_atlas_start_card = QFrame()
         self.pilot_atlas_start_card.setObjectName("card")
@@ -2633,6 +2587,7 @@ class DiffeoForgeWindow(QMainWindow):
             "Start from individual fits", False
         )
         self.pilot_atlas_start_combo.addItem("Direct start", True)
+        self.atlas_start_buttons = AtlasStartButtons(self.pilot_atlas_start_combo)
         self.pilot_atlas_start_detail = QLabel()
         self.pilot_atlas_start_detail.setObjectName("reviewDetail")
         self.pilot_atlas_start_detail.setWordWrap(True)
@@ -2645,15 +2600,21 @@ class DiffeoForgeWindow(QMainWindow):
         self.early_atlas_review_check = QCheckBox(
             "Pause after 10 joint iterations for an optional anatomical check"
         )
-        self.prepare_pilot_holdout_button = QPushButton("Prepare a held-out check…")
+        self.prepare_pilot_holdout_button = QPushButton("Prepare a held-out check")
         self.prepare_pilot_holdout_button.setObjectName("secondary")
         self.prepare_pilot_holdout_button.clicked.connect(self._prepare_pilot_holdout)
+        start_layout.addWidget(start_title)
+        start_layout.addWidget(self.atlas_start_buttons)
+        start_options = QWidget()
+        start_options_layout = QVBoxLayout(start_options)
+        start_options_layout.setContentsMargins(0, 0, 0, 0)
         for widget in (
-            start_title, self.pilot_atlas_start_combo, self.pilot_atlas_start_detail,
+            self.pilot_atlas_start_detail,
             self.initial_fit_review_check, self.early_atlas_review_check,
             self.prepare_pilot_holdout_button,
         ):
-            start_layout.addWidget(widget)
+            start_options_layout.addWidget(widget)
+        start_layout.addWidget(InfoDisclosure("Initialization options", start_options))
         self.pilot_atlas_start_card.hide()
         layout.addWidget(self.pilot_atlas_start_card)
         self.pilot_atlas_start_combo.currentIndexChanged.connect(self._pilot_atlas_start_changed)
@@ -2682,11 +2643,13 @@ class DiffeoForgeWindow(QMainWindow):
             MORPHOSPACE_STABILITY_UNLIMITED,
         )
         self.atlas_stop_combo.addItem("Run to iteration limit", ITERATION_TARGET)
+        self.atlas_stop_fields = AtlasStopFields(self.atlas_stop_combo)
         self.atlas_stop_detail = QLabel()
         self.atlas_stop_detail.setObjectName("reviewDetail")
         self.atlas_stop_detail.setWordWrap(True)
-        for widget in (stop_title, self.atlas_stop_combo, self.atlas_stop_detail):
-            stop_layout.addWidget(widget)
+        stop_layout.addWidget(stop_title)
+        stop_layout.addWidget(self.atlas_stop_fields)
+        stop_layout.addWidget(InfoDisclosure("Stopping rule details", self.atlas_stop_detail))
         self.atlas_stop_card.hide()
         layout.addWidget(self.atlas_stop_card)
         self.atlas_stop_combo.currentIndexChanged.connect(self._pilot_atlas_start_changed)
@@ -2736,11 +2699,11 @@ class DiffeoForgeWindow(QMainWindow):
         template_preview_layout.addWidget(self.template_preview_detail_label)
         self.template_preview_card = template_preview
         self.template_preview_card.hide()
-        layout.addWidget(self.template_preview_card)
+        details_layout.addWidget(self.template_preview_card)
 
-        layout.addWidget(self._build_review_card("Effective parameters", "parameterReview"))
+        details_layout.addWidget(self._build_review_card("Effective parameters", "parameterReview"))
         self.workload_card = self._build_review_card("Workload evidence", "workloadReview")
-        layout.addWidget(self.workload_card)
+        details_layout.addWidget(self.workload_card)
 
         reference_readiness = QFrame()
         reference_readiness.setObjectName("card")
@@ -2775,7 +2738,7 @@ class DiffeoForgeWindow(QMainWindow):
         )
         self.reference_readiness_card = reference_readiness
         self.reference_readiness_card.hide()
-        layout.addWidget(self.reference_readiness_card)
+        details_layout.addWidget(self.reference_readiness_card)
 
         reference_preparation_status = QFrame()
         reference_preparation_status.setObjectName("card")
@@ -2801,7 +2764,7 @@ class DiffeoForgeWindow(QMainWindow):
         self.reference_preparation_approval_edit.textChanged.connect(
             self._reference_preparation_inputs_changed
         )
-        reference_preparation_approval_button = QPushButton("Browse…")
+        reference_preparation_approval_button = QPushButton("Browse")
         reference_preparation_approval_button.setObjectName("secondary")
         reference_preparation_approval_button.clicked.connect(
             self._choose_reference_preparation_approval
@@ -2874,13 +2837,13 @@ class DiffeoForgeWindow(QMainWindow):
         )
         self.reference_preparation_status_card = reference_preparation_status
         self.reference_preparation_status_card.hide()
-        layout.addWidget(self.reference_preparation_status_card)
+        details_layout.addWidget(self.reference_preparation_status_card)
 
         warnings = QFrame()
         warnings.setObjectName("card")
         warnings_layout = QVBoxLayout(warnings)
         warnings_layout.setContentsMargins(24, 22, 24, 24)
-        warnings_title = QLabel("Boundaries and notices")
+        warnings_title = QLabel("Review notices")
         warnings_title.setObjectName("sectionTitle")
         self.review_warnings_label = QLabel()
         self.review_warnings_label.setObjectName("reviewWarnings")
@@ -2890,7 +2853,16 @@ class DiffeoForgeWindow(QMainWindow):
         )
         warnings_layout.addWidget(warnings_title)
         warnings_layout.addWidget(self.review_warnings_label)
-        layout.addWidget(warnings)
+        self.review_details_disclosure = InfoDisclosure(
+            "Effective model parameters", review_details
+        )
+        details_layout.addWidget(warnings)
+        layout.addWidget(self.review_details_disclosure)
+        self.review_blockers_label = QLabel()
+        self.review_blockers_label.setWordWrap(True)
+        self.review_blockers_label.setObjectName("statusError")
+        self.review_blockers_label.hide()
+        layout.addWidget(self.review_blockers_label)
         layout.addStretch()
         scroll.setWidget(container)
 
@@ -2929,22 +2901,27 @@ class DiffeoForgeWindow(QMainWindow):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         container = QWidget()
         layout = QVBoxLayout(container)
-        layout.setContentsMargins(52, 40, 52, 24)
+        layout.setContentsMargins(24, 24, 24, 24)
         layout.setSpacing(15)
 
-        eyebrow = QLabel("STEP 4 OF 7")
-        eyebrow.setObjectName("eyebrow")
         self.run_title_label = QLabel("Compute atlas")
         self.run_title_label.setObjectName("title")
+        self.run_mode_label = QLabel()
+        self.run_mode_label.setObjectName("sectionTitle")
         self.run_subtitle_label = QLabel(
             "Run the exact reviewed configuration in a separate process and observe real "
             "workflow events."
         )
         self.run_subtitle_label.setObjectName("subtitle")
         self.run_subtitle_label.setWordWrap(True)
-        layout.addWidget(eyebrow)
-        layout.addWidget(self.run_title_label)
-        layout.addWidget(self.run_subtitle_label)
+        run_heading = QHBoxLayout()
+        run_heading.addWidget(self.run_title_label)
+        self.run_activity_indicator = QLabel("Running")
+        self.run_activity_indicator.setObjectName("runActivity")
+        self.run_activity_indicator.hide()
+        run_heading.addWidget(self.run_activity_indicator)
+        run_heading.addStretch()
+        layout.addLayout(run_heading)
 
         boundary = QFrame()
         boundary.setObjectName("boundary")
@@ -2958,7 +2935,6 @@ class DiffeoForgeWindow(QMainWindow):
         self.run_boundary_label.setObjectName("boundaryText")
         self.run_boundary_label.setWordWrap(True)
         boundary_layout.addWidget(self.run_boundary_label)
-        layout.addWidget(boundary)
 
         self.execution_location_card = QFrame()
         self.execution_location_card.setObjectName("card")
@@ -2985,14 +2961,14 @@ class DiffeoForgeWindow(QMainWindow):
         self.remote_token_edit = QLineEdit()
         self.remote_token_edit.setPlaceholderText("Private bearer-token file")
         self.remote_token_edit.textChanged.connect(self._sync_ready_state)
-        remote_token_button = QPushButton("Browse…")
+        remote_token_button = QPushButton("Browse")
         remote_token_button.setObjectName("secondary")
         remote_token_button.clicked.connect(self._choose_remote_token)
         remote_form.addRow("Token file", _path_row(self.remote_token_edit, remote_token_button))
         self.remote_ca_edit = QLineEdit()
         self.remote_ca_edit.setPlaceholderText("Optional private CA PEM file")
         self.remote_ca_edit.textChanged.connect(self._sync_ready_state)
-        remote_ca_button = QPushButton("Browse…")
+        remote_ca_button = QPushButton("Browse")
         remote_ca_button.setObjectName("secondary")
         remote_ca_button.clicked.connect(self._choose_remote_ca)
         remote_form.addRow("TLS CA file", _path_row(self.remote_ca_edit, remote_ca_button))
@@ -3001,7 +2977,7 @@ class DiffeoForgeWindow(QMainWindow):
             "Optional existing DiffeoForge remote-session folder"
         )
         self.remote_session_edit.textChanged.connect(self._sync_ready_state)
-        remote_session_button = QPushButton("Browse…")
+        remote_session_button = QPushButton("Browse")
         remote_session_button.setObjectName("secondary")
         remote_session_button.clicked.connect(self._choose_remote_session)
         remote_form.addRow(
@@ -3032,11 +3008,13 @@ class DiffeoForgeWindow(QMainWindow):
             "Show configuration hashes, destination binding, and runtime installation details."
         )
         self.run_technical_toggle.toggled.connect(self._set_run_technical_details_expanded)
-        layout.addWidget(self.run_technical_toggle, 0, Qt.AlignmentFlag.AlignLeft)
         self.run_technical_details = QWidget()
         run_technical_layout = QVBoxLayout(self.run_technical_details)
         run_technical_layout.setContentsMargins(0, 0, 0, 0)
-        run_technical_layout.setSpacing(15)
+        run_technical_layout.setSpacing(12)
+        run_technical_layout.addWidget(self.run_mode_label)
+        run_technical_layout.addWidget(self.run_subtitle_label)
+        run_technical_layout.addWidget(boundary)
 
         summary = QFrame()
         summary.setObjectName("card")
@@ -3056,7 +3034,7 @@ class DiffeoForgeWindow(QMainWindow):
         readiness_layout = QVBoxLayout(readiness)
         readiness_layout.setContentsMargins(24, 22, 24, 24)
         readiness_layout.setSpacing(10)
-        readiness_title = QLabel("Private destination status before worker start")
+        readiness_title = QLabel("Storage and recovery")
         readiness_title.setObjectName("sectionTitle")
         self.run_readiness_status_label = QLabel("Destination status has not been checked.")
         self.run_readiness_status_label.setObjectName("status")
@@ -3078,14 +3056,13 @@ class DiffeoForgeWindow(QMainWindow):
         readiness_layout.addWidget(self.refresh_run_readiness_button, 0, Qt.AlignmentFlag.AlignLeft)
         run_technical_layout.addWidget(readiness)
         self.run_technical_details.hide()
-        layout.addWidget(self.run_technical_details)
 
         progress = QFrame()
         progress.setObjectName("card")
         progress_layout = QVBoxLayout(progress)
         progress_layout.setContentsMargins(24, 22, 24, 24)
         progress_layout.setSpacing(10)
-        progress_title = QLabel("Progress details")
+        progress_title = QLabel("Run progress")
         progress_title.setObjectName("sectionTitle")
         self.run_state_label = QLabel("Ready; no worker has started.")
         self.run_state_label.setObjectName("status")
@@ -3107,7 +3084,7 @@ class DiffeoForgeWindow(QMainWindow):
         self.run_event_log.setMaximumHeight(220)
         progress_layout.addWidget(progress_title)
         progress_layout.addWidget(self.run_progress_bar)
-        self.run_live_optimizer_plot = LiveOptimizerPlot()
+        self.run_live_optimizer_plot = LiveOptimizerPlot(run_metrics=True)
         self.run_live_optimizer_plot.hide()
         progress_layout.addWidget(self.run_live_optimizer_plot)
         self.run_stop_rule_label = QLabel()
@@ -3115,15 +3092,19 @@ class DiffeoForgeWindow(QMainWindow):
         self.run_stop_rule_label.setWordWrap(True)
         self.run_stop_rule_label.hide()
         progress_layout.addWidget(self.run_stop_rule_label)
+        self.run_stability_windows = MorphospaceWindows()
+        progress_layout.addWidget(self.run_stability_windows)
         progress_layout.addWidget(self.run_optimizer_label)
         progress_layout.addWidget(InfoDisclosure("Event log", self.run_event_log))
         layout.addWidget(progress)
+        layout.addWidget(self.run_technical_toggle, 0, Qt.AlignmentFlag.AlignLeft)
+        layout.addWidget(self.run_technical_details)
 
         self.run_result_card = QFrame()
         self.run_result_card.setObjectName("card")
         result_layout = QVBoxLayout(self.run_result_card)
         result_layout.setContentsMargins(24, 22, 24, 24)
-        result_title = QLabel("Independently verified result")
+        result_title = QLabel("Verified result")
         result_title.setObjectName("sectionTitle")
         self.run_result_label = QLabel()
         self.run_result_label.setWordWrap(True)
@@ -3131,7 +3112,7 @@ class DiffeoForgeWindow(QMainWindow):
         self.open_run_result_button = QPushButton("Open result folder")
         self.open_run_result_button.setObjectName("secondary")
         self.open_run_result_button.clicked.connect(self._open_run_result)
-        self.delete_remote_server_copy_button = QPushButton("Delete server copy…")
+        self.delete_remote_server_copy_button = QPushButton("Delete server copy")
         self.delete_remote_server_copy_button.setObjectName("danger")
         self.delete_remote_server_copy_button.clicked.connect(self._delete_remote_server_copy)
         self.delete_remote_server_copy_button.hide()
@@ -3141,7 +3122,7 @@ class DiffeoForgeWindow(QMainWindow):
         self.run_more_iterations_button.clicked.connect(self._prepare_iteration_extension)
         self.run_more_iterations_button.hide()
         result_button_row.addWidget(self.run_more_iterations_button)
-        self.review_early_atlas_button = QPushButton("Review early atlas check…")
+        self.review_early_atlas_button = QPushButton("Review early atlas check")
         self.review_early_atlas_button.setObjectName("primary")
         self.review_early_atlas_button.clicked.connect(self._open_early_atlas_check)
         self.review_early_atlas_button.hide()
@@ -3206,18 +3187,9 @@ class DiffeoForgeWindow(QMainWindow):
         layout.setContentsMargins(52, 40, 52, 24)
         layout.setSpacing(15)
 
-        eyebrow = QLabel("STEP 6 OF 7")
-        eyebrow.setObjectName("eyebrow")
-        self.results_page_title = QLabel("Verified results & shape-space analysis")
+        self.results_page_title = QLabel("Results & PCA")
         self.results_page_title.setObjectName("title")
-        subtitle = QLabel(
-            'Review the result, inspect its fit, and explore PCA.'
-        )
-        subtitle.setObjectName("subtitle")
-        subtitle.setWordWrap(True)
-        layout.addWidget(eyebrow)
         layout.addWidget(self.results_page_title)
-        layout.addWidget(subtitle)
 
         boundary = QFrame()
         boundary.setObjectName("boundary")
@@ -3236,6 +3208,13 @@ class DiffeoForgeWindow(QMainWindow):
         self.result_qc_warning_label.setWordWrap(True)
         self.result_qc_warning_label.hide()
         layout.addWidget(self.result_qc_warning_label)
+        from diffeoforge.desktop.results_explorer import ResultsExplorer
+
+        self.results_explorer = ResultsExplorer()
+        self.results_explorer.inspect_requested.connect(self._open_pca_specimen_comparison)
+        self.pca_workflow_details = self.results_explorer.details
+        self._workflow_detail_widgets[5] = self.pca_workflow_details
+        layout.addWidget(self.results_explorer, 1)
 
         summary = QFrame()
         summary.setObjectName("card")
@@ -3261,14 +3240,6 @@ class DiffeoForgeWindow(QMainWindow):
         atlas_viewer_layout = QVBoxLayout(atlas_viewer)
         atlas_viewer_layout.setContentsMargins(24, 22, 24, 24)
         atlas_viewer_layout.setSpacing(12)
-        atlas_viewer_title = QLabel("Inspect original and reconstructed meshes")
-        atlas_viewer_title.setObjectName("sectionTitle")
-        atlas_viewer_hint = QLabel(
-            "Reduced display by default; source geometry is unchanged. "
-            "Use Original detail for close inspection."
-        )
-        atlas_viewer_hint.setObjectName("hint")
-        atlas_viewer_hint.setWordWrap(True)
         atlas_mesh_group_controls = QHBoxLayout()
         atlas_mesh_group_controls.setSpacing(10)
         atlas_mesh_group_controls.addWidget(QLabel("Content"))
@@ -3288,7 +3259,7 @@ class DiffeoForgeWindow(QMainWindow):
         atlas_mesh_group_controls.addWidget(self.result_atlas_mesh_group_combo, 1)
         atlas_mesh_controls = QHBoxLayout()
         atlas_mesh_controls.setSpacing(10)
-        atlas_mesh_controls.addWidget(QLabel("Mesh"))
+        atlas_mesh_controls.addWidget(QLabel("Surface"))
         self.result_atlas_mesh_combo = QComboBox()
         self.result_atlas_mesh_combo.setObjectName("resultAtlasMeshCombo")
         self.result_atlas_mesh_combo.currentIndexChanged.connect(self._load_selected_atlas_mesh)
@@ -3340,7 +3311,7 @@ class DiffeoForgeWindow(QMainWindow):
         reset_atlas_view_button.setObjectName("secondary")
         reset_atlas_view_button.clicked.connect(self._reset_atlas_view)
         atlas_view_controls.addWidget(reset_atlas_view_button)
-        self.result_retention_button = QPushButton("Trace approved anatomy…")
+        self.result_retention_button = QPushButton("Trace approved anatomy")
         self.result_retention_button.setObjectName("secondary")
         self.result_retention_button.clicked.connect(self._open_atlas_retention)
         self.result_retention_button.hide()
@@ -3349,10 +3320,10 @@ class DiffeoForgeWindow(QMainWindow):
         self.result_atlas_status_label = QLabel("Awaiting a verified atlas or reconstruction.")
         self.result_atlas_status_label.setObjectName("status")
         self.result_atlas_status_label.setWordWrap(True)
-        overlay_controls = QVBoxLayout()
-        self.result_show_original_check = QCheckBox("Show original (orange wireframe)")
+        overlay_controls = QHBoxLayout()
+        self.result_show_original_check = QCheckBox("Original (orange)")
         self.result_show_original_check.setChecked(True)
-        self.result_show_reconstruction_check = QCheckBox("Show reconstruction (blue surface)")
+        self.result_show_reconstruction_check = QCheckBox("Reconstruction (blue)")
         self.result_show_reconstruction_check.setChecked(True)
         self.result_show_original_check.toggled.connect(self._set_registration_qc_original_visible)
         self.result_show_reconstruction_check.toggled.connect(
@@ -3364,7 +3335,7 @@ class DiffeoForgeWindow(QMainWindow):
         self.result_show_original_check.hide()
         self.result_show_reconstruction_check.hide()
         decision_controls = QHBoxLayout()
-        decision_controls.addWidget(QLabel("Researcher decision"))
+        decision_controls.addWidget(QLabel("Decision"))
         self.result_qc_pass_button = QPushButton("Plausible")
         self.result_qc_uncertain_button = QPushButton("Uncertain")
         self.result_qc_fail_button = QPushButton("Implausible")
@@ -3383,8 +3354,7 @@ class DiffeoForgeWindow(QMainWindow):
         self.result_qc_export_button.setObjectName("secondary")
         self.result_qc_export_button.clicked.connect(self._export_registration_qc_status)
         self.result_qc_export_button.hide()
-        decision_controls.addWidget(self.result_qc_export_button)
-        self.result_qc_recalibrate_button = QPushButton("Recalibrate QC concerns…")
+        self.result_qc_recalibrate_button = QPushButton("Recalibrate QC concerns")
         self.result_qc_recalibrate_button.setObjectName("secondary")
         self.result_qc_recalibrate_button.setToolTip(
             "Prepare a separate pilot with all Uncertain/Implausible cases and controls. "
@@ -3392,7 +3362,6 @@ class DiffeoForgeWindow(QMainWindow):
         )
         self.result_qc_recalibrate_button.clicked.connect(self._prepare_qc_recalibration)
         self.result_qc_recalibrate_button.hide()
-        decision_controls.addWidget(self.result_qc_recalibrate_button)
         self.result_qc_finalize_button = QPushButton("Finish review && view results")
         self.result_qc_finalize_button.setObjectName("primary")
         self.result_qc_finalize_button.clicked.connect(self._finalize_registration_qc_review)
@@ -3442,37 +3411,31 @@ class DiffeoForgeWindow(QMainWindow):
             self.result_registration_qc_canvas,
             lambda: (self._result_review, self._loaded_qc_subject),
         )
-        atlas_viewer_layout.addWidget(atlas_viewer_title)
-        atlas_viewer_layout.addWidget(atlas_viewer_hint)
-        visual_body = QHBoxLayout()
-        controls = QWidget()
-        controls.setFixedWidth(340)
-        controls_layout = QVBoxLayout(controls)
-        controls_layout.setContentsMargins(0, 0, 8, 0)
-        controls_layout.addLayout(atlas_mesh_group_controls)
-        controls_layout.addLayout(atlas_mesh_controls)
-        controls_layout.addWidget(self.result_next_specimen_button)
-        controls_layout.addLayout(atlas_mesh_search_controls)
-        controls_layout.addLayout(atlas_view_controls)
-        controls_layout.addLayout(overlay_controls)
-        controls_layout.addWidget(self.result_atlas_status_label)
-        controls_layout.addWidget(self.result_registration_surface_review)
-        controls_layout.addStretch()
+        self.qc_workflow_details = QWidget()
+        self._workflow_detail_widgets[4] = self.qc_workflow_details
+        qc_details = QVBoxLayout(self.qc_workflow_details)
+        qc_details.setContentsMargins(0, 0, 0, 0)
+        qc_details.addLayout(atlas_mesh_group_controls)
+        qc_details.addLayout(atlas_mesh_search_controls)
+        qc_details.addWidget(self.result_qc_summary_label)
+        qc_details.addWidget(self.result_qc_export_button)
+        qc_details.addWidget(self.result_qc_recalibrate_button)
+        atlas_mesh_controls.addWidget(self.result_next_specimen_button)
+        atlas_viewer_layout.addLayout(atlas_mesh_controls)
         for combo in (self.result_atlas_mesh_group_combo, self.result_atlas_mesh_combo):
             combo.setMinimumContentsLength(10)
             combo.setSizeAdjustPolicy(
                 QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
             )
-        canvases = QVBoxLayout()
-        canvases.addWidget(self.result_atlas_canvas)
-        canvases.addWidget(self.result_registration_qc_canvas)
-        visual_body.addWidget(controls)
-        visual_body.addLayout(canvases, 1)
-        atlas_viewer_layout.addLayout(visual_body)
+        atlas_viewer_layout.addWidget(self.result_atlas_canvas, 1)
+        atlas_viewer_layout.addWidget(self.result_registration_qc_canvas, 1)
+        atlas_viewer_layout.addLayout(overlay_controls)
+        atlas_viewer_layout.addLayout(atlas_view_controls)
+        atlas_viewer_layout.addWidget(self.result_registration_surface_review)
+        atlas_viewer_layout.addWidget(self.result_atlas_status_label)
         atlas_viewer_layout.addWidget(self.result_qc_decision_hint)
         atlas_viewer_layout.addWidget(self.result_qc_inspected_check)
         atlas_viewer_layout.addLayout(decision_controls)
-        atlas_viewer_layout.addWidget(self.result_qc_summary_label)
         atlas_viewer_layout.addWidget(self.result_qc_last_action_label)
         self._registration_viewer_card = atlas_viewer
         open_mesh_review = QPushButton("Open 3D atlas / visual quality review (Step 5)")
@@ -3582,7 +3545,7 @@ class DiffeoForgeWindow(QMainWindow):
         self.result_pca_short_help = QLabel()
         self.result_pca_short_help.setWordWrap(True)
         pca_plots_layout.addWidget(self.result_pca_short_help)
-        self.export_r_results_button = QPushButton("Export data for R / geomorph…")
+        self.export_r_results_button = QPushButton("Export data for R / geomorph")
         self.export_r_results_button.setObjectName("secondary")
         self.export_r_results_button.clicked.connect(self._open_r_export)
         pca_plots_layout.addWidget(self.export_r_results_button, 0, Qt.AlignmentFlag.AlignLeft)
@@ -3608,7 +3571,7 @@ class DiffeoForgeWindow(QMainWindow):
         )
         self.shape_space_comparison_status_label.setObjectName("status")
         self.shape_space_comparison_status_label.setWordWrap(True)
-        self.create_shape_space_comparison_button = QPushButton("Compare shape-space methods…")
+        self.create_shape_space_comparison_button = QPushButton("Compare shape-space methods")
         self.create_shape_space_comparison_button.setObjectName("primary")
         self.create_shape_space_comparison_button.clicked.connect(
             self._start_shape_space_comparison
@@ -3689,7 +3652,7 @@ class DiffeoForgeWindow(QMainWindow):
         self.reference_pca_deformation_status_label.setObjectName("status")
         self.reference_pca_deformation_status_label.setWordWrap(True)
         self.generate_reference_pca_deformations_button = QPushButton(
-            "Show shape changes along PC axes…"
+            "Show shape changes along PC axes"
         )
         self.generate_reference_pca_deformations_button.setObjectName("primary")
         self.generate_reference_pca_deformations_button.clicked.connect(
@@ -3731,7 +3694,7 @@ class DiffeoForgeWindow(QMainWindow):
             "correct parameters."
         )
         validation_summary.setWordWrap(True)
-        self.open_validation_lab_button = QPushButton("Open Validation Lab…")
+        self.open_validation_lab_button = QPushButton("Open Validation Lab")
         self.open_validation_lab_button.setObjectName("primary")
         self.open_validation_lab_button.clicked.connect(self._open_validation_lab)
         self.open_validation_lab_button.setEnabled(False)
@@ -3750,7 +3713,7 @@ class DiffeoForgeWindow(QMainWindow):
             )
         )
         validation_layout.addWidget(self.open_validation_lab_button)
-        self.mesh_resolution_study_button = QPushButton("Scientific mesh-resolution study…")
+        self.mesh_resolution_study_button = QPushButton("Scientific mesh-resolution study")
         self.mesh_resolution_study_button.clicked.connect(self._open_mesh_resolution_study)
         validation_layout.addWidget(self.mesh_resolution_study_button)
         layout.addWidget(validation_lab)
@@ -3851,11 +3814,11 @@ class DiffeoForgeWindow(QMainWindow):
         )
         self.pca_metadata_status_label.setObjectName("status")
         self.pca_metadata_status_label.setWordWrap(True)
-        self.create_pca_metadata_button = QPushButton("Load metadata CSV…")
+        self.create_pca_metadata_button = QPushButton("Load metadata CSV")
         self.create_pca_metadata_button.setObjectName("primary")
         self.create_pca_metadata_button.clicked.connect(self._create_pca_metadata)
         self.create_pca_metadata_button.setEnabled(False)
-        self.compare_atlas_groups_button = QPushButton("Compare group effects across atlases…")
+        self.compare_atlas_groups_button = QPushButton("Compare group effects across atlases")
         self.compare_atlas_groups_button.setObjectName("secondary")
         self.compare_atlas_groups_button.clicked.connect(self._compare_atlas_groups)
         self.compare_atlas_groups_button.setEnabled(False)
@@ -3900,7 +3863,23 @@ class DiffeoForgeWindow(QMainWindow):
         artifacts_layout.addWidget(artifacts_title)
         artifacts_layout.addWidget(artifacts_hint)
         artifacts_layout.addWidget(self.result_artifacts_widget)
-        layout.addWidget(artifacts)
+        details_layout = self.pca_workflow_details.layout()
+        details_layout.addWidget(self.export_r_results_button)
+        details_layout.addWidget(open_mesh_review)
+        details_layout.addStretch()
+        for heading, cards in (
+            ("Atlas and PCA details", (summary, boundary, overview_card, optimization_card,
+                                       convergence_plot_card, pca_card, quality_card)),
+            ("Saved plots and shape-space analyses", (pca_plots, self.shape_space_comparison_card,
+                                                      self.reference_pca_deformation_card)),
+            ("Reports and exports", (metadata_card, scientific_report, publication_card,
+                                     validation_lab, artifacts)),
+        ):
+            content = QWidget()
+            content_layout = QVBoxLayout(content)
+            for card in cards:
+                content_layout.addWidget(card)
+            layout.addWidget(InfoDisclosure(heading, content))
         layout.addStretch()
         scroll.setWidget(container)
 
@@ -3917,6 +3896,10 @@ class DiffeoForgeWindow(QMainWindow):
         self.result_status_label.setWordWrap(True)
         footer_layout.addWidget(self.result_back_button)
         footer_layout.addWidget(self.result_status_label, 1)
+        visualization_button = QPushButton("Visualization")
+        visualization_button.setObjectName("primary")
+        visualization_button.clicked.connect(lambda: self._navigate_to_step(6))
+        footer_layout.addWidget(visualization_button)
 
         page = QWidget()
         page_layout = QVBoxLayout(page)
@@ -3934,16 +3917,8 @@ class DiffeoForgeWindow(QMainWindow):
         content = QWidget()
         layout = QVBoxLayout(content)
         layout.setContentsMargins(52, 32, 52, 24)
-        eyebrow = QLabel("STEP 5 OF 7")
-        eyebrow.setObjectName("eyebrow")
         title = QLabel("Visual quality review")
         title.setObjectName("title")
-        hint = QLabel(
-            "Review flagged cases in Original detail, confirm inspection, then record a decision. "
-            "Other cases are optional spot checks."
-        )
-        hint.setObjectName("subtitle")
-        hint.setWordWrap(True)
         boundary = QLabel(
             'For Deformetrica, Implausible excludes a specimen from PCA. '
             'Uncertain keeps it in the PCA with a warning.'
@@ -3953,12 +3928,11 @@ class DiffeoForgeWindow(QMainWindow):
         self.registration_release_status_label = QLabel("Awaiting a completed atlas.")
         self.registration_release_status_label.setObjectName("statusWarning")
         self.registration_release_status_label.setWordWrap(True)
-        layout.addWidget(eyebrow)
         layout.addWidget(title)
-        layout.addWidget(hint)
-        layout.addWidget(boundary)
         layout.addWidget(self.registration_release_status_label)
-        layout.addWidget(
+        qc_details = self.qc_workflow_details.layout()
+        qc_details.addWidget(boundary)
+        qc_details.addWidget(
             InfoDisclosure(
                 "QC scope and limitations",
                 (
@@ -3970,7 +3944,8 @@ class DiffeoForgeWindow(QMainWindow):
                 ),
             )
         )
-        layout.addWidget(self._registration_viewer_card)
+        qc_details.addStretch()
+        layout.addWidget(self._registration_viewer_card, 1)
         scroll.setWidget(content)
         footer = QFrame()
         footer.setObjectName("footer")
@@ -4070,19 +4045,11 @@ class DiffeoForgeWindow(QMainWindow):
         data_card_layout = QVBoxLayout(data_card)
         data_card_layout.setContentsMargins(24, 22, 24, 24)
         data_card_layout.setSpacing(15)
-        data_section = QLabel("Project and inputs")
-        data_section.setObjectName("sectionTitle")
-        data_card_layout.addWidget(data_section)
-
         parameter_card = QFrame()
         parameter_card.setObjectName("card")
         parameter_card_layout = QVBoxLayout(parameter_card)
         parameter_card_layout.setContentsMargins(24, 22, 24, 24)
         parameter_card_layout.setSpacing(15)
-        parameter_section = QLabel("Guided parameter calibration")
-        parameter_section.setObjectName("sectionTitle")
-        parameter_card_layout.addWidget(parameter_section)
-
         data_form = QFormLayout()
         parameter_form = QFormLayout()
         for form in (data_form, parameter_form):
@@ -4111,7 +4078,7 @@ class DiffeoForgeWindow(QMainWindow):
         self.engine_hint = QLabel()
         self.engine_hint.setObjectName("hint")
         self.engine_hint.setWordWrap(True)
-        engine_layout.addWidget(self.engine_hint)
+        self.engine_hint.hide()
         data_form.addRow("Engine", engine_box)
 
         self.pairwise_combo = QComboBox()
@@ -4491,7 +4458,7 @@ class DiffeoForgeWindow(QMainWindow):
         self.mesh_edit.textChanged.connect(self._invalidate_input_preflight)
         self.mesh_edit.textChanged.connect(self._invalidate_procrustes_preview)
         self.mesh_edit.editingFinished.connect(self._detect_template_from_text)
-        mesh_button = QPushButton("Browse…")
+        mesh_button = QPushButton("Browse")
         mesh_button.setObjectName("secondary")
         mesh_button.clicked.connect(self._choose_mesh_directory)
         self.mesh_field_label = QLabel("Mesh folder *")
@@ -4503,10 +4470,11 @@ class DiffeoForgeWindow(QMainWindow):
         self.template_edit.setPlaceholderText("automatic: template.vtk/.ply/.obj/.stl")
         self.template_edit.textChanged.connect(self._invalidate_input_preflight)
         self.template_edit.textChanged.connect(self._invalidate_procrustes_preview)
-        template_button = QPushButton("Browse…")
+        template_button = QPushButton("Browse")
         template_button.setObjectName("secondary")
         template_button.clicked.connect(self._choose_template)
-        data_form.addRow("Template", _path_row(self.template_edit, template_button))
+        template_row = _path_row(self.template_edit, template_button)
+        data_form.addRow("Template", template_row)
 
         self.pattern_edit = QLineEdit("*.vtk")
         self.pattern_edit.setObjectName("subjectPatternEdit")
@@ -4522,6 +4490,9 @@ class DiffeoForgeWindow(QMainWindow):
         from diffeoforge.desktop.template_suggestion import TemplateSuggestionPanel
 
         self.template_suggestion_panel = TemplateSuggestionPanel(self)
+        template_row.layout().addWidget(self.template_suggestion_panel.suggest)
+        self.template_suggestion_panel.hide()
+        self.template_suggestion_panel.suggest.clicked.connect(self.template_suggestion_panel.show)
         self.pattern_edit.textChanged.connect(self.template_suggestion_panel.invalidate)
         data_form.addRow(self.template_suggestion_panel)
 
@@ -4531,7 +4502,7 @@ class DiffeoForgeWindow(QMainWindow):
             "Fill the input paths first, then check this selection. No automatic repeat."
         )
         self.validate_meshes_button.clicked.connect(self._start_input_preflight)
-        self.revalidate_meshes_button = QPushButton("Revalidate meshes…")
+        self.revalidate_meshes_button = QPushButton("Revalidate meshes")
         self.revalidate_meshes_button.setObjectName("secondary")
         self.revalidate_meshes_button.setToolTip(
             "Ignore saved mesh checks and inspect this selection again.")
@@ -4548,7 +4519,7 @@ class DiffeoForgeWindow(QMainWindow):
         self.project_edit.setPlaceholderText("Folder for configuration and later results")
         self.project_edit.textChanged.connect(self._clear_run_lookup_notice)
         self.project_edit.textChanged.connect(self._sync_ready_state)
-        project_button = QPushButton("Browse…")
+        project_button = QPushButton("Browse")
         project_button.setObjectName("secondary")
         project_button.clicked.connect(self._choose_project_directory)
         self.project_field_label = QLabel("Project folder *")
@@ -4565,7 +4536,7 @@ class DiffeoForgeWindow(QMainWindow):
 
         self.units_combo = QComboBox()
         self.units_combo.setObjectName("unitsCombo")
-        self.units_combo.addItem("Select a unit…", None)
+        self.units_combo.addItem("Select a unit", None)
         labels = {
             "unitless": "Unitless",
             "micrometer": "Micrometer (µm)",
@@ -4581,16 +4552,6 @@ class DiffeoForgeWindow(QMainWindow):
         self.units_field_label.setObjectName("coordinateUnitLabel")
         data_form.addRow(self.units_field_label, self.units_combo)
 
-        alignment_notice = QLabel(
-            "Accurate initial alignment is essential for reliable atlas and PCA results. "
-            "Check orientation, overlap and scale before proceeding. For GPA, you are "
-            "responsible for placing corresponding anatomical landmarks on each mesh "
-            "and verifying the alignment preview."
-        )
-        alignment_notice.setObjectName("statusWarning")
-        alignment_notice.setWordWrap(True)
-        data_form.addRow(alignment_notice)
-
         self.landmarks_edit = QLineEdit()
         self.landmarks_edit.setObjectName("landmarksEdit")
         self.landmarks_edit.setPlaceholderText(
@@ -4598,7 +4559,7 @@ class DiffeoForgeWindow(QMainWindow):
         )
         self.landmarks_edit.textChanged.connect(self._invalidate_input_preflight)
         self.landmarks_edit.textChanged.connect(self._update_procrustes_visibility)
-        landmarks_button = QPushButton("Select file…")
+        landmarks_button = QPushButton("Select file")
         landmarks_button.setAccessibleName("Select landmark CSV, TXT, FCSV or JSON file")
         landmarks_button.setObjectName("secondary")
         landmarks_button.setToolTip(
@@ -4608,7 +4569,7 @@ class DiffeoForgeWindow(QMainWindow):
         )
         landmarks_button.clicked.connect(self._choose_landmarks)
         self.landmarks_button = landmarks_button
-        self.import_landmark_txt_button = QPushButton("Import folder…")
+        self.import_landmark_txt_button = QPushButton("Import folder")
         self.import_landmark_txt_button.setAccessibleName(
             "Import landmark TXT, FCSV or JSON folder"
         )
@@ -4618,7 +4579,7 @@ class DiffeoForgeWindow(QMainWindow):
             "filename stem and create a canonical CSV without changing source files."
         )
         self.import_landmark_txt_button.clicked.connect(self._import_landmark_txt_folder)
-        self.place_landmarks_button = QPushButton("Place landmarks…")
+        self.place_landmarks_button = QPushButton("Place landmarks")
         self.place_landmarks_button.setObjectName("secondary")
         self.place_landmarks_button.clicked.connect(self._place_landmarks)
         landmarks_row = QHBoxLayout()
@@ -4629,7 +4590,7 @@ class DiffeoForgeWindow(QMainWindow):
         landmarks_row.addWidget(self.import_landmark_txt_button)
         landmarks_row.addWidget(self.place_landmarks_button)
         data_form.addRow("Landmarks", landmarks_row)
-        self.correct_landmarks_button = QPushButton("Correct/change existing landmarks…")
+        self.correct_landmarks_button = QPushButton("Edit landmarks")
         self.correct_landmarks_button.setObjectName("secondary")
         self.correct_landmarks_button.setAccessibleName("Correct/change existing landmarks")
         self.correct_landmarks_button.setToolTip(
@@ -4638,7 +4599,7 @@ class DiffeoForgeWindow(QMainWindow):
         self.correct_landmarks_button.clicked.connect(self._correct_existing_landmarks)
         correction_row = QHBoxLayout()
         correction_row.addWidget(self.correct_landmarks_button)
-        self.export_r_landmarks_button = QPushButton("Export landmarks for R / geomorph…")
+        self.export_r_landmarks_button = QPushButton("Export for R / geomorph")
         self.export_r_landmarks_button.setObjectName("secondary")
         self.export_r_landmarks_button.clicked.connect(self._open_r_export)
         correction_row.addWidget(self.export_r_landmarks_button)
@@ -4792,7 +4753,7 @@ class DiffeoForgeWindow(QMainWindow):
         self.procrustes_preview_status_label.setMinimumHeight(54)
         self.procrustes_preview_status_label.setMaximumHeight(76)
         self.procrustes_preview_status_label.setObjectName("status")
-        self.review_procrustes_visual_button = QPushButton("Open visual GPA review...")
+        self.review_procrustes_visual_button = QPushButton("Open visual GPA review")
         self.review_procrustes_visual_button.setObjectName("secondary")
         self.review_procrustes_visual_button.setEnabled(False)
         self.review_procrustes_visual_button.clicked.connect(self._open_procrustes_visual_review)
@@ -4818,6 +4779,10 @@ class DiffeoForgeWindow(QMainWindow):
         )
         self.procrustes_box.hide()
         self.alignment_field_label = QLabel("Alignment")
+        self.alignment_field_label.setToolTip(
+            "Check surface orientation, overlap and scale. For GPA, place corresponding "
+            "landmarks and verify the alignment preview."
+        )
         self.alignment_field_label.setObjectName("alignmentLabel")
         data_form.addRow(self.alignment_field_label, self.procrustes_box)
 
@@ -4835,7 +4800,7 @@ class DiffeoForgeWindow(QMainWindow):
         self.existing_alignment_box = QWidget()
         existing_alignment_layout = QVBoxLayout(self.existing_alignment_box)
         existing_alignment_layout.setContentsMargins(0, 0, 0, 0)
-        self.review_existing_alignment_button = QPushButton("Open alignment viewer…")
+        self.review_existing_alignment_button = QPushButton("Open alignment viewer")
         self.review_existing_alignment_button.setObjectName("secondary")
         self.review_existing_alignment_button.setToolTip(
             "Inspect the template and subjects together in their supplied coordinates."
@@ -4854,7 +4819,7 @@ class DiffeoForgeWindow(QMainWindow):
         guidance_layout = QVBoxLayout(self.reference_guidance_box)
         guidance_layout.setContentsMargins(0, 0, 0, 0)
         guidance_layout.setSpacing(7)
-        guidance_title = QLabel("1. Analyze the aligned cohort")
+        guidance_title = QLabel("Calibration settings")
         guidance_title.setObjectName("sectionTitle")
         guidance_layout.addWidget(guidance_title)
         guidance_intro = QLabel(
@@ -4940,7 +4905,7 @@ class DiffeoForgeWindow(QMainWindow):
         guidance_form.setHorizontalSpacing(18)
         guidance_form.setVerticalSpacing(7)
         guidance_form.addRow(
-            "1 · Detail used to judge the match",
+            "Matching resolution",
             self._parameter_field_with_help(
                 self.reference_surface_detail_combo,
                 key="surface_detail",
@@ -4948,7 +4913,7 @@ class DiffeoForgeWindow(QMainWindow):
             ),
         )
         guidance_form.addRow(
-            "2 · How different specimens may be",
+            "Expected shape disparity",
             self._parameter_field_with_help(
                 self.reference_shape_disparity_combo,
                 key="shape_disparity",
@@ -4956,7 +4921,7 @@ class DiffeoForgeWindow(QMainWindow):
             ),
         )
         guidance_form.addRow(
-            "3 · How far deformation spreads",
+            "Deformation reach",
             self._parameter_field_with_help(
                 self.reference_deformation_scale_combo,
                 key="deformation_scale",
@@ -4980,9 +4945,7 @@ class DiffeoForgeWindow(QMainWindow):
                 accessible_name=("Information about matching resolution and deformation reach"),
             )
         )
-        self.analyze_reference_parameters_button = QPushButton(
-            "Analyze aligned meshes & suggest parameters"
-        )
+        self.analyze_reference_parameters_button = QPushButton("Analyze aligned meshes")
         self.analyze_reference_parameters_button.setObjectName("secondary")
         self.analyze_reference_parameters_button.clicked.connect(self._analyze_reference_parameters)
         guidance_layout.addWidget(self.analyze_reference_parameters_button)
@@ -5017,16 +4980,14 @@ class DiffeoForgeWindow(QMainWindow):
         calibration_layout = QVBoxLayout(calibration_box)
         calibration_layout.setContentsMargins(0, 10, 0, 0)
         calibration_layout.setSpacing(8)
-        calibration_title = QLabel("2. Design the pilot comparison")
+        calibration_title = QLabel("Pilot specimens")
         calibration_title.setObjectName("sectionTitle")
         calibration_layout.addWidget(calibration_title)
-        calibration_intro = QLabel(
-            "Choose the pilot size and optional feature scale. "
-            "Building the plan starts no computation."
-        )
-        calibration_intro.setObjectName("hint")
-        calibration_intro.setWordWrap(True)
-        calibration_layout.addWidget(calibration_intro)
+        self.pilot_specimen_list = PilotSpecimenList()
+        calibration_layout.addWidget(self.pilot_specimen_list)
+        selection_tools = QWidget()
+        selection_layout = QVBoxLayout(selection_tools)
+        selection_layout.setContentsMargins(0, 0, 0, 0)
         calibration_form = QFormLayout()
         calibration_form.setContentsMargins(0, 0, 0, 0)
         calibration_form.setHorizontalSpacing(18)
@@ -5044,7 +5005,7 @@ class DiffeoForgeWindow(QMainWindow):
         self.reference_feature_scale_spin.valueChanged.connect(
             self._reference_calibration_inputs_changed
         )
-        self.measure_reference_feature_button = QPushButton("Measure on 3D template…")
+        self.measure_reference_feature_button = QPushButton("Measure on template")
         self.measure_reference_feature_button.setObjectName("secondary")
         self.measure_reference_feature_button.clicked.connect(self._measure_reference_feature)
         feature_row = QWidget()
@@ -5053,7 +5014,7 @@ class DiffeoForgeWindow(QMainWindow):
         feature_row_layout.setSpacing(8)
         feature_row_layout.addWidget(self.reference_feature_scale_spin, 1)
         feature_row_layout.addWidget(self.measure_reference_feature_button)
-        calibration_form.addRow("Smallest relevant feature", feature_row)
+        guidance_form.addRow("Smallest relevant feature", feature_row)
 
         self.reference_pilot_subject_count_spin = QSpinBox()
         self.reference_pilot_subject_count_spin.setObjectName("referencePilotSubjectCountSpin")
@@ -5100,7 +5061,7 @@ class DiffeoForgeWindow(QMainWindow):
             "every declared extreme and coverage of every declared stratum, or refuses "
             "to build an undersized pilot."
         )
-        self.load_reference_pilot_declarations_button = QPushButton("Load CSV…")
+        self.load_reference_pilot_declarations_button = QPushButton("Load CSV")
         self.load_reference_pilot_declarations_button.setObjectName("secondary")
         self.load_reference_pilot_declarations_button.clicked.connect(
             self._load_reference_pilot_declarations
@@ -5118,15 +5079,15 @@ class DiffeoForgeWindow(QMainWindow):
         declaration_layout.addWidget(self.load_reference_pilot_declarations_button)
         declaration_layout.addWidget(self.clear_reference_pilot_declarations_button)
         calibration_form.addRow("Biological strata / extremes", declaration_row)
-        calibration_layout.addLayout(calibration_form)
+        selection_layout.addLayout(calibration_form)
 
         calibration_actions = QHBoxLayout()
-        self.build_reference_calibration_button = QPushButton("Build staged calibration plan")
+        self.build_reference_calibration_button = QPushButton("Build pilot plan")
         self.build_reference_calibration_button.setObjectName("secondary")
         self.build_reference_calibration_button.clicked.connect(
             self._build_reference_calibration_plan
         )
-        self.export_reference_calibration_button = QPushButton("Export plan & methods report…")
+        self.export_reference_calibration_button = QPushButton("Export plan and methods report")
         self.export_reference_calibration_button.setObjectName("secondary")
         self.export_reference_calibration_button.clicked.connect(
             self._export_reference_calibration_plan
@@ -5134,7 +5095,9 @@ class DiffeoForgeWindow(QMainWindow):
         calibration_actions.addWidget(self.build_reference_calibration_button)
         calibration_actions.addWidget(self.export_reference_calibration_button)
         calibration_actions.addStretch()
-        calibration_layout.addLayout(calibration_actions)
+        selection_layout.addLayout(calibration_actions)
+        self.pilot_selection_details = InfoDisclosure("Pilot selection", selection_tools)
+        calibration_layout.addWidget(self.pilot_selection_details)
         self.reference_calibration_summary_label = QLabel("No pilot plan has been built.")
         self.reference_calibration_summary_label.setObjectName("status")
         self.reference_calibration_summary_label.setWordWrap(True)
@@ -5152,8 +5115,11 @@ class DiffeoForgeWindow(QMainWindow):
         )
         calibration_layout.addWidget(self._build_reference_calibration_execution_card())
         guidance_layout.addWidget(calibration_box)
-        parameter_form.addRow("Guided calibration", self.reference_guidance_box)
-        parameter_form.addRow("Final parameter values", self.reference_parameter_box)
+        parameter_form.addRow(self.reference_guidance_box)
+        self.model_parameters_disclosure = InfoDisclosure(
+            "Model parameters", self.reference_parameter_box
+        )
+        parameter_form.addRow(self.model_parameters_disclosure)
 
         data_card_layout.addLayout(data_form)
         parameter_card_layout.addLayout(parameter_form)
@@ -5835,7 +5801,7 @@ class DiffeoForgeWindow(QMainWindow):
         self._procrustes_visual_reviewed_fingerprint = None
         self.approve_procrustes_check.setChecked(False)
         self.approve_procrustes_check.setEnabled(False)
-        self.review_procrustes_visual_button.setText("Open visual GPA review...")
+        self.review_procrustes_visual_button.setText("Open visual GPA review")
         self.review_procrustes_visual_button.setEnabled(False)
         self.procrustes_preview_details.clear()
         self.procrustes_preview_status_label.setObjectName("status")
@@ -6291,7 +6257,7 @@ class DiffeoForgeWindow(QMainWindow):
         self.review_existing_alignment_button.setText(
             "Loading alignment viewer…"
             if isinstance(self._worker, _ExistingAlignmentVisualWorker)
-            else "Open alignment viewer…"
+            else "Open alignment viewer"
         )
         alignment_ready = bool(
             self._approved_procrustes_fingerprint() is not None
@@ -6305,7 +6271,7 @@ class DiffeoForgeWindow(QMainWindow):
             self.analyze_reference_parameters_button.setText("Analyzing aligned meshes…")
         else:
             self.analyze_reference_parameters_button.setText(
-                "Analyze aligned meshes & suggest parameters"
+                "Analyze aligned meshes"
             )
         measuring = isinstance(self._worker, _ReferenceParameterWorker)
         self.cancel_parameter_analysis_button.setVisible(measuring)
@@ -6992,7 +6958,7 @@ class DiffeoForgeWindow(QMainWindow):
     def _procrustes_visual_succeeded(self, visual: GpaAlignmentVisual) -> None:
         self._worker = None
         preview = self._procrustes_preview
-        self.review_procrustes_visual_button.setText("Open visual GPA review...")
+        self.review_procrustes_visual_button.setText("Open visual GPA review")
         if (
             preview is None
             or visual.fingerprint != preview.fingerprint
@@ -7053,7 +7019,7 @@ class DiffeoForgeWindow(QMainWindow):
             self._worker = None
         self._procrustes_visual = None
         self._procrustes_visual_reviewed_fingerprint = None
-        self.review_procrustes_visual_button.setText("Open visual GPA review...")
+        self.review_procrustes_visual_button.setText("Open visual GPA review")
         self.approve_procrustes_check.setChecked(False)
         report = self.procrustes_preview_status_label.text()
         self.procrustes_preview_status_label.setObjectName("statusError")
@@ -7781,7 +7747,7 @@ class DiffeoForgeWindow(QMainWindow):
         self.parameter_input_form.setRowVisible(self.modern_gradient_box, modern)
         self.data_input_form.setRowVisible(self.existing_alignment_box, not modern)
         self.parameter_input_form.setRowVisible(self.reference_guidance_box, not modern)
-        self.parameter_input_form.setRowVisible(self.reference_parameter_box, not modern)
+        self.parameter_input_form.setRowVisible(self.model_parameters_disclosure, not modern)
         if modern:
             self.engine_hint.setText(
                 "Experimental, opt-in engine. Its technical pilot is not the guided "
@@ -7798,6 +7764,7 @@ class DiffeoForgeWindow(QMainWindow):
         self._update_pairwise_explanation()
         self._update_optimization_explanation()
         self._update_modern_execution_explanation()
+        self.engine_combo.setToolTip(self.engine_hint.text())
         self._update_reference_parameter_profile()
         self._update_reference_guidance_controls()
 
@@ -7824,6 +7791,7 @@ class DiffeoForgeWindow(QMainWindow):
         self.run_live_optimizer_plot.clear()
         self.run_live_optimizer_plot.hide()
         self.run_stop_rule_label.hide()
+        self.run_stability_windows.hide()
         self.template_preview_card.hide()
         self.reference_readiness_card.hide()
         self.reference_preparation_status_card.hide()
@@ -8360,7 +8328,11 @@ class DiffeoForgeWindow(QMainWindow):
                 self.create_button.setEnabled(form_ready and self._worker is None)
 
     def _sync_run_primary_action(self) -> None:
-        if isinstance(self._worker, (_AtlasWorker, _RemoteAtlasWorker, _ReferenceAtlasWorker)):
+        atlas_running = isinstance(
+            self._worker, (_AtlasWorker, _RemoteAtlasWorker, _ReferenceAtlasWorker)
+        )
+        self.run_activity_indicator.setVisible(atlas_running)
+        if atlas_running:
             self.start_atlas_button.setText("Atlas computation running…")
             self.start_atlas_button.setEnabled(False)
         elif isinstance(self._worker, _ResultReviewWorker):
@@ -8426,6 +8398,8 @@ class DiffeoForgeWindow(QMainWindow):
 
     @Slot()
     def _sync_ready_state(self) -> None:
+        if hasattr(self, "workflow_details"):
+            self.workflow_details.refresh()
         self.review_early_atlas_button.setEnabled(self._worker is None)
         self._sync_pilot_atlas_start_controls()
         for button in (
@@ -8586,20 +8560,20 @@ class DiffeoForgeWindow(QMainWindow):
         self.open_completed_run_button.setText(
             "Verifying completed run…"
             if isinstance(self._worker, _ResultReviewWorker)
-            else "Open results…"
+            else "Open results"
         )
         looking_up = self._worker.purpose if isinstance(self._worker, _RunLookupWorker) else None
         self.resume_interrupted_run_button.setEnabled(self._worker is None)
         self.resume_interrupted_run_button.setText(
             "Inspecting selected folder…"
             if looking_up is RunLookupPurpose.RESUME_INTERRUPTED
-            else "Resume interrupted run…"
+            else "Resume interrupted run"
         )
         self.recover_abandoned_run_button.setEnabled(self._worker is None)
         self.recover_abandoned_run_button.setText(
             "Inspecting selected folder…"
             if looking_up is RunLookupPurpose.RECOVER_CRASHED
-            else "Recover after crash…"
+            else "Recover after crash"
         )
 
     @Slot()
@@ -9036,6 +9010,7 @@ class DiffeoForgeWindow(QMainWindow):
         self.run_live_optimizer_plot.clear()
         self.run_live_optimizer_plot.show()
         self.run_stop_rule_label.hide()
+        self.run_stability_windows.hide()
         quality = request.quality_continuation
         origin = result.convergence_origin_iteration
         plan = request.tolerance_continuation
@@ -9084,7 +9059,7 @@ class DiffeoForgeWindow(QMainWindow):
                 "Numerical reproducibility depends on the runtime and precision."
             ),
         )
-        self.run_title_label.setText("Resume interrupted Deformetrica atlas")
+        self.run_mode_label.setText("Resume interrupted Deformetrica atlas")
         self.run_subtitle_label.setText(
             "Create a new immutable successor from the verified checkpoint and continue "
             "the protected Deformetrica calculation."
@@ -9123,7 +9098,7 @@ class DiffeoForgeWindow(QMainWindow):
         if extension_maximum is not None:
             plan = request.tolerance_continuation
             stage_mode = plan.stage_mode if plan is not None else None
-            self.run_title_label.setText(
+            self.run_mode_label.setText(
                 {
                     ITERATION_TARGET: "Continue atlas to iteration number",
                     OPTIMIZER_CONVERGENCE: "Continue atlas with optimizer convergence",
@@ -9164,7 +9139,7 @@ class DiffeoForgeWindow(QMainWindow):
                       f"Up to {quality.maximum_iterations - start} more joint iterations "
                       f"(limit {quality.maximum_iterations})")
             reason = TERMINAL_REASONS[quality.source_reason]
-            self.run_title_label.setText("Continue atlas until the morphospace stabilizes")
+            self.run_mode_label.setText("Continue atlas until the morphospace stabilizes")
             self.run_subtitle_label.setText(
                 "Start from the completed atlas checkpoint and keep both results for comparison."
             )
@@ -9180,7 +9155,7 @@ class DiffeoForgeWindow(QMainWindow):
             )
             self.run_progress_bar.setFormat("Continuation not started")
         if request.final_export_only:
-            self.run_title_label.setText("Recover the saved state's final export")
+            self.run_mode_label.setText("Recover the saved state's final export")
             self.run_subtitle_label.setText(
                 "Write complete trajectories and reconstructions in a new run."
             )
@@ -10198,6 +10173,9 @@ class DiffeoForgeWindow(QMainWindow):
             f"{review.report_label}: {report_display}"
         )
         self.review_warnings_label.setText("\n".join(f"• {warning}" for warning in review.warnings))
+        blockers = review.production_readiness.blockers if review.production_readiness else ()
+        self.review_blockers_label.setText("\n".join(blockers))
+        self.review_blockers_label.setVisible(bool(blockers))
         self.open_review_report_button.setText(f"Open {review.report_label}")
         if (
             self._result is not None
@@ -10547,10 +10525,22 @@ class DiffeoForgeWindow(QMainWindow):
             )
         if snapshot.status == "completed" and snapshot.final_config_path is not None:
             return "Apply completed pilot calibration"
-        return "Open saved pilot…"
+        return "Open saved pilot"
 
     def _refresh_reference_calibration_execution_card(self) -> None:
         reference = self.engine_combo.currentData() == DesktopEngine.DEFORMETRICA_REFERENCE
+        plan = self._reference_calibration_plan
+        if reference and plan is None and self._review is not None:
+            saved = self._reference_calibration_context()
+            plan = saved[0] if saved else None
+        self.pilot_specimen_list.show_plan(
+            plan if reference and isinstance(plan, ReferenceCalibrationPlan) else None,
+            (
+                self.mesh_edit.text().strip(),
+                self._result.template_path.parent if isinstance(self._result, ProjectSetupResult)
+                else None,
+            ),
+        )
         if not reference:
             self.reference_calibration_execution_card.hide()
             self.open_reference_calibration_button.setEnabled(False)
@@ -10587,11 +10577,8 @@ class DiffeoForgeWindow(QMainWindow):
         if not plan_is_current:
             self.reference_calibration_execution_status.setObjectName("status")
             self.reference_calibration_execution_status.setStyleSheet("")
-            self.reference_calibration_execution_status.setText(
-                "Complete Step 1 above, then build the staged comparison plan in Step 2. "
-                "No pilot can start before those inputs are fixed."
-            )
-            self.open_reference_calibration_button.setText("Prepare & start pilot calibration…")
+            self.reference_calibration_execution_status.setText("Build a pilot plan to continue.")
+            self.open_reference_calibration_button.setText("Prepare pilot calibration")
             self.open_reference_calibration_button.setEnabled(False)
             return
         if self._reference_calibration_completed():
@@ -10604,7 +10591,7 @@ class DiffeoForgeWindow(QMainWindow):
                 "QC status remains in the calibration provenance.\n"
                 f"Selected configuration: {self._reference_calibrated_config_path}"
             )
-            self.open_reference_calibration_button.setText("Open saved pilot & density test…")
+            self.open_reference_calibration_button.setText("Open saved pilot")
             self.open_reference_calibration_button.setEnabled(self._worker is None)
             return
         context = self._reference_calibration_context()
@@ -10620,7 +10607,7 @@ class DiffeoForgeWindow(QMainWindow):
                 "creates the provisional pilot configuration and runs the Deformetrica "
                 "setup check before opening the calibration."
             )
-            self.open_reference_calibration_button.setText("Prepare & start pilot calibration…")
+            self.open_reference_calibration_button.setText("Prepare pilot calibration")
             self.open_reference_calibration_button.setEnabled(self._worker is None)
             return
         plan, directory = context
@@ -10675,7 +10662,7 @@ class DiffeoForgeWindow(QMainWindow):
             )
         elif snapshot.status == "awaiting_review":
             assert snapshot.current_stage is not None
-            self.open_reference_calibration_button.setText("Open saved pilot…")
+            self.open_reference_calibration_button.setText("Open saved pilot")
             complete = sum(candidate.status == "completed" for candidate in snapshot.candidates)
             message = (
                 f"Stage {snapshot.current_stage.order}/"
@@ -10684,7 +10671,7 @@ class DiffeoForgeWindow(QMainWindow):
                 "to inspect its current result and continue its remaining checks."
             )
         else:
-            self.open_reference_calibration_button.setText("Open saved pilot…")
+            self.open_reference_calibration_button.setText("Open saved pilot")
             assert snapshot.current_stage is not None
             complete = sum(candidate.status == "completed" for candidate in snapshot.candidates)
             message = (
@@ -10987,6 +10974,11 @@ class DiffeoForgeWindow(QMainWindow):
         stop_visible = self._atlas_stop_source() is not None
         self.atlas_stop_card.setVisible(stop_visible)
         self.atlas_stop_combo.setEnabled(self._worker is None)
+        estimate = (
+            self._review.runtime_estimate if isinstance(self._review, ProjectReviewResult) else None
+        )
+        self.atlas_stop_fields.set_limit(estimate.maximum_iterations if estimate else None)
+        self.atlas_stop_fields.sync()
         stop_choice = self.atlas_stop_combo.currentData()
         if stop_choice == ITERATION_TARGET:
             stop_detail = (
@@ -11017,6 +11009,7 @@ class DiffeoForgeWindow(QMainWindow):
         self.atlas_stop_detail.setText(stop_detail)
         direct = self.pilot_atlas_start_combo.currentData()
         self.pilot_atlas_start_combo.setEnabled(self._worker is None)
+        self.atlas_start_buttons.sync()
         self.prepare_pilot_holdout_button.setEnabled(visible and self._worker is None)
         for control in (self.initial_fit_review_check, self.early_atlas_review_check):
             control.setVisible(not direct)
@@ -11683,7 +11676,7 @@ class DiffeoForgeWindow(QMainWindow):
         self._run_readiness = None
         self._reference_run_request = None
         self.execution_location_card.hide()
-        self.run_title_label.setText("Compute Deformetrica atlas")
+        self.run_mode_label.setText("Compute Deformetrica atlas")
         self.run_subtitle_label.setText(
             "Run the exact reviewed configuration in a contained child process and observe "
             "Deformetrica iterations, objective values, elapsed time, and a live computation-"
@@ -11781,20 +11774,20 @@ class DiffeoForgeWindow(QMainWindow):
             "again inside the worker immediately before preparation."
         )
         if review.direct_pilot_atlas:
-            self.run_title_label.setText("Compute atlas with direct joint start")
+            self.run_mode_label.setText("Compute atlas with direct joint start")
             self.run_subtitle_label.setText(
                 "Start the joint optimizer with saved pilot fits. The remaining specimens "
                 "start from the undeformed pilot template. Review the finished atlas for "
                 "anatomical quality."
             )
         elif review.cold_individual_atlas:
-            self.run_title_label.setText("Fit specimens individually, then compute atlas")
+            self.run_mode_label.setText("Fit specimens individually, then compute atlas")
             self.run_subtitle_label.setText(
                 "Fit every specimen from zero deformation on the fixed starting template and "
                 "control points. Use those fits to initialize joint optimization."
             )
         elif review.preserved_pilot_atlas:
-            self.run_title_label.setText("Initialize and compute atlas")
+            self.run_mode_label.setText("Initialize and compute atlas")
             initial_step = (
                 "Check the starting fits and pause for substantial findings. "
                 if review.pilot_initial_fit_review else ""
@@ -11824,7 +11817,7 @@ class DiffeoForgeWindow(QMainWindow):
         self._reference_run_request = None
         self.execution_location_card.show()
         remote = isinstance(readiness, DesktopReviewedRemoteRunReadiness)
-        self.run_title_label.setText(
+        self.run_mode_label.setText(
             "Compute Modern atlas on a private server" if remote else "Compute Modern atlas"
         )
         self.run_subtitle_label.setText(
@@ -12064,6 +12057,7 @@ class DiffeoForgeWindow(QMainWindow):
         self.run_live_optimizer_plot.clear()
         self.run_live_optimizer_plot.setVisible(reference)
         self.run_stop_rule_label.hide()
+        self.run_stability_windows.hide()
         self.run_result_card.hide()
         self.run_event_log.clear()
         self._reference_cancel_pending = False
@@ -12337,10 +12331,12 @@ class DiffeoForgeWindow(QMainWindow):
         elif event.kind == "morphospace_progress":
             from diffeoforge.desktop.convergence_advice import morphospace_text
 
-            if self.run_stop_rule_label.isHidden():
+            if self.run_stability_windows.isHidden():
                 self.run_live_optimizer_plot.attachment_checkbox.setChecked(True)
-            self.run_stop_rule_label.setText(morphospace_text(event.payload))
-            self.run_stop_rule_label.show()
+            detail = morphospace_text(event.payload)
+            self.run_stability_windows.show_measurement(event.payload, detail)
+            self.run_stop_rule_label.setText(detail)
+            self.run_stop_rule_label.hide()
             return
         elif event.kind == "activity":
             elapsed = float(event.payload["elapsed_seconds"])
@@ -12410,16 +12406,18 @@ class DiffeoForgeWindow(QMainWindow):
             objective = float(event.payload["log_likelihood"])
             tolerance = event.payload.get("optimizer_convergence_tolerance")
             if tolerance is not None:
+                self.run_stability_windows.hide()
                 self.run_stop_rule_label.setText(f"Optimizer convergence tolerance {tolerance:g}")
                 self.run_stop_rule_label.show()
             self.run_live_optimizer_plot.show()
+            elapsed = float(event.payload["elapsed_seconds"])
             self.run_live_optimizer_plot.add_sample(
                 iteration,
                 objective,
                 float(event.payload["attachment"]),
                 float(event.payload["regularity"]),
+                elapsed_text=self._format_duration(elapsed),
             )
-            elapsed = float(event.payload["elapsed_seconds"])
             eta_value = event.payload["eta_to_iteration_cap_seconds"]
             eta_text = (
                 "estimating from observed iterations…"
@@ -12635,7 +12633,7 @@ class DiffeoForgeWindow(QMainWindow):
     @Slot(str)
     def _remote_server_copy_delete_failed(self, message: str) -> None:
         self._worker = None
-        self.delete_remote_server_copy_button.setText("Delete server copy…")
+        self.delete_remote_server_copy_button.setText("Delete server copy")
         self.delete_remote_server_copy_button.setEnabled(True)
         self.run_state_label.setObjectName("statusError")
         self.run_state_label.setStyleSheet("")
@@ -12682,7 +12680,7 @@ class DiffeoForgeWindow(QMainWindow):
             )
             self.run_result_card.show()
             self.delete_remote_server_copy_button.setText(
-                "Server copy deleted" if deleted_at is not None else "Delete server copy…"
+                "Server copy deleted" if deleted_at is not None else "Delete server copy"
             )
             self.delete_remote_server_copy_button.setEnabled(deleted_at is None)
             self.delete_remote_server_copy_button.show()
@@ -12759,7 +12757,7 @@ class DiffeoForgeWindow(QMainWindow):
             else:
                 notify(self, "Atlas interrupted", "Open the run to inspect its saved state.")
             self.review_early_atlas_button.setText(
-                "Review flagged starting fits…" if initial else "Review early atlas check…"
+                "Review flagged starting fits…" if initial else "Review early atlas check"
             )
             self.review_early_atlas_button.setVisible(early)
             self.run_stage_label.setText("Awaiting visual review" if early else "Atlas stopped")
@@ -12868,7 +12866,7 @@ class DiffeoForgeWindow(QMainWindow):
         self.run_state_label.setObjectName("status")
         self.run_state_label.setStyleSheet("")
         self.run_state_label.setText(
-            'Verifying atlas results and identifying reconstructions that need review…'
+            "Importing results · verifying reconstructions"
             if reference
             else "Workflow, bundle, inventory, mesh QC, and static SVGs are being "
             "fully reverified before the results view is enabled."
@@ -12887,7 +12885,6 @@ class DiffeoForgeWindow(QMainWindow):
                 previews.takeAt(0).widget().deleteLater()
             self.reference_pca_sd_previews.setProperty("media", None)
         self._result_review = review
-        self.results_page_title.setText(f"Results · {review.project_name}")
         if (review.engine_route == "deformetrica_reference"
                 and not review.pca_pending and not review.pca_excluded_subjects):
             self.method_results_panel.load_saved(review)
@@ -13224,6 +13221,11 @@ class DiffeoForgeWindow(QMainWindow):
                 f"All {specimen_count} specimens (optional)",
                 "specimens",
             )
+            if (review.engine_route == "deformetrica_reference"
+                    and self._registration_results_released()):
+                self.result_atlas_mesh_group_combo.setCurrentIndex(
+                    self.result_atlas_mesh_group_combo.findData("specimens")
+                )
         self.result_atlas_mesh_group_combo.blockSignals(False)
         self.result_atlas_mesh_group_combo.setEnabled(
             self.result_atlas_mesh_group_combo.count() > 1
@@ -14477,7 +14479,12 @@ class DiffeoForgeWindow(QMainWindow):
 
     def _set_result_controls_enabled(self, enabled: bool) -> None:
         self.result_back_button.setEnabled(enabled)
-        released = enabled and self._registration_results_released()
+        available = self._registration_results_released()
+        view_review = self._result_review if available else None
+        if self.results_explorer.review is not view_review:
+            self.results_explorer.set_review(view_review)
+        released = enabled and available
+        self.pca_workflow_details.setEnabled(released)
         self.page_stack.widget(5).setEnabled(released)
         if isinstance(self._worker, _ReferencePCADeformationWorker):
             self.page_stack.widget(5).setEnabled(self._registration_results_released())
@@ -14828,9 +14835,6 @@ class DiffeoForgeWindow(QMainWindow):
                 "The window will remain open until the current numerical method finishes "
                 "safely. Cancellation was requested; completed method caches are retained."
             )
-            event.ignore()
-            return
-        if self.process_recorder.handle_close():
             event.ignore()
             return
         self.result_registration_surface_review.cancel()

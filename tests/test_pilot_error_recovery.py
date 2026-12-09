@@ -117,7 +117,7 @@ def test_material_failure_reopens_selected_marks_and_rechecks_on_reopen(tmp_path
             dialog._failed("ReconstructionMaterialUnavailable: Changed material")
             assert dialog._worker is None and not dialog._view_loading
             assert dialog.operation_error.isVisible() and dialog.status.isHidden()
-            assert dialog.next_step_button.text() == "Review marks on the selected starting fit…"
+            assert dialog.next_step_button.text() == "Review marks on the selected starting fit"
             dialog.next_step_button.click()
             assert calls == [(identifier, reference)]
     finally:

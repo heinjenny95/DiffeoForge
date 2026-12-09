@@ -761,7 +761,7 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
         toggles.addWidget(reset)
         self.joint_transfer_button = None
         if joint_transfer:
-            self.joint_transfer_button = QPushButton("Compare with approved individual fit…")
+            self.joint_transfer_button = QPushButton("Compare with approved individual fit")
             self.joint_transfer_button.setObjectName("secondary")
             self.joint_transfer_button.clicked.connect(self._open_joint_transfer)
             self.joint_transfer_button.setEnabled(False)
@@ -769,7 +769,7 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
         layout.addLayout(toggles)
         self.retention_button = None
         if self._common_review or joint_transfer:
-            self.retention_button = QPushButton("Trace approved anatomy across stages…")
+            self.retention_button = QPushButton("Trace approved anatomy across stages")
             self.retention_button.clicked.connect(self._open_anatomy_retention)
             assessment.addWidget(self.retention_button, alignment=Qt.AlignmentFlag.AlignLeft)
         self.status = QLabel()
@@ -843,7 +843,7 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
         )
         tip_help.setWordWrap(True)
         feature_layout.addWidget(tip_help)
-        self.mark_region_button = QPushButton("Mark a problem region on the original…")
+        self.mark_region_button = QPushButton("Mark a problem region on the original")
         self.mark_region_button.clicked.connect(self._mark_region)
         feature_layout.addWidget(self.mark_region_button)
         self.feature_criterion = QLineEdit()
@@ -888,13 +888,13 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
         self.decision_panel.setObjectName("card")
         decision_layout = QVBoxLayout(self.decision_panel)
         feature_layout.removeWidget(self.mark_region_button)
-        self.mark_region_button.setText("Correct this fit…")
+        self.mark_region_button.setText("Correct this fit")
         region_controls = QHBoxLayout()
         region_controls.addWidget(self.mark_region_button)
         self.clear_regions_button = QPushButton("Clear marked areas")
         self.clear_regions_button.clicked.connect(self._clear_regions)
         region_controls.addWidget(self.clear_regions_button)
-        self.manage_regions_button = QPushButton("Manage marked areas…")
+        self.manage_regions_button = QPushButton("Manage marked areas")
         self.manage_regions_button.clicked.connect(self._manage_regions)
         region_controls.addWidget(self.manage_regions_button)
         decision_layout.addLayout(region_controls)
@@ -941,7 +941,7 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
         # check remains the immutable completion predicate.
         self.pass_check.hide()
         controls = QHBoxLayout()
-        self.close_button = QPushButton("Close without recording")
+        self.close_button = QPushButton("Close without saving")
         self.close_button.clicked.connect(self.reject)
         _set_action_emphasis(self.close_button, False)
         self.fail_button = QPushButton("Reject option")
@@ -1743,12 +1743,13 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self._final_continuation_button: QPushButton | None = None
         self._visually_reviewed_candidates: set[str] = set()
         self._visually_approved_candidates: set[str] = set()
-        self.setWindowTitle("Automatic Deformetrica pilot calibration")
+        self.setWindowTitle("Pilot calibration")
         self.resize(1040, 820)
         self.setMinimumSize(850, 650)
 
         root = QVBoxLayout(self)
         title = QLabel("Automatic staged pilot calibration")
+        self.pilot_title = title
         title.setObjectName("title")
         header = QHBoxLayout()
         header.addWidget(title, 1)
@@ -1759,13 +1760,9 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             "Run the options in this stage, then inspect every specimen before advancing."
         )
         boundary.setWordWrap(True)
-        root.addWidget(
-            InfoDisclosure(
-                "How pilot calibration works",
-                boundary,
-                accessible_name="Information about automatic pilot calibration",
-            )
-        )
+        help_panel = InfoDisclosure("Pilot guide", boundary,
+                                    accessible_name="Information about automatic pilot calibration")
+        root.addWidget(help_panel)
         self.advanced_mode = QCheckBox(
             "Advanced mode: pause after each stage and select every option manually"
         )
@@ -1839,7 +1836,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         )
         self.find_fit_button.clicked.connect(self._find_fit)
         fit_row.addWidget(self.find_fit_button)
-        self.saved_searches_button = QPushButton("Saved searches…")
+        self.saved_searches_button = QPushButton("Saved searches")
         self.saved_searches_button.clicked.connect(self._choose_saved_search)
         fit_row.addWidget(self.saved_searches_button)
         self.plan_b_button = QPushButton("Use Plan B")
@@ -1941,7 +1938,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         )
         qualification_actions = QHBoxLayout()
         qualification_actions.addWidget(self.qualification_button)
-        self.finer_model_button = QPushButton("Recalculate fit with more time steps…")
+        self.finer_model_button = QPushButton("Recalculate fit with more time steps")
         _set_action_emphasis(self.finer_model_button, False)
         self.finer_model_button.setToolTip(
             "New warm fit at 2N−1 timepoints. Retains the old fit; then review and qualify it."
@@ -1954,7 +1951,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         )
         self.refit_notice.setWordWrap(True)
         root.addWidget(self.refit_notice)
-        self.density_button = QPushButton("Test more control points…")
+        self.density_button = QPushButton("Test more control points")
         self.density_button.setToolTip(
             "Open a separate matched-reference and two-finer-grid comparison for the "
             "chosen joint fit only. Existing fits and approvals stay saved."
@@ -1969,7 +1966,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self.density_return_button = QPushButton("Return to original approved fit")
         self.density_return_button.clicked.connect(self._return_density_source)
         root.addWidget(self.density_return_button)
-        self.audit_button = QPushButton("Save pilot report…")
+        self.audit_button = QPushButton("Save pilot report")
         self.audit_button.setToolTip("Export settings, checks and decisions. No fit is calculated.")
         _set_action_emphasis(self.audit_button, False)
         self.audit_button.clicked.connect(self._export_audit)
@@ -2082,7 +2079,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self.compare_options_button = QPushButton("Compare options")
         self.compare_options_button.clicked.connect(self._compare_options)
         self.compare_options_button.hide()
-        self.collect_evidence_button = QPushButton("Collect more evidence…")
+        self.collect_evidence_button = QPushButton("Collect more evidence")
         self.collect_evidence_button.clicked.connect(self._collect_more_evidence)
         self.collect_evidence_button.hide()
         self.advance_button = QPushButton("Prepare next stage")
@@ -2133,13 +2130,6 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         extra_actions.addWidget(self.collect_evidence_button)
         extra_actions.addWidget(self.use_provisional_button)
         extra_actions.addStretch()
-        recorder = getattr(parent, "process_recorder", None)
-        self.recording_enabled_check = self.finish_recording_button = None
-        if recorder is not None and recorder.allowed:
-            self.recording_enabled_check = recorder.enabled_control(self)
-            self.finish_recording_button = recorder.finish_control(self)
-            extra_actions.addWidget(self.recording_enabled_check)
-            extra_actions.addWidget(self.finish_recording_button)
         footer.addLayout(extra_actions)
         main_actions = QHBoxLayout()
         main_actions.addWidget(self.cancel_button)
@@ -2189,9 +2179,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         scroll_body = QWidget()
         scroll_layout = QVBoxLayout(scroll_body)
         scroll_layout.setContentsMargins(0, 0, 0, 0)
-        scroll_layout.addWidget(self.content)
         self.pilot_tools = InfoDisclosure("Fit tools and saved searches", options)
-        scroll_layout.addWidget(self.pilot_tools)
         from diffeoforge.desktop.pilot_live_preview import PilotLivePreviewPanel
 
         self._live_fit_preview = PilotLivePreviewPanel(
@@ -2199,9 +2187,34 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             and not getattr(getattr(self._worker, "runner", None), "_cancel_requested", False),
         )
         scroll_layout.addWidget(self._live_fit_preview, 1)
+        scroll_layout.addWidget(self.content)
+        scroll_layout.addWidget(self.pilot_tools)
         scroll_layout.addStretch()
         self.scroll.setWidget(scroll_body)
-        title.setText("Pilot · fit → review → combined check")
+        content_index = root.indexOf(self.scroll)
+        root.takeAt(content_index)
+        workspace = QHBoxLayout()
+        workspace.addWidget(self.scroll, 1)
+        self.details_pane = QFrame()
+        self.details_pane.setObjectName("workflowDetails")
+        self.details_pane.setFixedWidth(220)
+        detail = QVBoxLayout(self.details_pane)
+        detail.addWidget(QLabel("Details", objectName="sectionTitle"))
+        self.pilot_details = QLabel()
+        self.pilot_details.setTextFormat(Qt.TextFormat.PlainText)
+        self.pilot_details.setWordWrap(True)
+        detail.addWidget(self.pilot_details)
+        detail.addWidget(help_panel)
+        detail.addStretch()
+        workspace.addWidget(self.details_pane)
+        # Moving the guide out of the main layout changes the scroll insertion index.
+        root.insertLayout(content_index - 1, workspace, 1)
+        details_toggle = QPushButton("Details")
+        details_toggle.setCheckable(True)
+        details_toggle.setChecked(True)
+        details_toggle.toggled.connect(self.details_pane.setVisible)
+        header.insertWidget(1, details_toggle)
+        title.setText("Pilot")
         self._render(self._snapshot)
         self.finished.connect(self._dispose_readers)
 
@@ -2429,8 +2442,14 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 self._visually_approved_candidates.discard(candidate_id)
         self._clear_content()
         running = self._worker is not None or self._restoring_search
+        self.pilot_title.setText("Pilot")
         from diffeoforge.reference_guided_pilot import record as guided_record
 
+        stages_completed = sum(c.status == "completed" for c in self._snapshot.candidates)
+        self.pilot_details.setText(
+            f"{self._snapshot.plan.pilot_subject_count} pilot specimens\n"
+            f"{stages_completed} of {len(self._snapshot.candidates)} trials complete"
+        )
         guided_view = bool(guided_record(self._snapshot) and stage and stage.order == 1)
         self.pilot_assistant_button.setVisible(guided_view)
         self.pilot_assistant_button.setEnabled(guided_view)
@@ -2592,7 +2611,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 render_density(self)
 
             actions = QHBoxLayout()
-            refine = QPushButton("Reopen and refine saved pilot…")
+            refine = QPushButton("Reopen and refine saved pilot")
             refine.setEnabled(not running)
             refine.setToolTip(
                 "Prepare a linked +300-iteration fit at the saved time grid. "
@@ -3032,7 +3051,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             self.selection_combo.blockSignals(True)
             self.selection_combo.clear()
             self.selection_combo.addItem(
-                "Choose an option…",
+                "Choose an option",
                 None,
             )
             for index, candidate in enumerate(
@@ -3150,7 +3169,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 self._offer_mark_recovery()
             else:
                 for identifier, reference, label in choices:
-                    button = QPushButton(f"Review marks on {label}…")
+                    button = QPushButton(f"Review marks on {label}")
                     button.clicked.connect(
                         lambda _=False, i=identifier, r=reference:
                         self._open_guided_working_fit(i, r, require_selected=True))
@@ -3208,7 +3227,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self.status.hide()
         self._guided_footer_action = origin, "review_failed_marks", (identifier, reference)
         self._guided_footer_goal = None
-        self.next_step_button.setText("Review marks on the selected starting fit…")
+        self.next_step_button.setText("Review marks on the selected starting fit")
         self.next_step_button.setToolTip(
             "Open the saved reconstruction and its marked areas for editing.")
         self.next_step_button.setVisible(True)
@@ -3726,7 +3745,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             approved = candidate.candidate_id in self._visually_approved_candidates
             if self._sequence_progress and self._sequence_progress["fresh_review_required"]:
                 approved = False
-            viewer = QPushButton("Review fit again…" if reviewed else "Inspect surface fit…")
+            viewer = QPushButton("Review fit again" if reviewed else "Inspect surface fit")
             viewer.clicked.connect(
                 lambda _checked=False, value=candidate: self._open_candidate(value)
             )
@@ -5162,6 +5181,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             self.status.setText("This option is still computing. Inspect a completed option.")
             return
         root = self.study_directory
+        self.status.show()
         self.status.setText("Preparing comparison in background… The pilot can continue.")
 
         def prepare():

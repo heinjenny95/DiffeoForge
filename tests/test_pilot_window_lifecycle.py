@@ -89,7 +89,7 @@ def test_independent_pilot_retains_main_window_appearance(tmp_path, monkeypatch)
     application = QApplication.instance() or QApplication([])
     config_path = _project(tmp_path)
     snapshot = create_reference_calibration_study(config_path, tmp_path / "pilot")
-    window = DiffeoForgeWindow(recording_allowed=False)
+    window = DiffeoForgeWindow()
     window._review = review_project(config_path, DesktopEngine.DEFORMETRICA_REFERENCE)
     window._reference_readiness = SimpleNamespace(ready=True)
     monkeypatch.setattr(
@@ -119,7 +119,7 @@ def test_independent_pilot_retains_main_window_appearance(tmp_path, monkeypatch)
         primary = next(
             button for button in pilot.findChildren(QPushButton, "primary") if button.isEnabled()
         )
-        assert primary.palette().color(QPalette.ColorRole.Button).name() == "#167c6b"
+        assert primary.palette().color(QPalette.ColorRole.Button).name() == "#476dc1"
         pilot.showMinimized()
         pilot._render()
         wait_pilot_view(pilot)

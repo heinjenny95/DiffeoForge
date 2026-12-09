@@ -32,11 +32,12 @@ class CalibrationComparisonCanvas3D(QWidget):
 
     def __init__(
         self, parent: QWidget | None = None, *, show_inspection_hints: bool = True,
-        fit_review_viewport: bool = False,
+        fit_review_viewport: bool = False, method_overview: bool = False,
     ) -> None:
         super().__init__(parent)
         self._show_inspection_hints = show_inspection_hints
         self._fit_review_viewport = fit_review_viewport
+        self._method_overview = method_overview
         self._home_view_size: tuple[float, float] | None = None
         self._original: MeshPreviewModel | None = None
         self._reconstruction: MeshPreviewModel | None = None
@@ -182,6 +183,7 @@ class CalibrationComparisonCanvas3D(QWidget):
             self._show_reconstruction,
             self._original_wireframe,
             self.original_detail.isChecked(),
+            self.palette().base().color().name(),
             self._interacting or self._wheel_timer.isActive() or self._linked_navigation,
         )
 
@@ -253,7 +255,8 @@ class CalibrationComparisonCanvas3D(QWidget):
         self.update()
 
     def set_comparison_extent(
-        self, center: np.ndarray, scale: float, *, bounds_size: np.ndarray | None = None
+        self, center: np.ndarray, scale: float, *, bounds_size: np.ndarray | None = None,
+        projected_span: tuple[float, float] | None = None,
     ) -> None:
         center = np.asarray(center, dtype=np.float64)
         if (
@@ -266,6 +269,8 @@ class CalibrationComparisonCanvas3D(QWidget):
         self._center, self._scale = center.copy(), float(scale)
         if bounds_size is not None:
             self._set_home_view_size(bounds_size)
+        if projected_span is not None:
+            self._home_view_size = projected_span
         self._frames.clear()
         self._presented_key = None
         self.update()
@@ -409,10 +414,10 @@ class CalibrationComparisonCanvas3D(QWidget):
     def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
         del event
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor("#f7f9f9"))
+        painter.fillRect(self.rect(), self.palette().base())
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         if self._original is None or self._reconstruction is None:
-            painter.setPen(QColor("#64777c"))
+            painter.setPen(self.palette().text().color())
             painter.drawText(
                 self.rect().adjusted(20, 20, -20, -20),
                 Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
@@ -463,7 +468,9 @@ class CalibrationComparisonCanvas3D(QWidget):
                     original_vertices,
                     original_indices,
                     wireframe=self._original_wireframe,
-                    color=(193, 87, 42, 150 if self._original_wireframe else 255),
+                    color=(193, 87, 42, 46 if self._method_overview else
+                           150 if self._original_wireframe else 255),
+                    wire_width=0.65 if self._method_overview else 1.05,
                 )
             )
         scene = SurfaceScene(
@@ -476,6 +483,7 @@ class CalibrationComparisonCanvas3D(QWidget):
             self._pan,
             tuple(layers),
             navigation=key[-1],
+            background=self.palette().base().color().name(),
         )
         image = self._frames.request(key, scene)
         if image is not None:
@@ -515,8 +523,8 @@ class CalibrationComparisonCanvas3D(QWidget):
             self._presented_key = presented
             self.fullResolutionReadyChanged.emit()
         if presented is None:
-            painter.fillRect(0, 0, self.width(), 34, QColor("#fff3d6"))
-            painter.setPen(QColor("#705419"))
+            painter.fillRect(0, 0, self.width(), 34, self.palette().alternateBase())
+            painter.setPen(self.palette().text().color())
             if scene.navigation:
                 message = (
                     "Navigation preview — QC decisions are disabled during movement."
@@ -533,10 +541,10 @@ class CalibrationComparisonCanvas3D(QWidget):
         elif self._show_inspection_hints and not (
             self._show_original and self._show_reconstruction
         ):
-            painter.setPen(QColor("#705419"))
+            painter.setPen(self.palette().text().color())
             painter.drawText(12, 23, "Show both layers before confirming the QC inspection.")
         elif self._show_inspection_hints and not self.full_resolution_ready:
-            painter.setPen(QColor("#705419"))
+            painter.setPen(self.palette().text().color())
             size = f"{len(reconstruction_triangles):,} faces"
             hint = (f"Preview · {size}" if self._fit_review_viewport else
                     f"Display proxies: reconstruction {size}. "

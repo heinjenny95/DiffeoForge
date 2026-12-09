@@ -108,14 +108,14 @@ def test_earlier_start_is_visible_and_works_before_rating_latest_attempt(tmp_pat
         toggle = next(
             b
             for b in dialog.content.findChildren(QPushButton)
-            if b.text() == "Choose / inspect an earlier fit…"
+            if b.text() == "Choose / inspect an earlier fit"
         )
         assert toggle.isVisible()
         toggle.click()
         choose = next(
             b
             for b in dialog.content.findChildren(QPushButton)
-            if b.text() == "Work from this fit…" and b.isVisible()
+            if b.text() == "Work from this fit" and b.isVisible()
         )
         queued = []
         # This test retains the transition/repeated-click guard. The annotation

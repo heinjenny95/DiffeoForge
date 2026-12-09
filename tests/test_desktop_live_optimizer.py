@@ -60,6 +60,18 @@ def test_render_empty_single_flat_extreme_and_bounded_series(app):
     plot.close()
 
 
+def test_live_chart_window_keeps_full_history(app):
+    plot = LiveOptimizerPlot(run_metrics=True)
+    for iteration in (5, 205, 405, 410):
+        plot.add_sample(iteration, -22.0, -20.0, -2.0)
+    assert [row.iteration for row in plot.chart_samples()] == [205, 405, 410]
+    plot.iteration_range.setCurrentIndex(1)
+    assert [row.iteration for row in plot.chart_samples()] == [405, 410]
+    plot.iteration_range.setCurrentIndex(2)
+    assert plot.chart_samples() == plot.samples
+    plot.close()
+
+
 def test_run_window_observes_progress_and_clears_engine_bound_history(app, monkeypatch, tmp_path):
     from test_desktop_reference_execution_worker import _request
 
@@ -83,6 +95,9 @@ def test_run_window_observes_progress_and_clears_engine_bound_history(app, monke
     assert not window.run_stop_rule_label.isHidden()
     assert window.run_stop_rule_label.text() == "Optimizer convergence tolerance 1e-06"
     assert window.run_live_optimizer_plot.samples[0].iteration == 300
+    assert [value.text() for value in window.run_live_optimizer_plot.metric_values] == [
+        "300", window._format_duration(3.0), "-10",
+    ]
     assert not window.run_live_optimizer_plot.isHidden()
     source = tmp_path / "finished"
     from diffeoforge.desktop import convergence_advice
@@ -208,6 +223,10 @@ def test_atlas_live_checkpoint_shows_outlier_and_available_window(app):
         request_id="window", sequence=0, kind="morphospace_progress", payload=payload,
     ))
     preview = window.run_stop_rule_label.text()
+    assert not window.run_stability_windows.isHidden()
+    assert [cell.text() for cell in window.run_stability_windows.rows[0]] == [
+        "200 / 200", "0.4%", "3%", "Above limit",
+    ]
     assert "225 → 425" in preview and "200/200" in preview
     assert "25 → 425" in preview and "400/400" in preview
     assert "Cohort 1.5% (requires <1%; above or at threshold)" in preview
@@ -215,6 +234,7 @@ def test_atlas_live_checkpoint_shows_outlier_and_available_window(app):
     assert "Highest specimen 3% (requires <2%; above or at threshold)" in preview
     assert "outlier.vtk" in preview and "Weighted fit error 0.08" in preview
     window._clear_engine_project_state()
+    assert window.run_stability_windows.isHidden()
     assert window.run_stop_rule_label.isHidden()
     window.close()
 

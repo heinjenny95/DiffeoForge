@@ -17,17 +17,22 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QPushButton,
     QVBoxLayout,
+    QWidget,
 )
+
+_DEFAULT_ACCENTS = {"light": "#476dc1", "dark": "#6d4de5"}
 
 
 @dataclass(frozen=True)
 class Appearance:
     mode: str = "light"
-    accent: str = "#167c6b"
+    accent: str = ""
 
     def __post_init__(self):
         if self.mode not in {"light", "dark"}:
             raise ValueError("Choose light or dark appearance")
+        if self.accent == "":
+            object.__setattr__(self, "accent", _DEFAULT_ACCENTS[self.mode])
         if not re.fullmatch(r"#[0-9a-fA-F]{6}", self.accent):
             raise ValueError("Accent must be a six-digit RGB color")
 
@@ -60,7 +65,7 @@ def _contrast(first: QColor, second: QColor) -> float:
 def readable_accent(accent: QColor, dark: bool) -> QColor:
     color = QColor(accent)
     hue, saturation, lightness, alpha = color.getHslF()
-    background = QColor("#202832" if dark else "#ffffff")
+    background = QColor("#29292e" if dark else "#ffffff")
     for _ in range(101):
         color.setHslF(hue, saturation, lightness, alpha)
         if _contrast(color, background) >= 4.5:
@@ -105,24 +110,24 @@ def themed_style(source: str, appearance: Appearance) -> str:
     if dark:
         mapping.update(
             {
-                "#f4f7f8": "#151b22",
-                "#ffffff": "#202832",
-                "#f7f9f9": "#1b222b",
-                "#17252a": "#edf1f5",
-                "#526b70": "#bbc6d0",
-                "#64777c": "#acb9c5",
-                "#eef3f4": "#28323d",
-                "#f2f5f6": "#28323d",
+                "#f4f7f8": "#202023",
+                "#ffffff": "#29292e",
+                "#f7f9f9": "#252528",
+                "#17252a": "#f2f1f5",
+                "#526b70": "#c5c3ce",
+                "#64777c": "#a9a7b3",
+                "#eef3f4": "#333338",
+                "#f2f5f6": "#333338",
                 "#f2f8f6": "#252f38",
-                "#dbe4e6": "#44525f",
-                "#bdcbce": "#536170",
-                "#c8d5d7": "#536170",
+                "#dbe4e6": "#414147",
+                "#bdcbce": "#57575f",
+                "#c8d5d7": "#57575f",
                 "#cee3dd": "#445c57",
                 "#24474b": "#e2e8ee",
                 "#405d61": "#c4d0db",
                 "#314f53": "#c4d0db",
                 "#455e65": "#c4d0db",
-                "#cbd7da": "#44525f",
+                "#cbd7da": "#414147",
                 "#e5f5ed": "#203e32",
                 "#176345": "#8bdfb2",
                 "#fff7df": "#42391f",
@@ -138,17 +143,17 @@ def themed_style(source: str, appearance: Appearance) -> str:
     result = re.sub(r"#[0-9a-fA-F]{6}", lambda m: mapping.get(m[0].lower(), m[0]), source)
     # Semantic success colors are independent of the user's accent.
     foreground = contrast_text(accent)
-    heading = "#edf1f5" if dark else mapping["#123b3a"]
+    heading = "#f2f1f5" if dark else "#25282d"
     muted = _mix(accent, "#39454f" if dark else "#ffffff", 0.65)
-    checkbox_surface = "#202832" if dark else "#ffffff"
-    checkbox_text = "#edf1f5" if dark else "#17252a"
-    checkbox_edge = "#aab7c3" if dark else "#536170"
+    checkbox_surface = "#29292e" if dark else "#ffffff"
+    checkbox_text = "#f2f1f5" if dark else "#17252a"
+    checkbox_edge = "#aab7c3" if dark else "#57575f"
     checkbox_disabled = "#b3c0cc" if dark else "#526b70"
     result += f"""
 QMainWindow, QDialog, QScrollArea, QStackedWidget, QWidget#content,
-QScrollArea > QWidget > QWidget {{ background: {"#151b22" if dark else "#f4f7f8"}; }}
+QScrollArea > QWidget > QWidget {{ background: {"#202023" if dark else "#f4f7f8"}; }}
 QTableView, QListView, QTreeView, QTextBrowser {{
-background: {"#202832" if dark else "#ffffff"}; }}
+background: {"#29292e" if dark else "#ffffff"}; }}
 QLineEdit:focus, QComboBox:focus, QPushButton:focus {{ border: 2px solid {link.name()}; }}
 QPushButton#primary {{ background: {accent.name()}; border-color: {accent.name()};
 color: {foreground}; }}
@@ -177,6 +182,53 @@ QCheckBox#comparisonOriginalDetail::indicator:checked:disabled {{
     border-color: {checkbox_edge}; background-color: {checkbox_edge};
 }}
 """
+    if "QFrame#rail" in source:
+        rail = "#28282d" if dark else "#f1f5f9"
+        paper = "#202023" if dark else "#ffffff"
+        edge = "#414147" if dark else "#dbe0e6"
+        secondary = "#c5c3ce" if dark else "#4e5e70"
+        active = _mix(accent, rail, 0.60 if dark else 0.84)
+        result += f"""
+QMainWindow, QStackedWidget, QScrollArea, QWidget#content, QScrollArea > QWidget > QWidget,
+QStatusBar {{ background: {paper}; border: 0; }}
+QFrame#rail {{ background: {rail}; border: 0; border-right: 1px solid {edge}; }}
+QFrame#workflowDetails {{ background: {rail}; border-left: 1px solid {edge}; }}
+QFrame#workflowDetails QScrollArea, QFrame#workflowDetails QStackedWidget,
+QFrame#workflowDetails QScrollArea > QWidget > QWidget {{ background: {rail}; }}
+QLabel#brand {{ color: {heading}; font-size: 21px; }}
+QLabel#railCaption, QLabel#detailKey, QLabel#muted {{ color: {secondary}; font-size: 12px; }}
+QLabel#title {{ color: {heading}; font-size: 30px; font-weight: 650; }}
+QFrame#card {{ background: {paper}; border: 0; border-top: 1px solid {edge}; border-radius: 0; }}
+QFrame#footer {{ background: {paper}; border: 0; border-top: 1px solid {edge}; }}
+QPushButton, QPushButton#secondary {{ min-height: 23px; padding: 4px 10px; font-weight: 500; }}
+QPushButton#primary {{ min-height: 28px; padding: 4px 14px; font-weight: 600; }}
+QLineEdit, QComboBox {{ min-height: 24px; padding: 3px 8px; }}
+QPushButton#stepActive, QPushButton#stepActive:disabled, QPushButton#stepAvailable,
+QPushButton#stepFuture, QPushButton#stepFuture:disabled {{
+    border: 0; border-radius: 6px; min-height: 23px; padding: 8px 10px;
+    background: transparent; color: {secondary}; text-align: left; }}
+QPushButton#stepActive, QPushButton#stepActive:disabled {{
+    background: {active}; color: {heading}; font-weight: 650; }}
+QPushButton#stepAvailable:hover {{ background: {active}; color: {heading}; }}
+QPushButton#appearanceButton, QPushButton#detailsToggle, QPushButton#actionLink,
+QPushButton#parameterHelpButton, QPushButton#infoDisclosureButton {{
+    color: {link.name()}; background: transparent; border: 0; min-height: 18px;
+    padding: 2px 3px; text-align: left; }}
+QPushButton#actionLink:disabled {{ color: {secondary}; }}
+QPushButton#detailsToggle {{ text-align: center; padding: 0; font-size: 19px; }}
+QPushButton:focus, QPushButton#actionLink:focus, QPushButton#detailsToggle:focus,
+QPushButton#appearanceButton:focus, QPushButton#stepAvailable:focus,
+QPushButton#infoDisclosureButton:focus {{ border: 1px solid {link.name()}; }}
+QAbstractSpinBox, QTabWidget::pane, QTabBar::tab, QHeaderView::section {{
+    background: {rail}; color: {heading}; border: 1px solid {edge}; padding: 3px 6px; }}
+QTabBar::tab:selected {{ background: {paper}; border-bottom: 2px solid {link.name()}; }}
+QComboBox, QLineEdit {{ background: {"#29292e" if dark else paper}; }}
+QPushButton#choiceSegment:checked {{ background: {active}; border: 1px solid {link.name()};
+color: {heading}; font-weight: 600; }}
+QLabel#metricCaption {{ font-size: 12px; color: {secondary}; }}
+QLabel#metricValue {{ font-size: 24px; color: {heading}; font-weight: 650; }}
+QStatusBar::item {{ border: 0; }}
+"""
     return result
 
 
@@ -198,7 +250,7 @@ class AppearanceController(QObject):
         try:
             return Appearance(
                 str(self.settings.value("appearance/mode", "light")),
-                str(self.settings.value("appearance/accent", "#167c6b")),
+                str(self.settings.value("appearance/accent", "")),
             )
         except ValueError:
             return Appearance()
@@ -213,7 +265,8 @@ class AppearanceController(QObject):
 
     def eventFilter(self, obj, event):  # noqa: N802
         if event.type() == QEvent.Type.Polish and not self._applying:
-            if hasattr(obj, "styleSheet") and obj is not self.window and self._owned(obj):
+            if isinstance(obj, QWidget) and obj is not self.window and self._owned(obj):
+                self._apply_surface_palette(obj)
                 base = obj.styleSheet()
                 if base:
                     if base == self.window.styleSheet():
@@ -221,6 +274,15 @@ class AppearanceController(QObject):
                     obj.setProperty("appearanceBaseStyle", base)
                     obj.setStyleSheet(themed_style(base, self.current))
         return False
+
+    def _apply_surface_palette(self, widget):
+        # Stylesheet-owned containers can shadow inherited Base. Canvas painters
+        # and item views need the active surface even when opened after a switch.
+        palette = widget.palette()
+        for role in (QPalette.ColorRole.Base, QPalette.ColorRole.AlternateBase,
+                     QPalette.ColorRole.Highlight, QPalette.ColorRole.HighlightedText):
+            palette.setColor(role, self._surface_palette.color(role))
+        widget.setPalette(palette)
 
     def apply(self, value, *, save=False):
         self.current = value
@@ -230,21 +292,25 @@ class AppearanceController(QObject):
             palette = QPalette()
             if value.mode == "dark":
                 for role, color in (
-                    (QPalette.ColorRole.Window, "#151b22"),
-                    (QPalette.ColorRole.Base, "#202832"),
-                    (QPalette.ColorRole.AlternateBase, "#28323d"),
-                    (QPalette.ColorRole.Button, "#28323d"),
-                    (QPalette.ColorRole.Text, "#edf1f5"),
-                    (QPalette.ColorRole.WindowText, "#edf1f5"),
-                    (QPalette.ColorRole.ButtonText, "#edf1f5"),
-                    (QPalette.ColorRole.ToolTipBase, "#202832"),
-                    (QPalette.ColorRole.ToolTipText, "#edf1f5"),
+                    (QPalette.ColorRole.Window, "#202023"),
+                    (QPalette.ColorRole.Base, "#29292e"),
+                    (QPalette.ColorRole.AlternateBase, "#333338"),
+                    (QPalette.ColorRole.Button, "#333338"),
+                    (QPalette.ColorRole.Text, "#f2f1f5"),
+                    (QPalette.ColorRole.WindowText, "#f2f1f5"),
+                    (QPalette.ColorRole.ButtonText, "#f2f1f5"),
+                    (QPalette.ColorRole.ToolTipBase, "#29292e"),
+                    (QPalette.ColorRole.ToolTipText, "#f2f1f5"),
                 ):
                     palette.setColor(role, QColor(color))
+            else:
+                palette.setColor(QPalette.ColorRole.Window, QColor("#ffffff"))
+                palette.setColor(QPalette.ColorRole.Base, QColor("#ffffff"))
             palette.setColor(QPalette.ColorRole.Highlight, QColor(value.accent))
             palette.setColor(
                 QPalette.ColorRole.HighlightedText, QColor(contrast_text(QColor(value.accent)))
             )
+            self._surface_palette = palette
             self.window.setPalette(palette)
             for widget in QApplication.allWidgets():
                 if widget is self.window or not self._owned(widget):
@@ -254,6 +320,8 @@ class AppearanceController(QObject):
                     widget.setStyleSheet(themed_style(str(base), value))
                 if widget.isWindow():
                     widget.setPalette(palette)
+                else:
+                    self._apply_surface_palette(widget)
             if save:
                 self.settings.setValue("appearance/mode", value.mode)
                 self.settings.setValue("appearance/accent", value.accent.lower())
@@ -272,14 +340,15 @@ class AppearanceController(QObject):
         mode.addItems(["Light", "Dark"])
         mode.setCurrentIndex(original.mode == "dark")
         color = QPushButton(original.accent)
-        selected = [original.accent]
+        selected = ["" if original.accent == _DEFAULT_ACCENTS[original.mode] else original.accent]
 
         def preview():
-            self.apply(Appearance("dark" if mode.currentIndex() else "light", selected[0]))
-            color.setText(selected[0])
+            palette_mode = "dark" if mode.currentIndex() else "light"
+            self.apply(Appearance(palette_mode, selected[0]))
+            color.setText(self.current.accent)
 
         def choose():
-            value = QColorDialog.getColor(QColor(selected[0]), dialog, "Accent color")
+            value = QColorDialog.getColor(QColor(self.current.accent), dialog, "Accent color")
             if value.isValid():
                 selected[0] = value.name()
                 preview()
@@ -292,7 +361,7 @@ class AppearanceController(QObject):
         reset = QPushButton("Restore default appearance")
 
         def defaults():
-            selected[0] = Appearance().accent
+            selected[0] = ""
             mode.setCurrentIndex(0)
             preview()
 

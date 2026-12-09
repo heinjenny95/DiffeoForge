@@ -6,14 +6,17 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PySide6.QtCore import QRectF, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
+from PySide6.QtCore import QEvent, QRectF, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QImage, QPainter, QPen, QPixmap
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QComboBox,
     QFileDialog,
     QGraphicsItem,
+    QGraphicsLineItem,
+    QGraphicsSimpleTextItem,
     QGraphicsScene,
     QGraphicsView,
     QHBoxLayout,
@@ -28,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from diffeoforge.desktop.info_disclosure import InfoDisclosure
+from diffeoforge.desktop.axis_shape_view import AxisShapeView
 from diffeoforge.desktop.media_comparison import VideoComparison
 from diffeoforge.desktop.media_export import export_media
 from diffeoforge.desktop.mesh_view import MeshViewController, mesh_view_button
@@ -51,6 +55,22 @@ class MediaView(QGraphicsView):
         self.fit_width = False
         self.setMouseTracking(True)
         self._specimen_press = None
+
+    def apply_palette(self):
+        palette = self.palette()
+        self.setBackgroundBrush(palette.base())
+        if self.scene() is None:
+            return
+        for item in self.scene().items():
+            if isinstance(item, QGraphicsSimpleTextItem):
+                item.setBrush(palette.text())
+            elif isinstance(item, QGraphicsLineItem):
+                item.setPen(QPen(palette.mid().color()))
+
+    def changeEvent(self, event):  # noqa: N802
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.PaletteChange:
+            self.apply_palette()
 
     def mousePressEvent(self, event):  # noqa: N802
         self._specimen_press = None
@@ -171,6 +191,7 @@ class VisualizationPanel(QWidget):
         self.mesh_views.images_changed.connect(self._mesh_images_changed)
         self.mesh_views.busy_changed.connect(self._view_busy)
         self._records = {}
+        self._map_sources = ()
         self._export_future = None
         self._view_preparing = False
         self._export_timer = QTimer(self)
@@ -178,7 +199,7 @@ class VisualizationPanel(QWidget):
         self._export_timer.timeout.connect(self._export_finished)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 16, 20, 16)
-        title = QLabel("Explore shape variation")
+        title = QLabel("Visualization")
         title.setObjectName("title")
         layout.addWidget(title)
         self.status = QLabel("Open a reviewed atlas result to view its PCA media.")
@@ -191,32 +212,31 @@ class VisualizationPanel(QWidget):
         self.cancel = QPushButton("Cancel preparation")
         self.cancel.clicked.connect(self.cancel_requested)
         self.cancel.hide()
-        self.export = QPushButton("Export all media (ZIP)…")
-        self.export.setObjectName("primary")
+        self.export = QPushButton("Export all media (ZIP)")
+        self.export.setObjectName("secondary")
         self.export.setEnabled(False)
         self.export.clicked.connect(self._export)
         actions.addWidget(self.retry)
         actions.addWidget(self.cancel)
         actions.addStretch()
-        self.export_current = QPushButton("Export current view…")
+        self.export_current = QPushButton("Export view")
         self.export_current.setEnabled(False)
         self.export_current.clicked.connect(self._export_current)
         actions.addWidget(self.export_current)
-        actions.addWidget(self.export)
-        layout.addLayout(actions)
-        self.export_current.setObjectName("secondary")
-        data_row = QHBoxLayout()
-        self.export_r = QPushButton("Export data for R / geomorph…")
+        self.export_current.setObjectName("primary")
+        self.workflow_details = QWidget()
+        details = QVBoxLayout(self.workflow_details)
+        details.setContentsMargins(0, 0, 0, 0)
+        self.export_r = QPushButton("Export data for R / geomorph")
         self.export_r.setObjectName("secondary")
         self.export_r.clicked.connect(self.r_export_requested)
-        data_row.addWidget(self.export_r)
-        data_row.addStretch()
-        layout.addLayout(data_row)
         self.view_description = QLabel()
         self.view_description.setWordWrap(True)
         self.view_description.setObjectName("visualizationViewHelp")
-        layout.addWidget(self.view_description)
-        data_row.addWidget(
+        details.addWidget(self.view_description)
+        details.addWidget(self.export)
+        details.addWidget(self.export_r)
+        details.addWidget(
             InfoDisclosure(
                 "How these views are made",
                 (
@@ -240,11 +260,13 @@ class VisualizationPanel(QWidget):
                 self,
             )
         )
-        self.mesh_view_status = QLabel("Choose which surface faces you.")
+        self.mesh_view_status = QLabel()
         self.mesh_view_status.setWordWrap(True)
         self.mesh_view_status.setTextFormat(Qt.TextFormat.PlainText)
         self.mesh_views.status_changed.connect(self.mesh_view_status.setText)
-        view_controls.addWidget(self.mesh_view_status, 1)
+        details.addWidget(self.mesh_view_status)
+        details.addStretch()
+        view_controls.addStretch()
         self.mesh_size_label = QLabel("Mesh size")
         view_controls.addWidget(self.mesh_size_label)
         self.mesh_size = QSlider(Qt.Orientation.Horizontal)
@@ -275,7 +297,39 @@ class VisualizationPanel(QWidget):
         self.sd_range_combo.setEnabled(False)
         self.sd_range_combo.currentIndexChanged.connect(self._show_pc_shapes)
         self.sd_view.parentWidget().layout().insertWidget(1, self.sd_range_combo)
+        self.interactive_shapes = QCheckBox("Rotate shapes together")
+        self.interactive_shapes.setChecked(True)
+        self.interactive_shapes.toggled.connect(self._show_pc_shapes)
+        self.sd_view.parentWidget().layout().insertWidget(2, self.interactive_shapes)
+        self.axis_shapes = AxisShapeView()
+        self.axis_shapes.hide()
+        self.axis_shapes.failed.connect(self._shape_view_failed)
+        self.axis_shapes.frame_changed.connect(self._update_export_state)
+        self.sd_view.parentWidget().layout().addWidget(self.axis_shapes, 1)
         self.heat_combo, self.heat_view = self._picture_tab("Maps")
+        maps_layout = self.heat_view.parentWidget().layout()
+        self.interactive_maps = QCheckBox("Compare endpoints")
+        self.interactive_maps.setChecked(True)
+        self.interactive_maps.toggled.connect(self._show_map_pair)
+        maps_layout.insertWidget(0, self.interactive_maps)
+        self.map_options = QWidget()
+        map_options = QHBoxLayout(self.map_options)
+        map_options.setContentsMargins(0, 0, 0, 0)
+        self.map_pc, self.map_type = QComboBox(), QComboBox()
+        self.map_type.addItem("Displacement distance", False)
+        self.map_type.addItem("Signed normal movement", True)
+        for label, combo in (("Component", self.map_pc), ("Map", self.map_type)):
+            map_options.addWidget(QLabel(label))
+            map_options.addWidget(combo)
+            combo.currentIndexChanged.connect(self._show_map_pair)
+        map_options.addStretch()
+        maps_layout.insertWidget(1, self.map_options)
+        self.map_pair = AxisShapeView()
+        self.map_pair.setAccessibleName("Displacement maps for the negative and positive endpoint")
+        self.map_pair.failed.connect(self._map_view_failed)
+        self.map_pair.frame_changed.connect(self._update_export_state)
+        self.map_pair.hide()
+        maps_layout.addWidget(self.map_pair, 1)
         self.heat_scale = QLabel()
         self.heat_scale.setWordWrap(True)
         self.heat_scale.setTextFormat(Qt.TextFormat.PlainText)
@@ -343,17 +397,15 @@ class VisualizationPanel(QWidget):
         self.morphospace.ready_changed.connect(self._update_export_state)
         self.morphospace.canvas.specimen_clicked.connect(self._open_specimen_row)
         self.tabs.addTab(self.morphospace, "3D scores")
+        layout.addLayout(actions)
         self._tab_changed(0)
 
     def _tab_changed(self, index):
         descriptions = (
             "Click a specimen to compare its original and reconstructed mesh.",
-            "PC shapes: dots show saved specimen scores. Choose the model shapes at "
-            "±2 SD or at the observed limits of the selected PC.",
-            "Maps: movement from the mean to a PC endpoint. Distance shows magnitude; "
-            "signed normal movement also shows direction.",
-            "Movies: PC shape change in six synchronized views. These model "
-            "deformations do not show growth or optimizer progress.",
+            "Compare the mean shape with the two endpoints of a component.",
+            "Surface displacement from the mean, in model coordinate units.",
+            "Shape change along one component in six synchronized views.",
             "Drag to rotate PC1–PC3. Click a specimen to compare its fit.",
         )
         self.view_description.setText(
@@ -363,10 +415,12 @@ class VisualizationPanel(QWidget):
         )
         self.mesh_size.setVisible(index == 0)
         self.mesh_size_label.setVisible(index == 0)
-        labels = ("Export plot…", "Export shapes…", "Export map…", "Export movie…",
-                  "Export 3D view…")
+        labels = ("Export plot", "Export shapes", "Export map", "Export movie",
+                  "Export 3D view")
         if 0 <= index < len(labels):
             self.export_current.setText(labels[index])
+        if index == 2:
+            self._show_map_pair()
         self._update_export_state()
 
     def _axis_count(self):
@@ -412,7 +466,9 @@ class VisualizationPanel(QWidget):
                 ready = bool(self._items and self.plot_view.scene().items())
             elif index in (1, 2):
                 view = self.sd_view if index == 1 else self.heat_view
-                ready = bool(view.scene().items())
+                native_view = self.axis_shapes if index == 1 else self.map_pair
+                ready = (native_view.ready if not native_view.isHidden()
+                         else bool(view.scene().items()))
             elif index == 3:
                 ready = self.video_combo.currentData() is not None
             elif index == 4:
@@ -456,7 +512,14 @@ class VisualizationPanel(QWidget):
         self.export.setEnabled(False)
         self.export_current.setEnabled(False)
         self._records = {}
+        self._map_sources = ()
+        self.map_pair.clear()
+        self.map_pair.hide()
+        self.map_pc.clear()
         self.all_heatmaps_button.setEnabled(False)
+        self.axis_shapes.clear()
+        self.axis_shapes.hide()
+        self.sd_view.show()
         self.heat_scale.clear()
         self.morphospace.clear()
         for combo, view in ((self.sd_combo, self.sd_view), (self.heat_combo, self.heat_view)):
@@ -476,6 +539,8 @@ class VisualizationPanel(QWidget):
         self.clear()
         self.base_directory = directory
         self._use_media(directory)
+        if self.tabs.isTabEnabled(1):
+            self.tabs.setCurrentIndex(1)
         self.mesh_views.load(
             directory, [item["scores"][:3] for item in self._items], self._full_images
         )
@@ -497,6 +562,7 @@ class VisualizationPanel(QWidget):
         metadata = json.loads((directory / "media.json").read_text(encoding="utf-8"))
         self._records = {r["path"]: r for r in metadata["files"]}
         self._source_run = Path(metadata["source_run"])
+        self._map_sources = tuple(metadata.get("sources", ()))
         self._specimen_labels = metadata.get("specimen_labels", [])
         self._update_heatmap_scale(directory)
         self._zip_record = next(
@@ -523,6 +589,12 @@ class VisualizationPanel(QWidget):
                 self.heat_combo.addItem(path.stem.replace("-", " "), path)
         for path in sorted((gallery / "videos").glob("*.mp4")):
             self.video_combo.addItem(path.stem.replace("-", " "), path)
+        self.map_pc.blockSignals(True)
+        self.map_pc.clear()
+        for i in range(self.sd_combo.count()):
+            label = self.sd_combo.itemText(i)
+            self.map_pc.addItem(label, int(label.removeprefix("PC")))
+        self.map_pc.blockSignals(False)
         for combo, selection in zip(
             (self.sd_combo, self.heat_combo, self.video_combo), selections, strict=True
         ):
@@ -592,6 +664,7 @@ class VisualizationPanel(QWidget):
         self.hover_label.clear()
         for panel, pair in enumerate(pairs):
             self._draw_plot(pair, panel, len(pairs))
+        self.plot_view.apply_palette()
         scene.setSceneRect(scene.itemsBoundingRect().adjusted(-80, -80, 80, 80))
         self.plot_view.auto_fit = True
         self.plot_view.fitInView(scene.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
@@ -617,7 +690,7 @@ class VisualizationPanel(QWidget):
         offset_x = panel * 1240 - low[0] / ranges[0] * 1000
         offset_y = high[1] / ranges[1] * 700
         left, top = panel * 1240, 0
-        pen = QPen(QColor("#dfe9ec"))
+        pen = QPen(self.plot_view.palette().mid().color())
         for j in range(6):
             scene.addLine(left + j * 200, top, left + j * 200, top + 700, pen)
             if y is not None:
@@ -716,12 +789,54 @@ class VisualizationPanel(QWidget):
             for index, path, pc in entries:
                 self.sd_combo.setItemData(index, path.with_name(f"{pc}-{suffix}.png"))
         self._show_image(self.sd_combo, self.sd_view)
+        path = self.sd_combo.currentData()
+        available = (isinstance(path, Path)
+                     and "native-display-samples/samples.json" in self._records)
+        self.interactive_shapes.setVisible(available)
+        interactive = available and self.interactive_shapes.isChecked()
+        self.axis_shapes.setVisible(interactive)
+        self.sd_view.setVisible(not interactive)
+        if interactive:
+            pc = int(path.stem.split("-", 1)[0].removeprefix("PC"))
+            self.axis_shapes.load(
+                self.directory, self._records, pc, path.stem.endswith("-observed")
+            )
+        else:
+            self.axis_shapes.clear()
+        self._update_export_state()
+
+    def _shape_view_failed(self, message):
+        self.interactive_shapes.setChecked(False)
+        self.status.setText(f"Interactive shapes unavailable · {message}")
 
     def _show_all_heatmaps(self):
         index = self.heat_combo.findData("all")
         if index >= 0:
+            self.interactive_maps.setChecked(False)
             self.heat_combo.setCurrentIndex(index)
             self._show_image(self.heat_combo, self.heat_view)
+
+    def _show_map_pair(self):
+        names = {Path(source["path"]).name for source in self._map_sources}
+        pc = self.map_pc.currentData()
+        available = (pc is not None and "native-display-samples/samples.json" in self._records
+                     and "mean-momenta.vtk" in names and f"pc-{pc:04d}-plus.vtk" in names)
+        self.interactive_maps.setVisible(available)
+        active = available and self.interactive_maps.isChecked()
+        self.map_options.setVisible(active)
+        self.heat_combo.setVisible(not active)
+        self.heat_view.setVisible(not active)
+        self.map_pair.setVisible(active)
+        if active and self.tabs.currentIndex() == 2:
+            self.map_pair.load_map(self.directory, self._records, self._source_run,
+                                   self._map_sources, pc, self.map_type.currentData())
+        else:
+            self.map_pair.clear()
+        self._update_export_state()
+
+    def _map_view_failed(self, message):
+        self.interactive_maps.setChecked(False)
+        self.status.setText(f"Interactive map unavailable · {message}")
 
     def _show_image(self, combo, view):
         if combo.currentData() == "all":
@@ -738,6 +853,7 @@ class VisualizationPanel(QWidget):
                 row, column = divmod(index, 3)
                 x, y = column * 1300, row * 930
                 label = scene.addSimpleText(title)
+                label.setBrush(view.palette().text())
                 label.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
                 label.setPos(x, y)
                 scene.addPixmap(pixmap).setPos(x, y + 40)
@@ -848,12 +964,22 @@ class VisualizationPanel(QWidget):
                 filters, name = "MP4 (*.mp4)", source.name if source else "movie.mp4"
             elif index == 4:
                 image = self.morphospace.canvas.snapshot()
+            elif index == 1 and not self.axis_shapes.isHidden():
+                if not self.axis_shapes.ready:
+                    return
+                image = self.axis_shapes.grab().toImage()
+                name = f"{self.sd_combo.currentText()}-shapes.png"
+            elif index == 2 and not self.map_pair.isHidden():
+                if not self.map_pair.ready:
+                    return
+                name = f"{self.map_pc.currentText()}-{self.map_type.currentText()}.png"
+                image = self.map_pair.grab().toImage()
             elif index == 0:
                 scene = self.plot_view.scene()
                 if scene.itemsBoundingRect().isEmpty():
                     raise ValueError("No plot is available for the selected components")
                 image = QImage(2400, 1600, QImage.Format.Format_RGB32)
-                image.fill(QColor("white"))
+                image.fill(self.plot_view.palette().base().color())
                 painter = QPainter(image)
                 scene.render(
                     painter,
@@ -874,7 +1000,7 @@ class VisualizationPanel(QWidget):
                         ),
                     )
                     image = QImage(3600, height, QImage.Format.Format_RGB32)
-                    image.fill(QColor("white"))
+                    image.fill(view.palette().base().color())
                     painter = QPainter(image)
                     view.scene().render(
                         painter,

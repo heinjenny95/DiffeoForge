@@ -109,12 +109,12 @@ def test_exhausted_family_keeps_review_and_saved_fit_choice_without_repeat(tmp_p
         dialog.next_step_button.click()
         assert retained == [choice['retained_reference']]
         toggle = next(button for button in dialog.content.findChildren(QPushButton)
-                      if button.text() == "Choose / inspect an earlier fit…")
+                      if button.text() == "Choose / inspect an earlier fit")
         assert toggle.isVisible() and toggle.isEnabled()
         toggle.click()
         app.processEvents()
         choose = next(button for button in dialog.content.findChildren(QPushButton)
-                      if button.text() == "Work from this fit…" and button.isVisible())
+                      if button.text() == "Work from this fit" and button.isVisible())
         calls = []
         monkeypatch.setattr(dialog, "_open_guided_working_fit", lambda *args: calls.append(args))
         choose.click()

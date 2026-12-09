@@ -196,10 +196,10 @@ def final_stage_next_step(
     if not selected:
         return PilotNextStep("choose", "Choose a saved fit", "Choose the saved fit to check.")
     if any(r.startswith(("Geometry", "A complete, valid", "roundtrip check")) for r in reasons):
-        return PilotNextStep("details", "Inspect check details…", "The saved fit could not be "
+        return PilotNextStep("details", "Inspect check details", "The saved fit could not be "
                              "verified. Inspect the check details before continuing.", True)
     if not approved:
-        return PilotNextStep("review", "Review saved fit…", "Inspect the saved joint fit and "
+        return PilotNextStep("review", "Review saved fit", "Inspect the saved joint fit and "
                              "record your decision before finishing.")
     if any(r.startswith("integration check differs") for r in reasons):
         if finer_evaluation is not None:
@@ -211,8 +211,8 @@ def final_stage_next_step(
         finer = 2 * timepoints - 1 if type(timepoints) is int and timepoints >= 2 else None
         return PilotNextStep(
             "finer",
-            f"Recalculate with {finer} time steps…" if finer
-            else "Recalculate fit with more time steps…",
+            f"Recalculate with {finer} time steps" if finer
+            else "Recalculate fit with more time steps",
             "A good-looking reconstruction can still change with finer time steps. "
             "Recalculate, then review and check again.", True,
         )
@@ -234,7 +234,7 @@ def final_stage_next_step(
     if eligible:
         return PilotNextStep("finish", "Finish pilot → atlas setup", "Shape and time "
                              "resolution checked. Finish the pilot to prepare the full atlas.")
-    return PilotNextStep("details", "Inspect check details…", "This fit is not ready to finish. "
+    return PilotNextStep("details", "Inspect check details", "This fit is not ready to finish. "
                          "Inspect the remaining check details.", True)
 
 

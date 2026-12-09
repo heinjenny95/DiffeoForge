@@ -613,7 +613,7 @@ class MeshViewDialog(QDialog):
 
 
 def mesh_view_button(controller, labels, parent):
-    button = QPushButton("Mesh view…")
+    button = QPushButton("Mesh view")
     button.setToolTip("Choose a shared surface view independently of the PCA camera.")
     button.setEnabled(False)
     controller.ready_changed.connect(button.setEnabled)

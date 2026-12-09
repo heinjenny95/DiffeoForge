@@ -227,6 +227,7 @@ def render(window, prepared):
     from diffeoforge.desktop.reference_calibration_dialog import _set_action_emphasis
 
     snapshot = prepared.snapshot
+    window._method_comparison_view = None
     window._guided_footer_action = None
     window._guided_footer_goal = None
     window.next_step_button.hide()
@@ -387,7 +388,7 @@ def render(window, prepared):
             "reuse this basis. A correction with different settings requires a transfer check."
         )
         basis_note.setWordWrap(True)
-        window.content_layout.addWidget(basis_note)
+        window.content_layout.addWidget(InfoDisclosure("Template and control points", basis_note))
     effort_layout = window.content_layout
     if accepted_to_common and bounded_action:
         previous_effort = QWidget()
@@ -733,7 +734,7 @@ def render(window, prepared):
                   "and the projections that matter to you? " + (
                       "If neither looks better, compare both on the next specimen."
                       if comparison["available"] else comparison["explanation"]))
-        pin_action(window, snapshot, "Choose starting method…", "choose_method", None, reason)
+        pin_action(window, snapshot, "Choose starting method", "choose_method", None, reason)
         window.status.setText(reason)
     elif not running and not unresolved and not common_failure and not starting_choice:
         pin_recovery(
@@ -875,7 +876,7 @@ def render(window, prepared):
 
     if starting_choice and not running and not unresolved:
         pending_choice = starting_choice["starting_fit_choice"]
-        pin_action(window, snapshot, "Choose starting fit…", "fit_direction_choose_start",
+        pin_action(window, snapshot, "Choose starting fit", "fit_direction_choose_start",
                    dict(starting_fit_choice=pending_choice, choices=starting_choice["choices"]),
                    "Inspect the latest fit or the earlier comparison, then explicitly save "
                    "the starting fit and its red/green areas. Starts no fitting.")
@@ -908,7 +909,7 @@ def render(window, prepared):
                     root=snapshot.study_directory, kind="bounded_retained",
                     candidate_id=identifier, reference=retained,
                 )
-                window.review_next_button.setText("Review retained fit · mark / edit areas…")
+                window.review_next_button.setText("Review retained fit · mark / edit areas")
                 window.review_next_button.setToolTip("Inspect the saved fit and its areas.")
                 window.review_next_button.setEnabled(True)
                 window.review_next_button.show()
@@ -917,11 +918,45 @@ def render(window, prepared):
             review = None
             window._guided_review_target = None
             window.review_next_button.hide()
-            pin_action(window, snapshot, "Review retained adaptive fit · mark / edit areas…",
+            pin_action(window, snapshot, "Review retained adaptive fit · mark / edit areas",
                        "bounded_retained", (identifier, retained),
                        "Inspect the verified retained field. Save a starting fit and its marks "
                        "explicitly before preparing another action.")
             window.status.setText(bounded_action["reason"] + " Review the retained fit.")
+
+    # Once a starting method is chosen, its own recovery or continuation takes over.
+    screen_methods = snapshot.attachment_comparison.get("methods", {})
+    if (info["phase"] == "screen" and len(completed) == len(snapshot.candidates) == 2
+            and {screen_methods.get(c.candidate_id) for c in completed} == {"current", "varifold"}
+            and not (running or density_pair or starting_choice or guard_failures or common_flow
+                     or checks_pending or direction or guidance.get("working_proposals")
+                     or any(row.get("available") for row in next_forms.values()))):
+        from diffeoforge.desktop.pilot_method_comparison import render as compare_methods
+
+        def current_view():
+            return (window._prepared_view is prepared and window.study_directory ==
+                    snapshot.study_directory and not (
+                        window._view_loading or window._view_closed or window._review_saving
+                        or window._worker or window._restoring_search))
+
+        def choose(kind, identifier):
+            if current_view():
+                window._start_pilot(adaptive=False,
+                                    guided_action=("adaptive_" + kind, identifier, None))
+
+        def inspect(candidate):
+            if current_view():
+                window._open_candidate(candidate)
+
+        compare_methods(window, prepared, info, choose=choose, inspect=inspect)
+        window.next_step_button.hide()
+        window.review_next_button.hide()
+        window.progress.hide()
+        window.status.setText("Choose a starting method." if all(
+            c.candidate_id in snapshot.visual_reviews for c in completed
+        ) else "Inspect and rate the fits.")
+        window.status.hide()
+        return
 
     # Candidate identity is captured by each card's callbacks, never a shared selector.
     for candidate in snapshot.candidates:
@@ -1354,7 +1389,7 @@ def render(window, prepared):
         "Mark a fit suitable when the shape features relevant to your study are represented. "
         "Choose Needs improvement if a missing projection or detail matters to your study. "
         "Small surface differences can be acceptable. "
-        "Close without recording if unsure."
+        "You can close the review without saving."
     )
     unsure.setWordWrap(True)
     window.content_layout.addWidget(InfoDisclosure("Help with visual assessment", unsure))

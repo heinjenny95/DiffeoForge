@@ -51,7 +51,7 @@ def test_pending_choice_is_only_primary_and_explains_specific_checks(panel, boun
     active = [b for b in panel.window.findChildren(QPushButton)
               if b.isVisible() and b.isEnabled() and b.objectName() == "primary"]
     assert active == [panel.window.next_step_button]
-    assert active[0].text() == "Choose starting fit…"
+    assert active[0].text() == "Choose starting fit"
     from types import SimpleNamespace
 
     from diffeoforge.desktop.pilot_assistant_context import context_for_view
@@ -70,8 +70,8 @@ def test_pending_choice_is_only_primary_and_explains_specific_checks(panel, boun
     buttons = [b for b in panel.window.findChildren(QPushButton)
                if b.property("startingFitRole")]
     assert len(buttons) == 2
-    assert buttons[0].text() == "Inspect latest fit · Varifold · Test 5…"
-    assert buttons[1].text() == "Inspect earlier comparison · Current · Test 3…"
+    assert buttons[0].text() == "Inspect latest fit · Varifold · Test 5"
+    assert buttons[1].text() == "Inspect earlier comparison · Current · Test 3"
     assert {b.objectName() for b in buttons} == {"secondary"}
     assert not any(b.isDefault() for b in buttons)
     assert not panel.invoked and not opened

@@ -40,8 +40,8 @@ def test_both_named_choices_stay_visible_and_resize_without_clipping(
             for _ in range(8):
                 app.processEvents()
             assert dialog.keep_left.isVisible() and dialog.work.isVisible()
-            assert dialog.keep_left.text() == f"Work from {labels[0]}…"
-            assert dialog.work.text() == f"Work from {labels[1]}…"
+            assert dialog.keep_left.text() == f"Work from {labels[0]}"
+            assert dialog.work.text() == f"Work from {labels[1]}"
             assert dialog.keep_left.objectName() != "primary"
             assert (dialog.work.objectName() == "primary") is emphasized
             for button in (dialog.keep_left, dialog.work):

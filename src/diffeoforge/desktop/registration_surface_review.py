@@ -98,7 +98,7 @@ class RegistrationSurfaceReview(QWidget):
         self._worker: _LocalCheckWorker | None = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        self.button = QPushButton("Check local surface differences…")
+        self.button = QPushButton("Check local surface differences")
         self.button.setObjectName("secondary")
         self.button.clicked.connect(self._start)
         self.status = QLabel()

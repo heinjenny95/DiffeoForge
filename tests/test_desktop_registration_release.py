@@ -938,8 +938,15 @@ def test_atlas_review_dispatches_two_independent_choices(review_window, monkeypa
     window._result_review = None
     queued = []
     monkeypatch.setattr(window, "_thread_pool", SimpleNamespace(start=queued.append))
-    window.pilot_atlas_start_combo.setCurrentIndex(int(direct))
-    window.atlas_stop_combo.setCurrentIndex(window.atlas_stop_combo.findData(mode))
+    window.atlas_start_buttons.group.button(int(direct)).click()
+    fields = window.atlas_stop_fields
+    if mode.startswith("morphospace_stability"):
+        fields.kind.setCurrentIndex(fields.kind.findData("morphospace_stability"))
+        fields.unlimited.setChecked(mode == "morphospace_stability_unlimited")
+    elif mode == "iteration_target":
+        fields.kind.setCurrentIndex(fields.kind.findData(mode))
+    else:
+        fields.tolerance.setCurrentIndex(fields.tolerance.findData(mode))
     window._sync_ready_state()
     assert not window.atlas_stop_card.isHidden()
     if mode == "morphospace_stability_unlimited":
@@ -952,6 +959,7 @@ def test_atlas_review_dispatches_two_independent_choices(review_window, monkeypa
     window._review_succeeded(replace(review, direct_pilot_atlas=direct, atlas_stop_mode=mode))
     assert window.pilot_atlas_start_combo.currentData() is direct
     assert window.atlas_stop_combo.currentData() == mode
+    assert window.atlas_start_buttons.group.checkedId() == int(direct)
     assert not window._pilot_atlas_start_pending()
 
 

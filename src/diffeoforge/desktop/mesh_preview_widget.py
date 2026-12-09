@@ -117,10 +117,10 @@ class MeshPreviewCanvas(QWidget):
     def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802 - Qt API name
         del event
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor("#f7f9f9"))
+        painter.fillRect(self.rect(), self.palette().base())
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         if self._model is None or self._projection_geometry() is None:
-            painter.setPen(QColor("#64777c"))
+            painter.setPen(self.palette().text().color())
             painter.drawText(
                 self.rect().adjusted(18, 18, -18, -18),
                 Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
@@ -158,10 +158,11 @@ class MeshPreviewCanvas(QWidget):
             painter.setPen(QPen(QColor("#7a240b"), 1.0))
             painter.drawText(rendered + QPointF(8.0, -8.0), f"{marker_number}: {label}")
         if (
-            not self.original_detail.isChecked()
+            not self.original_detail.isHidden()
+            and not self.original_detail.isChecked()
             and self._model.triangle_count > DEFAULT_DISPLAY_FACES
         ):
-            painter.setPen(QColor("#705419"))
+            painter.setPen(self.palette().text().color())
             painter.drawText(
                 10, self.height() - 10, "Reduced display; original-vertex picking disabled."
             )

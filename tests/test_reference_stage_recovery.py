@@ -231,7 +231,7 @@ def test_unstable_time_grid_has_one_visible_selected_fit_action_and_folded_detai
     planned = next(c for c in dialog.snapshot.current_stage.candidates
                    if c.candidate_id == identifier)
     count = int(planned.values["timepoints"])
-    assert dialog.next_step_button.text() == f"Recalculate with {2 * count - 1} time steps…"
+    assert dialog.next_step_button.text() == f"Recalculate with {2 * count - 1} time steps"
     assert dialog.final_check_summary.text().splitlines()[0] == "Shape review: approved"
     assert f"needs more time steps ({count} → {2 * count - 1})" in dialog.final_check_summary.text()
     assert ("limit reached (50 iterations); convergence unconfirmed"
@@ -255,7 +255,7 @@ def test_unstable_time_grid_has_one_visible_selected_fit_action_and_folded_detai
                            finer_model=True, qualification_iterations=300)]
     unreviewed = done.candidates[-1].candidate_id
     dialog.selection_combo.setCurrentIndex(dialog.selection_combo.findData(unreviewed))
-    assert dialog.next_step_button.text() == "Review saved fit…"
+    assert dialog.next_step_button.text() == "Review saved fit"
     assert dialog.final_check_summary.text().startswith("Shape review: review needed")
     dialog.selection_combo.setCurrentIndex(0)
     assert not dialog.next_step_button.isEnabled()
@@ -316,6 +316,6 @@ def test_next_time_grid_is_selected_count_and_never_promises_a_pass():
             "integration check differs for a (37->73): inspect/refine",
             "Optimizer convergence is not established",
         ))
-        assert step.label == f"Recalculate with {2 * count - 1} time steps…"
+        assert step.label == f"Recalculate with {2 * count - 1} time steps"
         assert step.action == "finer" and "then review and check again" in step.message
         assert "good-looking reconstruction" in step.message

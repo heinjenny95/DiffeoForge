@@ -322,7 +322,9 @@ scientific runs remain unchanged. No Linux/macOS or HPC test systems are availab
   remain recorded in [scope](docs/V143_VISUALIZATION_VIEWS.md) and
   [verified delivery](docs/V143_DELIVERY.md); they do not resolve that report.
 
-- [x] Add opt-in automatic process recording. The original v130 delivery used
+- [x] Retire desktop process recording in v255. Historical deliveries are
+  recorded below. Existing videos remain readable independently.
+  The original v130 delivery used
   10× active sections and 300× waits; v137 keeps a continuous project-session
   video with 1000× calculation/loading phases. The owner's v145 clarification
   retains 10× normal interaction (including paths and landmarks) and records only

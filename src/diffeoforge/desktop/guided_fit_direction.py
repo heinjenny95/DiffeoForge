@@ -251,11 +251,11 @@ class _ComparisonDialog(_FullscreenPilotDialog):
         actions.addWidget(close)
         layout.addLayout(actions)
         self.fit_actions = QHBoxLayout()
-        self.keep_left = QPushButton(f"Work from {labels[0]}…")
+        self.keep_left = QPushButton(f"Work from {labels[0]}")
         self.keep_left.setEnabled(False)
         self.keep_left.clicked.connect(lambda: self._choose_fit(0))
         self.fit_actions.addWidget(self.keep_left, 1)
-        self.work = QPushButton(f"Work from {labels[1]}…")
+        self.work = QPushButton(f"Work from {labels[1]}")
         # A trade-off (or an unranked pair) does not justify visually favouring
         # the right-hand fit. Keep both named choices available after inspection.
         if direction.get("metric_preference") == "alternative" and not direction.get("tradeoff"):

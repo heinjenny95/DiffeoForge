@@ -71,7 +71,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     application.setWindowIcon(icon)
 
     install_decision_notifications(application)
-    window = Window(recording_allowed=not args.smoke)
+    window = Window()
     window.setWindowIcon(icon)
     if args.smoke:
         window.show()

@@ -66,7 +66,7 @@ class StartingFitChoiceDialog(QDialog):
         layout.addWidget(warning)
         self.choice_buttons = []
         for role, title, label, reference in _starting_choice_options(data):
-            button = QPushButton(f"Inspect {title.lower()} · {label}…")
+            button = QPushButton(f"Inspect {title.lower()} · {label}")
             button.setObjectName("secondary")
             button.setAutoDefault(False)
             button.setDefault(False)
@@ -107,7 +107,7 @@ def render_starting_choice(window, identifier, layout, data):
     warning.setWordWrap(True)
     layout.addWidget(warning)
     for role, title, label, reference in _starting_choice_options(data):
-        button = QPushButton(f"Inspect {title.lower()} · {label}…")
+        button = QPushButton(f"Inspect {title.lower()} · {label}")
         button.setObjectName("secondary")
         button.setAutoDefault(False)
         button.setProperty("startingFitRole", role)
@@ -325,7 +325,7 @@ def render_starting_fits(window, snapshot, identifier, layout, data, *, edit_cur
         caption.setObjectName("guidedStartingFit")
         layout.addWidget(caption)
         if edit_current or not selection["current"]:
-            work = QPushButton("Work from this starting fit · mark / edit areas…")
+            work = QPushButton("Work from this starting fit · mark / edit areas")
             work.setObjectName("workingStartingFit")
             target = getattr(window, "_guided_review_target", None)
             _set_action_emphasis(work, not edit_current
@@ -370,11 +370,11 @@ def render_starting_fits(window, snapshot, identifier, layout, data, *, edit_cur
                 restore_first.clicked.connect(lambda: window._start_pilot(adaptive=False,
                     guided_action=("adaptive_select_start", identifier, first)))
             else:
-                restore_first.setText("Inspect first fit before choosing it…")
+                restore_first.setText("Inspect first fit before choosing it")
                 restore_first.clicked.connect(lambda: window._open_guided_working_fit(
                     identifier, first))
             layout.addWidget(restore_first)
-    toggle = QPushButton("Choose / inspect an earlier fit…")
+    toggle = QPushButton("Choose / inspect an earlier fit")
     toggle.setCheckable(True)
     layout.addWidget(toggle)
     panel = QFrame()
@@ -393,7 +393,7 @@ def render_starting_fits(window, snapshot, identifier, layout, data, *, edit_cur
         inspect.clicked.connect(lambda _checked=False, r=choice["reference"]:
                                 window._open_guided_saved_fit(r))
         actions.addWidget(inspect)
-        select = QPushButton("Work from this fit…")
+        select = QPushButton("Work from this fit")
         select.setProperty("startingFitDirectory", choice["reference"]["directory"])
         select.clicked.connect(lambda _checked=False, r=choice["reference"]:
             window._open_guided_working_fit(identifier, r))
@@ -407,7 +407,7 @@ def render_starting_fits(window, snapshot, identifier, layout, data, *, edit_cur
 
 def render_feedback(window, snapshot, identifier, layout, data):
     if data and data.get("common_review"):
-        inspect = QPushButton("Compare saved fits and review the common-model result…")
+        inspect = QPushButton("Compare saved fits and review the common-model result")
         inspect.clicked.connect(lambda: window._open_candidate(
             next(c for c in snapshot.candidates if c.candidate_id == identifier)))
         layout.addWidget(inspect)
@@ -439,7 +439,7 @@ def render_feedback(window, snapshot, identifier, layout, data):
                          + SYMPTOMS[previous.get("symptom", "unsure")])
         summary.setWordWrap(True)
         layout.addWidget(summary)
-        edit = QPushButton("Change feedback / notes…")
+        edit = QPushButton("Change feedback / notes")
         edit.setCheckable(True)
         edit.toggled.connect(controls.setVisible)
         layout.addWidget(edit)

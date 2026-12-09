@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPen
+from PySide6.QtGui import QImage, QPainter, QPen
 from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
@@ -119,9 +119,11 @@ class MorphospaceCanvas(QWidget):
             self.zoom,
             self.pan,
             () if self.glyph_images else (layer,),
+            background=self.palette().base().color().name(),
         )
         key = (
             id(self.data),
+            scene.background,
             self.width(),
             self.height(),
             self.yaw,
@@ -160,7 +162,7 @@ class MorphospaceCanvas(QWidget):
 
     def _decorate(self, painter, scene):
         scores, _, _, ratios = self.data
-        painter.setPen(QPen(QColor("#526b70"), 1))
+        painter.setPen(QPen(self.palette().text().color(), 1))
         label_y = 20
         if self.method_label:
             title = painter.fontMetrics().elidedText(
@@ -185,13 +187,13 @@ class MorphospaceCanvas(QWidget):
             painter.drawText(QPointF(*xy[1]), label)
         if self.selected >= 0:
             xy = self._project(scores[self.selected : self.selected + 1], scene)[0]
-            painter.setPen(QPen(QColor("#a64e18"), 2))
+            painter.setPen(QPen(self.palette().highlight().color(), 2))
             painter.drawEllipse(QPointF(*xy), 12, 12)
             painter.drawText(12, label_y, self._label(self.selected))
 
     def paintEvent(self, event):  # noqa: N802
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor("#f7f9f9"))
+        painter.fillRect(self.rect(), self.palette().base())
         if self.data is None:
             painter.drawText(
                 self.rect(), Qt.AlignmentFlag.AlignCenter, "3D morphospace is not available yet."
@@ -214,7 +216,7 @@ class MorphospaceCanvas(QWidget):
         key, scene = self._scene()
         if self.glyph_images:
             image = QImage(self.width(), self.height(), QImage.Format.Format_ARGB32)
-            image.fill(QColor("#f7f9f9"))
+            image.fill(self.palette().base().color())
             painter = QPainter(image)
             self._draw_glyphs(painter, scene)
             painter.end()

@@ -1,5 +1,18 @@
 # Development continuity
 
+## dev255 — desktop workflow in light and dark
+
+All seven workflow pages share the step navigation and a collapsible contextual
+inspector. The pilot has its own comparison and review workspace. Start, stop,
+QC and export actions still use their respective workflow services. The
+presentation session recorder has been retired. Scientific visualization and
+media exports remain part of the results workflow.
+
+When maintaining the desktop, check both themes, narrower windows, reopening a
+saved result, and the difference between selecting, inspecting and approving
+a fit. The desktop regression checks cover interface behavior. Independent
+usability review and biological validation remain separate.
+
 ## dev254 — continue the accepted optimizer step and morphospace history
 
 Compatible compact joint atlas checkpoints retain the native objective reference,

@@ -50,7 +50,7 @@ def test_live_preview_uses_blank_pilot_area_and_exact_frame_iteration(app, tmp_p
     wait_pilot_view(dialog)
     panel = dialog._live_fit_preview
     panel_layout = panel.parentWidget().layout()
-    assert panel_layout.indexOf(panel) == panel_layout.indexOf(dialog.pilot_tools) + 1
+    assert panel_layout.indexOf(panel) < panel_layout.indexOf(dialog.content)
     assert panel.isHidden()
     # Supply tiny models and two genuine generations, with a fixed target and
     # distinct fit objects. This test never starts the scientific worker.

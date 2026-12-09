@@ -121,6 +121,7 @@ class PilotLivePreviewPanel(QFrame):
         self.resolution_note = QLabel("Display only. Snapshots update at most every 20 seconds.")
         self.resolution_note.setWordWrap(True)
         body.addWidget(self.resolution_note)
+        self.resolution_note.hide()
         self.mark_scope = QLabel()
         self.mark_scope.setWordWrap(True)
         self.mark_scope.hide()
@@ -180,6 +181,7 @@ class PilotLivePreviewPanel(QFrame):
             "Display only. Snapshots update at most every 20 seconds. "
             "Higher detail adds preview work."
         )
+        self.resolution_note.hide()
 
     def _resolution_changed(self, _index):
         budget = self.resolution.currentData()
@@ -218,6 +220,7 @@ class PilotLivePreviewPanel(QFrame):
                 "This prepared run supports Light only. Higher resolutions are available "
                 "in newly prepared trials; the saved run is unchanged."
             )
+            self.resolution_note.show()
 
     def poll(self):
         attempt = self._attempt

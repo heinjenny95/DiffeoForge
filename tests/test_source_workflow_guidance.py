@@ -54,9 +54,18 @@ def test_visualization_help_and_export_follow_selected_view(qapp):
     from diffeoforge.desktop.visualization_panel import VisualizationPanel
 
     panel = VisualizationPanel()
-    for index, text in enumerate(("2D scores:", "PC shapes:", "Maps:", "Movies:", "3D scores:")):
+    views = (
+        ("Click a specimen", "Export plot"),
+        ("Compare the mean shape", "Export shapes"),
+        ("Surface displacement", "Export map"),
+        ("Shape change", "Export movie"),
+        ("Drag to rotate", "Export 3D view"),
+    )
+    for index, (text, action) in enumerate(views):
         panel.tabs.setCurrentIndex(index)
         assert panel.view_description.text().startswith(text)
+        assert panel.export_current.text() == action
+        assert panel.workflow_details.isAncestorOf(panel.view_description)
         assert panel.mesh_size.isHidden() is (index != 0)
     observed = []
     panel.r_export_requested.connect(lambda: observed.append(True))
@@ -176,7 +185,7 @@ def test_all_three_main_window_export_buttons_pass_explicit_sources(qapp, tmp_pa
             return 0
 
     monkeypatch.setattr(r_export_dialog, "RExportDialog", Dialog)
-    window = widgets.DiffeoForgeWindow(recording_allowed=False)
+    window = widgets.DiffeoForgeWindow()
     meshes = Path(__file__).parents[1] / "examples/synthetic/meshes"
     window.mesh_edit.setText(str(meshes))
     window.template_edit.setText(str(meshes / "template.vtk"))

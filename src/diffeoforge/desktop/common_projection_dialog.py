@@ -61,7 +61,7 @@ class CommonProjectionDialog(QDialog):
         self.progress_bar.setAccessibleName("Common fit progress")
         layout.addWidget(self.progress_bar)
         layout.addStretch()
-        self.inspect = QPushButton("Compare saved anatomy…")
+        self.inspect = QPushButton("Compare saved anatomy")
         self.inspect.clicked.connect(self._inspect)
         layout.addWidget(self.inspect)
         footer = QHBoxLayout()
@@ -181,7 +181,7 @@ class CommonProjectionDialog(QDialog):
             else:
                 self._show_action(
                     "review",
-                    "Review fit to original…",
+                    "Review fit to original",
                     "Compare the original-target "
                     "fit with the approved anatomy before using it in the pilot.",
                 )
@@ -196,7 +196,7 @@ class CommonProjectionDialog(QDialog):
         elif self.recovery_run is not None:
             self._show_action(
                 "recover",
-                "Recover stopped transfer…",
+                "Recover stopped transfer",
                 "This transfer has no matching terminal result. If the backend is still running, "
                 "wait and refresh. After a crash, confirm that its processes have stopped "
                 f"before recovering the saved run.\n{self.recovery_run}",

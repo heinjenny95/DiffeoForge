@@ -168,7 +168,7 @@ def test_dialog_selects_new_continuation_result_for_fresh_review(tmp_path, monke
         assert calls == [(Path(declaration["checkpoint_continuation"]["source_run"]), 300)]
         continuation_id = declaration["candidate"]["candidate_id"]
         assert dialog.selection_combo.currentData() == continuation_id
-        assert dialog.next_step_button.text() == "Review saved fit…"
+        assert dialog.next_step_button.text() == "Review saved fit"
         assert dialog.snapshot.visual_reviews[identifier] is True
         assert continuation_id not in dialog.snapshot.visual_reviews
 

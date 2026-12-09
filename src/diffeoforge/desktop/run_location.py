@@ -42,9 +42,9 @@ class RunFolderState(Enum):
 
 
 _ACTION_LABELS = {
-    RunLookupPurpose.OPEN_COMPLETED: "Open results…",
-    RunLookupPurpose.RESUME_INTERRUPTED: "Resume interrupted run…",
-    RunLookupPurpose.RECOVER_CRASHED: "Recover after crash…",
+    RunLookupPurpose.OPEN_COMPLETED: "Open results",
+    RunLookupPurpose.RESUME_INTERRUPTED: "Resume interrupted run",
+    RunLookupPurpose.RECOVER_CRASHED: "Recover after crash",
 }
 
 _EXPECTED = {

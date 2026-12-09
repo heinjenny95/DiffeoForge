@@ -43,6 +43,18 @@ def context_for_view(window, view):
     def enabled(button):
         return not button.isHidden() and button.isEnabled() and not running
 
+    if not running and getattr(window, "_method_comparison_view", None) is view:
+        if guidance.get("method_choice_pending"):
+            from diffeoforge.desktop.guided_pilot import choose_method
+
+            offer("choose_method", "Choose a starting method", lambda: choose_method(window))
+            facts.update(next_label=labels["choose_method"], next_action="choose_method",
+                         next_reason=window.status.text())
+            return dict(assistant_actions=labels, facts=facts), callbacks
+        if review.get("pending"):
+            offer("review", review["label"], window._open_next_review)
+            facts.update(next_label=labels["review"], next_action="review")
+
     if enabled(window.review_next_button):
         offer("review", window.review_next_button.text(), window.review_next_button.click)
         if window.review_next_button.objectName() == "primary":

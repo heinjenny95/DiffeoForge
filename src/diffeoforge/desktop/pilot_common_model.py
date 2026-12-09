@@ -112,7 +112,7 @@ def recovery(window, layout, identifier, choice):
     if experiment:
         from diffeoforge.desktop.common_projection_dialog import open_projection
 
-        inspect = QPushButton("Inspect the previous anatomy transfer…")
+        inspect = QPushButton("Inspect the previous anatomy transfer")
         inspect.clicked.connect(lambda: open_projection(window, window.snapshot, experiment))
         layout.addWidget(inspect)
     if not pinned or pinned[1] not in {"adaptive_common_continue", "adaptive_multiscale_detail",
@@ -158,7 +158,7 @@ def recovery(window, layout, identifier, choice):
     if accepted:
         number = (diagnosis or {}).get("accepted_test_number")
         name = f" · Test {number}" if number is not None else ""
-        inspect = QPushButton("Inspect accepted individual fit" + name + "…")
+        inspect = QPushButton("Inspect accepted individual fit" + name)
         inspect.clicked.connect(lambda: window._open_guided_saved_fit(accepted))
         layout.addWidget(inspect)
     target = getattr(window, "_guided_review_target", None)
@@ -194,4 +194,4 @@ def revision(window, layout, identifier, proposed):
         button.clicked.connect(lambda: window._start_pilot(adaptive=False,
             guided_action=("adaptive_adopt_common_model", identifier, None)))
         body.addWidget(button)
-    layout.addWidget(InfoDisclosure("Revise the common model explicitly…", panel))
+    layout.addWidget(InfoDisclosure("Revise the common model explicitly", panel))

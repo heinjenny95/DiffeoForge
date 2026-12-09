@@ -45,7 +45,7 @@ class PilotSubjectPicker(QWidget):
         self.combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.combo.setMinimumContentsLength(20)
-        self.combo.lineEdit().setPlaceholderText("Choose or search a mesh…")
+        self.combo.lineEdit().setPlaceholderText("Choose or search a mesh")
         self.combo.completer().setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
         self.combo.completer().setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
         self.combo.completer().setFilterMode(Qt.MatchFlag.MatchContains)

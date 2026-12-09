@@ -80,7 +80,7 @@ def test_closed_failed_child_disables_run_and_reviews_exact_retained_field(panel
     assert panel.window.start_button.isHidden() and not panel.window.start_button.isEnabled()
     assert panel.window.review_next_button.isHidden()
     assert (
-        panel.window.next_step_button.text() == "Review retained adaptive fit · mark / edit areas…"
+        panel.window.next_step_button.text() == "Review retained adaptive fit · mark / edit areas"
     )
     assert panel.window.next_step_button.isVisible() and panel.window.next_step_button.isEnabled()
     assert panel.window._guided_footer_action == (

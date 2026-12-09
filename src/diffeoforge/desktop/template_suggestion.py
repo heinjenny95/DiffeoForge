@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 
 from diffeoforge.desktop.info_disclosure import InfoDisclosure
 from diffeoforge.desktop.preview_mesh_loader import PreviewMeshLoader
-from diffeoforge.desktop.workflow_guidance import TEMPLATE_GUIDE, TEMPLATE_SUMMARY
+from diffeoforge.desktop.workflow_guidance import TEMPLATE_GUIDE
 from diffeoforge.pilot_design import suggest_templates
 
 
@@ -63,13 +63,10 @@ class TemplateSuggestionPanel(QWidget):
         self.loader.failed.connect(lambda _key, error: self._failed(error))
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        guidance = QLabel(TEMPLATE_SUMMARY)
-        guidance.setWordWrap(True)
-        layout.addWidget(guidance)
         row = QHBoxLayout()
-        self.suggest = QPushButton("Analyze meshes & suggest template")
+        self.suggest = QPushButton("Suggest template")
         self.suggest.setObjectName("secondary")
-        self.suggest.setToolTip("Compare this mesh folder in the background; no fitting.")
+        self.suggest.setToolTip(TEMPLATE_GUIDE)
         self.suggest.clicked.connect(self._suggest)
         row.addWidget(self.suggest)
         self.preview = QPushButton("Preview candidate")
@@ -87,10 +84,9 @@ class TemplateSuggestionPanel(QWidget):
         row.addWidget(self.cancel)
         row.addStretch()
         layout.addLayout(row)
-        self.status = QLabel("Optional: recommend a representative starting form before alignment.")
+        self.status = QLabel()
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
-        layout.addWidget(InfoDisclosure("How to choose an initial template", TEMPLATE_GUIDE))
         self.alternatives = QComboBox()
         self.alternatives.setAccessibleName("Alternative initial templates")
         layout.addWidget(self.alternatives)
@@ -154,7 +150,7 @@ class TemplateSuggestionPanel(QWidget):
         self.use.setEnabled(False)
         self.preview.setEnabled(False)
         self.cancel.hide()
-        self.status.setText("Optional: recommend a representative starting form before alignment.")
+        self.status.clear()
 
     def _suggest(self):
         if self._owner._worker is not None:

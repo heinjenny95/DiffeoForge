@@ -1458,6 +1458,12 @@ def test_desktop_analyzes_user_declared_gpa_meshes_before_project_creation(
     window.create_button.click()
     application.processEvents()
     assert window._reference_calibration_plan is not None
+    assert [
+        window.pilot_specimen_list.topLevelItem(i).text(0)
+        for i in range(window.pilot_specimen_list.topLevelItemCount())
+    ] == [
+        subject.filename for subject in window._reference_calibration_plan.selected_pilot_subjects
+    ]
     assert window.create_button.text() == "Prepare pilot calibration (recommended)"
     assert window.open_reference_calibration_button.isEnabled() is True
     assert window.open_reference_calibration_button.objectName() == "primary"
@@ -1465,7 +1471,7 @@ def test_desktop_analyzes_user_declared_gpa_meshes_before_project_creation(
         window.reference_guidance_box
     )
     parameter_row, _parameter_role = window.parameter_input_form.getWidgetPosition(
-        window.reference_parameter_box
+        window.model_parameters_disclosure
     )
     assert guidance_row < parameter_row
     prepare_calls: list[bool] = []
@@ -1570,7 +1576,7 @@ def test_desktop_continues_existing_reference_project_instead_of_restarting_gpa(
     monkeypatch.setattr(
         window,
         "_saved_pilot_status",
-        lambda _context: SimpleNamespace(status="completed"),
+        lambda _context: SimpleNamespace(status="completed", final_config_path=config_path),
     )
     window._sync_ready_state()
 
@@ -2701,6 +2707,9 @@ def test_desktop_loads_native_template_preview_without_modifying_source(
 
     assert window.template_preview_card.isHidden() is False
     assert window.template_preview_plane_combo.isEnabled() is False
+    window._show_review_page()
+    assert window.page_stack.currentIndex() == 2
+    window.review_details_disclosure.toggle_button.click()
     window.show()
     window.resize(900, 650)
     application.processEvents()
@@ -3835,7 +3844,7 @@ def test_desktop_window_verifies_and_renders_step_five_before_artifact_handoff(
     )
     assert window.generate_reference_pca_deformations_button.isEnabled() is True
     assert window.generate_reference_pca_deformations_button.text() == "Open Visualization"
-    assert "prepared automatically" in window.reference_pca_deformation_status_label.text()
+    assert "endpoint meshes are loaded" in window.reference_pca_deformation_status_label.text()
     window._show_run_page_from_results()
     assert window.page_stack.currentIndex() == 3
     window.start_atlas_button.click()
@@ -3891,7 +3900,7 @@ def test_desktop_can_select_a_saved_completed_run(monkeypatch, tmp_path, referen
         return QDialog.DialogCode.Accepted
 
     monkeypatch.setattr(ResultLibraryDialog, "exec", choose)
-    assert window.open_completed_run_button.text() == "Open results…"
+    assert window.open_completed_run_button.text() == "Open results"
     window.open_completed_run_button.click()
     application.processEvents()
 
@@ -3911,7 +3920,7 @@ def test_desktop_can_select_a_saved_completed_run(monkeypatch, tmp_path, referen
     assert window.open_completed_run_button.isEnabled() is False
     window._completed_result_review_failed("test failure")
     assert window.open_completed_run_button.isEnabled() is True
-    assert window.open_completed_run_button.text() == "Open results…"
+    assert window.open_completed_run_button.text() == "Open results"
     assert "full verification failed" in window.status_label.text()
     assert "full verification failed" in window.data_status_label.text()
     window.close()
@@ -4105,7 +4114,9 @@ def test_reference_pca_deformation_worker_reuses_a_verified_design(
 
     monkeypatch.setattr(
         "diffeoforge.desktop.widgets.verify_reference_pca_bundle",
-        lambda *args, **kwargs: SimpleNamespace(pca=SimpleNamespace(number_of_components=2)),
+        lambda *args, **kwargs: SimpleNamespace(
+            manifest={}, pca=SimpleNamespace(number_of_components=2)
+        ),
     )
     monkeypatch.setattr(
         "diffeoforge.desktop.widgets.create_reference_pca_deformation_design",
@@ -4131,9 +4142,12 @@ def test_reference_pca_deformation_worker_reuses_a_verified_design(
     )
     media = tmp_path / "verified-media"
 
-    def prepare(run_directory, project_directory, *, progress, cancelled):
+    def prepare(run_directory, project_directory, *, progress, cancelled,
+                bundle_directory, deformation_directory):
         assert run_directory == run
         assert project_directory == run.parent.parent
+        assert bundle_directory.parent == run / "analysis"
+        assert deformation_directory == result
         assert callable(progress) and not cancelled.is_set()
         calls.append(("media", run_directory))
         return media
@@ -4213,7 +4227,7 @@ def test_desktop_can_bind_interrupted_run_to_immutable_resume_successor(
 
     window = DiffeoForgeWindow()
     window._thread_pool = _InlineRunLookupPool()  # type: ignore[assignment]
-    assert window.resume_interrupted_run_button.text() == "Resume interrupted run…"
+    assert window.resume_interrupted_run_button.text() == "Resume interrupted run"
 
     window.resume_interrupted_run_button.click()
     application.processEvents()
@@ -4272,7 +4286,7 @@ def test_desktop_requires_explicit_confirmation_before_crash_recovery(
     monkeypatch.setattr(QMessageBox, "warning", _answer_yes_and_record(shown := []))
     window = DiffeoForgeWindow()
     window._thread_pool = pool  # type: ignore[assignment]
-    assert window.recover_abandoned_run_button.text() == "Recover after crash…"
+    assert window.recover_abandoned_run_button.text() == "Recover after crash"
 
     window.recover_abandoned_run_button.click()
     application.processEvents()
@@ -4297,8 +4311,8 @@ def test_desktop_requires_explicit_confirmation_before_crash_recovery(
 @pytest.mark.parametrize(
     ("button_name", "expected_action"),
     [
-        ("resume_interrupted_run_button", "Resume interrupted run…"),
-        ("recover_abandoned_run_button", "Recover after crash…"),
+        ("resume_interrupted_run_button", "Resume interrupted run"),
+        ("recover_abandoned_run_button", "Recover after crash"),
     ],
 )
 def test_desktop_explains_a_selected_run_that_cannot_be_continued(
@@ -4402,7 +4416,7 @@ def test_desktop_shows_progress_and_blocks_repeats_while_a_folder_is_inspected(
     assert isinstance(window._worker, _RunLookupWorker)
     assert queued == [window._worker]
     assert window.resume_interrupted_run_button.text() == "Inspecting selected folder…"
-    assert window.recover_abandoned_run_button.text() == "Recover after crash…"
+    assert window.recover_abandoned_run_button.text() == "Recover after crash"
     for label in (window.status_label, window.data_status_label):
         assert str(tmp_path) in label.text()
         assert "read-only" in label.text()
@@ -4421,7 +4435,7 @@ def test_desktop_shows_progress_and_blocks_repeats_while_a_folder_is_inspected(
     window._run_lookup_failed("test failure")
 
     assert window._worker is None
-    assert window.resume_interrupted_run_button.text() == "Resume interrupted run…"
+    assert window.resume_interrupted_run_button.text() == "Resume interrupted run"
     assert window.resume_interrupted_run_button.isEnabled() is True
     assert [title for title, _message in shown] == ["The selected folder could not be inspected"]
     assert "test failure" in window.data_status_label.text()

@@ -222,13 +222,13 @@ def test_genuine_both_approved_tie_flow_keeps_approval_credit(tmp_path, monkeypa
 
 
 @pytest.mark.parametrize("choice", ["Current", "Varifold", "No clear winner"])
-def test_reviewed_method_choice_through_real_footer(tmp_path, monkeypatch, choice):
+def test_reviewed_method_choice_through_paired_previews(tmp_path, monkeypatch, choice):
     import time
 
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     from pilot_view_helpers import wait_pilot_view
     from PySide6.QtCore import QTimer
-    from PySide6.QtWidgets import QApplication, QDialogButtonBox, QPushButton
+    from PySide6.QtWidgets import QApplication, QDialogButtonBox, QLabel, QPushButton
     from test_guided_pilot import run_batch
     from test_interactive_pilot import initial
     from test_pilot_region_feedback import reject
@@ -236,12 +236,27 @@ def test_reviewed_method_choice_through_real_footer(tmp_path, monkeypatch, choic
     from diffeoforge import pilot_capped_direction
     from diffeoforge.desktop.info_disclosure import InfoDisclosure
     from diffeoforge.desktop.pilot_assistant_context import context_for_view
+    from diffeoforge.desktop.pilot_method_comparison import MethodPreview
+    from diffeoforge.desktop import reference_calibration_dialog as pilot_dialog
     from diffeoforge.desktop.reference_calibration_dialog import ReferenceCalibrationDialog
     from diffeoforge.pilot_assistant import reply
 
     app = QApplication.instance() or QApplication([])
     snapshot = run_batch(initial(tmp_path), monkeypatch, capped=True)
     snapshot = reject(reject(snapshot, "guided-current"), "guided-varifold")
+    # The runner fixture records receipts only. Provide a real, hash-bound pair per method
+    # so this UI exercise also checks the worker, camera and the two reconstruction paths.
+    subject = guided.record(snapshot)["target"]
+    original = snapshot.study_directory / "inputs" / "subjects" / subject
+    digest = sha256_file(original)
+    pairs = {}
+    for candidate in snapshot.candidates:
+        reconstruction = tmp_path / (candidate.candidate_id + ".vtk")
+        reconstruction.write_bytes(original.read_bytes())
+        pairs[candidate.candidate_id] = (pilot_dialog.CalibrationQcPair(
+            "subject:" + subject, subject, original, reconstruction, True, digest, digest),)
+    monkeypatch.setattr(pilot_dialog, "collect_calibration_qc_pairs",
+                        lambda _root, candidate: pairs[candidate.candidate_id])
     # Only one arm has evidence for continuing past its cap. It cannot choose the method.
     monkeypatch.setattr(pilot_capped_direction, "_objective_tail", lambda c:
                         ((115, -20.), (120, -19.)) if c.candidate_id == "guided-varifold" else None)
@@ -277,16 +292,27 @@ def test_reviewed_method_choice_through_real_footer(tmp_path, monkeypatch, choic
 
     try:
         wait_pilot_view(dialog)
-        footer = dialog.next_step_button
         prepared = dialog._prepared_view
         assert prepared.guidance["fit_direction"] is None
-        assert [b for b in dialog.findChildren(QPushButton, "primary")
-                if b.isVisible() and b.isEnabled()] == [footer]
+        assert not any(b.isVisible() and b.isEnabled()
+                       for b in dialog.findChildren(QPushButton, "primary"))
         assert not any(w.title == "Optional control-point test"
                        for w in dialog.content.findChildren(InfoDisclosure))
-        assert {b.text() for b in dialog.content.findChildren(QPushButton)
-                if b.isVisible() and b.text().startswith("Inspect ")} >= {
+        assert {b.accessibleName() for b in dialog.content.findChildren(QPushButton)
+                if b.isVisible() and b.text() == "Inspect"} == {
             "Inspect Current fit", "Inspect Varifold fit"}
+        previews = dialog.content.findChildren(MethodPreview)
+        assert len(previews) == 2
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not all(p.canvas.original_model for p in previews):
+            app.processEvents()
+            time.sleep(.002)
+        left, right = (p.canvas for p in previews)
+        assert left.original_model.sha256 == right.original_model.sha256
+        assert left.reconstruction_model.path != right.reconstruction_model.path
+        assert left._scale == right._scale and left._home_view_size == right._home_view_size
+        left.set_view_preset("top")
+        assert left.camera_state() == right.camera_state()
         context, callbacks = context_for_view(dialog, prepared)
         for question in ("Which fit was better?", "More CP?", "What next?"):
             answer = reply(context, question)
@@ -296,14 +322,20 @@ def test_reviewed_method_choice_through_real_footer(tmp_path, monkeypatch, choic
             comparison, available=False, target=None,
             explanation="All selected forms have already been screened.")
         dialog._render(prepared=prepared)
-        assert "All selected forms" in dialog.status.text()
-        assert not any("No clear winner" in s for s in choose(footer.click, None))
+        app.processEvents()
+        assert any("All selected forms" in label.text() for label in
+                   dialog.content.findChildren(QLabel) if label.isVisible())
+        assert not any(b.text() == "Compare another specimen" for b in
+                       dialog.content.findChildren(QPushButton) if b.isVisible())
         prepared.guidance["provisional_comparison"] = comparison
         dialog._render(prepared=prepared)
+        app.processEvents()
         assert any("No clear winner" in s for s in choose(callbacks["choose_method"], None))
         assert journal.read_bytes() == prefix
 
-        choose(footer.click, choice)
+        button_text = "Compare another specimen" if choice == "No clear winner" else "Use " + choice
+        next(b for b in dialog.content.findChildren(QPushButton)
+             if b.text() == button_text and b.isVisible() and b.isEnabled()).click()
         deadline = time.monotonic() + 30
         while (dialog._worker or dialog._view_loading) and time.monotonic() < deadline:
             app.processEvents()
