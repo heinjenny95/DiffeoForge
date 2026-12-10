@@ -265,9 +265,9 @@ def review_modern_result(directory: Path | str) -> ModernResultReview:
 
     run_directory = Path(directory).expanduser().resolve()
     try:
-        from diffeoforge.modern_bundle import MANIFEST_NAME as BUNDLE_MANIFEST_NAME
-        from diffeoforge.modern_workflow import MANIFEST_NAME as WORKFLOW_MANIFEST_NAME
-        from diffeoforge.modern_workflow import verify_modern_workflow
+        from diffeoforge.legacy_results.bundle import MANIFEST_NAME as BUNDLE_MANIFEST_NAME
+        from diffeoforge.legacy_results.workflow import MANIFEST_NAME as WORKFLOW_MANIFEST_NAME
+        from diffeoforge.legacy_results.workflow import verify_modern_workflow
 
         workflow = verify_modern_workflow(run_directory)
     except (ImportError, OSError, RuntimeError, TypeError, ValueError) as error:

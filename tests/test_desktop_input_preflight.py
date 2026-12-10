@@ -319,11 +319,7 @@ def test_mesh_folder_selection_blocks_nonmanifold_source_before_parameter_step(
     application.processEvents()
 
 def _existing_alignment_cohort(window, tmp_path):
-    from diffeoforge.desktop.project_setup import DesktopEngine
 
-    window.engine_combo.setCurrentIndex(
-        window.engine_combo.findData(DesktopEngine.DEFORMETRICA_REFERENCE)
-    )
     directory = tmp_path / "existing-alignment"
     directory.mkdir()
     template = directory / "template.vtk"

@@ -8,9 +8,9 @@ atlas-derived shape variation. The desktop interface and command line share
 reproducible configurations and recorded scientific decisions.
 
 > **Pre-alpha research software.** Numerical completion does not establish
-> anatomical validity or scientific production readiness. The Deformetrica
-> reference route and experimental Modern Engine have separate evidence and
-> licensing requirements. See the [validation strategy](docs/VALIDATION_STRATEGY.md).
+> anatomical validity or scientific production readiness. New atlases use
+> Deformetrica 4.3. Completed experimental Modern results can still be opened
+> for inspection. See the [validation strategy](docs/VALIDATION_STRATEGY.md).
 
 ![Visualization using public synthetic example meshes](docs/images/visualization-synthetic.png)
 

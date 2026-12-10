@@ -5,7 +5,7 @@ The package contains the version identified by the DMG filename, supervised work
 and an isolated Deformetrica
 4.3.0 / Python 3.8 / Torch 1.6 CPU environment. On Apple Silicon the reference
 environment uses Rosetta 2. The application interface itself uses the selected
-native architecture. GPU/MPS and the optional Modern engine are not included.
+native architecture. This build uses CPU computation.
 The Rosetta 2 reference runtime on Apple Silicon is supported through macOS 27.
 
 INSTALL
@@ -30,7 +30,7 @@ pip installation is needed. The example is a software check, not anatomy approva
 The first KeOps computation compiles formula-specific CPU kernels and can take
 several minutes. Later runs reuse the local cache. This one-time setup is separate
 from optimization iterations; detailed compiler messages remain in the run log.
-Under Atlas stopping rule, Run until morphospace stabilizes · no iteration limit
+Under Atlas stopping rule, Morphospace stability · no iteration limit
 uses the 200- and 400-iteration stability checks with an open-ended joint fit.
 Cancellation and technical stops still apply.
 

@@ -1,5 +1,8 @@
 # Modern complete-cycle checkpoints
 
+> **Archived experiment.** DiffeoForge retired the Modern engine in v256.
+> This guide describes earlier builds. See the [current desktop guide](USER_GUIDE.md).
+
 Status: **implemented private state and guarded successor-recovery contract**
 
 Every newly started Modern workflow writes an immutable checkpoint after the

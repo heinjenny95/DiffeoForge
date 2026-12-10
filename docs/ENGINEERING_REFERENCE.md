@@ -6,6 +6,9 @@ homepage to keep the entry point readable. Start with the
 Version-specific paragraphs below describe their original engineering milestones;
 they do not identify the executable installed on a particular computer.
 
+Deformetrica 4.3 is the only computation backend from v256 onward. For previously
+saved Modern results, see [existing results](USER_GUIDE.md#existing-results).
+
 > [!WARNING]
 > **Pre-alpha research software.** DiffeoForge is not yet validated for
 > scientific production use. Its reference backend can invoke exact
@@ -117,15 +120,12 @@ the source run.
 
 - **No hidden defaults:** effective values are written to every run manifest.
 - **Engine independence:** workflow logic is separated from numerical engines.
-- **Deformetrica-first product:** the established backend is recommended while
-  a replacement engine remains experimental until it passes evidence gates.
+- **Deformetrica execution:** the validated request and the runtime are recorded separately.
 - **Fail before compute:** invalid paths, meshes, units, and parameter ranges
   should be detected before an expensive run starts.
 - **Immutable runs:** inputs, configuration, software versions, hashes, logs,
   and outputs are stored together and never silently overwritten.
-- **Explicit remote execution:** packaging never uploads; the separate remote client
-  uses an exact operator-selected endpoint, bearer authentication, TLS off-loopback,
-  and explicit terminal-data deletion. Retention policy and cost remain explicit.
+- **Local data:** project preparation and computation keep specimen files local.
 - **Scientific validation:** numerical plausibility is not treated as evidence
   of equivalence or correctness.
 - **No AI dependency:** AI tools may assist development, but users will never
@@ -172,7 +172,7 @@ This repository currently provides:
   display proxies, and approved project preparation transforms one full-resolution
   surface at a time instead of retaining the full cohort;
 - an optional PySide6 desktop preview for non-overwriting mesh-folder
-  validation, modern/reference project creation, effective-parameter review,
+  validation, Deformetrica project creation, effective-parameter review,
   hash-bound reference-environment and future-prelaunch inspection plus
   approval-bound read-only reference preparation status with an exact,
   non-overwriting JSON provenance export and strict external-hash saved-report
@@ -185,19 +185,7 @@ This repository currently provides:
   bundle and publishing only independently inspected exact-inventory evidence,
   plus a hash-bound, explicitly unreviewed installed-distribution metadata and
   license-file inventory and a deterministic CycloneDX 1.7 generator/verifier
-  that preserves incomplete-composition and nonapproval boundaries,
-  shared-core workload/preflight evidence, and a verified Modern-only
-  start/live-event/cancel screen followed automatically by a fully reverified
-  Atlas/PCA/QC summary with embedded optimizer-convergence, PC1/PC2, and
-  PC2/PC3 plots and
-  inventory-bound artifact handoff;
-- a portable, exact-inventory Modern atlas request plus a private authenticated
-  HTTP(S) server/client with a bounded persistent queue, reconnectable progress,
-  cooperative cancellation, explicit terminal-data deletion, and fully verified
-  request-bound downloads without silent local fallback, plus an explicit desktop
-  server route with token/CA selection, raw-mesh upload authorization, persistent
-  session reconnection, detach-without-cancel behavior, and confirmation-gated terminal
-  server-copy deletion that retains local evidence;
+  that preserves incomplete-composition and nonapproval boundaries;
 - supervised source-level Deformetrica execution followed by strict momenta and
   control-point import, a source-bound deterministic linear-PCA bundle, and the
   shared verified Results & PCA screen;
@@ -209,7 +197,7 @@ This repository currently provides:
   folder importers that match
   mesh stems, reject incomplete or mixed-coordinate-system cohorts, and preserve
   coordinate values without implicit RAS/LPS conversion, unit conversion, or sliding,
-  configurable landmark-guided alignment for either engine, with landmarks restricted
+  configurable landmark-guided alignment, with landmarks restricted
   to homologous orientation and explicit complete-surface shape normalization,
   published PAMS compatibility, size-preserving form analysis, and legacy landmark
   scaling; read-only convergence/residual/scale preview plus preprocessing-only scaling
@@ -250,37 +238,20 @@ This repository currently provides:
 - terminal interruption capture, explicit unclean-stop recovery, and
   provenance-bound checkpoint successors;
 - contribution and AI-usage policies suitable for public research software;
-- an experimental dense-PyTorch numerical baseline with full per-subject
-  Current/Varifold objective and gradient comparisons against Deformetrica 4.3,
-  plus deterministic momenta-only and full-parameter block-optimization
-  prototypes with versioned CC0 evidence and cross-platform CI.
-- an immutable experimental modern-atlas result bundle containing estimated
-  template/reconstruction meshes, parameters, optimizer history, a semantically
-  verified objective/gradient convergence SVG, artifact hashes, a complete
-  open CSV/JSON momenta-PCA handoff, static PCA SVG plots, and
-  reproducible mean/±PC deformation meshes;
-- an experimental end-to-end modern workflow that inventories a mesh folder,
-  optionally applies labelled-landmark Procrustes transforms, initializes and
-  runs the CPU/float64 engine, and publishes a doubly verified immutable run;
-- deterministic raw/effective-input and generated-output mesh-quality evidence
-  with explicit topology/triangle gates, JSON/CSV reports, local face-area
-  ratios, atomic rejection, and verifier-side recomputation;
-- a pre-compute configured-engine workload plan with instrumented all-pairs
-  operation-count formulas, exact dense/blockwise execution-tile payloads,
-  host observations, and explicit refusal to invent peak-RAM or runtime
-  predictions;
-- versioned live workflow and committed optimizer-decision events used by the
-  CLI and transported unchanged by a strict child-process desktop worker,
-  including reviewed-configuration hash binding and nonpublishing cooperative
-  cancellation; a Qt-independent parent controller validates event identity,
-  sequence, lifecycle, exit status, bounded diagnostics, and completed results
-  without invented percent-complete or ETA claims;
+- read-only verification of supported archived Modern workflows and atlas bundles;
+- [structural mesh checks](MESH_QUALITY.md) before preparation and execution;
 - a desktop run-management path with completed-run discovery, independently
   verified interrupted-run checkpoints, explicit crash reconciliation,
-  immutable resume successors, remote reconnect state, observed-rate ETA
+  immutable resume successors, observed-rate ETA
   bounds, and live reference-backend CPU/RAM process-tree telemetry; optional
   CUDA telemetry is labelled device-wide and never attributed solely to one
-  WSL/container run;
+  WSL/container run.
+
+<details>
+<summary>Historical engineering milestones through v255</summary>
+
+The Modern experiments described here are retired.
+
 - an opt-in fresh-process objective/gradient benchmark with explicit subject
   selection, raw repeats, sampled process RSS, exact provenance, explicit
   standard/recompute blockwise measurement, separately recorded benchmark-only
@@ -364,6 +335,9 @@ command-pipe EOF requests cooperative cancellation on every platform.
 Versioned private markers and OS-released
 leases now support exact-destination, read-only discovery after hard crashes;
 automatic deletion and automatic recovery remain deliberately unavailable.
+
+</details>
+
 DiffeoForge can also load selected meshes outside the GUI thread and render
 deterministic native XY/XZ/YZ wireframe projections with an explicit
 display-edge budget and exact source hash. The separate guided landmark editor
@@ -393,9 +367,8 @@ retained-integrity-verifier refinement has also completed re-observation. No
 usable-installer or release claim follows from either compilation or lifecycle
 evidence.
 DiffeoForge still does not provide triangle-triangle self-intersection detection or promise
-CPU/GPU equivalence or 300-specimen production performance. See the [modern-workflow
-documentation](MODERN_WORKFLOW.md) and [reference-backend
-documentation](REFERENCE_BACKEND.md) for the exact boundaries.
+CPU/GPU equivalence or 300-specimen production performance. See the
+[reference backend](REFERENCE_BACKEND.md) for the exact boundaries.
 Reference projects at 300 subjects and approximately 10,000 faces now fail closed
 unless checkpoints are written at least every five iterations and the output filesystem
 has a measured run-plus-resume reserve. See the
@@ -429,177 +402,15 @@ as exploratory, geometry-scaled starting values in both the YAML and report.
 See the [first-run workflow](FIRST_RUN.md) for every check, parameter rule,
 override, and scientific boundary.
 
-Both engine routes expose the same deterministic structural mesh checks before
+Deformetrica preflight checks mesh structure before
 expensive execution: duplicate faces, isolated vertices, non-manifold edges,
 inconsistent face orientation, and zero-area faces block the run. Open surfaces
 and disconnected components are reported for explicit study-level review rather
 than silently repaired. The exact limitations are documented in
 [Mesh quality](MESH_QUALITY.md).
 
-For the experimental modern engine, no XML or historical Python environment is
-needed. Generate and review its separate explicit configuration, then create
-and verify one immutable Atlas/PCA run:
-
-```powershell
-python -m pip install -e ".[modern-engine]"
-diffeoforge modern-init "C:\path\to\meshes" --units millimeter
-# Review modern-atlas.yaml. Generated parameter values are exploratory.
-diffeoforge modern-plan modern-atlas.yaml
-# Review modern-atlas.workload/workload.html. It is not a runtime forecast.
-# Optional measured microbenchmark; subject count is always explicit.
-diffeoforge modern-benchmark modern-atlas.yaml --subjects 5
-# Optional full-optimizer pilot; both subjects and cycle cap are explicit.
-diffeoforge modern-optimizer-benchmark modern-atlas.yaml --subjects 5 --cycles 3
-diffeoforge modern-optimizer-benchmark-verify modern-atlas.optimizer-benchmark
-diffeoforge modern-optimizer-benchmark-design modern-atlas.yaml `
-  --subjects 5 20 68 --cycles 1 3 --repeats 3
-diffeoforge modern-optimizer-benchmark-design-verify modern-atlas.optimizer-study
-diffeoforge modern-optimizer-benchmark-study `
-  modern-atlas.optimizer-study modern-atlas.yaml
-diffeoforge modern-optimizer-benchmark-study-status modern-atlas.optimizer-study.run
-diffeoforge modern-optimizer-benchmark-study-verify modern-atlas.optimizer-study.run
-diffeoforge modern-benchmark-design examples/minimal-modern-atlas-blockwise.yaml `
-  --subjects 1 3 5 --repeats 5 --warmups 1 --order-seed 20260722
-diffeoforge modern-benchmark-design-verify `
-  minimal-modern-atlas-blockwise.benchmark-study
-diffeoforge modern-run modern-atlas.yaml
-diffeoforge modern-verify modern-atlas-run
-# If a prior hard crash left private state, inspect it without changing files:
-diffeoforge modern-private-status modern-atlas-run
-# If the exact candidate is abandoned and has complete-cycle checkpoints,
-# freeze a separate prospective recovery plan without changing the source:
-diffeoforge modern-checkpoint-recovery-init `
-  .modern-atlas-run.tmp-0123456789abcdef0123456789abcdef `
-  --output modern-atlas-run-recovery
-diffeoforge modern-checkpoint-recovery-verify modern-atlas-run-recovery
-# The explicit modern-run command remains a separate compute decision.
-diffeoforge modern-run `
-  modern-atlas-run-recovery/modern-checkpoint-recovery.yaml
-diffeoforge modern-checkpoint-recovery-verify-run `
-  modern-atlas-run-recovery modern-atlas-run-recovery-modern-run
-```
-
-Optimizer studies stream each committed block decision from their isolated
-worker. The CLI shows exact decision counts, elapsed optimizer time, and—after
-the first completed decision—a low-confidence observed-rate ETA to the declared
-decision cap. This is not percent convergence, a fitted scaling model, or a
-forecast of when the scientific solution is converged.
-
-The status command classifies a held lease as active and a released valid lease
-as abandoned. Unattributed, invalid, indeterminate, and symbolic-link candidates
-fail closed and require explicit review. It never deletes, renames, resumes, or
-publishes. See the [private-run discovery contract](PRIVATE_RUN_DISCOVERY.md).
-
-For high-face-count Modern experiments, the desktop can write an explicit exact
-`256 × 256` blockwise plan and Step 3 reports the supplied face counts, complete
-logical all-pairs dimensions, and largest execution tile. Ordinary Gaussian
-evaluation uses centered rank-2 matrix arithmetic rather than rank-3 XYZ
-difference tensors. Its analytical backward reconstructs kernels instead of
-retaining their construction matrices for every subject; backward-compatible
-XYZ payload fields are conservative
-dense-equivalent planning values. A synthetic
-10,000-face pre-compute contract is covered by automated tests. This is not a
-full-atlas performance claim, automatic safe preset, or proof that 300 subjects
-are feasible. See the [high-detail surface workflow
-foundation](HIGH_DETAIL_SURFACES.md).
-
-For a configured blockwise plan, the microbenchmark can explicitly measure the
-experimental recompute graph in separate fresh processes with
-`--tile-autograd-strategy recompute`. This is a benchmark-only override, not a
-`modern-run` setting, safe preset, peak-RAM claim, or automatic comparison.
-
-It can also measure one effective rectangular tile plan without editing the
-reviewed YAML. Both sizes are required together, and the resulting strict v0.4
-report preserves source-declared and effective plans separately:
-
-```powershell
-diffeoforge modern-benchmark modern-atlas.yaml --subjects 5 `
-  --query-tile-size 128 --source-tile-size 256
-```
-
-Before collecting a paired study, freeze its pre-results design:
-
-```powershell
-diffeoforge modern-benchmark-design modern-atlas.yaml `
-  --subjects 5 20 50 --repeats 7
-```
-
-The immutable JSON/sidecar/HTML artifact records the exact condition order but
-does not execute, compare, or rank benchmarks. See the
-[prospective benchmark-design protocol](MODERN_BENCHMARK_STUDY.md).
-
-Execute or resume that exact design with one command:
-
-```powershell
-diffeoforge modern-benchmark-study modern-atlas.benchmark-study `
-  modern-atlas.yaml
-```
-
-Every condition remains a separate verified benchmark v0.3 report. The runner
-publishes only integrity hashes and completion state, never a winner or
-performance claim. While it runs, the CLI prints exact verified-condition
-counts and identities, never elapsed-time percentages or ETA.
-
-Inspection is read-only, and completed evidence has a dedicated verifier:
-
-```powershell
-diffeoforge modern-benchmark-study-status modern-atlas.benchmark-study.run
-diffeoforge modern-benchmark-study-verify modern-atlas.benchmark-study.run
-```
-
-Freeze a prospective full-factorial multi-tile design from the same reviewed
-base config, without running any condition:
-
-```powershell
-diffeoforge modern-benchmark-matrix-design modern-atlas.yaml `
-  --subjects 5 20 50 `
-  --tile-shape 64x64 --tile-shape 128x256 --repeats 7
-```
-
-The CLI reviews the exact cell and condition count before atomically publishing
-strict `matrix-design.json`, SHA-256 sidecar, and escaped HTML. Ordered query ×
-source shapes remain distinct, every cell contains adjacent `standard` and
-`recompute` conditions, and a 1000-condition ceiling catches accidental
-combinatorial explosions. This implements only the pre-results design gate in
-[ADR 0004](decisions/0004-prospective-multi-tile-matrix.md). The existing
-v0.1 single-tile study remains unchanged.
-
-```powershell
-diffeoforge modern-benchmark-matrix-design-verify `
-  modern-atlas.benchmark-matrix
-```
-
-Execute or resume the exact frozen matrix, then inspect or fully verify its
-separate raw v0.4 reports:
-
-```powershell
-diffeoforge modern-benchmark-matrix-study `
-  modern-atlas.benchmark-matrix modern-atlas.yaml
-diffeoforge modern-benchmark-matrix-study-status `
-  modern-atlas.benchmark-matrix.run
-diffeoforge modern-benchmark-matrix-study-verify `
-  modern-atlas.benchmark-matrix.run
-```
-
-The v0.2 matrix runner follows only a verified contiguous prefix, reconciles a
-valid report found ahead of atomic state after interruption, and rejects the
-unsafe inverse. Progress contains exact condition counts and tile identity, not
-percentages or ETA. It never aggregates results, chooses a winner, or creates a
-preset. See the
-[matrix study protocol](MODERN_BENCHMARK_MATRIX_STUDY.md).
-
-Generated configurations declare dense evaluation explicitly. The exact
-non-approximate blockwise path can instead be requested without code:
-
-```powershell
-diffeoforge modern-init "C:\path\to\meshes" --units millimeter `
-  --pairwise-mode blockwise --query-tile-size 256 --source-tile-size 256
-```
-
-Those tile values are user choices, not validated presets. Both `modern-plan`
-and `modern-benchmark` execute the reviewed dense or blockwise plan and record
-logical all-pairs dimensions separately from the largest single execution
-tile. They do not claim that the tile bound is total or peak RAM.
+The [v255 command examples](https://github.com/heinjenny95/DiffeoForge/blob/cb1b9689340d5396d02ad695973049428b9ba1ff/docs/ENGINEERING_REFERENCE.md#first-run-from-a-mesh-directory)
+record the retired experimental workflow for reproducibility.
 
 ## Developer quick start
 
@@ -609,7 +420,7 @@ DiffeoForge currently requires Python 3.11 or newer.
 python -m venv .venv
 source .venv/bin/activate  # Windows PowerShell: .venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
-python -m pip install -e ".[dev]"
+python -m pip install -e ".[dev,desktop,sbom-builder]"
 
 diffeoforge validate examples/minimal-atlas.yaml
 diffeoforge prepare examples/minimal-atlas.yaml --run-id synthetic-smoke
@@ -618,24 +429,6 @@ diffeoforge compare-reference examples/runs/synthetic-smoke reference/synthetic-
 pytest
 ruff check .
 ```
-
-Modern-engine contributors install its optional dependency set and run the
-machine-readable primitive comparison separately:
-
-```bash
-python -m pip install -e ".[dev,modern-engine]"
-python -m diffeoforge.engine.reference \
-  reference/modern-engine-v0.1/deformetrica-4.3.0-primitives.json
-python -m diffeoforge.engine.reference \
-  reference/modern-engine-v0.2/deformetrica-4.3.0-objective.json
-diffeoforge modern-run examples/minimal-modern-atlas.yaml \
-  --output modern-synthetic-smoke
-diffeoforge modern-verify modern-synthetic-smoke
-```
-
-The primitive comparisons remain correctness probes. `modern-run` is an
-experimental atlas command with a stricter artifact boundary, but it remains
-subject to the validation and scaling gates in the modern-engine documentation.
 
 The bundled example uses one template and five deterministic synthetic meshes.
 It exercises geometry preflight and immutable run preparation without private
@@ -661,39 +454,13 @@ and workflow for another mesh directory.
 
 ## Documentation
 
+- [Desktop user guide](USER_GUIDE.md)
 - [Project specification](PROJECT_SPECIFICATION.md)
 - [Architecture](ARCHITECTURE.md)
 - [High-resolution mesh intake](HIGH_RESOLUTION_INPUTS.md)
-- [Portable Modern atlas execution on a server](REMOTE_ATLAS_EXECUTION.md)
 - [Deformetrica reference backend](REFERENCE_BACKEND.md)
 - [Managed Windows reference runtime](MANAGED_REFERENCE_RUNTIME.md)
-- [Modern-engine feasibility baseline](MODERN_ENGINE_FEASIBILITY.md)
-- [Experimental momenta-only optimizer](MOMENTA_OPTIMIZER.md)
-- [Experimental full atlas optimizer](FULL_ATLAS_OPTIMIZER.md)
-- [Immutable modern atlas result bundle](MODERN_ATLAS_BUNDLE.md)
-- [Experimental modern mesh-folder workflow](MODERN_WORKFLOW.md)
-- [Verified Modern optimizer continuation](MODERN_CONTINUATION.md)
-- [Modern complete-cycle checkpoints](MODERN_CHECKPOINTS.md)
-- [Guarded Modern checkpoint recovery](MODERN_CHECKPOINT_RECOVERY.md)
-- [Exact complete-cycle optimizer continuation](MODERN_STATEFUL_RESUME.md)
 - [Deterministic mesh-quality evidence](MESH_QUALITY.md)
-- [Modern configured-engine workload planning](MODERN_WORKLOAD.md)
-- [Versioned modern progress events](MODERN_PROGRESS.md)
-- [Modern objective/gradient benchmark protocol](MODERN_BENCHMARK.md)
-- [Modern multi-cycle optimizer benchmark](MODERN_OPTIMIZER_BENCHMARK.md)
-- [Single-block optimizer boundary reuse](SINGLE_BLOCK_BOUNDARY_REUSE.md)
-- [Symmetric blockwise Current and Varifold self terms](SYMMETRIC_CURRENT_TILES.md)
-- [RK2 first-stage reuse](RK2_STAGE_REUSE.md)
-- [Recompute query-tile checkpoint grouping](RECOMPUTE_QUERY_GROUPS.md)
-- [Prospective optimizer scaling design](MODERN_OPTIMIZER_BENCHMARK_DESIGN.md)
-- [Centered Gaussian matrix evaluation](CENTERED_GAUSSIAN_MATRIX.md)
-- [Fused recomputed Current tiles](FUSED_RECOMPUTED_CURRENT_TILES.md)
-- [Modern optimizer convergence evidence](MODERN_OPTIMIZER_CONVERGENCE.md)
-- [Experimental Modern L-BFGS direction](MODERN_LBFGS.md)
-- [Experimental multi-rate atlas optimization](MODERN_MULTIRATE_OPTIMIZATION.md)
-- [Experimental Strong-Wolfe line search](MODERN_STRONG_WOLFE.md)
-- [Modern relative-objective stopping semantics](MODERN_OBJECTIVE_STOPPING.md)
-- [Bounded-memory blockwise Gaussian primitives](BLOCKWISE_GAUSSIAN.md)
 - [Landmark-based Procrustes alignment](PROCRUSTES_ALIGNMENT.md)
 - [MARGO human mandible dataset intake](MARGO_DATASET_INTAKE.md)
 - [Data-assisted Deformetrica parameter guidance](DATA_ASSISTED_PARAMETERS.md)
@@ -705,7 +472,6 @@ and workflow for another mesh directory.
 - [Quantitative atlas comparison](ATLAS_COMPARISON.md)
 - [Scientific atlas completion report](SCIENTIFIC_ATLAS_REPORT.md)
 - [PCA of atlas-derived subject features](ATLAS_PCA.md)
-- [Modern paired PCA stability evidence](MODERN_PCA_STABILITY.md)
 - [Verified PCA of Deformetrica momenta](REFERENCE_PCA.md)
 - [Desktop executable and installer architecture](DESKTOP_DISTRIBUTION.md)
 - [Reproducible Windows installer build contract](WINDOWS_INSTALLER_CONTRACT.md)
@@ -719,7 +485,6 @@ and workflow for another mesh directory.
 - [Frozen dependency metadata evidence](DESKTOP_DEPENDENCY_METADATA_EVIDENCE.md)
 - [Deterministic Windows CycloneDX 1.7 SBOM](DESKTOP_SBOM.md)
 - [ADR 0005: deterministic CycloneDX 1.7 post-build SBOM](decisions/0005-cyclonedx-post-build-sbom.md)
-- [Versioned desktop worker protocol](DESKTOP_WORKER.md)
 - [Desktop project-setup preview](DESKTOP_PREVIEW.md)
 - [Desktop reference prelaunch contract](REFERENCE_PRELAUNCH.md)
 - [Read-only reference preparation plan](REFERENCE_PREPARATION_PLAN.md)
@@ -746,13 +511,47 @@ and workflow for another mesh directory.
 - [Frozen Deformetrica CPU container](CONTAINER_REFERENCE.md)
 - [First-run workflow](FIRST_RUN.md)
 - [Result-report interpretation](RESULT_REPORT.md)
-- [Scientific atlas completion report](SCIENTIFIC_ATLAS_REPORT.md)
 - [Checkpoint, interruption, and resume](RESUME_AND_RECOVERY.md)
 - [Release checklist](RELEASE_CHECKLIST.md)
 - [Validation strategy](VALIDATION_STRATEGY.md)
 - [Roadmap](../ROADMAP.md)
 - [Contributing](../CONTRIBUTING.md)
 - [AI usage](../AI_USAGE.md)
+
+### Historical engine work
+
+These records describe retired experiments. For supported archived files, see
+[existing results](USER_GUIDE.md#existing-results).
+
+- [Portable Modern atlas execution on a server](REMOTE_ATLAS_EXECUTION.md)
+- [Modern-engine feasibility baseline](MODERN_ENGINE_FEASIBILITY.md)
+- [Experimental momenta-only optimizer](MOMENTA_OPTIMIZER.md)
+- [Experimental full atlas optimizer](FULL_ATLAS_OPTIMIZER.md)
+- [Immutable modern atlas result bundle](MODERN_ATLAS_BUNDLE.md)
+- [Experimental modern mesh-folder workflow](MODERN_WORKFLOW.md)
+- [Verified Modern optimizer continuation](MODERN_CONTINUATION.md)
+- [Modern complete-cycle checkpoints](MODERN_CHECKPOINTS.md)
+- [Guarded Modern checkpoint recovery](MODERN_CHECKPOINT_RECOVERY.md)
+- [Exact complete-cycle optimizer continuation](MODERN_STATEFUL_RESUME.md)
+- [Modern configured-engine workload planning](MODERN_WORKLOAD.md)
+- [Versioned modern progress events](MODERN_PROGRESS.md)
+- [Modern objective/gradient benchmark protocol](MODERN_BENCHMARK.md)
+- [Modern multi-cycle optimizer benchmark](MODERN_OPTIMIZER_BENCHMARK.md)
+- [Single-block optimizer boundary reuse](SINGLE_BLOCK_BOUNDARY_REUSE.md)
+- [Symmetric blockwise Current and Varifold self terms](SYMMETRIC_CURRENT_TILES.md)
+- [RK2 first-stage reuse](RK2_STAGE_REUSE.md)
+- [Recompute query-tile checkpoint grouping](RECOMPUTE_QUERY_GROUPS.md)
+- [Prospective optimizer scaling design](MODERN_OPTIMIZER_BENCHMARK_DESIGN.md)
+- [Centered Gaussian matrix evaluation](CENTERED_GAUSSIAN_MATRIX.md)
+- [Fused recomputed Current tiles](FUSED_RECOMPUTED_CURRENT_TILES.md)
+- [Modern optimizer convergence evidence](MODERN_OPTIMIZER_CONVERGENCE.md)
+- [Experimental Modern L-BFGS direction](MODERN_LBFGS.md)
+- [Experimental multi-rate atlas optimization](MODERN_MULTIRATE_OPTIMIZATION.md)
+- [Experimental Strong-Wolfe line search](MODERN_STRONG_WOLFE.md)
+- [Modern relative-objective stopping semantics](MODERN_OBJECTIVE_STOPPING.md)
+- [Bounded-memory blockwise Gaussian primitives](BLOCKWISE_GAUSSIAN.md)
+- [Modern paired PCA stability evidence](MODERN_PCA_STABILITY.md)
+- [Versioned desktop worker protocol](DESKTOP_WORKER.md)
 
 ## Data policy
 

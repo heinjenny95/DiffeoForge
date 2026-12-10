@@ -6,8 +6,6 @@ import pytest
 from test_desktop_pilot_responsiveness import _wait
 from test_desktop_pilot_responsiveness import pilot_window as _pilot_window
 
-from diffeoforge.desktop.project_setup import DesktopEngine
-
 pilot_window = _pilot_window
 
 
@@ -16,8 +14,6 @@ pilot_window = _pilot_window
 def test_unfinished_saved_pilot_is_the_primary_open_action(pilot_window, monkeypatch, status):
     _, window, source = pilot_window
     snapshot = replace(source, status=status)
-    window.engine_combo.setCurrentIndex(
-        window.engine_combo.findData(DesktopEngine.DEFORMETRICA_REFERENCE))
     monkeypatch.setattr(window, "_saved_pilot_status", lambda *_: snapshot)
     monkeypatch.setattr(window, "_reference_calibration_plan_matches_current_inputs", lambda: True)
     monkeypatch.setattr(window, "_bound_project_matches_form", lambda: True)

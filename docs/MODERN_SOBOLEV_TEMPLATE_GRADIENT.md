@@ -1,5 +1,8 @@
 # Modern Sobolev template-gradient kernel
 
+> **Archived experiment.** DiffeoForge retired the Modern engine in v256.
+> This guide describes earlier builds. See the [current desktop guide](USER_GUIDE.md).
+
 Status: **implemented as an explicit Engine 1.6 workflow option and passing a
 prospective 236-subject 5k full-atlas non-inferiority gate; still opt-in**
 

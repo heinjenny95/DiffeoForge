@@ -27,8 +27,8 @@ preprocessing/aligned-<fingerprint>/
 
 `raw/` contains byte-identical copies with their original names, formats, and
 SHA-256 values. `aligned-vtk/` contains deterministic ASCII legacy VTK triangle
-surfaces after the approved similarity transforms. Both the Deformetrica and
-Modern routes consume only `aligned-vtk/`. DiffeoForge does not also write
+surfaces after the approved similarity transforms. Deformetrica consumes
+the `aligned-vtk/` copies. DiffeoForge does not also write
 transformed PLY, OBJ, and STL variants: one canonical downstream representation
 avoids several numerically identical but provenance-ambiguous products.
 

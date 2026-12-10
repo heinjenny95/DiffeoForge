@@ -249,7 +249,7 @@ def _review_atlas(
 ) -> ModernResultReview:
     run = Path(run_directory).expanduser().resolve()
     try:
-        from diffeoforge.modern_workflow import MANIFEST_NAME as modern_manifest
+        from diffeoforge.legacy_results.workflow import MANIFEST_NAME as modern_manifest
 
         if (run / modern_manifest).is_file():
             return review_modern_result(run)
@@ -542,7 +542,7 @@ def _pca_stability_evidence(
     if (root / REFERENCE_PCA_STABILITY_MANIFEST).is_file():
         artifact = verify_reference_pca_stability(root)
     else:
-        from diffeoforge.modern_pca_stability import (  # local optional-heavy import
+        from diffeoforge.legacy_results.pca import (  # local optional-heavy import
             MODERN_PCA_STABILITY_MANIFEST,
             verify_modern_pca_stability,
         )

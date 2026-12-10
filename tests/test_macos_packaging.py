@@ -14,7 +14,6 @@ ROOT = Path(__file__).resolve().parents[1] / "distribution/macos"
 
 @pytest.mark.parametrize("entry,module,method", [
     ("diffeoforge_desktop.py", "diffeoforge.desktop.app", "main"),
-    ("diffeoforge_worker.py", "diffeoforge.desktop.worker", "_process_main"),
     ("diffeoforge_reference_worker.py", "diffeoforge.desktop.reference_worker_harness", "main"),
     ("diffeoforge_reference_preparation_worker.py",
      "diffeoforge.desktop.reference_preparation_worker_harness", "main"),
@@ -36,6 +35,22 @@ def test_frozen_mac_entrypoints_configure_then_use_the_correct_parent_protocol(
     except SystemExit as exit_event:
         assert exit_event.code is None
     assert calls == ["configure", "main"]
+
+
+def test_frozen_mac_mesh_worker_forwards_filter_arguments(monkeypatch):
+    bootstrap = ModuleType("macos_bootstrap")
+    calls = []
+    bootstrap.configure_runtime_path = lambda: calls.append("configure")
+    worker = ModuleType("diffeoforge.mesh_filter_worker")
+    worker.main = lambda argv: calls.append(argv)
+    monkeypatch.setitem(sys.modules, "macos_bootstrap", bootstrap)
+    monkeypatch.setitem(sys.modules, "diffeoforge.mesh_filter_worker", worker)
+    args = ["distances", "source", "output"]
+    monkeypatch.setattr(sys, "argv", ["worker", "--mesh-filter-worker", *args])
+    with pytest.raises(SystemExit) as exit_event:
+        runpy.run_path(str(ROOT / "diffeoforge_worker.py"), run_name="__main__")
+    assert exit_event.value.code is None
+    assert calls == ["configure", args]
 
 
 def bootstrap():

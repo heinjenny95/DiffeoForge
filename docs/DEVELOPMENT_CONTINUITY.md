@@ -1,5 +1,17 @@
 # Development continuity
 
+## dev256 — Deformetrica-only execution
+
+New desktop and command-line runs use Deformetrica. The experimental Modern
+optimizer, remote execution path, benchmark commands and optional installation
+extra have been retired. The desktop mesh worker still isolates native filters.
+Deformetrica keeps its pinned Torch runtime separate from the desktop.
+
+Use Open results for a completed legacy workflow. The read-only verifiers check
+the bound manifests, artifacts and stored checkpoint data without importing a
+compute backend. Legacy configurations are excluded from resumable projects.
+Earlier release tags preserve the original implementation for reproducibility.
+
 ## dev255 — desktop workflow in light and dark
 
 All seven workflow pages share the step navigation and a collapsible contextual

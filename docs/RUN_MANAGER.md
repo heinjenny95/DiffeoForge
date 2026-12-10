@@ -7,8 +7,7 @@ destination and engine, current workflow phase, optimizer observations, an
 append-only event view, cancellation state, and independently reconciled terminal
 result. The start page provides bounded discovery for completed results,
 interrupted Deformetrica runs with verified checkpoints, and nonterminal runs left
-after a crash. Remote execution keeps a persistent reconnect folder and does not
-implicitly cancel a server job when the app closes.
+after a crash. See [interruption and recovery](RESUME_AND_RECOVERY.md).
 
 ## Progress and ETA
 
@@ -19,10 +18,6 @@ trend is stable enough—a bounded likely stopping window. The cap ETA is an upp
 bound, not a convergence forecast. The trend window is labelled an estimate and
 disappears when it is not defensible. Slowdown relative to the earlier observed
 rate is reported as resource contention.
-
-Modern progress counts exact completed workflow stages and committed optimizer
-decisions. It does not turn those counts into a fictitious elapsed-time percentage
-or runtime ETA.
 
 ## CPU, RAM, and GPU
 

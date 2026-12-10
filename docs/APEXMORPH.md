@@ -1,5 +1,8 @@
 # Apexmorph research and acceptance
 
+> **Archived proposal.** The experimental engine was retired in v256.
+> See the [desktop guide](USER_GUIDE.md) for current workflows.
+
 Apexmorph is the name of the experimental engine called Modern in earlier
 benchmarks and saved runs. Its primary local fitting target is long, thin
 projections near the distal end of a shape. Cohorts may differ substantially in

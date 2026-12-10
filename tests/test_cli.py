@@ -52,18 +52,8 @@ def test_package_module_entrypoint_exposes_the_same_cli(tmp_path: Path) -> None:
     assert version.stderr == ""
     assert help_result.returncode == 0
     assert help_result.stdout.startswith("usage: diffeoforge ")
-    assert "modern-private-status" in help_result.stdout
-    assert "modern-benchmark-matrix-design" in help_result.stdout
-    assert "modern-optimizer-benchmark" in help_result.stdout
-    assert "modern-optimizer-benchmark-verify" in help_result.stdout
-    assert "modern-checkpoint-recovery-init" in help_result.stdout
-    assert "modern-checkpoint-recovery-verify-run" in help_result.stdout
-    assert "modern-benchmark-matrix-design-verify" in help_result.stdout
-    assert "modern-benchmark-matrix-study-status" in help_result.stdout
-    assert "modern-benchmark-matrix-study-verify" in help_result.stdout
-    assert "modern-benchmark-study-verify" in help_result.stdout
-    assert "modern-pca-stability" in help_result.stdout
-    assert "modern-pca-stability-verify" in help_result.stdout
+    assert "reference-pca-stability" in help_result.stdout
+    assert "modern-" not in help_result.stdout
     assert help_result.stderr == ""
 
 

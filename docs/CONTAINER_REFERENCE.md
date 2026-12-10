@@ -2,10 +2,8 @@
 
 Status: **experimental reference environment, Linux x86-64 only**
 
-This image isolates the 2020 Deformetrica stack from the modern DiffeoForge
-core. It is a reproducibility instrument, not the planned modern engine. The
-host runs DiffeoForge on Python 3.11 or newer; Docker runs Deformetrica with
-Python 3.8.20 inside the container.
+The host runs DiffeoForge on Python 3.11 or newer. Docker isolates the
+Deformetrica 4.3 stack in a Python 3.8.20 environment for reproducibility.
 
 ## What is frozen
 
@@ -107,5 +105,4 @@ The numerical reference thresholds remain engineering regression gates, not
 biological equivalence criteria. The image intentionally preserves unsupported
 legacy software and should process only trusted research meshes. Network
 isolation and a read-only root reduce exposure but do not turn old dependencies
-into maintained software. The modern-engine milestone exists to remove this
-legacy stack from future production use.
+into maintained software.

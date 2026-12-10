@@ -100,8 +100,8 @@ def _source_bundle(directory: Path | str) -> tuple[PCAResult, dict[str, object]]
         # Probe the format without importing the optional numerical engine on
         # every reference-only GUI start. The verifier still owns validation.
         if (root / "bundle-manifest.json").is_file():
-            from diffeoforge.modern_bundle import MANIFEST_NAME as MODERN_MANIFEST
-            from diffeoforge.modern_pca_stability import verify_modern_pca_bundle
+            from diffeoforge.legacy_results.bundle import MANIFEST_NAME as MODERN_MANIFEST
+            from diffeoforge.legacy_results.pca import verify_modern_pca_bundle
 
             bundle = verify_modern_pca_bundle(root)
             return bundle.pca, {

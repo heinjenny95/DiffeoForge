@@ -1,27 +1,21 @@
 # Public CPU platform compatibility checks
 
-This is an engineering check of an installed Python wheel, not qualification of
-native installers, biological results, performance or a Deformetrica replacement.
-The protocol and tolerances below were declared before the first hosted run.
+These checks cover the installed Python wheel. They do not qualify native
+installers, scientific results or performance.
 
 ## Scope
 
-| Target | Automated scope |
-| --- | --- |
-| Windows x64 | Desktop-only wheel/offscreen GUI; Modern CPU wheel and numerical observations |
-| Linux x64 (Ubuntu 24.04) | Desktop-only wheel/offscreen GUI; Modern CPU wheel and numerical observations |
-| macOS Apple Silicon (`macos-15`) | Desktop-only wheel/offscreen GUI; Modern CPU wheel and numerical observations |
-| macOS Intel (`macos-15-intel`) | Desktop-only wheel/offscreen GUI; **no Modern engine claim** |
-
-Official PyTorch macOS x86 binaries stopped after 2.2; the Modern engine requires
-PyTorch >=2.6. The Intel GUI route therefore deliberately does not install Torch.
-See the [upstream announcement](https://dev-discuss.pytorch.org/t/pytorch-macos-x86-builds-deprecation-starting-january-2024/1690).
-Runner architectures are defined by
-[GitHub's runner documentation](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
-The selected standard runners do not require owning a Mac. Real-user testing of
-native installation, window interaction and platform integration remains open.
+The CI desktop matrix installs the desktop wheel on Windows x64
+(`windows-2025`), Ubuntu x64 (`ubuntu-24.04`), macOS Apple Silicon
+(`macos-15`) and macOS Intel (`macos-15-intel`). It checks that the GUI
+and worker tests run offscreen without Torch in the desktop environment.
+Linux also runs the core test suite and packaging checks on Python 3.11
+and 3.13. See the [workflow](../.github/workflows/ci.yml).
 
 ## Reproducible numerical protocol
+
+> **Historical protocol through v255.** The Modern engine and its numerical
+> agreement jobs were retired in v256. Earlier observations remain below.
 
 `tools/platform_compatibility.py` runs only the six checked-in CC0 synthetic VTK
 surfaces (five subjects and a template, each with 162 vertices), in a new directory

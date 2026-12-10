@@ -624,7 +624,7 @@ decimation, GPU rendering or a hard frame-latency guarantee.
 
 | Workstream | Dependencies and next work | Acceptance gate |
 | --- | --- | --- |
-| Modern/reference qualification | Review frozen Weevil continuation, then execute the authorized continuation; predeclare numerical and geometric comparisons | Converged, independently recomputed gradient/objective/deformation and performance evidence; inconclusive runs remain inconclusive |
+| Modern/reference qualification (retired in v256) | Preserve existing evidence as historical observations | No further Modern runs are planned |
 | Scientific parameter validation | Independent anatomical landmarks, PCA/subspace stability, predeclared test/holdout separation | Report uncertainty and sensitivity; no tuning to published PCs or universal-optimum claim |
 | Multiresolution analysis | Prospective approved face-count levels and immutable provenance, distinct from display proxies | Compare atlas geometry, residuals, tangent/PCA stability and PC endpoint shapes before recommending scientific decimation |
 | Pilot selection/search | Optional biological strata/extremes; bounded adaptive search with explicit attachment/deformation/noise labels | Tail stability tests, boundary-winner regression, safety caps and honest unbounded-search reporting |

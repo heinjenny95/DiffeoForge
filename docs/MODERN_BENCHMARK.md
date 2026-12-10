@@ -1,5 +1,8 @@
 # Modern objective/gradient benchmark protocol
 
+> **Archived experiment.** DiffeoForge retired the Modern engine in v256.
+> This guide describes earlier builds. See the [current desktop guide](USER_GUIDE.md).
+
 Status: **implemented measured microbenchmark; not a full-run predictor**
 
 Tracked prospectively by

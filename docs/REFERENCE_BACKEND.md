@@ -2,11 +2,9 @@
 
 Status: **experimental contract 0.2**
 
-The reference backend makes the existing numerical path inspectable before a
-modern replacement is attempted. It is an adapter around an external
-Deformetrica 4.3.0 installation, not a fork or redistribution of Deformetrica.
-It is currently a research-development tool, not a validated production
-pipeline.
+DiffeoForge runs Deformetrica 4.3.0 through a separate numerical environment.
+The adapter records its inputs, launch settings, outputs and termination
+evidence. Independent scientific validation remains open.
 
 ## Supported contract
 

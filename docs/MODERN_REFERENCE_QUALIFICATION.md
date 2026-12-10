@@ -1,5 +1,8 @@
 # Modern Engine fixed-reference qualification
 
+> **Archived experiment.** DiffeoForge retired the Modern engine in v256.
+> This guide describes earlier builds. See the [current desktop guide](USER_GUIDE.md).
+
 Status: **first real Weevil screening run completed; continuation protocol frozen**.
 
 The first useful Deformetrica comparison does not train two independent atlases

@@ -1,5 +1,8 @@
 # Prospective paired benchmark designs
 
+> **Archived experiment.** DiffeoForge retired the Modern engine in v256.
+> This guide describes earlier builds. See the [current desktop guide](USER_GUIDE.md).
+
 Status: **implemented pre-results design and resumable execution; analysis remains separate**
 
 `modern-benchmark-design` freezes how configured blockwise `standard` and

@@ -220,9 +220,9 @@ def _package_component(
 
 
 def _cross_check_sources(freeze: dict, dependencies: dict) -> None:
-    if freeze["schema_version"] not in {"0.3", "0.4"}:
+    if freeze["schema_version"] not in {"0.3", "0.4", "0.5"}:
         raise DesktopSbomError(
-            "CycloneDX SBOM requires freeze schema_version 0.3 or 0.4"
+            "CycloneDX SBOM requires freeze schema_version 0.3, 0.4 or 0.5"
         )
     if freeze["target"] != TARGET or dependencies["target"] != TARGET:
         raise DesktopSbomError("SBOM source target differs from windows-x86_64-cpu")

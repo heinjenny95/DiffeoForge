@@ -90,6 +90,9 @@ excluded_modules = [
     "pip",
     "pytest",
     "tkinter",
+    # Deformetrica loads Torch only inside its separate, pinned runtime.
+    "torch",
+    "torchvision",
     *builder_only_module_prefixes,
 ]
 

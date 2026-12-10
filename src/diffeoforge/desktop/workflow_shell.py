@@ -21,7 +21,6 @@ from PySide6.QtWidgets import (
 )
 
 from diffeoforge.desktop.mesh_preview import load_mesh_preview
-from diffeoforge.desktop.project_setup import DesktopEngine
 
 # Folder, settings sliders, checklist, engine, visual check, PCA scores, volume, gear.
 _SYMBOLS = (
@@ -92,11 +91,10 @@ _FIELDS = (
         ("Shape disparity", "reference_shape_disparity_combo"),
     ),
     (
-        ("Engine", "engine_combo"),
+        ("Engine", "engine_label"),
         ("Start method", "pilot_atlas_start_combo"),
         ("Stop criterion", "atlas_stop_combo"),
     ),
-    (("Compute location", "execution_location_combo"),),
 )
 
 
@@ -140,21 +138,7 @@ class WorkflowDetails(QFrame):
         layout.setSpacing(6)
         for label, attr in _FIELDS[index] if index < len(_FIELDS) else ():
             source = getattr(owner, attr)
-            only_reference = attr.startswith("reference_") or attr in {
-                "pilot_atlas_start_combo",
-                "atlas_stop_combo",
-            }
-
-            def relevant(reference=only_reference):
-                return (
-                    not reference
-                    or owner.engine_combo.currentData() == DesktopEngine.DEFORMETRICA_REFERENCE
-                )
-
-            refresh = self._bind(layout, label, source, relevant)
-            self._refreshers[index].append(refresh)
-            if only_reference:
-                owner.engine_combo.currentIndexChanged.connect(refresh)
+            self._refreshers[index].append(self._bind(layout, label, source))
         if index == 3:
             destination = QLabel()
             destination.setWordWrap(True)
@@ -162,8 +146,11 @@ class WorkflowDetails(QFrame):
             destination.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
 
             def show_destination():
-                request = owner._reference_run_request
-                path = getattr(request, "destination", None)
+                path = getattr(owner._reference_run_request, "destination", None)
+                if path is None and owner._result_review is not None:
+                    path = owner._result_review.run_directory
+                if path is None and owner._run_result is not None:
+                    path = owner._run_result.terminal_event.payload.get("destination")
                 destination.setVisible(path is not None)
                 text = f"Run folder\n{Path(path).name}" if path else ""
                 if text != destination.text():
@@ -199,7 +186,7 @@ class WorkflowDetails(QFrame):
         return panel
 
     @staticmethod
-    def _bind(layout, label, source, relevant):
+    def _bind(layout, label, source):
         caption = QLabel(label)
         caption.setObjectName("detailKey")
         value = QLabel()
@@ -213,7 +200,7 @@ class WorkflowDetails(QFrame):
         def refresh():
             text = source.currentText() if isinstance(source, QComboBox) else source.text()
             text = text.strip()
-            visible = bool(text) and relevant()
+            visible = bool(text)
             caption.setVisible(visible)
             value.setVisible(visible)
             if isinstance(source, QLineEdit) and ("/" in text or chr(92) in text):
@@ -224,7 +211,7 @@ class WorkflowDetails(QFrame):
 
         if isinstance(source, QComboBox):
             source.currentTextChanged.connect(refresh)
-        else:
+        elif isinstance(source, QLineEdit):
             source.textChanged.connect(refresh)
         refresh()
         return refresh

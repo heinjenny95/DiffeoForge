@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import csv
-import importlib.util
 import struct
 from io import BytesIO
 from pathlib import Path
@@ -461,20 +460,9 @@ def test_desktop_rejects_non_vtk_sources_without_an_alignment_choice(tmp_path: P
     assert not project.exists()
 
 
-@pytest.mark.parametrize(
-    "engine",
-    (DesktopEngine.DEFORMETRICA_REFERENCE, DesktopEngine.MODERN_CPU),
-)
 def test_desktop_project_routes_supported_sources_through_reviewed_vtk_conversion(
     tmp_path: Path,
-    engine: DesktopEngine,
 ) -> None:
-    if engine is DesktopEngine.MODERN_CPU and (
-        importlib.util.find_spec("numpy") is None
-        or importlib.util.find_spec("torch") is None
-    ):
-        pytest.skip("modern-engine dependencies are not installed")
-
     source_directory = tmp_path / "source"
     template, subjects = _write_project_cohort(source_directory)
     landmarks = _write_mixed_landmarks(
@@ -492,9 +480,9 @@ def test_desktop_project_routes_supported_sources_through_reviewed_vtk_conversio
     result = create_project(
         ProjectSetupRequest(
             mesh_directory=source_directory,
-            project_directory=tmp_path / engine.value,
+            project_directory=tmp_path / "project",
             units="unitless",
-            engine=engine,
+            engine=DesktopEngine.DEFORMETRICA_REFERENCE,
             template=template,
             subject_pattern="*.*",
             landmarks_file=landmarks,
@@ -513,5 +501,3 @@ def test_desktop_project_routes_supported_sources_through_reviewed_vtk_conversio
         "subject-01.vtk",
         "subject-02.vtk",
     )
-    if engine is DesktopEngine.MODERN_CPU:
-        assert config["preprocessing"]["procrustes"]["enabled"] is False

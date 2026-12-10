@@ -188,8 +188,8 @@ def test_dependency_metadata_evidence_is_exact_bound_and_non_overwriting(
     )
 
     assert evidence_path == output / EVIDENCE_NAME
-    assert evidence["schema_version"] == "0.2"
-    assert evidence["source"]["freeze_evidence_schema_version"] == "0.4"
+    assert evidence["schema_version"] == "0.3"
+    assert evidence["source"]["freeze_evidence_schema_version"] == "0.5"
     assert evidence["status"].endswith("not_license_or_redistribution_approval")
     assert evidence["source"]["freeze_evidence_sha256"] == freeze_sha256
     assert evidence["package_count"] == len(VERSIONS)

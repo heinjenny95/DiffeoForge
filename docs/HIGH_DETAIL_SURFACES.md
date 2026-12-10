@@ -1,5 +1,8 @@
 # High-detail surface workflow foundation
 
+> **Archived experiment.** DiffeoForge retired the Modern engine in v256.
+> This guide describes earlier builds. See the [current desktop guide](USER_GUIDE.md).
+
 Status: **explicit 10,000-face pre-compute contract implemented; production
 performance and multiresolution optimization not yet validated**
 

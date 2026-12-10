@@ -246,15 +246,13 @@ def test_project_summary_collapses_paths_but_retains_warnings(application, tmp_p
 
 
 @pytest.mark.parametrize("width", [900, 1120, 1440])
-@pytest.mark.parametrize("engine_index", [0, 1])
-def test_narrow_pages_never_silently_clip_overwide_controls(application, width, engine_index):
+def test_narrow_pages_never_silently_clip_overwide_controls(application, width):
     from PySide6.QtWidgets import QFormLayout, QScrollArea
 
     from diffeoforge.desktop.widgets import DiffeoForgeWindow
 
     window = DiffeoForgeWindow()
     window.resize(width, 780)
-    window.engine_combo.setCurrentIndex(engine_index)
     window.procrustes_box.show()
     window.show()
     application.processEvents()

@@ -43,8 +43,8 @@ control-point file must contain exactly the declared number of finite XYZ rows.
 
 ## Prospective PC deformation Shooting
 
-Reference PCA deformation meshes use Deformetrica itself rather than silently
-substituting the Modern Engine. The first step is deliberately non-executing:
+Deformetrica Shooting produces the reference PCA deformation meshes.
+First, prepare the design without running the solver.
 
 ```powershell
 diffeoforge reference-pca-deformation-design RUN_DIRECTORY `

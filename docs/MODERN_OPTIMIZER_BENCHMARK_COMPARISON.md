@@ -1,5 +1,8 @@
 # Strict optimizer-study comparison
 
+> **Archived experiment.** DiffeoForge retired the Modern engine in v256.
+> This guide describes earlier builds. See the [current desktop guide](USER_GUIDE.md).
+
 Two compatible, completed optimizer benchmark studies can be compared without
 weakening either frozen protocol:
 

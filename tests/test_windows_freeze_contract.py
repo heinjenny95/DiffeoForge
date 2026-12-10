@@ -80,7 +80,7 @@ def test_windows_freeze_has_separate_desktop_and_pipe_worker_entry_points() -> N
     build = (WINDOWS / "build-evidence.ps1").read_text(encoding="utf-8")
 
     assert "diffeoforge.desktop.app import main" in desktop
-    assert "diffeoforge.desktop.worker import _process_main" in worker
+    assert "diffeoforge.mesh_filter_worker import main" in worker
     assert "diffeoforge.desktop.reference_worker_harness import main" in reference_worker
     assert (
         "diffeoforge.desktop.reference_preparation_worker_harness import ("
@@ -142,19 +142,18 @@ def test_windows_freeze_workflow_is_manual_pinned_and_evidence_only() -> None:
     ]
     install = next(step["run"] for step in steps if step["name"].startswith("Install"))
     assert (
-        'python -m pip install -e ".[dev,desktop,modern-engine,sbom-builder]"'
+        'python -m pip install -e ".[dev,desktop,sbom-builder]"'
         in install
     )
     assert "distribution/windows/freeze-requirements.txt" in install
     assert "PyInstaller.__version__ == '6.21.0'" in install
-    assert "torch.version.cuda is None" in install
+    assert "modern-engine" not in install
 
     build = next(step["run"] for step in steps if step["name"].startswith("Build"))
     assert '$env:RUNNER_TEMP "DiffeoForge Freeze K\u00e4fer"' in build
     assert "clean-runner-preparation" in build
     assert "PreparationApprovalSha256 = $approvalSha256" in build
-    assert "SmokeConfig = $modernConfig" in build
-    assert "SmokeDestination = $modernDestination" in build
+    assert "minimal-modern-atlas" not in build
     assert "distribution/windows/build-evidence.ps1" in build
     assert "tools/desktop_bundle_evidence.py verify" in build
     assert build.count("Copy-Item -LiteralPath (Join-Path $bundle") == 2

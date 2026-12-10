@@ -3,8 +3,8 @@
 New Deformetrica reference CPU commands explicitly set `MKL_CBWR=COMPATIBLE`.
 The setting is process-scoped, not installed into the user's global environment.
 It applies to native, WSL and container atlas estimation and CPU Shooting.
-GPU launch settings and the Modern engine are unchanged. Model XML, optimizer
-settings, frozen dependencies, reference bytes and comparison tolerances are unchanged.
+GPU launch settings, model XML, optimizer settings, frozen dependencies,
+reference bytes and comparison tolerances are unchanged.
 
 ## Evidence and recording
 

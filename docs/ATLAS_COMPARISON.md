@@ -1,14 +1,13 @@
 # Quantitative atlas comparison
 
-Status: **implemented for verified Modern Engine and Deformetrica results**
-
-Compare Modern versus Deformetrica, balanced versus global, Euclidean versus Sobolev,
-or two Width settings without relying on side-by-side PCA screenshots:
+Compare two verified atlases from the same cohort. For example, compare a
+direct start with initialization from individual fits. The comparison can
+also read verified results from the retired Modern engine.
 
 ```powershell
 diffeoforge atlas-compare C:\path\to\first-run C:\path\to\second-run `
-  --first-label "Modern Sobolev" `
-  --second-label "Deformetrica more-local" `
+  --first-label "Direct start" `
+  --second-label "Individual fits" `
   --output C:\path\to\comparison
 diffeoforge atlas-compare-verify C:\path\to\comparison
 ```

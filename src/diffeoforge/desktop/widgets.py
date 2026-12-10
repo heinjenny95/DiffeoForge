@@ -49,8 +49,8 @@ from diffeoforge.analysis.method_labels import shape_method_description
 from diffeoforge.analysis.slicer_json import import_landmark_json_folder
 from diffeoforge.config import load_config
 from diffeoforge.desktop.activity import ActivityPool
-from diffeoforge.desktop.workflow_shell import WorkflowDetails, navigation_icon, product_mark
 from diffeoforge.desktop.aspect_svg_widget import AspectRatioSvgWidget
+from diffeoforge.desktop.atlas_review_controls import AtlasStartButtons, AtlasStopFields
 from diffeoforge.desktop.calibration_comparison_widget import (
     CalibrationComparisonCanvas3D,
 )
@@ -64,7 +64,6 @@ from diffeoforge.desktop.gpa_visualization import (
     build_existing_alignment_visual,
     build_gpa_alignment_visual,
 )
-from diffeoforge.desktop.atlas_review_controls import AtlasStartButtons, AtlasStopFields
 from diffeoforge.desktop.info_disclosure import InfoDisclosure
 from diffeoforge.desktop.landmark_3d_widget import InteractiveMeshCanvas3D
 from diffeoforge.desktop.landmark_editor import LandmarkEditorDialog
@@ -81,8 +80,8 @@ from diffeoforge.desktop.parameter_guidance import (
     DEFORMETRICA_PARAMETER_GUIDANCE,
     ParameterGuidance,
 )
-from diffeoforge.desktop.pilot_subject_picker import PilotSubjectPicker
 from diffeoforge.desktop.pilot_specimen_list import PilotSpecimenList
+from diffeoforge.desktop.pilot_subject_picker import PilotSubjectPicker
 from diffeoforge.desktop.preview_mesh_loader import PreviewMeshLoader
 from diffeoforge.desktop.project_review import ProjectReviewResult, review_project
 from diffeoforge.desktop.project_setup import (
@@ -94,7 +93,6 @@ from diffeoforge.desktop.project_setup import (
 )
 from diffeoforge.desktop.qc_recalibration import prepare_qc_recalibration, recalibration_concerns
 from diffeoforge.desktop.recent_projects import (
-    MODERN_ENGINE,
     RecentProject,
     available_recent_projects,
     recent_project_from_inputs,
@@ -153,15 +151,6 @@ from diffeoforge.desktop.registration_release import (
     required_registration_inspections,
 )
 from diffeoforge.desktop.registration_surface_review import RegistrationSurfaceReview
-from diffeoforge.desktop.remote_atlas_controller import (
-    DesktopRemoteAtlasController,
-    DesktopRemoteAtlasDeletionController,
-    DesktopRemoteAtlasDeletionResult,
-    DesktopRemoteAtlasError,
-    DesktopRemoteAtlasResult,
-    create_desktop_remote_atlas_session,
-    verify_desktop_remote_atlas_session,
-)
 from diffeoforge.desktop.result_library import save_library_preference
 from diffeoforge.desktop.result_library_dialog import ResultLibraryDialog
 from diffeoforge.desktop.result_mesh_loader import ResultMeshLoader
@@ -181,13 +170,6 @@ from diffeoforge.desktop.resumable_results import (
     inspect_resumable_reference_runs,
     recover_abandoned_reference_run,
 )
-from diffeoforge.desktop.reviewed_run import (
-    DesktopReviewedRemoteRunReadiness,
-    DesktopReviewedRunError,
-    DesktopReviewedRunReadiness,
-    check_reviewed_remote_run_readiness,
-    check_reviewed_run_readiness,
-)
 from diffeoforge.desktop.run_location import (
     RunLookupPurpose,
     describe_run_location,
@@ -200,13 +182,8 @@ from diffeoforge.desktop.setup_checkpoint import (
     save_setup_checkpoint,
 )
 from diffeoforge.desktop.validation_preparation import prepare_validation_from_result
-from diffeoforge.desktop.worker_controller import (
-    DesktopWorkerController,
-    DesktopWorkerControllerError,
-    DesktopWorkerControllerResult,
-)
-from diffeoforge.desktop.worker_protocol import DesktopWorkerEvent
 from diffeoforge.desktop.workflow_guidance import alignment_description
+from diffeoforge.desktop.workflow_shell import WorkflowDetails, navigation_icon, product_mark
 from diffeoforge.initialization import SUPPORTED_UNITS, detect_template
 from diffeoforge.input_preflight import (
     MeshInputPreflight,
@@ -1744,113 +1721,6 @@ class _AtlasWorkerSignals(QObject):
     cancel_failed = Signal(str)
 
 
-class _AtlasWorker(QRunnable):
-    """Run one controller off the GUI thread and bridge validated events to Qt."""
-
-    def __init__(self, controller: DesktopWorkerController) -> None:
-        super().__init__()
-        self.controller = controller
-        self.signals = _AtlasWorkerSignals()
-        self._lock = threading.Lock()
-        self._cancel_requested = False
-        self._finished = False
-
-    def request_cancel(self) -> bool:
-        with self._lock:
-            if self._finished or self._cancel_requested:
-                return False
-            self._cancel_requested = True
-            idle = self.controller.state == "idle"
-        if idle:
-            return True
-        try:
-            self.controller.request_cancel()
-        except DesktopWorkerControllerError as error:
-            self.signals.cancel_failed.emit(str(error))
-        return True
-
-    def _forward_event(self, event: DesktopWorkerEvent) -> None:
-        with self._lock:
-            cancel_requested = self._cancel_requested
-        if cancel_requested:
-            self.controller.request_cancel()
-        self.signals.event.emit(event)
-
-    @Slot()
-    def run(self) -> None:
-        try:
-            result = self.controller.run(event_callback=self._forward_event)
-        except DesktopWorkerControllerError as error:
-            message = str(error)
-            stderr = getattr(error, "stderr", "").strip()
-            if stderr:
-                message = f"{message}\n\nWorker stderr:\n{stderr}"
-            self.signals.failed.emit(message)
-        else:
-            self.signals.succeeded.emit(result)
-        finally:
-            with self._lock:
-                self._finished = True
-
-
-class _RemoteAtlasWorker(QRunnable):
-    """Bridge one persistent remote controller into the Qt event loop."""
-
-    def __init__(self, controller: DesktopRemoteAtlasController) -> None:
-        super().__init__()
-        self.controller = controller
-        self.signals = _AtlasWorkerSignals()
-        self._lock = threading.Lock()
-        self._cancel_requested = False
-        self._finished = False
-
-    def request_cancel(self) -> bool:
-        with self._lock:
-            if self._finished or self._cancel_requested:
-                return False
-            self._cancel_requested = True
-        return self.controller.request_cancel()
-
-    def request_detach(self) -> bool:
-        with self._lock:
-            if self._finished:
-                return False
-        return self.controller.request_detach()
-
-    def _forward_event(self, event: dict[str, object]) -> None:
-        self.signals.event.emit(event)
-
-    @Slot()
-    def run(self) -> None:
-        try:
-            result = self.controller.run(event_callback=self._forward_event)
-        except DesktopRemoteAtlasError as error:
-            self.signals.failed.emit(str(error))
-        else:
-            self.signals.succeeded.emit(result)
-        finally:
-            with self._lock:
-                self._finished = True
-
-
-class _RemoteAtlasDeletionWorker(QRunnable):
-    """Run one explicit terminal server-copy deletion outside the Qt event loop."""
-
-    def __init__(self, controller: DesktopRemoteAtlasDeletionController) -> None:
-        super().__init__()
-        self.controller = controller
-        self.signals = _WorkerSignals()
-
-    @Slot()
-    def run(self) -> None:
-        try:
-            result = self.controller.run()
-        except DesktopRemoteAtlasError as error:
-            self.signals.failed.emit(str(error))
-        else:
-            self.signals.succeeded.emit(result)
-
-
 class _ReferenceAtlasWorker(QRunnable):
     """Bridge the contained Deformetrica controller into the Qt event loop."""
 
@@ -1981,15 +1851,11 @@ class DiffeoForgeWindow(QMainWindow):
             | _ReferencePCADeformationWorker
             | _AbandonedReferenceRecoveryWorker
             | _ArtifactWorker
-            | _AtlasWorker
-            | _RemoteAtlasWorker
-            | _RemoteAtlasDeletionWorker
             | _ReferenceAtlasWorker
             | None
         ) = None
         self._result: ProjectSetupResult | None = None
         self._review: ProjectReviewResult | None = None
-        self._selected_setup_engine: DesktopEngine | None = None
         self._template_preview: MeshPreviewModel | None = None
         self._input_preflight: MeshInputPreflight | None = None
         self._input_preflight_signature: tuple[object, ...] | None = None
@@ -2035,20 +1901,11 @@ class DiffeoForgeWindow(QMainWindow):
         self._saved_reference_preparation_status_verification: (
             DesktopSavedReferencePreparationStatusVerification | None
         ) = None
-        self._run_readiness: (
-            DesktopReviewedRunReadiness | DesktopReviewedRemoteRunReadiness | None
-        ) = None
         self._reference_run_request: DesktopReferenceLaunchRequest | None = None
         self._iteration_extension_source: Path | None = None
         self._iteration_extension_after_tolerance = False
         self._checkpoint_continuation = None
-        self._run_result: (
-            DesktopWorkerControllerResult
-            | DesktopRemoteAtlasResult
-            | ReferenceExecutionControllerResult
-            | None
-        ) = None
-        self._remote_session_directory: Path | None = None
+        self._run_result: ReferenceExecutionControllerResult | None = None
         self._latest_reference_resource_text = (
             "Live resources: waiting for the first backend-process sample."
         )
@@ -2084,7 +1941,8 @@ class DiffeoForgeWindow(QMainWindow):
                 control.installEventFilter(self._form_control_wheel_guard)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setFocus(Qt.FocusReason.OtherFocusReason)
-        self._update_engine_explanation()
+        self._update_reference_parameter_profile()
+        self._update_reference_guidance_controls()
         self._restore_recent_project_inputs()
         self._sync_ready_state()
 
@@ -2927,79 +2785,10 @@ class DiffeoForgeWindow(QMainWindow):
         boundary.setObjectName("boundary")
         boundary_layout = QHBoxLayout(boundary)
         boundary_layout.setContentsMargins(13, 9, 13, 9)
-        self.run_boundary_label = QLabel(
-            "Experimental Modern route. Runtime, peak RAM, and percentage progress are "
-            "not estimated. Cancellation acts only at designated safe points and runs are "
-            "not currently resumable."
-        )
+        self.run_boundary_label = QLabel()
         self.run_boundary_label.setObjectName("boundaryText")
         self.run_boundary_label.setWordWrap(True)
         boundary_layout.addWidget(self.run_boundary_label)
-
-        self.execution_location_card = QFrame()
-        self.execution_location_card.setObjectName("card")
-        execution_location_layout = QVBoxLayout(self.execution_location_card)
-        execution_location_layout.setContentsMargins(24, 22, 24, 24)
-        execution_location_layout.setSpacing(10)
-        execution_location_title = QLabel("Execution location")
-        execution_location_title.setObjectName("sectionTitle")
-        self.execution_location_combo = QComboBox()
-        self.execution_location_combo.addItem("This computer", "local")
-        self.execution_location_combo.addItem("Private DiffeoForge server", "remote")
-        self.execution_location_combo.currentIndexChanged.connect(self._execution_location_changed)
-        execution_location_layout.addWidget(execution_location_title)
-        execution_location_layout.addWidget(self.execution_location_combo)
-
-        self.remote_execution_controls = QWidget()
-        remote_form = QFormLayout(self.remote_execution_controls)
-        remote_form.setContentsMargins(0, 6, 0, 0)
-        remote_form.setSpacing(9)
-        self.remote_server_edit = QLineEdit()
-        self.remote_server_edit.setPlaceholderText("https://atlas.example.edu:8787")
-        self.remote_server_edit.textChanged.connect(self._sync_ready_state)
-        remote_form.addRow("Server URL", self.remote_server_edit)
-        self.remote_token_edit = QLineEdit()
-        self.remote_token_edit.setPlaceholderText("Private bearer-token file")
-        self.remote_token_edit.textChanged.connect(self._sync_ready_state)
-        remote_token_button = QPushButton("Browse")
-        remote_token_button.setObjectName("secondary")
-        remote_token_button.clicked.connect(self._choose_remote_token)
-        remote_form.addRow("Token file", _path_row(self.remote_token_edit, remote_token_button))
-        self.remote_ca_edit = QLineEdit()
-        self.remote_ca_edit.setPlaceholderText("Optional private CA PEM file")
-        self.remote_ca_edit.textChanged.connect(self._sync_ready_state)
-        remote_ca_button = QPushButton("Browse")
-        remote_ca_button.setObjectName("secondary")
-        remote_ca_button.clicked.connect(self._choose_remote_ca)
-        remote_form.addRow("TLS CA file", _path_row(self.remote_ca_edit, remote_ca_button))
-        self.remote_session_edit = QLineEdit()
-        self.remote_session_edit.setPlaceholderText(
-            "Optional existing DiffeoForge remote-session folder"
-        )
-        self.remote_session_edit.textChanged.connect(self._sync_ready_state)
-        remote_session_button = QPushButton("Browse")
-        remote_session_button.setObjectName("secondary")
-        remote_session_button.clicked.connect(self._choose_remote_session)
-        remote_form.addRow(
-            "Reconnect session",
-            _path_row(self.remote_session_edit, remote_session_button),
-        )
-        self.remote_upload_authorization = QCheckBox(
-            "I authorize uploading the packaged raw meshes and specimen filenames "
-            "to this exact private server."
-        )
-        self.remote_upload_authorization.toggled.connect(self._sync_ready_state)
-        remote_form.addRow("", self.remote_upload_authorization)
-        self.remote_execution_hint = QLabel(
-            "The token is read from the selected file and is never copied into the project "
-            "or remote-session folder. Closing this app does not implicitly cancel a server job."
-        )
-        self.remote_execution_hint.setObjectName("reviewDetail")
-        self.remote_execution_hint.setWordWrap(True)
-        remote_form.addRow("", self.remote_execution_hint)
-        execution_location_layout.addWidget(self.remote_execution_controls)
-        self.remote_execution_controls.hide()
-        layout.addWidget(self.execution_location_card)
 
         self.run_technical_toggle = QPushButton("+ Technical details")
         self.run_technical_toggle.setObjectName("secondary")
@@ -3112,10 +2901,6 @@ class DiffeoForgeWindow(QMainWindow):
         self.open_run_result_button = QPushButton("Open result folder")
         self.open_run_result_button.setObjectName("secondary")
         self.open_run_result_button.clicked.connect(self._open_run_result)
-        self.delete_remote_server_copy_button = QPushButton("Delete server copy")
-        self.delete_remote_server_copy_button.setObjectName("danger")
-        self.delete_remote_server_copy_button.clicked.connect(self._delete_remote_server_copy)
-        self.delete_remote_server_copy_button.hide()
         result_button_row = QHBoxLayout()
         result_button_row.addWidget(self.open_run_result_button)
         self.run_more_iterations_button = QPushButton("Continue +300 iterations")
@@ -3127,7 +2912,6 @@ class DiffeoForgeWindow(QMainWindow):
         self.review_early_atlas_button.clicked.connect(self._open_early_atlas_check)
         self.review_early_atlas_button.hide()
         result_button_row.addWidget(self.review_early_atlas_button)
-        result_button_row.addWidget(self.delete_remote_server_copy_button)
         result_button_row.addStretch()
         result_layout.addWidget(result_title)
         result_layout.addWidget(self.run_result_label)
@@ -3151,7 +2935,7 @@ class DiffeoForgeWindow(QMainWindow):
         self.cancel_atlas_button.setObjectName("danger")
         self.cancel_atlas_button.clicked.connect(self._cancel_atlas)
         self.cancel_atlas_button.setEnabled(False)
-        self.start_atlas_button = QPushButton("Start reviewed Modern atlas")
+        self.start_atlas_button = QPushButton("Start reviewed Deformetrica atlas")
         self.start_atlas_button.setObjectName("primary")
         self.start_atlas_button.clicked.connect(self._run_primary_action)
         self.start_atlas_button.setEnabled(False)
@@ -4058,132 +3842,9 @@ class DiffeoForgeWindow(QMainWindow):
             form.setHorizontalSpacing(22)
             form.setVerticalSpacing(12)
 
-        self.engine_combo = QComboBox()
-        self.engine_combo.setObjectName("engineCombo")
-        self.engine_combo.addItem("DiffeoForge Modern (experimental)", DesktopEngine.MODERN_CPU)
-        self.engine_combo.addItem(
-            "Deformetrica 4.3 (recommended backend)",
-            DesktopEngine.DEFORMETRICA_REFERENCE,
-        )
-        # This is a fresh-form default, not a migration of existing configurations.
-        self.engine_combo.setCurrentIndex(
-            self.engine_combo.findData(DesktopEngine.DEFORMETRICA_REFERENCE)
-        )
-        self.engine_combo.currentIndexChanged.connect(self._update_engine_explanation)
-        engine_box = QWidget()
-        engine_layout = QVBoxLayout(engine_box)
-        engine_layout.setContentsMargins(0, 0, 0, 0)
-        engine_layout.setSpacing(4)
-        engine_layout.addWidget(self.engine_combo)
-        self.engine_hint = QLabel()
-        self.engine_hint.setObjectName("hint")
-        self.engine_hint.setWordWrap(True)
-        self.engine_hint.hide()
-        data_form.addRow("Engine", engine_box)
-
-        self.pairwise_combo = QComboBox()
-        self.pairwise_combo.setObjectName("pairwiseEvaluationCombo")
-        self.pairwise_combo.addItem(
-            "Dense — small pilot / correctness baseline",
-            "dense",
-        )
-        self.pairwise_combo.addItem(
-            "Blockwise 256 × 256 — high-face-count experiment",
-            "blockwise_256",
-        )
-        self.pairwise_combo.currentIndexChanged.connect(self._update_pairwise_explanation)
-        pairwise_box = QWidget()
-        self.pairwise_box = pairwise_box
-        pairwise_layout = QVBoxLayout(pairwise_box)
-        pairwise_layout.setContentsMargins(0, 0, 0, 0)
-        pairwise_layout.setSpacing(4)
-        pairwise_layout.addWidget(self.pairwise_combo)
-        self.pairwise_hint = QLabel()
-        self.pairwise_hint.setObjectName("hint")
-        self.pairwise_hint.setWordWrap(True)
-        pairwise_layout.addWidget(self.pairwise_hint)
-        parameter_form.addRow("Pairwise evaluation", pairwise_box)
-
-        self.optimization_effort_combo = QComboBox()
-        self.optimization_effort_combo.setObjectName("optimizationEffortCombo")
-        self.optimization_effort_combo.addItem(
-            "Technical pilot — 3 cycles",
-            3,
-        )
-        self.optimization_effort_combo.addItem(
-            "Convergence attempt — up to 50 cycles",
-            50,
-        )
-        self.optimization_effort_combo.currentIndexChanged.connect(
-            self._update_optimization_explanation
-        )
-        optimization_effort_box = QWidget()
-        self.optimization_effort_box = optimization_effort_box
-        optimization_effort_layout = QVBoxLayout(optimization_effort_box)
-        optimization_effort_layout.setContentsMargins(0, 0, 0, 0)
-        optimization_effort_layout.setSpacing(4)
-        optimization_effort_layout.addWidget(self.optimization_effort_combo)
-        self.optimization_effort_hint = QLabel()
-        self.optimization_effort_hint.setObjectName("hint")
-        self.optimization_effort_hint.setWordWrap(True)
-        optimization_effort_layout.addWidget(self.optimization_effort_hint)
-        parameter_form.addRow("Optimization effort", optimization_effort_box)
-
-        self.modern_device_combo = QComboBox()
-        self.modern_device_combo.setObjectName("modernDeviceCombo")
-        self.modern_device_combo.addItem("CPU / float64 — built into this app", "cpu")
-        self.modern_device_combo.addItem(
-            "NVIDIA CUDA / float64 — verified external runtime",
-            "cuda",
-        )
-        self.modern_device_combo.currentIndexChanged.connect(
-            self._update_modern_execution_explanation
-        )
-        modern_device_box = QWidget()
-        self.modern_device_box = modern_device_box
-        modern_device_layout = QVBoxLayout(modern_device_box)
-        modern_device_layout.setContentsMargins(0, 0, 0, 0)
-        modern_device_layout.setSpacing(4)
-        modern_device_layout.addWidget(self.modern_device_combo)
-        self.modern_device_hint = QLabel()
-        self.modern_device_hint.setObjectName("hint")
-        self.modern_device_hint.setWordWrap(True)
-        modern_device_layout.addWidget(self.modern_device_hint)
-        parameter_form.addRow("Modern execution device", modern_device_box)
-
-        self.modern_template_gradient_combo = QComboBox()
-        self.modern_template_gradient_combo.setObjectName("modernTemplateGradientCombo")
-        self.modern_template_gradient_combo.addItem(
-            "Euclidean — established Modern baseline",
-            "euclidean",
-        )
-        self.modern_template_gradient_combo.addItem(
-            "Sobolev — smooth template updates (opt-in)",
-            "sobolev",
-        )
-        self.modern_template_gradient_combo.currentIndexChanged.connect(
-            self._update_modern_execution_explanation
-        )
-        self.modern_sobolev_ratio_spin = QDoubleSpinBox()
-        self.modern_sobolev_ratio_spin.setObjectName("modernSobolevRatioSpin")
-        self.modern_sobolev_ratio_spin.setDecimals(6)
-        self.modern_sobolev_ratio_spin.setRange(0.000001, 1000000.0)
-        self.modern_sobolev_ratio_spin.setValue(1.0)
-        self.modern_sobolev_ratio_spin.setToolTip(
-            "Sobolev smoothing width = deformation-kernel width × this ratio."
-        )
-        modern_gradient_box = QWidget()
-        self.modern_gradient_box = modern_gradient_box
-        modern_gradient_layout = QVBoxLayout(modern_gradient_box)
-        modern_gradient_layout.setContentsMargins(0, 0, 0, 0)
-        modern_gradient_layout.setSpacing(4)
-        modern_gradient_layout.addWidget(self.modern_template_gradient_combo)
-        modern_gradient_layout.addWidget(self.modern_sobolev_ratio_spin)
-        self.modern_gradient_hint = QLabel()
-        self.modern_gradient_hint.setObjectName("hint")
-        self.modern_gradient_hint.setWordWrap(True)
-        modern_gradient_layout.addWidget(self.modern_gradient_hint)
-        parameter_form.addRow("Template update gradient", modern_gradient_box)
+        self.engine_label = QLabel("Deformetrica 4.3")
+        self.engine_label.setObjectName("engineLabel")
+        data_form.addRow("Engine", self.engine_label)
 
         self.reference_parameter_box = QFrame()
         self.reference_parameter_box.setObjectName("parameterEditor")
@@ -4443,7 +4104,6 @@ class DiffeoForgeWindow(QMainWindow):
         self.reference_parameter_hint.setWordWrap(True)
         reference_parameter_layout.addWidget(self.reference_parameter_hint)
         self.parameter_input_form = parameter_form
-        self.data_input_form = data_form
 
         self.required_fields_legend = QLabel("* Required")
         self.required_fields_legend.setObjectName("requiredFieldsLegend")
@@ -5598,64 +5258,6 @@ class DiffeoForgeWindow(QMainWindow):
             QMessageBox.warning(self, "Slicer JSON import unavailable", str(error))
 
     @Slot()
-    def _choose_remote_token(self) -> None:
-        selected, _ = QFileDialog.getOpenFileName(
-            self,
-            "Select DiffeoForge server token file",
-            filter="Token files (*.token *.txt);;All files (*)",
-        )
-        if selected:
-            self.remote_token_edit.setText(selected)
-
-    @Slot()
-    def _choose_remote_ca(self) -> None:
-        selected, _ = QFileDialog.getOpenFileName(
-            self,
-            "Select private TLS CA file",
-            filter="PEM certificates (*.pem *.crt);;All files (*)",
-        )
-        if selected:
-            self.remote_ca_edit.setText(selected)
-
-    @Slot()
-    def _choose_remote_session(self) -> None:
-        selected = QFileDialog.getExistingDirectory(
-            self,
-            "Select existing DiffeoForge remote session",
-        )
-        if selected:
-            self.remote_session_edit.setText(selected)
-
-    def _remote_execution_selected(self) -> bool:
-        return self.execution_location_combo.currentData() == "remote"
-
-    def _remote_controls_ready(self) -> bool:
-        if not self._remote_execution_selected():
-            return True
-        return bool(
-            self.remote_token_edit.text().strip()
-            and self.remote_upload_authorization.isChecked()
-            and (self.remote_session_edit.text().strip() or self.remote_server_edit.text().strip())
-        )
-
-    @Slot()
-    def _execution_location_changed(self) -> None:
-        remote = self._remote_execution_selected()
-        self.remote_execution_controls.setVisible(remote)
-        self.run_technical_toggle.setAccessibleDescription(
-            "Show configuration hashes, destination binding, and remote session details."
-            if remote
-            else "Show configuration hashes, destination binding, and runtime details."
-        )
-        if (
-            self._review is not None
-            and self._review.engine is DesktopEngine.MODERN_CPU
-            and self._worker is None
-        ):
-            self._refresh_run_readiness()
-        self._sync_ready_state()
-
-    @Slot()
     def _correct_existing_landmarks(self) -> None:
         if self._worker is not None or getattr(self, "_landmark_correction_open", False):
             return
@@ -6241,16 +5843,15 @@ class DiffeoForgeWindow(QMainWindow):
         )
 
     def _update_reference_guidance_controls(self) -> None:
-        reference = self.engine_combo.currentData() == DesktopEngine.DEFORMETRICA_REFERENCE
         uses_diffeoforge_gpa = bool(
             self.landmarks_edit.text().strip() and self.procrustes_apply_check.isChecked()
         )
         self.already_gpa_check.setEnabled(
-            reference and not uses_diffeoforge_gpa and self._worker is None
+            not uses_diffeoforge_gpa and self._worker is None
         )
-        self.review_existing_alignment_button.setVisible(reference and not uses_diffeoforge_gpa)
+        self.review_existing_alignment_button.setVisible(not uses_diffeoforge_gpa)
         self.review_existing_alignment_button.setEnabled(
-            reference and not uses_diffeoforge_gpa
+            not uses_diffeoforge_gpa
             and bool(self.mesh_edit.text().strip()) and bool(self.pattern_edit.text().strip())
             and self._worker is None and self._input_preflight_worker is None
         )
@@ -6265,7 +5866,7 @@ class DiffeoForgeWindow(QMainWindow):
             else self.already_gpa_check.isChecked()
         )
         self.analyze_reference_parameters_button.setEnabled(
-            reference and alignment_ready and self._worker is None
+            alignment_ready and self._worker is None
         )
         if isinstance(self._worker, _ReferenceParameterWorker):
             self.analyze_reference_parameters_button.setText("Analyzing aligned meshes…")
@@ -6279,8 +5880,7 @@ class DiffeoForgeWindow(QMainWindow):
             measuring and not self._worker.cancelled.is_set()
         )
         recommendation_ready = bool(
-            reference
-            and self._reference_recommendation is not None
+            self._reference_recommendation is not None
             and self._reference_recommendation_matches_current_inputs()
             and self._worker is None
         )
@@ -6306,7 +5906,7 @@ class DiffeoForgeWindow(QMainWindow):
         calibration_complete = self._reference_calibration_completed()
         self._set_action_emphasis(
             self.analyze_reference_parameters_button,
-            bool(reference and alignment_ready and not recommendation_ready),
+            bool(alignment_ready and not recommendation_ready),
         )
         self._set_action_emphasis(
             self.build_reference_calibration_button,
@@ -7719,55 +7319,6 @@ class DiffeoForgeWindow(QMainWindow):
     def _update_reference_expert_dependencies(self) -> None:
         self.reference_sobolev_ratio_spin.setEnabled(self.reference_sobolev_check.isChecked())
 
-    @Slot()
-    def _update_engine_explanation(self) -> None:
-        selected = self.engine_combo.currentData()
-        previous = self._selected_setup_engine
-        if previous is not None and selected != previous:
-            if self._worker is not None:
-                # Keep an in-flight project's callbacks bound to its original engine.
-                blocked = self.engine_combo.blockSignals(True)
-                self.engine_combo.setCurrentIndex(self.engine_combo.findData(previous))
-                self.engine_combo.blockSignals(blocked)
-                return
-            self._clear_engine_project_state()
-            self.status_label.setObjectName("status")
-            self.status_label.setStyleSheet("")
-            self.status_label.setText(
-                "Engine changed. Prepare a configuration for the selected engine; "
-                "existing files, landmarks and GPA alignment remain unchanged."
-            )
-        self._selected_setup_engine = selected
-        modern = selected == DesktopEngine.MODERN_CPU
-        self.landmarks_edit.setEnabled(True)
-        self.landmarks_button.setEnabled(True)
-        self.parameter_input_form.setRowVisible(self.pairwise_box, modern)
-        self.parameter_input_form.setRowVisible(self.optimization_effort_box, modern)
-        self.parameter_input_form.setRowVisible(self.modern_device_box, modern)
-        self.parameter_input_form.setRowVisible(self.modern_gradient_box, modern)
-        self.data_input_form.setRowVisible(self.existing_alignment_box, not modern)
-        self.parameter_input_form.setRowVisible(self.reference_guidance_box, not modern)
-        self.parameter_input_form.setRowVisible(self.model_parameters_disclosure, not modern)
-        if modern:
-            self.engine_hint.setText(
-                "Experimental, opt-in engine. Its technical pilot is not the guided "
-                "Deformetrica parameter calibration. CPU/float64 is included; CUDA "
-                "requires a separately verified runtime."
-            )
-        else:
-            self.engine_hint.setText(
-                "Deformetrica 4.3 is the recommended numerical backend. Optional landmark "
-                "Procrustes is performed by DiffeoForge first; its verified execution "
-                "environment is "
-                "managed automatically."
-            )
-        self._update_pairwise_explanation()
-        self._update_optimization_explanation()
-        self._update_modern_execution_explanation()
-        self.engine_combo.setToolTip(self.engine_hint.text())
-        self._update_reference_parameter_profile()
-        self._update_reference_guidance_controls()
-
     def _clear_engine_project_state(self) -> None:
         """Forget engine-bound UI evidence, never input data or approved alignment."""
 
@@ -7779,7 +7330,6 @@ class DiffeoForgeWindow(QMainWindow):
         self._template_preview = None
         self._reference_readiness = None
         self._reference_preparation_status = None
-        self._run_readiness = None
         self._reference_run_request = None
         self._run_result = None
         self._result_review = None
@@ -7808,72 +7358,6 @@ class DiffeoForgeWindow(QMainWindow):
         dialog = MeshResolutionDialog(self)
         dialog.exec()
 
-    @Slot()
-    def _update_modern_execution_explanation(self) -> None:
-        modern = self.engine_combo.currentData() == DesktopEngine.MODERN_CPU
-        sobolev = self.modern_template_gradient_combo.currentData() == "sobolev"
-        self.modern_sobolev_ratio_spin.setVisible(modern and sobolev)
-        if not modern:
-            return
-        if self.modern_device_combo.currentData() == "cuda":
-            self.modern_device_hint.setText(
-                "Requires a read-only verified CUDA-capable DiffeoForge runtime. "
-                "Project review blocks execution if CUDA, the device, or Engine 1.8 "
-                "cannot be verified; the CPU installer never pretends to provide CUDA."
-            )
-        else:
-            self.modern_device_hint.setText(
-                "Uses the contained CPU/float64 worker shipped with DiffeoForge."
-            )
-        if sobolev:
-            self.modern_gradient_hint.setText(
-                "Smooths each template update with the deformation-kernel Gaussian. "
-                "Ratio 1.0 passed a prospective 236-subject engineering gate, but that "
-                "single-cohort result is not a universal preset."
-            )
-        else:
-            self.modern_gradient_hint.setText(
-                "Uses the raw template gradient and preserves the established Modern "
-                "baseline. The 236-subject Euclidean arm also passed its frozen gate."
-            )
-
-    @Slot()
-    def _update_pairwise_explanation(self) -> None:
-        if self.engine_combo.currentData() != DesktopEngine.MODERN_CPU:
-            self.pairwise_hint.setText(
-                "Pairwise execution is configured inside the external Deformetrica route."
-            )
-            return
-        if self.pairwise_combo.currentData() == "blockwise_256":
-            self.pairwise_hint.setText(
-                "Exact same all-pairs mathematics in explicit tiles. This bounds one "
-                "pairwise allocation, not total RAM or computation time; benchmark "
-                "representative meshes before production."
-            )
-            return
-        self.pairwise_hint.setText(
-            "Full pair matrices provide the correctness baseline and are intended for "
-            "small pilot meshes."
-        )
-
-    @Slot()
-    def _update_optimization_explanation(self) -> None:
-        if self.engine_combo.currentData() != DesktopEngine.MODERN_CPU:
-            self.optimization_effort_hint.setText(
-                "Optimization settings are defined by the external Deformetrica configuration."
-            )
-            return
-        if self.optimization_effort_combo.currentData() == 50:
-            self.optimization_effort_hint.setText(
-                "Runs up to 50 complete block cycles but stops earlier at the gradient "
-                "tolerance. This may take much longer and still does not guarantee convergence."
-            )
-            return
-        self.optimization_effort_hint.setText(
-            "Fast end-to-end software check. Reaching the three-cycle cap is expected and "
-            "must not be interpreted as optimizer convergence."
-        )
-
     def _step_is_unlocked(self, step: int) -> bool:
         if step in (5, 6) and isinstance(self._worker, _ReferencePCADeformationWorker):
             return self._registration_results_released()
@@ -7896,8 +7380,6 @@ class DiffeoForgeWindow(QMainWindow):
                 return True
             if self._review is None:
                 return False
-            if self._review.engine is DesktopEngine.MODERN_CPU:
-                return True
             if (
                 self._reference_run_request is not None
                 and self._reference_run_request.resume_source is not None
@@ -7999,14 +7481,6 @@ class DiffeoForgeWindow(QMainWindow):
         self._restoring_setup = True
         try:
             self._clear_engine_project_state()
-            engine = (
-                DesktopEngine.MODERN_CPU
-                if entry.engine == MODERN_ENGINE
-                else DesktopEngine.DEFORMETRICA_REFERENCE
-            )
-            engine_index = self.engine_combo.findData(engine)
-            if engine_index >= 0:
-                self.engine_combo.setCurrentIndex(engine_index)
             self.mesh_edit.setText(str(entry.mesh_directory))
             self.project_edit.setText(str(entry.project_directory))
             self.pattern_edit.setText(entry.subject_pattern)
@@ -8053,7 +7527,7 @@ class DiffeoForgeWindow(QMainWindow):
             "template": path_text(self.template_edit),
             "landmarks": path_text(self.landmarks_edit),
             "pattern": self.pattern_edit.text().strip(),
-            "engine": str(self.engine_combo.currentData()),
+            "engine": str(DesktopEngine.DEFORMETRICA_REFERENCE),
             "unit": self.units_combo.currentData(),
             "apply_alignment": self.procrustes_apply_check.isChecked(),
             "remove_size": self._current_procrustes_removes_size(),
@@ -8234,17 +7708,11 @@ class DiffeoForgeWindow(QMainWindow):
         project_text = self.project_edit.text().strip()
         if not project_text:
             return None
-        filename = (
-            "modern-atlas.yaml"
-            if self.engine_combo.currentData() == DesktopEngine.MODERN_CPU
-            else "atlas.yaml"
-        )
-        return (Path(project_text).expanduser() / filename).resolve()
+        return (Path(project_text).expanduser() / "atlas.yaml").resolve()
 
     def _sync_setup_primary_action(self, *, form_ready: bool) -> None:
         current_reference_values_can_skip_pilot = bool(
-            self.engine_combo.currentData() == DesktopEngine.DEFORMETRICA_REFERENCE
-            and self.reference_parameter_profile_combo.currentData() == "data_assisted"
+            self.reference_parameter_profile_combo.currentData() == "data_assisted"
             and self._reference_recommendation_matches_current_inputs()
             and not self._reference_calibration_completed()
         )
@@ -8279,20 +7747,13 @@ class DiffeoForgeWindow(QMainWindow):
                 and self.procrustes_apply_check.isChecked()
                 and self._approved_procrustes_fingerprint() is None
             )
-            parameter_guidance_required = bool(
-                self.engine_combo.currentData() == DesktopEngine.DEFORMETRICA_REFERENCE
-                and (
-                    self.reference_parameter_profile_combo.currentData() == "pending"
-                    or (
-                        self.reference_parameter_profile_combo.currentData()
-                        in {"data_assisted", "advanced"}
-                        and not self._reference_recommendation_matches_current_inputs()
-                    )
-                )
+            profile = self.reference_parameter_profile_combo.currentData()
+            parameter_guidance_required = profile == "pending" or (
+                profile in {"data_assisted", "advanced"}
+                and not self._reference_recommendation_matches_current_inputs()
             )
             guided_reference = bool(
-                self.engine_combo.currentData() == DesktopEngine.DEFORMETRICA_REFERENCE
-                and self.reference_parameter_profile_combo.currentData() == "data_assisted"
+                profile == "data_assisted"
                 and self._reference_recommendation_matches_current_inputs()
                 and not self._reference_calibration_completed()
             )
@@ -8328,9 +7789,7 @@ class DiffeoForgeWindow(QMainWindow):
                 self.create_button.setEnabled(form_ready and self._worker is None)
 
     def _sync_run_primary_action(self) -> None:
-        atlas_running = isinstance(
-            self._worker, (_AtlasWorker, _RemoteAtlasWorker, _ReferenceAtlasWorker)
-        )
+        atlas_running = isinstance(self._worker, _ReferenceAtlasWorker)
         self.run_activity_indicator.setVisible(atlas_running)
         if atlas_running:
             self.start_atlas_button.setText("Atlas computation running…")
@@ -8373,27 +7832,10 @@ class DiffeoForgeWindow(QMainWindow):
                     else "Resume interrupted Deformetrica run"
                 )
                 if resume
-                else (
-                    "Start reviewed Deformetrica atlas"
-                    if reference
-                    else (
-                        "Submit or reconnect remote Modern atlas"
-                        if self._remote_execution_selected()
-                        else "Start reviewed Modern atlas"
-                    )
-                )
+                else "Start reviewed Deformetrica atlas"
             )
             self.start_atlas_button.setEnabled(
-                bool(
-                    self._worker is None
-                    and (
-                        self._reference_run_request is not None
-                        if reference
-                        else self._run_readiness is not None
-                        and self._run_readiness.ready_for_worker
-                        and self._remote_controls_ready()
-                    )
-                )
+                self._worker is None and reference and self._reference_run_request is not None
             )
 
     @Slot()
@@ -8408,7 +7850,6 @@ class DiffeoForgeWindow(QMainWindow):
             self.result_checkpoint_button, self.qc_checkpoint_button,
         ):
             button.setEnabled(self._worker is None)
-        self.engine_combo.setEnabled(self._worker is None)
         approved_alignment = self._approved_procrustes_fingerprint()
         alignment_ready = bool(
             not self.landmarks_edit.text().strip()
@@ -8417,11 +7858,8 @@ class DiffeoForgeWindow(QMainWindow):
         )
         reference_profile = self.reference_parameter_profile_combo.currentData()
         reference_parameters_ready = bool(
-            self.engine_combo.currentData() != DesktopEngine.DEFORMETRICA_REFERENCE
-            or (
-                reference_profile in {"data_assisted", "advanced"}
-                and self._reference_recommendation_matches_current_inputs()
-            )
+            reference_profile in {"data_assisted", "advanced"}
+            and self._reference_recommendation_matches_current_inputs()
         )
         ready = bool(self._data_inputs_ready() and alignment_ready and reference_parameters_ready)
         data_ready = self._data_inputs_ready()
@@ -8452,11 +7890,7 @@ class DiffeoForgeWindow(QMainWindow):
         )
         self.recent_projects_button.setEnabled(self._worker is None and not validation_running)
         existing_config = self._existing_configuration_path_from_form()
-        resumable_reference_project = bool(
-            self.engine_combo.currentData() == DesktopEngine.DEFORMETRICA_REFERENCE
-            and existing_config is not None
-            and existing_config.is_file()
-        )
+        resumable_reference_project = existing_config is not None and existing_config.is_file()
         self.continue_parameter_button.setText(
             "Resume existing project"
             if resumable_reference_project
@@ -9002,7 +8436,6 @@ class DiffeoForgeWindow(QMainWindow):
         self._refresh_convergence_advice(None)
         self.review_early_atlas_button.hide()
         self._result = None
-        self._run_readiness = None
         self._run_result = None
         self._result_review = None
         self._reference_readiness = None
@@ -9723,13 +9156,11 @@ class DiffeoForgeWindow(QMainWindow):
         elif self._result is not None and project_is_current:
             self._review_project()
         else:
-            reference = self.engine_combo.currentData() == DesktopEngine.DEFORMETRICA_REFERENCE
             profile = self.reference_parameter_profile_combo.currentData()
-            if reference and profile == "pending":
+            if profile == "pending":
                 self._analyze_reference_parameters()
             elif (
-                reference
-                and profile == "data_assisted"
+                profile == "data_assisted"
                 and self._reference_recommendation_matches_current_inputs()
                 and not self._reference_calibration_completed()
             ):
@@ -9746,7 +9177,6 @@ class DiffeoForgeWindow(QMainWindow):
 
         if (
             self._worker is not None
-            or self.engine_combo.currentData() != DesktopEngine.DEFORMETRICA_REFERENCE
             or self.reference_parameter_profile_combo.currentData() != "data_assisted"
             or not self._reference_recommendation_matches_current_inputs()
             or self._reference_calibration_completed()
@@ -9794,10 +9224,6 @@ class DiffeoForgeWindow(QMainWindow):
         template = self.template_edit.text().strip()
         landmarks = self.landmarks_edit.text().strip()
         apply_procrustes = bool(landmarks and self.procrustes_apply_check.isChecked())
-        blockwise = bool(
-            self.engine_combo.currentData() == DesktopEngine.MODERN_CPU
-            and self.pairwise_combo.currentData() == "blockwise_256"
-        )
         reference_profile = str(self.reference_parameter_profile_combo.currentData())
         recommendation_inputs_are_current = bool(
             reference_profile in {"data_assisted", "advanced"}
@@ -9807,11 +9233,6 @@ class DiffeoForgeWindow(QMainWindow):
         data_assisted_recommendation_is_current = bool(
             reference_profile == "data_assisted" and recommendation_inputs_are_current
         )
-        if (
-            self.engine_combo.currentData() == DesktopEngine.MODERN_CPU
-            and reference_profile == "pending"
-        ):
-            reference_profile = "recommended"
         if recommendation_inputs_are_current and self._reference_recommendation is not None:
             if reference_profile == "data_assisted":
                 reference_ratios = self._reference_recommendation.parameter_ratios
@@ -9846,11 +9267,7 @@ class DiffeoForgeWindow(QMainWindow):
                 recommendation_provenance["calibration_plan"] = (
                     self._reference_calibration_plan.provenance
                 )
-        use_existing_alignment = bool(
-            self.engine_combo.currentData() == DesktopEngine.DEFORMETRICA_REFERENCE
-            and not apply_procrustes
-            and self.already_gpa_check.isChecked()
-        )
+        use_existing_alignment = not apply_procrustes and self.already_gpa_check.isChecked()
         existing_alignment_sources = (
             tuple((item.filename, item.sha256)
                   for item in self._reference_recommendation.observations)
@@ -9862,20 +9279,13 @@ class DiffeoForgeWindow(QMainWindow):
             mesh_directory=Path(self.mesh_edit.text().strip()),
             project_directory=Path(self.project_edit.text().strip()),
             units=self.units_combo.currentData(),
-            engine=self.engine_combo.currentData(),
+            engine=DesktopEngine.DEFORMETRICA_REFERENCE,
             template=Path(template) if template else None,
             project_name=self.name_edit.text().strip() or None,
             subject_pattern=self.pattern_edit.text(),
             landmarks_file=(Path(landmarks) if apply_procrustes else None),
             use_existing_alignment=use_existing_alignment,
             existing_alignment_sources=existing_alignment_sources,
-            pairwise_mode="blockwise" if blockwise else "dense",
-            query_tile_size=256 if blockwise else None,
-            source_tile_size=256 if blockwise else None,
-            max_cycles=int(self.optimization_effort_combo.currentData()),
-            modern_runtime_device=str(self.modern_device_combo.currentData()),
-            modern_template_gradient=str(self.modern_template_gradient_combo.currentData()),
-            modern_sobolev_kernel_width_ratio=(self.modern_sobolev_ratio_spin.value()),
             reference_parameter_profile=reference_profile,
             reference_parameter_ratios=reference_ratios,
             reference_parameter_recommendation=recommendation_provenance,
@@ -9911,10 +9321,7 @@ class DiffeoForgeWindow(QMainWindow):
 
     @staticmethod
     def _configuration_path(request: ProjectSetupRequest) -> Path:
-        filename = (
-            "modern-atlas.yaml" if request.engine == DesktopEngine.MODERN_CPU else "atlas.yaml"
-        )
-        return (request.project_directory / filename).expanduser().resolve()
+        return (request.project_directory / "atlas.yaml").expanduser().resolve()
 
     def _confirm_configuration_overwrite(self, config_path: Path) -> bool:
         dialog = QMessageBox(self)
@@ -9981,7 +9388,6 @@ class DiffeoForgeWindow(QMainWindow):
         self._template_preview = None
         self._reference_readiness = None
         self._reference_preparation_status = None
-        self._run_readiness = None
         self._reference_run_request = None
         self._run_result = None
         self._result_review = None
@@ -10146,27 +9552,17 @@ class DiffeoForgeWindow(QMainWindow):
         self._template_preview = None
         self._reference_readiness = None
         self._reference_preparation_status = None
-        self._run_readiness = None
         self._reference_run_request = None
         self.reference_preparation_approval_edit.clear()
         self.reference_preparation_hash_edit.clear()
         self._populate_review_rows(self.parameter_review_layout, review.parameters)
         self._populate_review_rows(self.workload_review_layout, review.workload)
         self.review_boundary_label.setText(review.scientific_boundary)
-        engine_label = (
-            (
-                "DiffeoForge Modern CUDA (experimental)"
-                if review.modern_cuda_runtime is not None
-                else "DiffeoForge Modern CPU (experimental)"
-            )
-            if review.engine is DesktopEngine.MODERN_CPU
-            else "Deformetrica 4.3 (managed installation)"
-        )
         config_display = self._wrappable_path(review.config_path)
         report_display = self._wrappable_path(review.report_path)
         self.review_summary_label.setText(
             f"Project: {review.project_name}\n"
-            f"Engine: {engine_label}\n"
+            "Engine: Deformetrica 4.3 (managed installation)\n"
             f"Subjects: {review.subject_count}\n"
             f"Configuration: {config_display}\n"
             f"Verified SHA-256: {review.config_sha256}\n"
@@ -10197,37 +9593,31 @@ class DiffeoForgeWindow(QMainWindow):
             )
         else:
             self.template_preview_card.hide()
-        if review.engine is DesktopEngine.MODERN_CPU:
-            self.reference_readiness_card.hide()
-            self.reference_preparation_status_card.hide()
-            self.show_run_button.setText("Continue to atlas execution")
-            self.show_run_button.setEnabled(True)
-        else:
-            self.reference_readiness_card.show()
-            # Advanced approval/status evidence remains implemented for developer and
-            # provenance audits, but it is not an end-user prerequisite.
-            self.reference_preparation_status_card.hide()
-            self.reference_readiness_status_label.setObjectName("status")
-            self.reference_readiness_status_label.setStyleSheet("")
-            self.reference_readiness_status_label.setText(
-                "The automatic Deformetrica setup check is pending."
-            )
-            self.reference_readiness_detail_label.setText(
-                "DiffeoForge will verify the installed engine and current system resources "
-                "in the background. This is not an estimate of atlas computation time."
-            )
-            self.refresh_reference_readiness_button.setEnabled(True)
-            self.reference_preparation_status_label.setObjectName("status")
-            self.reference_preparation_status_label.setStyleSheet("")
-            self.reference_preparation_status_label.setText(
-                "No approval file has been checked read-only."
-            )
-            self.reference_preparation_detail_label.setText(
-                "An approval file and independently recorded SHA-256 are required. "
-                "The check changes, publishes, deletes, and starts nothing."
-            )
-            self.show_run_button.setText("Checking Deformetrica setup automatically…")
-            self.show_run_button.setEnabled(False)
+        self.reference_readiness_card.show()
+        # Advanced approval/status evidence remains implemented for developer and
+        # provenance audits, but it is not an end-user prerequisite.
+        self.reference_preparation_status_card.hide()
+        self.reference_readiness_status_label.setObjectName("status")
+        self.reference_readiness_status_label.setStyleSheet("")
+        self.reference_readiness_status_label.setText(
+            "The automatic Deformetrica setup check is pending."
+        )
+        self.reference_readiness_detail_label.setText(
+            "DiffeoForge will verify the installed engine and current system resources "
+            "in the background. This is not an estimate of atlas computation time."
+        )
+        self.refresh_reference_readiness_button.setEnabled(True)
+        self.reference_preparation_status_label.setObjectName("status")
+        self.reference_preparation_status_label.setStyleSheet("")
+        self.reference_preparation_status_label.setText(
+            "No approval file has been checked read-only."
+        )
+        self.reference_preparation_detail_label.setText(
+            "An approval file and independently recorded SHA-256 are required. "
+            "The check changes, publishes, deletes, and starts nothing."
+        )
+        self.show_run_button.setText("Checking Deformetrica setup automatically…")
+        self.show_run_button.setEnabled(False)
         self._refresh_reference_calibration_execution_card()
         target_step = 2 if atlas_choices else 1
         self._set_active_step(target_step)
@@ -10390,7 +9780,6 @@ class DiffeoForgeWindow(QMainWindow):
 
     def _parameter_project_form_signature(self):
         return (
-            self.engine_combo.currentData(),
             self.mesh_edit.text().strip(), self.template_edit.text().strip(),
             self.project_edit.text().strip(), self.units_combo.currentText(),
             self.pattern_edit.text().strip(), self.landmarks_edit.text().strip(),
@@ -10528,23 +9917,18 @@ class DiffeoForgeWindow(QMainWindow):
         return "Open saved pilot"
 
     def _refresh_reference_calibration_execution_card(self) -> None:
-        reference = self.engine_combo.currentData() == DesktopEngine.DEFORMETRICA_REFERENCE
         plan = self._reference_calibration_plan
-        if reference and plan is None and self._review is not None:
+        if plan is None and self._review is not None:
             saved = self._reference_calibration_context()
             plan = saved[0] if saved else None
         self.pilot_specimen_list.show_plan(
-            plan if reference and isinstance(plan, ReferenceCalibrationPlan) else None,
+            plan if isinstance(plan, ReferenceCalibrationPlan) else None,
             (
                 self.mesh_edit.text().strip(),
                 self._result.template_path.parent if isinstance(self._result, ProjectSetupResult)
                 else None,
             ),
         )
-        if not reference:
-            self.reference_calibration_execution_card.hide()
-            self.open_reference_calibration_button.setEnabled(False)
-            return
         self.reference_calibration_execution_card.show()
         if self._guided_reference_calibration_requested:
             for worker_type, message in (
@@ -10686,19 +10070,9 @@ class DiffeoForgeWindow(QMainWindow):
     def _prepare_or_open_reference_calibration(self) -> None:
         """Advance the complete guided pre-pilot chain from one explicit action."""
 
-        if (
-            self._worker is not None
-            or self.engine_combo.currentData() != DesktopEngine.DEFORMETRICA_REFERENCE
-        ):
+        if self._worker is not None:
             return
         project_is_current = self._bound_project_matches_form()
-        # Defend this entry point as well as the combo signal: a stale Modern
-        # result must never skip Reference creation and reach a no-op check.
-        if any(
-            state is not None and state.engine is not DesktopEngine.DEFORMETRICA_REFERENCE
-            for state in (self._result, self._review)
-        ):
-            self._clear_engine_project_state()
         if project_is_current and self._reference_calibration_completed():
             self._review_saved_reference_pilot()
             return
@@ -11616,56 +10990,11 @@ class DiffeoForgeWindow(QMainWindow):
             self._navigate_to_step(3)
 
     @Slot()
-    def _refresh_run_readiness(
-        self,
-    ) -> (
-        DesktopReviewedRunReadiness
-        | DesktopReviewedRemoteRunReadiness
-        | DesktopReferenceLaunchRequest
-        | None
-    ):
+    def _refresh_run_readiness(self) -> DesktopReferenceLaunchRequest | None:
         review = self._review
-        if review is None:
+        if review is None or review.engine is not DesktopEngine.DEFORMETRICA_REFERENCE:
             return None
-        if review.engine is DesktopEngine.DEFORMETRICA_REFERENCE:
-            return self._refresh_reference_run_readiness(review)
-        try:
-            if self._remote_execution_selected():
-                readiness = check_reviewed_remote_run_readiness(
-                    review,
-                    request_id=f"desktop-remote-{uuid.uuid4().hex}",
-                )
-            else:
-                readiness = check_reviewed_run_readiness(
-                    review,
-                    request_id=f"desktop-{uuid.uuid4().hex}",
-                )
-        except (DesktopReviewedRunError, OSError, RuntimeError, TypeError, ValueError) as error:
-            self._run_readiness = None
-            self.run_summary_label.setText(
-                f"Project: {review.project_name}\n"
-                f"Configuration: {self._wrappable_path(review.config_path)}\n"
-                f"Verified SHA-256: {review.config_sha256}\n"
-                "Destination: could not be bound safely from the reviewed configuration"
-            )
-            self.run_readiness_status_label.setObjectName("statusError")
-            self.run_readiness_status_label.setStyleSheet("")
-            self.run_readiness_status_label.setText(
-                f"Destination status cannot be checked: {error}"
-            )
-            self.run_readiness_detail_label.setText(
-                "No worker was started. No private or published files were modified."
-            )
-            self.run_state_label.setObjectName("statusError")
-            self.run_state_label.setStyleSheet("")
-            self.run_state_label.setText(
-                "No worker started. Destination and configuration binding could not be "
-                "checked safely."
-            )
-            self.start_atlas_button.setEnabled(False)
-            return None
-        self._apply_run_readiness(readiness)
-        return readiness
+        return self._refresh_reference_run_readiness(review)
 
     def _refresh_reference_run_readiness(
         self,
@@ -11673,9 +11002,7 @@ class DiffeoForgeWindow(QMainWindow):
     ) -> DesktopReferenceLaunchRequest | None:
         readiness = self._reference_readiness
         previous_request = self._reference_run_request
-        self._run_readiness = None
         self._reference_run_request = None
-        self.execution_location_card.hide()
         self.run_mode_label.setText("Compute Deformetrica atlas")
         self.run_subtitle_label.setText(
             "Run the exact reviewed configuration in a contained child process and observe "
@@ -11810,117 +11137,6 @@ class DiffeoForgeWindow(QMainWindow):
         self._sync_ready_state()
         return request
 
-    def _apply_run_readiness(
-        self,
-        readiness: DesktopReviewedRunReadiness | DesktopReviewedRemoteRunReadiness,
-    ) -> None:
-        self._reference_run_request = None
-        self.execution_location_card.show()
-        remote = isinstance(readiness, DesktopReviewedRemoteRunReadiness)
-        self.run_mode_label.setText(
-            "Compute Modern atlas on a private server" if remote else "Compute Modern atlas"
-        )
-        self.run_subtitle_label.setText(
-            "Package the exact reviewed configuration, submit it explicitly, and reconnect "
-            "to verified server events and a request-bound download."
-            if remote
-            else "Run the exact reviewed configuration in a separate process and observe "
-            "real workflow events."
-        )
-        self.run_boundary_label.setText(
-            (
-                f"Experimental remote Modern {readiness.request.runtime_device.upper()} route. "
-                "The request contains raw meshes and specimen filenames. Closing this app "
-                "does not cancel the job; cancellation and terminal-data deletion are explicit."
-            )
-            if remote
-            else (
-                f"Experimental Modern {readiness.request.runtime_device.upper()} route. "
-                "Runtime, peak RAM, and percentage progress are not estimated. Cancellation "
-                "acts only at designated safe points and runs are not currently resumable."
-            )
-        )
-        self._run_readiness = readiness
-        request = readiness.request
-        discovery = readiness.discovery
-        self.run_summary_label.setText(
-            f"Project: {self._review.project_name if self._review else 'unknown'}\n"
-            f"Configuration: {self._wrappable_path(request.config_path)}\n"
-            f"Bound SHA-256: {request.expected_config_sha256}\n"
-            f"Non-overwritable destination: {self._wrappable_path(request.destination)}"
-        )
-        details = [
-            f"Exact destination: {self._wrappable_path(discovery.destination)}",
-            f"Discovery-Status: {discovery.status}",
-            f"Destination exists: {'yes' if discovery.destination_exists else 'no'}",
-        ]
-        if remote:
-            details.extend(
-                (
-                    "Execution host: exact operator-supplied private server",
-                    "Local persistent session: created before upload; bearer token is not stored",
-                    "Reconnect behavior: server job continues across client interruption",
-                )
-            )
-        if (
-            isinstance(readiness, DesktopReviewedRunReadiness)
-            and readiness.worker_command is not None
-            and self._review is not None
-        ):
-            runtime = self._review.modern_cuda_runtime
-            assert runtime is not None
-            details.extend(
-                (
-                    f"Verified CUDA runtime: {runtime.summary}",
-                    f"Worker Python: {self._wrappable_path(runtime.python_path)}",
-                    f"Worker Python SHA-256: {runtime.python_sha256}",
-                    f"Worker module: {self._wrappable_path(runtime.worker_path)}",
-                    f"Worker module SHA-256: {runtime.worker_sha256}",
-                )
-            )
-        if discovery.candidates:
-            details.append("Private unpublished candidates:")
-            for candidate in discovery.candidates:
-                details.append(
-                    f"[{candidate.status}] {self._wrappable_path(candidate.path)}\n"
-                    f"  Meaning: {_PRIVATE_STATUS_EXPLANATIONS[candidate.status]}\n"
-                    f"  Technical reason: {candidate.reason}"
-                )
-        else:
-            details.append("Private unpublished candidates: none")
-        details.append(
-            "Action by this check: read only; nothing deleted, renamed, resumed, or published."
-        )
-        self.run_readiness_detail_label.setText("\n".join(details))
-        can_start = readiness.ready_for_worker and self._run_result is None and self._worker is None
-        self.start_atlas_button.setEnabled(can_start)
-        if readiness.ready_for_worker:
-            self.run_readiness_status_label.setObjectName("statusSuccess")
-            self.run_readiness_status_label.setStyleSheet("")
-            self.run_readiness_status_label.setText(
-                "Destination is free: no published result or exact private candidate was found."
-            )
-            if self._worker is None:
-                self.run_state_label.setObjectName("status")
-                self.run_state_label.setStyleSheet("")
-                self.run_state_label.setText(
-                    "Ready; destination status was checked read-only. It will be checked "
-                    "again before execution."
-                )
-        else:
-            self.run_readiness_status_label.setObjectName("statusError")
-            self.run_readiness_status_label.setStyleSheet("")
-            self.run_readiness_status_label.setText(
-                "Atlas execution blocked: this exact destination is not free."
-            )
-            if self._worker is None:
-                self.run_state_label.setObjectName("statusError")
-                self.run_state_label.setStyleSheet("")
-                self.run_state_label.setText(
-                    "No worker started. The private or published destination state requires "
-                    "explicit review."
-                )
-
     @Slot()
     def _show_review_page(self) -> None:
         self._navigate_to_step(2)
@@ -11932,122 +11148,21 @@ class DiffeoForgeWindow(QMainWindow):
             "- Hide technical details" if expanded else "+ Technical details"
         )
 
-    def _prepare_remote_session(
-        self,
-        readiness: DesktopReviewedRemoteRunReadiness,
-    ) -> Path:
-        existing_text = self.remote_session_edit.text().strip()
-        if existing_text:
-            session = Path(existing_text).expanduser().resolve()
-            state = verify_desktop_remote_atlas_session(session)
-            request_state = state["request"]
-            if (
-                request_state["original_config_sha256"] != readiness.request.expected_config_sha256
-                or Path(request_state["original_config_path"]).resolve()
-                != readiness.request.config_path.resolve()
-                or Path(request_state["result_destination"]).resolve()
-                != readiness.request.destination.resolve()
-            ):
-                raise DesktopRemoteAtlasError(
-                    "Selected remote session does not match the reviewed configuration "
-                    "and destination"
-                )
-            supplied_server = self.remote_server_edit.text().strip()
-            if supplied_server and supplied_server != state["server_url"]:
-                raise DesktopRemoteAtlasError(
-                    "Selected remote session is bound to a different server URL"
-                )
-            stored_ca = state["tls"]["ca_file"]
-            supplied_ca = self.remote_ca_edit.text().strip()
-            if supplied_ca and (
-                stored_ca is None
-                or Path(supplied_ca).expanduser().resolve() != Path(stored_ca).resolve()
-            ):
-                raise DesktopRemoteAtlasError(
-                    "Selected remote session is bound to a different TLS CA file"
-                )
-            self.remote_server_edit.setText(state["server_url"])
-            self.remote_ca_edit.setText("" if stored_ca is None else stored_ca)
-        else:
-            server_url = self.remote_server_edit.text().strip()
-            if not server_url:
-                raise DesktopRemoteAtlasError("Enter the exact private server URL")
-            ca_text = self.remote_ca_edit.text().strip()
-            submission_id = uuid.uuid4().hex
-            session = readiness.request.config_path.parent / ".diffeoforge-remote" / submission_id
-            session = create_desktop_remote_atlas_session(
-                readiness.request,
-                session,
-                server_url=server_url,
-                ca_file=Path(ca_text) if ca_text else None,
-                submission_id=submission_id,
-            )
-            self.remote_session_edit.setText(str(session))
-        self._remote_session_directory = session
-        return session
-
     @Slot()
     def _start_atlas(self) -> None:
         if self._review is None or self._worker is not None or self._run_result is not None:
             return
         if self._pilot_atlas_start_pending():
             return
-        reference = self._review.engine is DesktopEngine.DEFORMETRICA_REFERENCE
-        remote = not reference and self._remote_execution_selected()
-        resume_request = (
-            self._reference_run_request
-            if reference
-            and self._reference_run_request is not None
-            and self._reference_run_request.resume_source is not None
-            else None
-        )
-        readiness = resume_request or self._refresh_run_readiness()
-        if reference:
-            if not isinstance(readiness, DesktopReferenceLaunchRequest):
-                return
-            request = readiness
-            worker: _AtlasWorker | _RemoteAtlasWorker | _ReferenceAtlasWorker = (
-                _ReferenceAtlasWorker(ReferenceExecutionController(request))
-            )
-        elif remote:
-            if (
-                not isinstance(readiness, DesktopReviewedRemoteRunReadiness)
-                or not readiness.ready_for_worker
-                or not self._remote_controls_ready()
-            ):
-                return
-            request = readiness.request
-            try:
-                session = self._prepare_remote_session(readiness)
-                worker = _RemoteAtlasWorker(
-                    DesktopRemoteAtlasController(
-                        session,
-                        token_file=Path(self.remote_token_edit.text().strip()),
-                    )
-                )
-            except (OSError, RuntimeError, TypeError, ValueError) as error:
-                self.run_state_label.setObjectName("statusError")
-                self.run_state_label.setStyleSheet("")
-                self.run_state_label.setText(f"Remote atlas session could not be prepared: {error}")
-                self.run_event_log.appendPlainText(
-                    f"GUI: remote session preparation failed: {error}"
-                )
-                self._sync_ready_state()
-                return
-        else:
-            if (
-                not isinstance(readiness, DesktopReviewedRunReadiness)
-                or not readiness.ready_for_worker
-            ):
-                return
-            request = readiness.request
-            worker = _AtlasWorker(
-                DesktopWorkerController(
-                    request,
-                    worker_command=readiness.worker_command,
-                )
-            )
-        worker.signals.event.connect(self._atlas_event)
+        if self._review.engine is not DesktopEngine.DEFORMETRICA_REFERENCE:
+            return
+        request = self._reference_run_request
+        if request is None or request.resume_source is None:
+            request = self._refresh_run_readiness()
+        if not isinstance(request, DesktopReferenceLaunchRequest):
+            return
+        worker = _ReferenceAtlasWorker(ReferenceExecutionController(request))
+        worker.signals.event.connect(self._reference_atlas_event)
         worker.signals.succeeded.connect(self._atlas_succeeded)
         worker.signals.failed.connect(self._atlas_failed)
         worker.signals.cancel_failed.connect(self._atlas_cancel_failed)
@@ -12055,37 +11170,24 @@ class DiffeoForgeWindow(QMainWindow):
         self._result_review = None
         self._refresh_convergence_advice(None)
         self.run_live_optimizer_plot.clear()
-        self.run_live_optimizer_plot.setVisible(reference)
+        self.run_live_optimizer_plot.show()
         self.run_stop_rule_label.hide()
         self.run_stability_windows.hide()
         self.run_result_card.hide()
         self.run_event_log.clear()
         self._reference_cancel_pending = False
         self.run_technical_toggle.setChecked(False)
-        if reference:
-            self.run_progress_bar.setRange(0, 0)
-            self.run_progress_bar.setFormat("Starting Deformetrica")
-        else:
-            self.run_progress_bar.setRange(0, 7)
-            self.run_progress_bar.setValue(0)
-            self.run_progress_bar.setFormat("Completed stages: %v of %m")
+        self.run_progress_bar.setRange(0, 0)
+        self.run_progress_bar.setFormat("Starting Deformetrica")
         self.run_stage_label.setText("Start atlas worker")
         self.run_optimizer_label.setText(
-            (
-                self._reference_runtime_estimate_text(self._review)
-                + "\nLive timing: waiting for Deformetrica activity."
-            )
-            if reference
-            else "No optimization decision yet."
+            self._reference_runtime_estimate_text(self._review)
+            + "\nLive timing: waiting for Deformetrica activity."
         )
         self.run_state_label.setObjectName("status")
         self.run_state_label.setStyleSheet("")
         self.run_state_label.setText(
-            "Persistent session is starting; request, server identity, token file, and "
-            "destination are being checked again."
-            if remote
-            else "Child process is starting; configuration binding and destination are "
-            "being checked again."
+            "Starting Deformetrica and rechecking the configuration and destination."
         )
         self.run_summary_label.setText(
             f"Project: {self._review.project_name}\n"
@@ -12094,16 +11196,10 @@ class DiffeoForgeWindow(QMainWindow):
             f"Bound SHA-256: {request.expected_config_sha256}\n"
             + (
                 f"Resume source: {self._wrappable_path(request.resume_source)}\n"
-                if isinstance(request, DesktopReferenceLaunchRequest)
-                and request.resume_source is not None
+                if request.resume_source is not None
                 else ""
             )
             + f"Non-overwritable destination: {self._wrappable_path(request.destination)}"
-            + (
-                f"\nRemote session: {self._wrappable_path(self._remote_session_directory)}"
-                if remote and self._remote_session_directory is not None
-                else ""
-            )
         )
         self.start_atlas_button.setEnabled(False)
         self.refresh_run_readiness_button.setEnabled(False)
@@ -12115,31 +11211,16 @@ class DiffeoForgeWindow(QMainWindow):
     @Slot()
     def _cancel_atlas(self) -> None:
         worker = self._worker
-        if (
-            not isinstance(worker, (_AtlasWorker, _RemoteAtlasWorker, _ReferenceAtlasWorker))
-            or not worker.request_cancel()
-        ):
+        if not isinstance(worker, _ReferenceAtlasWorker) or not worker.request_cancel():
             return
         self.cancel_atlas_button.setEnabled(False)
-        self._reference_cancel_pending = isinstance(worker, _ReferenceAtlasWorker)
+        self._reference_cancel_pending = True
         self.run_state_label.setObjectName("status")
         self.run_state_label.setStyleSheet("")
-        if isinstance(worker, _ReferenceAtlasWorker):
-            self.run_state_label.setText(
-                "Cancellation requested — waiting for confirmed backend shutdown. "
-                "The last saved checkpoint will be retained."
-            )
-        elif isinstance(worker, _RemoteAtlasWorker):
-            self.run_state_label.setText(
-                "Remote cancellation requested. The server may finish its current tensor "
-                "operation before confirming cancellation; no local fallback will start."
-            )
-        else:
-            self.run_state_label.setText(
-                "Cancellation requested. The current tensor operation may finish; "
-                "DiffeoForge will stop at the next safe point and will not publish a "
-                "partial run."
-            )
+        self.run_state_label.setText(
+            "Cancellation requested — waiting for confirmed backend shutdown. "
+            "The last saved checkpoint will be retained."
+        )
         self.run_event_log.appendPlainText("GUI: cooperative cancellation requested")
 
     @Slot(str)
@@ -12151,89 +11232,6 @@ class DiffeoForgeWindow(QMainWindow):
             "The parent continues to monitor the child process."
         )
         self.run_event_log.appendPlainText(f"GUI: cancellation transfer failed: {message}")
-
-    @Slot(object)
-    def _atlas_event(
-        self,
-        event: DesktopWorkerEvent | DesktopReferenceWorkerEvent | dict[str, object],
-    ) -> None:
-        if isinstance(event, dict):
-            self._remote_atlas_event(event)
-            return
-        if isinstance(event, DesktopReferenceWorkerEvent):
-            self._reference_atlas_event(event)
-            return
-        message: str
-        if event.kind == "started":
-            message = "Worker started; the reviewed configuration is bound."
-            self.run_state_label.setText(message)
-        elif event.kind == "progress":
-            progress = event.payload["modern_progress"]
-            message = str(progress["message"])
-            completed = int(progress["completed_stages"])
-            total = int(progress["total_stages"])
-            self.run_progress_bar.setRange(0, total)
-            self.run_progress_bar.setValue(completed)
-            self.run_stage_label.setText(
-                f"Workflow stage: {progress['phase']} · {progress['status']} · {message}"
-            )
-            optimizer = progress["optimizer"]
-            if optimizer is not None:
-                block = optimizer["block"] or "initial"
-                gradient = optimizer["gradient_norm"]
-                gradient_text = "not computed" if gradient is None else f"{gradient:.6g}"
-                self.run_optimizer_label.setText(
-                    "Optimization: "
-                    f"decision {optimizer['completed_decisions']} of "
-                    f"{optimizer['maximum_decisions']} · cycle {optimizer['cycle']} of "
-                    f"{optimizer['max_cycles']} · block {block} · status "
-                    f"{optimizer['status']} · Objective {optimizer['objective']:.6g} · "
-                    f"gradient norm {gradient_text}"
-                )
-        elif event.kind == "completed":
-            message = "Worker reports completion; parent verification is running."
-            self.run_state_label.setText(message)
-        elif event.kind == "cancelled":
-            message = str(event.payload["message"])
-            self.run_state_label.setText(
-                "Worker reports safe cancellation; the parent is checking the outcome."
-            )
-        else:
-            message = str(event.payload["message"])
-            self.run_state_label.setText(
-                "Worker reports an error; the parent is reconciling process termination."
-            )
-        self.run_event_log.appendPlainText(f"#{event.sequence} {event.kind}: {message}")
-    def _remote_atlas_event(self, event: dict[str, object]) -> None:
-        index = int(event["index"])
-        kind = str(event["kind"])
-        status = str(event["status"])
-        message = str(event["message"])
-        progress = event["progress"]
-        if kind == "modern_progress" and isinstance(progress, dict):
-            completed = int(progress["completed_stages"])
-            total = int(progress["total_stages"])
-            self.run_progress_bar.setRange(0, total)
-            self.run_progress_bar.setValue(completed)
-            self.run_stage_label.setText(
-                f"Remote workflow: {progress['phase']} · {progress['status']} · {message}"
-            )
-            optimizer = progress["optimizer"]
-            if isinstance(optimizer, dict):
-                block = optimizer["block"] or "initial"
-                gradient = optimizer["gradient_norm"]
-                gradient_text = "not computed" if gradient is None else f"{gradient:.6g}"
-                self.run_optimizer_label.setText(
-                    "Remote optimization: "
-                    f"decision {optimizer['completed_decisions']} of "
-                    f"{optimizer['maximum_decisions']} · cycle {optimizer['cycle']} of "
-                    f"{optimizer['max_cycles']} · block {block} · "
-                    f"Objective {optimizer['objective']:.6g} · gradient norm {gradient_text}"
-                )
-        else:
-            self.run_stage_label.setText(f"Remote job: {status} · {message}")
-        self.run_state_label.setText(f"Remote server: {message}")
-        self.run_event_log.appendPlainText(f"remote #{index} {kind}/{status}: {message}")
 
     @staticmethod
     def _format_resource_bytes(value: object) -> str:
@@ -12276,6 +11274,7 @@ class DiffeoForgeWindow(QMainWindow):
             parts.append(f"GPU telemetry unavailable ({gpu.get('reason')})")
         return "Live resources: " + (" · ".join(parts) if parts else "not observed")
 
+    @Slot(object)
     def _reference_atlas_event(self, event: DesktopReferenceWorkerEvent) -> None:
         message: str
         if event.kind == "accepted":
@@ -12514,203 +11513,11 @@ class DiffeoForgeWindow(QMainWindow):
             )
 
     @Slot(object)
-    def _atlas_succeeded(
-        self,
-        result: (
-            DesktopWorkerControllerResult
-            | DesktopRemoteAtlasResult
-            | ReferenceExecutionControllerResult
-        ),
-    ) -> None:
+    def _atlas_succeeded(self, result: ReferenceExecutionControllerResult) -> None:
         self._worker = None
-        self.delete_remote_server_copy_button.hide()
         self.cancel_atlas_button.setEnabled(False)
         self.refresh_run_readiness_button.setEnabled(True)
         self.run_back_button.setEnabled(True)
-        if isinstance(result, ReferenceExecutionControllerResult):
-            self._reference_atlas_succeeded(result)
-            return
-        if isinstance(result, DesktopRemoteAtlasResult):
-            self._remote_atlas_succeeded(result)
-            return
-        terminal = result.terminal_event
-        if result.completed:
-            notify(self, "Atlas finished", "The atlas and PCA are saved and verified.")
-            self._run_result = result
-            self.run_state_label.setObjectName("statusSuccess")
-            self.run_state_label.setStyleSheet("")
-            self.run_state_label.setText(
-                "Atlas and PCA were published and independently verified by the parent. "
-                "Optimizer convergence has not yet been reviewed."
-            )
-            self.run_result_label.setText(
-                f"Destination: {self._wrappable_path(Path(terminal.payload['destination']))}\n"
-                f"Subjects: {terminal.payload['subject_count']}\n"
-                f"Manifest SHA-256: {terminal.payload['manifest_sha256']}\n"
-                f"Result bundle: {terminal.payload['bundle_path']}\n"
-                f"Process exit code: {result.exit_code}"
-            )
-            self.run_result_card.show()
-            self.start_atlas_button.setEnabled(False)
-        else:
-            self.run_state_label.setObjectName("status")
-            self.run_state_label.setStyleSheet("")
-            notify(self, "Atlas cancelled", "The atlas worker has stopped.")
-            self.run_state_label.setText(
-                "Cancelled safely: no destination was published. This Modern run has no "
-                "checkpoint and must be restarted if needed."
-            )
-            self.start_atlas_button.setEnabled(True)
-        self._sync_ready_state()
-        if self._close_after_worker:
-            self._close_after_worker = False
-            self.close()
-        elif result.completed:
-            self._review_run_result()
-
-    @Slot()
-    def _delete_remote_server_copy(self) -> None:
-        result = self._run_result
-        if not isinstance(result, DesktopRemoteAtlasResult) or self._worker is not None:
-            return
-        token_text = self.remote_token_edit.text().strip()
-        if not token_text:
-            self.run_state_label.setObjectName("statusError")
-            self.run_state_label.setStyleSheet("")
-            self.run_state_label.setText(
-                "Select the bearer-token file before deleting the terminal server copy."
-            )
-            return
-        choice = QMessageBox.warning(
-            self,
-            "Delete remote atlas server copy?",
-            "This permanently deletes the terminal request, server-side workflow state, "
-            "events, and result archive for this job. The verified local session, request, "
-            "and downloaded result remain unchanged.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
-            QMessageBox.StandardButton.Cancel,
-        )
-        if choice != QMessageBox.StandardButton.Yes:
-            return
-        worker = _RemoteAtlasDeletionWorker(
-            DesktopRemoteAtlasDeletionController(
-                result.session_directory,
-                token_file=Path(token_text),
-            )
-        )
-        worker.signals.succeeded.connect(self._remote_server_copy_deleted)
-        worker.signals.failed.connect(self._remote_server_copy_delete_failed)
-        self._worker = worker
-        self.delete_remote_server_copy_button.setText("Deleting server copy…")
-        self.delete_remote_server_copy_button.setEnabled(False)
-        self.run_state_label.setObjectName("status")
-        self.run_state_label.setStyleSheet("")
-        self.run_state_label.setText(
-            "Authenticated terminal-data deletion is running on the exact bound server."
-        )
-        self._sync_ready_state()
-        self._thread_pool.start(worker)
-
-    @Slot(object)
-    def _remote_server_copy_deleted(
-        self,
-        result: DesktopRemoteAtlasDeletionResult,
-    ) -> None:
-        self._worker = None
-        self.delete_remote_server_copy_button.setText("Server copy deleted")
-        self.delete_remote_server_copy_button.setEnabled(False)
-        self.run_state_label.setObjectName("statusSuccess")
-        self.run_state_label.setStyleSheet("")
-        self.run_state_label.setText(
-            f"Server copy deletion recorded at {result.deleted_at}. The verified local "
-            "session, request, and downloaded result were retained."
-        )
-        self._sync_ready_state()
-        if self._close_after_worker:
-            self._close_after_worker = False
-            self.close()
-
-    @Slot(str)
-    def _remote_server_copy_delete_failed(self, message: str) -> None:
-        self._worker = None
-        self.delete_remote_server_copy_button.setText("Delete server copy")
-        self.delete_remote_server_copy_button.setEnabled(True)
-        self.run_state_label.setObjectName("statusError")
-        self.run_state_label.setStyleSheet("")
-        self.run_state_label.setText(
-            f"Server copy deletion was not confirmed: {message} Local evidence was retained."
-        )
-        self._sync_ready_state()
-        if self._close_after_worker:
-            self._close_after_worker = False
-            self.close()
-
-    def _remote_atlas_succeeded(self, result: DesktopRemoteAtlasResult) -> None:
-        if result.detached:
-            notify(self, "Remote monitoring stopped", "Reconnect to check the remote atlas.")
-            self._run_result = None
-            self.run_state_label.setObjectName("status")
-            self.run_state_label.setStyleSheet("")
-            self.run_state_label.setText(
-                "Local monitoring stopped. The remote job was not cancelled; reopen the "
-                "persistent session to reconnect."
-            )
-        elif result.completed:
-            state = verify_desktop_remote_atlas_session(result.session_directory)
-            deleted_at = state["remote"].get("server_deleted_at")
-            notify(self, "Remote atlas finished", "The atlas and PCA are downloaded and verified.")
-            self._run_result = result
-            self.run_state_label.setObjectName("statusSuccess")
-            self.run_state_label.setStyleSheet("")
-            self.run_state_label.setText(
-                "Remote atlas and PCA were downloaded, request-bound, and independently "
-                + (
-                    f"verified. Server-copy deletion was recorded at {deleted_at}."
-                    if deleted_at is not None
-                    else "verified. The server copy remains until explicit deletion."
-                )
-            )
-            self.run_result_label.setText(
-                f"Destination: {self._wrappable_path(result.destination)}\n"
-                f"Subjects: {state['request']['subjects']}\n"
-                f"Workflow manifest SHA-256: "
-                f"{state['result']['workflow_manifest_sha256']}\n"
-                f"Remote job ID: {result.submission_id}\n"
-                f"Persistent session: {self._wrappable_path(result.session_directory)}"
-            )
-            self.run_result_card.show()
-            self.delete_remote_server_copy_button.setText(
-                "Server copy deleted" if deleted_at is not None else "Delete server copy"
-            )
-            self.delete_remote_server_copy_button.setEnabled(deleted_at is None)
-            self.delete_remote_server_copy_button.show()
-            self.start_atlas_button.setEnabled(False)
-        else:
-            self._run_result = None
-            self.run_state_label.setObjectName("status" if result.cancelled else "statusError")
-            self.run_state_label.setStyleSheet("")
-            notify(self, f"Remote atlas {result.status}", "Open the run for details.",
-                   warning=not result.cancelled)
-            error = None if result.remote_state is None else result.remote_state.get("error")
-            detail = ""
-            if isinstance(error, dict):
-                detail = f" Server message: {error.get('message', 'unspecified failure')}"
-            self.run_state_label.setText(
-                f"Remote job ended as {result.status}.{detail} The persistent session "
-                "was preserved; clear its field only when deliberately starting a new job."
-            )
-            self.start_atlas_button.setEnabled(True)
-        self._sync_ready_state()
-        if self._close_after_worker:
-            self._close_after_worker = False
-            self.close()
-        elif result.completed:
-            self._review_run_result()
-
-    def _reference_atlas_succeeded(
-        self,
-        result: ReferenceExecutionControllerResult,
-    ) -> None:
         terminal = result.terminal_event
         self.review_early_atlas_button.hide()
         outcome = result.outcome
@@ -12808,7 +11615,6 @@ class DiffeoForgeWindow(QMainWindow):
     @Slot(str)
     def _atlas_failed(self, message: str) -> None:
         notify(self, "Atlas needs attention", "Open the run to inspect the failure.", warning=True)
-        remote = isinstance(self._worker, _RemoteAtlasWorker)
         reference = (
             self._reference_run_request if isinstance(self._worker, _ReferenceAtlasWorker) else None
         )
@@ -12818,12 +11624,7 @@ class DiffeoForgeWindow(QMainWindow):
         self.run_back_button.setEnabled(True)
         self.run_state_label.setObjectName("statusError")
         self.run_state_label.setStyleSheet("")
-        suffix = (
-            " The persistent remote session was preserved for inspection or reconnection."
-            if remote
-            else ""
-        )
-        self.run_state_label.setText(f"Atlas run failed or was rejected: {message}{suffix}")
+        self.run_state_label.setText(f"Atlas run failed or was rejected: {message}")
         if reference is not None and self.run_progress_bar.maximum() == 0:
             self.run_progress_bar.setRange(0, 1)
             self.run_progress_bar.setValue(0)
@@ -12840,37 +11641,20 @@ class DiffeoForgeWindow(QMainWindow):
     @Slot()
     def _review_run_result(self) -> None:
         if (
-            not isinstance(
-                self._run_result,
-                (
-                    DesktopWorkerControllerResult,
-                    DesktopRemoteAtlasResult,
-                    ReferenceExecutionControllerResult,
-                ),
-            )
+            not isinstance(self._run_result, ReferenceExecutionControllerResult)
             or not self._run_result.completed
             or self._worker is not None
         ):
             return
-        destination = (
-            self._run_result.destination
-            if isinstance(self._run_result, DesktopRemoteAtlasResult)
-            else Path(self._run_result.terminal_event.payload["destination"])
-        )
-        reference = isinstance(self._run_result, ReferenceExecutionControllerResult)
-        worker = _ResultReviewWorker(destination, reference=reference)
+        destination = Path(self._run_result.terminal_event.payload["destination"])
+        worker = _ResultReviewWorker(destination, reference=True)
         worker.signals.succeeded.connect(self._result_review_succeeded)
         worker.signals.failed.connect(self._result_review_failed)
         self._worker = worker
         self.run_back_button.setEnabled(False)
         self.run_state_label.setObjectName("status")
         self.run_state_label.setStyleSheet("")
-        self.run_state_label.setText(
-            "Importing results · verifying reconstructions"
-            if reference
-            else "Workflow, bundle, inventory, mesh QC, and static SVGs are being "
-            "fully reverified before the results view is enabled."
-        )
+        self.run_state_label.setText("Importing results · verifying reconstructions")
         self._dispatch_result_review(worker, self._result_review_failed)
 
     @Slot(object)
@@ -13753,9 +12537,6 @@ class DiffeoForgeWindow(QMainWindow):
             self._qc_recalibration_failed(str(error))
             return
         self._clear_engine_project_state()
-        self.engine_combo.setCurrentIndex(
-            self.engine_combo.findData(DesktopEngine.DEFORMETRICA_REFERENCE)
-        )
         self._invalidate_reference_recommendation(sync=False)
         for widget, value in (
             (self.mesh_edit, config["input"]["directory"]),
@@ -14618,11 +13399,7 @@ class DiffeoForgeWindow(QMainWindow):
             self._sync_ready_state()
             return
         config_path = self._existing_configuration_path_from_form()
-        if (
-            self.engine_combo.currentData() != DesktopEngine.DEFORMETRICA_REFERENCE
-            or config_path is None
-            or not config_path.is_file()
-        ):
+        if config_path is None or not config_path.is_file():
             if not self._data_inputs_ready():
                 self._sync_ready_state()
                 return
@@ -14678,7 +13455,6 @@ class DiffeoForgeWindow(QMainWindow):
         self._review = None
         self._reference_readiness = None
         self._reference_preparation_status = None
-        self._run_readiness = None
         self._reference_run_request = None
         self._run_result = None
         self._result_review = None
@@ -14738,9 +13514,6 @@ class DiffeoForgeWindow(QMainWindow):
             return
         if self._run_result is None:
             return
-        if isinstance(self._run_result, DesktopRemoteAtlasResult):
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._run_result.destination)))
-            return
         payload = self._run_result.terminal_event.payload
         if not bool(payload.get("destination_exists", True)):
             return
@@ -14757,24 +13530,7 @@ class DiffeoForgeWindow(QMainWindow):
             )
             event.ignore()
             return
-        if isinstance(self._worker, _RemoteAtlasWorker):
-            self._close_after_worker = True
-            self._worker.request_detach()
-            self.run_state_label.setText(
-                "Stopping local monitoring. The remote job will continue and can be "
-                "reconnected from the persistent session folder."
-            )
-            event.ignore()
-            return
-        if isinstance(self._worker, _RemoteAtlasDeletionWorker):
-            self._close_after_worker = True
-            self.run_state_label.setText(
-                "The window will remain open until the authenticated server-copy deletion "
-                "is confirmed or rejected."
-            )
-            event.ignore()
-            return
-        if isinstance(self._worker, (_AtlasWorker, _ReferenceAtlasWorker)):
+        if isinstance(self._worker, _ReferenceAtlasWorker):
             self._close_after_worker = True
             self._cancel_atlas()
             self.run_state_label.setText(

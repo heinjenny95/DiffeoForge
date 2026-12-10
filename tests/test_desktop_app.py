@@ -695,14 +695,11 @@ def test_desktop_window_exposes_required_project_controls(monkeypatch) -> None:
     assert window.data_status_label.text() == "Missing required field: Project folder."
     window.mesh_edit.clear()
     window.units_combo.setCurrentIndex(0)
-    assert window.findChild(QComboBox, "engineCombo") is not None
+    assert window.findChild(QComboBox, "engineCombo") is None
     assert window.findChild(QComboBox, "unitsCombo") is not None
-    assert window.findChild(QComboBox, "pairwiseEvaluationCombo") is not None
-    assert window.findChild(QComboBox, "optimizationEffortCombo") is not None
-    modern_device = window.findChild(QComboBox, "modernDeviceCombo")
-    modern_gradient = window.findChild(QComboBox, "modernTemplateGradientCombo")
-    assert modern_device is not None
-    assert modern_gradient is not None
+    assert window.engine_label.text() == "Deformetrica 4.3"
+    assert window.findChild(QComboBox, "pairwiseEvaluationCombo") is None
+    assert window.findChild(QComboBox, "optimizationEffortCombo") is None
     landmark_count = window.findChild(QSpinBox, "landmarkCountSpin")
     assert landmark_count is not None
     assert landmark_count.minimum() == 3
@@ -726,36 +723,9 @@ def test_desktop_window_exposes_required_project_controls(monkeypatch) -> None:
     assert window.rail_steps[5].accessibleName() == "Go to step 6: Results & PCA"
     from diffeoforge.desktop.project_setup import DesktopEngine
 
-    assert window.engine_combo.currentData() == DesktopEngine.DEFORMETRICA_REFERENCE
+    assert window._setup_checkpoint_form()["engine"] == "deformetrica_reference"
     assert window._request().engine == DesktopEngine.DEFORMETRICA_REFERENCE
-    window.engine_combo.setCurrentIndex(window.engine_combo.findData(DesktopEngine.MODERN_CPU))
-    assert "CPU/float64" in window.engine_hint.text()
-    assert window.landmarks_edit.isEnabled() is True
     assert window.procrustes_box.isHidden() is True
-    assert window.pairwise_combo.isEnabled() is True
-    assert window.optimization_effort_combo.isEnabled() is True
-    assert "small pilot" in window.pairwise_combo.currentText()
-    assert window.optimization_effort_combo.currentData() == 3
-    assert "three-cycle cap" in window.optimization_effort_hint.text()
-    window.optimization_effort_combo.setCurrentIndex(1)
-    assert window._request().max_cycles == 50
-    assert "does not guarantee convergence" in window.optimization_effort_hint.text()
-    window.pairwise_combo.setCurrentIndex(1)
-    assert "bounds one pairwise allocation" in window.pairwise_hint.text()
-    blockwise_request = window._request()
-    assert blockwise_request.pairwise_mode == "blockwise"
-    assert blockwise_request.query_tile_size == 256
-    assert blockwise_request.source_tile_size == 256
-    modern_device.setCurrentIndex(1)
-    modern_gradient.setCurrentIndex(1)
-    window.modern_sobolev_ratio_spin.setValue(1.25)
-    cuda_request = window._request()
-    assert cuda_request.modern_runtime_device == "cuda"
-    assert cuda_request.modern_template_gradient == "sobolev"
-    assert cuda_request.modern_sobolev_kernel_width_ratio == 1.25
-    window.engine_combo.setCurrentIndex(1)
-    application.processEvents()
-    assert "Deformetrica 4.3" in window.engine_hint.text()
     assert window.landmarks_edit.isEnabled() is True
     window.landmarks_edit.setText("landmarks.csv")
     application.processEvents()
@@ -790,8 +760,6 @@ def test_desktop_window_exposes_required_project_controls(monkeypatch) -> None:
     assert window.preview_procrustes_button.isEnabled() is False
     window.procrustes_apply_check.setChecked(True)
     assert window.alignment_field_label.text() == "Alignment *"
-    assert window.pairwise_box.isHidden() is True
-    assert window.optimization_effort_box.isHidden() is True
     assert window.reference_parameter_box.isHidden() is False
     assert window.reference_parameter_profile_combo.currentData() == "pending"
     assert window.reference_attachment_ratio_spin.isHidden() is True
@@ -831,7 +799,6 @@ def test_desktop_window_exposes_required_project_controls(monkeypatch) -> None:
     assert expert_request.reference_use_sobolev_gradient is False
     assert expert_request.reference_threads == 8
     assert expert_request.reference_random_seed == 123
-    assert window._request().pairwise_mode == "dense"
     window.close()
     application.processEvents()
 
@@ -849,7 +816,7 @@ def test_desktop_window_separates_data_parameters_review_run_and_results(
     window = DiffeoForgeWindow()
 
     assert window.page_stack.count() == 7
-    assert window.page_stack.widget(0).isAncestorOf(window.engine_combo)
+    assert window.page_stack.widget(0).isAncestorOf(window.engine_label)
     assert window.page_stack.widget(0).isAncestorOf(window.mesh_edit)
     assert window.page_stack.widget(1).isAncestorOf(window.reference_guidance_box)
     assert window.page_stack.widget(1).isAncestorOf(window.reference_parameter_box)
@@ -915,10 +882,10 @@ def test_desktop_wheel_over_value_controls_scrolls_page_without_changing_values(
         QCoreApplication.sendEvent(control, event)
         application.processEvents()
 
-    original_engine = window.engine_combo.currentIndex()
+    original_unit = window.units_combo.currentIndex()
     bar.setValue(0)
-    wheel_down(window.engine_combo)
-    assert window.engine_combo.currentIndex() == original_engine
+    wheel_down(window.units_combo)
+    assert window.units_combo.currentIndex() == original_unit
     assert bar.value() > 0
 
     original_count = window.landmark_count_spin.value()
@@ -1191,7 +1158,6 @@ def test_desktop_requires_exact_procrustes_preview_approval_and_rejects_drift(
     from PySide6.QtWidgets import QApplication, QDialog
 
     import diffeoforge.desktop.widgets as widgets_module
-    from diffeoforge.desktop.project_setup import DesktopEngine
     from diffeoforge.desktop.widgets import (
         DiffeoForgeWindow,
         _ProcrustesPreviewWorker,
@@ -1234,9 +1200,6 @@ def test_desktop_requires_exact_procrustes_preview_approval_and_rejects_drift(
         FakeVisualReviewDialog,
     )
     window._thread_pool = FakePool()  # type: ignore[assignment]
-    window.engine_combo.setCurrentIndex(
-        window.engine_combo.findData(DesktopEngine.DEFORMETRICA_REFERENCE)
-    )
     window.mesh_edit.setText(str(mesh_directory))
     window.project_edit.setText(str(project_directory))
     window.units_combo.setCurrentIndex(window.units_combo.findData("unitless"))
@@ -1395,7 +1358,6 @@ def test_desktop_analyzes_user_declared_gpa_meshes_before_project_creation(
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
 
-    from diffeoforge.desktop.project_setup import DesktopEngine
     from diffeoforge.desktop.widgets import (
         DiffeoForgeWindow,
         _ReferenceParameterWorker,
@@ -1412,9 +1374,6 @@ def test_desktop_analyzes_user_declared_gpa_meshes_before_project_creation(
 
     window = DiffeoForgeWindow()
     window._thread_pool = FakePool()  # type: ignore[assignment]
-    window.engine_combo.setCurrentIndex(
-        window.engine_combo.findData(DesktopEngine.DEFORMETRICA_REFERENCE)
-    )
     window.mesh_edit.setText(str(ROOT / "examples" / "synthetic" / "meshes"))
     window.project_edit.setText(str(tmp_path / "project"))
     window.units_combo.setCurrentIndex(window.units_combo.findData("unitless"))
@@ -1531,9 +1490,6 @@ def test_desktop_continues_existing_reference_project_instead_of_restarting_gpa(
         return result
 
     window = DiffeoForgeWindow()
-    window.engine_combo.setCurrentIndex(
-        window.engine_combo.findData(DesktopEngine.DEFORMETRICA_REFERENCE)
-    )
     window.project_edit.setText(str(project_directory))
     monkeypatch.setattr(widgets_module, "load_existing_reference_project", fake_load)
     monkeypatch.setattr(window, "_data_inputs_ready", lambda: True)
@@ -1611,7 +1567,6 @@ def test_desktop_can_use_current_reference_parameters_without_pilot(
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
 
-    from diffeoforge.desktop.project_setup import DesktopEngine
     from diffeoforge.desktop.widgets import DiffeoForgeWindow, _ReferenceParameterWorker
 
     application = QApplication.instance() or QApplication(
@@ -1625,9 +1580,6 @@ def test_desktop_can_use_current_reference_parameters_without_pilot(
 
     window = DiffeoForgeWindow()
     window._thread_pool = FakePool()  # type: ignore[assignment]
-    window.engine_combo.setCurrentIndex(
-        window.engine_combo.findData(DesktopEngine.DEFORMETRICA_REFERENCE)
-    )
     window.mesh_edit.setText(str(ROOT / "examples" / "synthetic" / "meshes"))
     window.project_edit.setText(str(tmp_path / "project"))
     window.units_combo.setCurrentIndex(window.units_combo.findData("unitless"))
@@ -1683,7 +1635,6 @@ def test_desktop_applies_pilot_selected_values_as_locked_final_parameters(
     from PySide6.QtWidgets import QApplication
 
     from diffeoforge.desktop.project_setup import (
-        DesktopEngine,
         create_project,
     )
     from diffeoforge.desktop.widgets import (
@@ -1702,9 +1653,6 @@ def test_desktop_applies_pilot_selected_values_as_locked_final_parameters(
 
     window = DiffeoForgeWindow()
     window._thread_pool = FakePool()  # type: ignore[assignment]
-    window.engine_combo.setCurrentIndex(
-        window.engine_combo.findData(DesktopEngine.DEFORMETRICA_REFERENCE)
-    )
     window.mesh_edit.setText(str(ROOT / "examples" / "synthetic" / "meshes"))
     window.project_edit.setText(str(tmp_path / "project"))
     window.units_combo.setCurrentIndex(window.units_combo.findData("unitless"))
@@ -1969,7 +1917,7 @@ def test_desktop_project_overwrite_requires_explicit_confirmation(monkeypatch, t
     )
     project_directory = tmp_path / "existing project"
     project_directory.mkdir()
-    config = project_directory / "modern-atlas.yaml"
+    config = project_directory / "atlas.yaml"
     original = b"existing generated configuration\n"
     config.write_bytes(original)
     queued = []
@@ -1979,9 +1927,6 @@ def test_desktop_project_overwrite_requires_explicit_confirmation(monkeypatch, t
             queued.append(worker)
 
     window = DiffeoForgeWindow()
-    from diffeoforge.desktop.project_setup import DesktopEngine
-
-    window.engine_combo.setCurrentIndex(window.engine_combo.findData(DesktopEngine.MODERN_CPU))
     window._thread_pool = FakePool()  # type: ignore[assignment]
     window.mesh_edit.setText(str(ROOT / "examples" / "synthetic" / "meshes"))
     window.project_edit.setText(str(project_directory))
@@ -2011,26 +1956,26 @@ def test_desktop_project_overwrite_requires_explicit_confirmation(monkeypatch, t
 def test_desktop_window_renders_parameter_review_as_third_step(monkeypatch, tmp_path) -> None:
     pytest.importorskip("PySide6")
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from types import SimpleNamespace
+
     from PySide6.QtWidgets import QApplication, QLabel, QWidget
 
     from diffeoforge.desktop.project_review import ProjectReviewResult, ReviewItem
     from diffeoforge.desktop.project_setup import DesktopEngine
-    from diffeoforge.desktop.reviewed_run import DesktopReviewedRunReadiness
+    from diffeoforge.desktop.reference_prelaunch import DesktopReferenceLaunchRequest
     from diffeoforge.desktop.widgets import DiffeoForgeWindow
-    from diffeoforge.desktop.worker_protocol import DesktopWorkerRequest
-    from diffeoforge.private_runs import PrivateRunDiscovery
 
     application = QApplication.instance() or QApplication(["diffeoforge-desktop-review-test"])
     window = DiffeoForgeWindow()
     report = tmp_path / "workload.html"
     report.write_text("report\n", encoding="utf-8")
     review = ProjectReviewResult(
-        engine=DesktopEngine.MODERN_CPU,
+        engine=DesktopEngine.DEFORMETRICA_REFERENCE,
         project_name="Käfer Atlas",
-        config_path=tmp_path / "modern-atlas.yaml",
+        config_path=tmp_path / "atlas.yaml",
         config_sha256="a" * 64,
         report_path=report,
-        report_label="Modern-Workload-Report",
+        report_label="Preflight report",
         subject_count=305,
         parameters=(ReviewItem("Kontrollpunkte", "9", "Effektiver Wert."),),
         workload=(
@@ -2043,19 +1988,20 @@ def test_desktop_window_renders_parameter_review_as_third_step(monkeypatch, tmp_
         warnings=("Produktionsskalierung ist nicht validiert.",),
         scientific_boundary="Kein Atlas wurde gestartet.",
     )
-    destination = (tmp_path / "modern-result").resolve()
-    request = DesktopWorkerRequest(
-        request_id="desktop-review",
-        config_path=review.config_path,
-        destination=destination,
-        expected_config_sha256=review.config_sha256,
-    )
+
+    def build_request(_review, _readiness, *, request_id, run_id):
+        return DesktopReferenceLaunchRequest(
+            request_id=request_id,
+            config_path=review.config_path,
+            destination=tmp_path / "runs" / run_id,
+            run_id=run_id,
+            expected_config_sha256=review.config_sha256,
+            launcher_engine="docker",
+            launcher_image="reference:test",
+        )
+
     monkeypatch.setattr(
-        "diffeoforge.desktop.widgets.check_reviewed_run_readiness",
-        lambda *_args, **_kwargs: DesktopReviewedRunReadiness(
-            request=request,
-            discovery=PrivateRunDiscovery(destination, False, ()),
-        ),
+        "diffeoforge.desktop.widgets.build_reference_launch_request", build_request
     )
 
     window._review_succeeded(review)
@@ -2072,7 +2018,10 @@ def test_desktop_window_renders_parameter_review_as_third_step(monkeypatch, tmp_
     assert "Kontrollpunkte" in parameter_rows.findChildren(QLabel)[0].text()
     assert "unbekannt" in workload_rows.findChildren(QLabel)[0].text()
     assert "Produktionsskalierung" in window.review_warnings_label.text()
-    assert window.show_run_button.isEnabled() is True
+    assert not window.show_run_button.isEnabled()
+    assert not window.rail_steps[3].isEnabled()
+    window._reference_readiness = SimpleNamespace(ready=True)
+    window._sync_ready_state()
     assert window.create_button.text() == "Continue to review parameters"
     assert [step.isEnabled() for step in window.rail_steps] == [
         True,
@@ -2663,10 +2612,10 @@ def test_desktop_loads_native_template_preview_without_modifying_source(
         ),
         ((0, 2, 1), (0, 1, 3), (1, 2, 3), (2, 0, 3)),
     )
-    config = tmp_path / "modern-atlas.yaml"
-    config.write_text("reviewed\n", encoding="utf-8")
+    config = tmp_path / "atlas.yaml"
+    config.write_bytes((ROOT / "examples" / "minimal-atlas.yaml").read_bytes())
     result = ProjectSetupResult(
-        engine=DesktopEngine.MODERN_CPU,
+        engine=DesktopEngine.DEFORMETRICA_REFERENCE,
         config_path=config,
         template_path=template,
         subject_count=5,
@@ -2674,12 +2623,12 @@ def test_desktop_loads_native_template_preview_without_modifying_source(
         notices=(),
     )
     review = ProjectReviewResult(
-        engine=DesktopEngine.MODERN_CPU,
+        engine=DesktopEngine.DEFORMETRICA_REFERENCE,
         project_name="Preview",
         config_path=config,
         config_sha256="e" * 64,
         report_path=tmp_path / "workload.html",
-        report_label="Modern-Workload-Report",
+        report_label="Preflight report",
         subject_count=5,
         parameters=(),
         workload=(),
@@ -2740,59 +2689,9 @@ def test_desktop_loads_native_template_preview_without_modifying_source(
     window.template_preview_plane_combo.setCurrentIndex(1)
     application.processEvents()
     assert "XZ wireframe" in window.template_preview_status_label.text()
-    assert window.show_run_button.isEnabled() is True
+    # Rendering a template cannot bypass the Deformetrica environment check.
+    assert not window.show_run_button.isEnabled()
     window._worker = None
-    window.close()
-    application.processEvents()
-
-
-def test_desktop_window_renders_exact_modern_progress_event(monkeypatch) -> None:
-    pytest.importorskip("PySide6")
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-
-    from diffeoforge.desktop.widgets import DiffeoForgeWindow
-    from diffeoforge.desktop.worker_protocol import DesktopWorkerEvent
-    from diffeoforge.modern_progress import ModernOptimizerProgress, ModernProgressEvent
-
-    application = QApplication.instance() or QApplication(["diffeoforge-progress-test"])
-    window = DiffeoForgeWindow()
-    progress = ModernProgressEvent(
-        sequence=7,
-        phase="optimization",
-        status="decision",
-        message="Momenta block accepted",
-        completed_stages=4,
-        optimizer=ModernOptimizerProgress(
-            completed_decisions=1,
-            maximum_decisions=6,
-            cycle=1,
-            max_cycles=2,
-            block="momenta",
-            status="accepted",
-            objective=12.5,
-            attachment=10.0,
-            regularity=2.5,
-            gradient_norm=0.25,
-            accepted_step_size=0.01,
-            line_search_evaluations=2,
-        ),
-    )
-    event = DesktopWorkerEvent(
-        request_id="desktop-test",
-        sequence=2,
-        kind="progress",
-        payload={"modern_progress": progress.as_dict()},
-    )
-
-    window._atlas_event(event)
-
-    assert window.run_progress_bar.value() == 4
-    assert window.run_progress_bar.maximum() == 7
-    assert "Momenta block accepted" in window.run_stage_label.text()
-    assert "decision 1 of 6" in window.run_optimizer_label.text()
-    assert "Objective 12.5" in window.run_optimizer_label.text()
-    assert "#2 progress" in window.run_event_log.toPlainText()
     window.close()
     application.processEvents()
 
@@ -2826,7 +2725,7 @@ def test_desktop_window_renders_deformetrica_iteration_and_bounded_eta(
         },
     )
 
-    window._atlas_event(event)
+    window._reference_atlas_event(event)
 
     assert window.run_progress_bar.value() == 12
     assert window.run_progress_bar.maximum() == 100
@@ -2862,7 +2761,7 @@ def test_desktop_window_renders_deformetrica_iteration_and_bounded_eta(
             postprocessing_upper_seconds=120.0,
         )
     )
-    window._atlas_event(stable_event)
+    window._reference_atlas_event(stable_event)
     assert "Estimated complete-workflow time remaining: 6 min 00 s–12 min 00 s" in (
         window.run_optimizer_label.toolTip()
     )
@@ -2899,7 +2798,7 @@ def test_desktop_window_renders_deformetrica_first_iteration_heartbeat(
         },
     )
 
-    window._atlas_event(event)
+    window._reference_atlas_event(event)
 
     assert "Optimize atlas" == window.run_stage_label.text()
     assert "6 min 07 s elapsed" in window.run_progress_bar.format()
@@ -3062,18 +2961,18 @@ def test_atlas_qt_worker_queues_cancel_before_thread_run(monkeypatch) -> None:
     pytest.importorskip("PySide6")
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
 
-    from diffeoforge.desktop.widgets import _AtlasWorker
-    from diffeoforge.desktop.worker_protocol import DesktopWorkerEvent
+    from diffeoforge.desktop.reference_worker_protocol import DesktopReferenceWorkerEvent
+    from diffeoforge.desktop.widgets import _ReferenceAtlasWorker
 
-    event = DesktopWorkerEvent(
+    event = DesktopReferenceWorkerEvent(
         request_id="desktop-test",
         sequence=0,
-        kind="started",
+        kind="accepted",
         payload={
-            "engine": "modern_cpu",
+            "engine": "deformetrica_reference",
             "config_sha256": "c" * 64,
             "destination": str(Path.cwd() / "result"),
-            "cancellation": "cooperative_safe_points",
+            "cancellation": "phase_dependent",
         },
     )
 
@@ -3094,450 +2993,13 @@ def test_atlas_qt_worker_queues_cancel_before_thread_run(monkeypatch) -> None:
             return object()
 
     controller = FakeController()
-    worker = _AtlasWorker(controller)  # type: ignore[arg-type]
+    worker = _ReferenceAtlasWorker(controller)  # type: ignore[arg-type]
 
     assert worker.request_cancel() is True
     assert worker.request_cancel() is False
     worker.run()
 
     assert controller.cancel_calls == 1
-
-
-def test_desktop_window_starts_bound_worker_and_shows_only_reconciled_result(
-    monkeypatch, tmp_path
-) -> None:
-    pytest.importorskip("PySide6")
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-
-    from diffeoforge.desktop.project_review import ProjectReviewResult
-    from diffeoforge.desktop.project_setup import DesktopEngine
-    from diffeoforge.desktop.reviewed_run import DesktopReviewedRunReadiness
-    from diffeoforge.desktop.widgets import DiffeoForgeWindow, _AtlasWorker
-    from diffeoforge.desktop.worker_controller import DesktopWorkerControllerResult
-    from diffeoforge.desktop.worker_protocol import DesktopWorkerEvent, DesktopWorkerRequest
-    from diffeoforge.private_runs import PrivateRunDiscovery
-
-    application = QApplication.instance() or QApplication(["diffeoforge-run-test"])
-    config = (tmp_path / "modern-atlas.yaml").resolve()
-    config.write_text("reviewed\n", encoding="utf-8")
-    destination = (tmp_path / "modern-result").resolve()
-    request = DesktopWorkerRequest(
-        request_id="desktop-bound",
-        config_path=config,
-        destination=destination,
-        expected_config_sha256="d" * 64,
-    )
-    review = ProjectReviewResult(
-        engine=DesktopEngine.MODERN_CPU,
-        project_name="Bound run",
-        config_path=config,
-        config_sha256="d" * 64,
-        report_path=tmp_path / "workload.html",
-        report_label="Modern-Workload-Report",
-        subject_count=5,
-        parameters=(),
-        workload=(),
-        warnings=(),
-        scientific_boundary="boundary",
-    )
-    queued = []
-    readiness_checks = []
-
-    class FakePool:
-        def start(self, worker) -> None:
-            queued.append(worker)
-
-    def readiness(_review, *, request_id):
-        readiness_checks.append(request_id)
-        return DesktopReviewedRunReadiness(
-            request=request,
-            discovery=PrivateRunDiscovery(destination, False, ()),
-        )
-
-    monkeypatch.setattr("diffeoforge.desktop.widgets.check_reviewed_run_readiness", readiness)
-    window = DiffeoForgeWindow()
-    window._thread_pool = FakePool()  # type: ignore[assignment]
-    window._review_succeeded(review)
-    window._show_run_page()
-
-    window._start_atlas()
-
-    assert len(readiness_checks) == 2
-    assert len(queued) == 1
-    assert isinstance(window._worker, _AtlasWorker)
-    assert window.start_atlas_button.isEnabled() is False
-    assert window.start_atlas_button.text() == "Atlas computation running…"
-    assert window.cancel_atlas_button.isEnabled() is True
-    assert window.refresh_run_readiness_button.isEnabled() is False
-    assert "desktop-bound" in window.run_summary_label.text()
-    assert "Destination is free" in window.run_readiness_status_label.text()
-    assert "read only" in window.run_readiness_detail_label.text()
-    window._cancel_atlas()
-    assert window.cancel_atlas_button.isEnabled() is False
-    assert "next safe point" in window.run_state_label.text()
-    assert window.close() is False
-    assert window._close_after_worker is True
-    assert "window will remain" in window.run_state_label.text()
-
-    terminal = DesktopWorkerEvent(
-        request_id="desktop-bound",
-        sequence=1,
-        kind="completed",
-        payload={
-            "destination": str(destination),
-            "manifest_sha256": "e" * 64,
-            "subject_count": 5,
-            "bundle_path": "result-bundle/manifest.json",
-        },
-    )
-    window._atlas_succeeded(
-        DesktopWorkerControllerResult(
-            request_id="desktop-bound",
-            exit_code=0,
-            terminal_event=terminal,
-            events=(terminal,),
-            stderr="",
-        )
-    )
-
-    assert window.run_result_card.isHidden() is False
-    assert "independently verified" in window.run_state_label.text()
-    assert "Subjects: 5" in window.run_result_label.text()
-    assert window.start_atlas_button.isEnabled() is True
-    assert window.start_atlas_button.text() == "Continue to visual quality review"
-    assert window.refresh_run_readiness_button.isEnabled() is True
-    application.processEvents()
-
-
-def test_desktop_window_starts_persistent_remote_worker(monkeypatch, tmp_path) -> None:
-    pytest.importorskip("PySide6")
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-
-    from diffeoforge.desktop.project_review import ProjectReviewResult
-    from diffeoforge.desktop.project_setup import DesktopEngine
-    from diffeoforge.desktop.reviewed_run import DesktopReviewedRemoteRunReadiness
-    from diffeoforge.desktop.widgets import DiffeoForgeWindow, _RemoteAtlasWorker
-    from diffeoforge.desktop.worker_protocol import DesktopWorkerRequest, sha256_file
-    from diffeoforge.private_runs import PrivateRunDiscovery
-
-    application = QApplication.instance() or QApplication(["diffeoforge-remote-run-test"])
-    config = (tmp_path / "modern-atlas.yaml").resolve()
-    config.write_text("reviewed\n", encoding="utf-8")
-    destination = (tmp_path / "modern-result").resolve()
-    request = DesktopWorkerRequest(
-        request_id="desktop-remote-bound",
-        config_path=config,
-        destination=destination,
-        expected_config_sha256=sha256_file(config),
-        runtime_device="cuda",
-    )
-    review = ProjectReviewResult(
-        engine=DesktopEngine.MODERN_CPU,
-        project_name="Remote bound run",
-        config_path=config,
-        config_sha256=request.expected_config_sha256,
-        report_path=tmp_path / "workload.html",
-        report_label="Modern-Workload-Report",
-        subject_count=5,
-        parameters=(),
-        workload=(),
-        warnings=(),
-        scientific_boundary="boundary",
-    )
-    readiness = DesktopReviewedRemoteRunReadiness(
-        request=request,
-        discovery=PrivateRunDiscovery(destination, False, ()),
-    )
-    queued = []
-    created = []
-
-    class FakePool:
-        def start(self, worker) -> None:
-            queued.append(worker)
-
-    monkeypatch.setattr(
-        "diffeoforge.desktop.widgets.check_reviewed_remote_run_readiness",
-        lambda review, *, request_id: readiness,
-    )
-
-    def create_session(
-        supplied_request,
-        session,
-        *,
-        server_url,
-        ca_file,
-        submission_id,
-    ):
-        created.append((supplied_request, Path(session), server_url, ca_file, submission_id))
-        return Path(session).resolve()
-
-    monkeypatch.setattr(
-        "diffeoforge.desktop.widgets.create_desktop_remote_atlas_session",
-        create_session,
-    )
-    window = DiffeoForgeWindow()
-    window._thread_pool = FakePool()  # type: ignore[assignment]
-    window._review_succeeded(review)
-    window.execution_location_combo.setCurrentIndex(1)
-    window.remote_server_edit.setText("https://atlas.example.edu:8787")
-    window.remote_token_edit.setText(str(tmp_path / "operator.token"))
-    window.remote_upload_authorization.setChecked(True)
-    window._show_run_page()
-
-    window._start_atlas()
-
-    assert len(created) == 1
-    assert created[0][0] is request
-    assert created[0][2] == "https://atlas.example.edu:8787"
-    assert len(queued) == 1
-    assert isinstance(window._worker, _RemoteAtlasWorker)
-    assert window.remote_session_edit.text()
-    assert "Remote session:" in window.run_summary_label.text()
-    assert window.cancel_atlas_button.isEnabled()
-    assert window.close() is False
-    assert queued[0].request_detach() is False
-    assert "remote job will continue" in window.run_state_label.text()
-    window._worker = None
-    window._close_after_worker = False
-    window.close()
-    application.processEvents()
-
-
-def test_desktop_remote_reconnect_rejects_different_ca(monkeypatch, tmp_path) -> None:
-    pytest.importorskip("PySide6")
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-
-    from diffeoforge.desktop.remote_atlas_controller import DesktopRemoteAtlasError
-    from diffeoforge.desktop.reviewed_run import DesktopReviewedRemoteRunReadiness
-    from diffeoforge.desktop.widgets import DiffeoForgeWindow
-    from diffeoforge.desktop.worker_protocol import DesktopWorkerRequest
-    from diffeoforge.private_runs import PrivateRunDiscovery
-
-    application = QApplication.instance() or QApplication(["diffeoforge-remote-ca-test"])
-    config = (tmp_path / "modern-atlas.yaml").resolve()
-    destination = (tmp_path / "modern-result").resolve()
-    session = (tmp_path / "remote-session").resolve()
-    stored_ca = (tmp_path / "stored-ca.pem").resolve()
-    other_ca = (tmp_path / "other-ca.pem").resolve()
-    request = DesktopWorkerRequest(
-        request_id="desktop-remote-ca",
-        config_path=config,
-        destination=destination,
-        expected_config_sha256="d" * 64,
-        runtime_device="cuda",
-    )
-    readiness = DesktopReviewedRemoteRunReadiness(
-        request=request,
-        discovery=PrivateRunDiscovery(destination, False, ()),
-    )
-    monkeypatch.setattr(
-        "diffeoforge.desktop.widgets.verify_desktop_remote_atlas_session",
-        lambda path: {
-            "server_url": "https://atlas.example.edu:8787",
-            "request": {
-                "original_config_sha256": request.expected_config_sha256,
-                "original_config_path": str(config),
-                "result_destination": str(destination),
-            },
-            "tls": {"ca_file": str(stored_ca)},
-        },
-    )
-    window = DiffeoForgeWindow()
-    window.remote_session_edit.setText(str(session))
-    window.remote_server_edit.setText("https://atlas.example.edu:8787")
-    window.remote_ca_edit.setText(str(other_ca))
-
-    with pytest.raises(DesktopRemoteAtlasError, match="different TLS CA"):
-        window._prepare_remote_session(readiness)
-
-    window.close()
-    application.processEvents()
-
-
-def test_desktop_remote_server_copy_deletion_requires_confirmation_and_runs_off_ui(
-    monkeypatch, tmp_path
-) -> None:
-    pytest.importorskip("PySide6")
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication, QMessageBox
-
-    from diffeoforge.desktop.remote_atlas_controller import DesktopRemoteAtlasResult
-    from diffeoforge.desktop.widgets import (
-        DiffeoForgeWindow,
-        _RemoteAtlasDeletionWorker,
-    )
-
-    application = QApplication.instance() or QApplication(["diffeoforge-remote-delete-test"])
-    queued = []
-
-    class FakePool:
-        def start(self, worker) -> None:
-            queued.append(worker)
-
-    monkeypatch.setattr(
-        QMessageBox,
-        "warning",
-        lambda *_args, **_kwargs: QMessageBox.StandardButton.Yes,
-    )
-    session = (tmp_path / "remote-session").resolve()
-    window = DiffeoForgeWindow()
-    window._thread_pool = FakePool()  # type: ignore[assignment]
-    window._run_result = DesktopRemoteAtlasResult(
-        request_id="remote-" + "f" * 32,
-        submission_id="f" * 32,
-        status="downloaded",
-        session_directory=session,
-        destination=(tmp_path / "downloaded-result").resolve(),
-        remote_state={"status": "completed"},
-    )
-    window.remote_token_edit.setText(str(tmp_path / "operator.token"))
-
-    window._delete_remote_server_copy()
-
-    assert len(queued) == 1
-    assert isinstance(window._worker, _RemoteAtlasDeletionWorker)
-    assert window.delete_remote_server_copy_button.text() == "Deleting server copy…"
-    assert window.close() is False
-    assert "remain open" in window.run_state_label.text()
-    window._worker = None
-    window._close_after_worker = False
-    window.close()
-    application.processEvents()
-
-
-def test_successful_atlas_automatically_starts_verified_results_review(
-    monkeypatch, tmp_path
-) -> None:
-    pytest.importorskip("PySide6")
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-
-    from diffeoforge.desktop.widgets import DiffeoForgeWindow, _ResultReviewWorker
-    from diffeoforge.desktop.worker_controller import DesktopWorkerControllerResult
-    from diffeoforge.desktop.worker_protocol import DesktopWorkerEvent
-
-    application = QApplication.instance() or QApplication(["diffeoforge-auto-results-test"])
-    destination = (tmp_path / "completed-run").resolve()
-    destination.mkdir()
-    terminal = DesktopWorkerEvent(
-        request_id="auto-results",
-        sequence=1,
-        kind="completed",
-        payload={
-            "destination": str(destination),
-            "manifest_sha256": "e" * 64,
-            "subject_count": 5,
-            "bundle_path": "result/atlas-bundle/bundle-manifest.json",
-        },
-    )
-    queued = []
-
-    class FakePool:
-        def start(self, worker) -> None:
-            queued.append(worker)
-
-    window = DiffeoForgeWindow()
-    window._thread_pool = FakePool()  # type: ignore[assignment]
-
-    window._atlas_succeeded(
-        DesktopWorkerControllerResult(
-            request_id="auto-results",
-            exit_code=0,
-            terminal_event=terminal,
-            events=(terminal,),
-            stderr="",
-        )
-    )
-
-    assert isinstance(window._worker, _ResultReviewWorker)
-    assert isinstance(queued[-1], _ResultReviewWorker)
-    assert "fully reverified" in window.run_state_label.text()
-    assert window.start_atlas_button.isEnabled() is False
-    assert window.start_atlas_button.text() == "Preparing visual quality review…"
-    window._worker = None
-    window.close()
-    application.processEvents()
-
-
-def test_desktop_window_blocks_private_candidate_before_worker_launch(
-    monkeypatch, tmp_path
-) -> None:
-    pytest.importorskip("PySide6")
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
-
-    from diffeoforge.desktop.project_review import ProjectReviewResult
-    from diffeoforge.desktop.project_setup import DesktopEngine
-    from diffeoforge.desktop.reviewed_run import DesktopReviewedRunReadiness
-    from diffeoforge.desktop.widgets import DiffeoForgeWindow
-    from diffeoforge.desktop.worker_protocol import DesktopWorkerRequest
-    from diffeoforge.private_runs import PrivateRunCandidate, PrivateRunDiscovery
-
-    application = QApplication.instance() or QApplication(["diffeoforge-private-state-test"])
-    config = (tmp_path / "modern-atlas.yaml").resolve()
-    config.write_text("reviewed\n", encoding="utf-8")
-    destination = (tmp_path / "modern-result").resolve()
-    private = tmp_path / f".{destination.name}.tmp-{'a' * 32}"
-    request = DesktopWorkerRequest(
-        request_id="desktop-blocked",
-        config_path=config,
-        destination=destination,
-        expected_config_sha256="d" * 64,
-    )
-    review = ProjectReviewResult(
-        engine=DesktopEngine.MODERN_CPU,
-        project_name="Blocked run",
-        config_path=config,
-        config_sha256="d" * 64,
-        report_path=tmp_path / "workload.html",
-        report_label="Modern-Workload-Report",
-        subject_count=5,
-        parameters=(),
-        workload=(),
-        warnings=(),
-        scientific_boundary="boundary",
-    )
-    candidate = PrivateRunCandidate(
-        path=private,
-        status="abandoned",
-        reason="No process holds the valid private-run lease; explicit review is required.",
-    )
-    readiness = DesktopReviewedRunReadiness(
-        request=request,
-        discovery=PrivateRunDiscovery(destination, False, (candidate,)),
-    )
-    current_readiness = [readiness]
-    monkeypatch.setattr(
-        "diffeoforge.desktop.widgets.check_reviewed_run_readiness",
-        lambda *_args, **_kwargs: current_readiness[0],
-    )
-    window = DiffeoForgeWindow()
-    window._review_succeeded(review)
-
-    window._show_run_page()
-    window._start_atlas()
-
-    assert window._worker is None
-    assert window.start_atlas_button.isEnabled() is False
-    assert window.refresh_run_readiness_button.isEnabled() is True
-    assert "blocked" in window.run_readiness_status_label.text()
-    assert "[abandoned]" in window.run_readiness_detail_label.text()
-    assert str(private) in window.run_readiness_detail_label.text().replace("\u200b", "")
-    assert "nothing deleted" in window.run_readiness_detail_label.text()
-    assert "No worker started" in window.run_state_label.text()
-
-    current_readiness[0] = DesktopReviewedRunReadiness(
-        request=request,
-        discovery=PrivateRunDiscovery(destination, False, ()),
-    )
-    window.refresh_run_readiness_button.click()
-    assert window._worker is None
-    assert window.start_atlas_button.isEnabled() is True
-    assert "Destination is free" in window.run_readiness_status_label.text()
-    application.processEvents()
 
 
 def test_desktop_window_verifies_and_renders_step_five_before_artifact_handoff(
@@ -3547,6 +3009,7 @@ def test_desktop_window_verifies_and_renders_step_five_before_artifact_handoff(
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QWidget
 
+    from diffeoforge.desktop.completed_results import CompletedResultRun
     from diffeoforge.desktop.result_review import (
         ModernResultArtifact,
         ModernResultReview,
@@ -3558,8 +3021,7 @@ def test_desktop_window_verifies_and_renders_step_five_before_artifact_handoff(
         _ReferencePCADeformationWorker,
         _ResultReviewWorker,
     )
-    from diffeoforge.desktop.worker_controller import DesktopWorkerControllerResult
-    from diffeoforge.desktop.worker_protocol import DesktopWorkerEvent, sha256_file
+    from diffeoforge.desktop.worker_protocol import sha256_file
 
     application = QApplication.instance() or QApplication(["diffeoforge-results-test"])
     run = (tmp_path / "run").resolve()
@@ -3660,24 +3122,6 @@ def test_desktop_window_verifies_and_renders_step_five_before_artifact_handoff(
         ),
         scientific_boundaries=("No biological validity claim is made.",),
     )
-    terminal = DesktopWorkerEvent(
-        request_id="desktop-results",
-        sequence=1,
-        kind="completed",
-        payload={
-            "destination": str(run),
-            "manifest_sha256": "f" * 64,
-            "subject_count": 5,
-            "bundle_path": "bundle/bundle-manifest.json",
-        },
-    )
-    result = DesktopWorkerControllerResult(
-        request_id="desktop-results",
-        exit_code=0,
-        terminal_event=terminal,
-        events=(terminal,),
-        stderr="",
-    )
     queued = []
 
     class FakePool:
@@ -3686,16 +3130,10 @@ def test_desktop_window_verifies_and_renders_step_five_before_artifact_handoff(
 
     window = DiffeoForgeWindow()
     window._thread_pool = FakePool()  # type: ignore[assignment]
-    window._run_result = result
-    window._sync_ready_state()
-
-    assert window.start_atlas_button.text() == "Continue to visual quality review"
-    assert window.start_atlas_button.isEnabled() is True
-    window.start_atlas_button.click()
-
+    window._open_completed_result(CompletedResultRun(run, reference=False))
     assert isinstance(window._worker, _ResultReviewWorker)
     assert isinstance(queued[-1], _ResultReviewWorker)
-    assert "fully reverified" in window.run_state_label.text()
+    assert not queued[-1].reference
 
     # Gate behaviour is covered by test_desktop_registration_release; this fixture
     # exercises plot verification and artifact handoff after successful release.
@@ -3846,6 +3284,8 @@ def test_desktop_window_verifies_and_renders_step_five_before_artifact_handoff(
     assert window.generate_reference_pca_deformations_button.text() == "Open Visualization"
     assert "endpoint meshes are loaded" in window.reference_pca_deformation_status_label.text()
     window._show_run_page_from_results()
+    assert window.page_stack.currentIndex() == 0
+    window.rail_steps[3].click()
     assert window.page_stack.currentIndex() == 3
     window.start_atlas_button.click()
     assert window.page_stack.currentIndex() == 5
@@ -4467,7 +3907,7 @@ def test_desktop_window_renders_mesh_preflight_progress(monkeypatch, tmp_path):
                 "state": state,
             },
         )
-        window._atlas_event(event)
+        window._reference_atlas_event(event)
         assert window.run_progress_bar.value() == completed
         assert window.run_progress_bar.maximum() == 95
         assert "subject.vtk" in window.run_state_label.text()

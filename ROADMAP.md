@@ -1,5 +1,12 @@
 # Roadmap
 
+## Deformetrica as the sole atlas engine (10 December 2026)
+
+- [x] Retire the Modern/Apexmorph solver, its desktop and remote launch paths,
+  CLI commands, optional dependencies and dedicated tests in v256. Keep the
+  [read-only result checks](docs/USER_GUIDE.md#existing-results) for completed
+  legacy outputs. Earlier experiment records below describe past work.
+
 ## Make the pilot easier to follow (23 November 2026)
 
 - [x] At individual and common-model review decisions, explain in plain English what the user is deciding,
@@ -242,8 +249,8 @@ and [scope, checks and limits](docs/V151_REGIONAL_PILOT.md).
 For the immediate publication priorities, use the
 [preprint-readiness checklist](docs/PREPRINT_READINESS.md). It scopes the paper
 to a guided, reproducible Deformetrica workflow and separates essential evidence
-and usability work from larger Modern-engine/platform research. Its acceptance
-items remain open until verified; planning does not implement them.
+and usability work from longer-term platform research. Its acceptance
+items remain open until verified.
 
 The [next development-version plan](docs/NEXT_VERSION_PLAN.md) sequences the
 current UX work and explicitly plans the larger hardware, distribution and
@@ -746,11 +753,10 @@ scientific runs remain unchanged. No Linux/macOS or HPC test systems are availab
 
 ## Milestone 2: Modern-engine feasibility
 
-- [ ] Qualify Apexmorph (formerly Modern) for long, thin distal projections whose
-  number, length, and prominence vary across the cohort. Judge recovery and
-  preservation from base to tip within declared overall-shape and topology
-  bounds. Assess small teeth as a secondary outcome and report runtime and memory
-  at the achieved quality. See [Apexmorph research and acceptance](docs/APEXMORPH.md).
+**Archived in v256.** The following checklist records the former experimental
+programme. Unchecked items are retired. The [Apexmorph proposal](docs/APEXMORPH.md)
+remains available as design history.
+
 - [x] Evaluate a focused Deformetrica dependency port
 - [x] Evaluate current PyTorch/KeOps-based libraries
 - [x] Prototype only the deterministic 3D surface-atlas path
@@ -908,13 +914,9 @@ scientific runs remain unchanged. No Linux/macOS or HPC test systems are availab
     positives. Prioritize repeated live counters/review badges and stale pilot
     instructions, then shorten expanded help and route diagnostics into logs.
     Audit complete; the listed UI changes remain unimplemented.
-- [x] **Default new GUI projects to Deformetrica Reference.** Preselect the reference
-  engine so the familiar guided parameter-calibration workflow is available by
-  default. Keep Modern explicitly opt-in and labelled experimental; explain that
-  its technical smoke pilot is not the staged parameter calibration. Preserve
-  the recorded engine when opening or resuming existing projects; never silently
-  convert them. Verify fresh-project defaults and both engine-selection paths.
-  Implemented in v83; programmatic request defaults remain backward-compatible.
+- [x] Make Deformetrica the default for new projects (v83) and the only
+  engine for new runs (v256). Keep each saved result bound to its original
+  engine, parameters and evidence.
 - [ ] **Immediate loading feedback / animated busy cursor.** Acknowledge slow
   actions as soon as clicked, before mesh loading or preparation begins: show an
   animated busy cursor and a short task-specific status or inline spinner. Bind
@@ -980,7 +982,7 @@ scientific runs remain unchanged. No Linux/macOS or HPC test systems are availab
   no new end-to-end timing/RSS pass is claimed. See
   [follow-up audit](docs/V138_FOLLOWUP_AUDIT.md).
 
-- [x] Adopt the Deformetrica-first product decision with an evidence-gated Modern engine
+- [x] Adopt the Deformetrica-first product decision, superseded by v256 for engine selection.
 - [x] Extract strict landmark CSV handling from the Modern engine
 - [x] Apply generalized Procrustes to content-addressed immutable mesh copies usable by
   Deformetrica or any future backend

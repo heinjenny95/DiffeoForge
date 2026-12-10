@@ -1,5 +1,8 @@
 # Experimental modern mesh-folder workflow
 
+> **Archived experiment.** DiffeoForge retired the Modern engine in v256.
+> This guide describes earlier builds. See the [current desktop guide](USER_GUIDE.md).
+
 Status: **tested CPU/float64 path and five-subject-qualified CUDA/float64 path; not scientifically
 validated or production-scaled**
 

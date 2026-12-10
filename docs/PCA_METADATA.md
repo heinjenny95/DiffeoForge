@@ -1,6 +1,7 @@
 # Post-PCA subject metadata
 
-Status: **implemented for verified Deformetrica and Modern Engine PCA bundles**
+The metadata join accepts verified Deformetrica PCA bundles and archived
+Modern PCA bundles.
 
 DiffeoForge joins taxonomic, sex, body-size, locality, or other subject variables only
 after the unsupervised atlas PCA has been verified. Metadata never enter atlas fitting,

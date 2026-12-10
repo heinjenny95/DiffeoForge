@@ -864,6 +864,14 @@ the installed landmark-proxy build. Private backup locations are not published.
 This numbering does not imply scientific validation, a public release, or an
 engine/protocol version change.
 
+## v256 — retire the experimental Modern backend
+
+v256 (`0.0.0.dev256`) removes Modern computation and its optional desktop
+dependencies. Completed legacy results remain inspectable. Regression checks
+cover Deformetrica setup, pilot and worker dispatch, report generation, archive
+integrity and packaging. The desktop freeze inventory now uses schema 0.5 and
+its dependency metadata uses schema 0.3. Older evidence remains verifiable.
+
 ## Required for every subsequent packaged change
 
 1. Advance the private build number without reusing a shipped number.

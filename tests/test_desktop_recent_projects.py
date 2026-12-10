@@ -112,14 +112,15 @@ def test_entry_without_mesh_folder_is_not_offered(tmp_path: Path) -> None:
     assert available_recent_projects(store) == ()
 
 
-def test_modern_projects_resolve_their_own_configuration_name(tmp_path: Path) -> None:
+def test_retired_project_is_preserved_but_not_resumable(tmp_path: Path) -> None:
     store = tmp_path / "recent.json"
-    entry = _entry(tmp_path, "modern", engine=MODERN_ENGINE)
-    record_recent_project(entry, store)
+    retired = _entry(tmp_path, "modern", engine=MODERN_ENGINE)
+    current = _entry(tmp_path, "current")
+    record_recent_project(retired, store)
+    record_recent_project(current, store)
 
-    loaded = available_recent_projects(store)
-    assert len(loaded) == 1
-    assert loaded[0].configuration_path.name == "modern-atlas.yaml"
+    assert load_recent_projects(store) == (current, retired)
+    assert available_recent_projects(store) == (current,)
 
 
 @pytest.mark.parametrize(

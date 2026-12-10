@@ -266,7 +266,7 @@ def test_reference_prelaunch_rejects_nonreference_and_noncontainer_routes(
     container = _config(tmp_path)
     with pytest.raises(DesktopReferencePrelaunchError, match="reference review"):
         build_reference_launch_request(
-            _review(container, engine=DesktopEngine.MODERN_CPU),
+            _review(container, engine="unsupported"),
             _readiness(container),
             request_id="reference-test",
             run_id="pilot-001",

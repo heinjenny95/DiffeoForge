@@ -3,10 +3,7 @@
 Status: **versioned phase-dependent transport used by the source and frozen
 execution-worker boundaries**
 
-The external Deformetrica lifecycle cannot reuse the Modern worker's
-nonpublishing cancellation semantics. A Modern cancellation removes private
-temporary work and guarantees that no destination was published. A reference
-run can instead be stopped in three materially different states:
+The Deformetrica worker distinguishes three stop states.
 
 - before preparation, with no destination;
 - after an immutable prepared run exists but before engine execution; or

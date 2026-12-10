@@ -1,5 +1,8 @@
 # Authenticated Modern atlas execution on a server
 
+> **Archived experiment.** DiffeoForge retired the Modern engine in v256.
+> This guide describes earlier builds. See the [current desktop guide](USER_GUIDE.md).
+
 Status: **implemented private single-operator HTTP(S) service, CLI, persistent
 desktop controller, and explicit desktop submission/reconnection controls; managed
 deployment remains open**

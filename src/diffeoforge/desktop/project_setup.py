@@ -1,4 +1,4 @@
-"""Qt-independent application service for the first desktop project slice."""
+"""Create and reopen Deformetrica projects independently of the desktop UI."""
 
 from __future__ import annotations
 
@@ -43,9 +43,8 @@ from diffeoforge.surface_io import is_supported_surface_path
 
 
 class DesktopEngine(StrEnum):
-    """Engine choices exposed by the first desktop project-setup screen."""
+    """Engine identifier shared by project setup, review and launch checks."""
 
-    MODERN_CPU = "modern_cpu"
     DEFORMETRICA_REFERENCE = "deformetrica_reference"
 
 
@@ -56,18 +55,11 @@ class ProjectSetupRequest:
     mesh_directory: Path
     project_directory: Path
     units: str
-    engine: DesktopEngine = DesktopEngine.MODERN_CPU
+    engine: DesktopEngine = DesktopEngine.DEFORMETRICA_REFERENCE
     template: Path | None = None
     project_name: str | None = None
     subject_pattern: str = "*.vtk"
     landmarks_file: Path | None = None
-    pairwise_mode: str = "dense"
-    query_tile_size: int | None = None
-    source_tile_size: int | None = None
-    max_cycles: int = 3
-    modern_runtime_device: str = "cpu"
-    modern_template_gradient: str = "euclidean"
-    modern_sobolev_kernel_width_ratio: float = 1.0
     reference_parameter_profile: str = "recommended"
     reference_parameter_ratios: dict[str, float] | None = None
     reference_parameter_recommendation: dict[str, object] | None = None
@@ -111,17 +103,13 @@ class ProjectSetupResult:
     report_path: Path | None
     notices: tuple[str, ...]
     preprocessing_report_path: Path | None = None
-    modern_runtime_device: str | None = None
     warnings: tuple[str, ...] = ()
 
     @property
     def engine_label(self) -> str:
         """Return a stable label suitable for the desktop result summary."""
 
-        if self.engine is DesktopEngine.MODERN_CPU:
-            device = (self.modern_runtime_device or "cpu").upper()
-            return f"DiffeoForge Modern {device} (experimental)"
-        return "Deformetrica 4.3 (recommended backend)"
+        return "Deformetrica 4.3"
 
 
 def verified_surface_conversion_evidence(
@@ -209,54 +197,6 @@ def _normalize_request(request: ProjectSetupRequest) -> ProjectSetupRequest:
     if not pattern:
         raise ConfigurationError("Subject filename pattern must not be empty")
     name = request.project_name.strip() if request.project_name else None
-    pairwise_mode = str(request.pairwise_mode).strip().lower()
-    if pairwise_mode not in {"dense", "blockwise"}:
-        raise ConfigurationError("pairwise_mode must be 'dense' or 'blockwise'")
-    if pairwise_mode == "dense":
-        if request.query_tile_size is not None or request.source_tile_size is not None:
-            raise ConfigurationError("Dense pairwise evaluation requires null tile sizes")
-        query_tile_size = None
-        source_tile_size = None
-    else:
-        normalized_tiles: list[int] = []
-        for label, value in (
-            ("query_tile_size", request.query_tile_size),
-            ("source_tile_size", request.source_tile_size),
-        ):
-            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-                raise ConfigurationError(
-                    f"Blockwise pairwise evaluation requires a positive integer {label}"
-                )
-            normalized_tiles.append(value)
-        query_tile_size, source_tile_size = normalized_tiles
-    if engine is DesktopEngine.DEFORMETRICA_REFERENCE and pairwise_mode != "dense":
-        raise ConfigurationError(
-            "Pairwise execution plans are available only for the modern CPU workflow"
-        )
-    if (
-        isinstance(request.max_cycles, bool)
-        or not isinstance(request.max_cycles, int)
-        or request.max_cycles < 1
-    ):
-        raise ConfigurationError("Desktop max_cycles must be a positive integer")
-    modern_runtime_device = str(request.modern_runtime_device).strip().lower()
-    if modern_runtime_device not in {"cpu", "cuda"}:
-        raise ConfigurationError("Modern runtime device must be 'cpu' or 'cuda'")
-    modern_template_gradient = str(request.modern_template_gradient).strip().lower()
-    if modern_template_gradient not in {"euclidean", "sobolev"}:
-        raise ConfigurationError(
-            "Modern template gradient must be 'euclidean' or 'sobolev'"
-        )
-    modern_sobolev_ratio = request.modern_sobolev_kernel_width_ratio
-    if (
-        isinstance(modern_sobolev_ratio, bool)
-        or not isinstance(modern_sobolev_ratio, (int, float))
-        or not math.isfinite(float(modern_sobolev_ratio))
-        or float(modern_sobolev_ratio) <= 0
-    ):
-        raise ConfigurationError(
-            "Modern Sobolev kernel-width ratio must be finite and positive"
-        )
     profile = str(request.reference_parameter_profile).strip().lower()
     if profile not in {*REFERENCE_PARAMETER_PROFILES, "advanced", "data_assisted"}:
         raise ConfigurationError(f"Unsupported Deformetrica parameter profile: {profile!r}")
@@ -459,13 +399,6 @@ def _normalize_request(request: ProjectSetupRequest) -> ProjectSetupRequest:
             if request.landmarks_file is None
             else Path(request.landmarks_file).expanduser().resolve()
         ),
-        pairwise_mode=pairwise_mode,
-        query_tile_size=query_tile_size,
-        source_tile_size=source_tile_size,
-        max_cycles=request.max_cycles,
-        modern_runtime_device=modern_runtime_device,
-        modern_template_gradient=modern_template_gradient,
-        modern_sobolev_kernel_width_ratio=float(modern_sobolev_ratio),
         reference_parameter_profile=profile,
         reference_parameter_ratios=ratios,
         reference_parameter_recommendation=recommendation,
@@ -775,239 +708,6 @@ def _create_reference_project(
     )
 
 
-def _create_modern_project(
-    request: ProjectSetupRequest,
-    approved_procrustes_preview: LandmarkAlignmentPreview | None = None,
-    progress_callback: Callable[[int, int, Path], None] | None = None,
-) -> ProjectSetupResult:
-    try:
-        from diffeoforge.modern_workflow import (
-            CONFIG_MARKER as MODERN_CONFIG_MARKER,
-        )
-        from diffeoforge.modern_workflow import (
-            initialize_modern_workflow,
-            load_modern_workflow_config,
-        )
-    except ImportError as error:
-        raise ConfigurationError(
-            "Modern engine dependencies are missing; install diffeoforge[modern-engine]."
-        ) from error
-
-    config_path = request.project_directory / "modern-atlas.yaml"
-    if config_path.is_symlink():
-        raise ConfigurationError(
-            "Refusing to create or replace a modern workflow configuration through a "
-            f"symbolic link: {config_path}"
-        )
-    if config_path.exists():
-        if not request.overwrite_existing_configuration:
-            raise ConfigurationError(
-                f"Configuration already exists and will not be overwritten: {config_path}"
-            )
-        if not config_path.is_file() or config_path.is_symlink():
-            raise ConfigurationError(
-                "Refusing overwrite because the existing modern workflow configuration "
-                f"path is not a regular file: {config_path}"
-            )
-        try:
-            first_line = config_path.read_text(encoding="utf-8").splitlines()[0]
-        except (OSError, UnicodeError, IndexError) as error:
-            raise ConfigurationError(
-                f"Could not verify existing configuration {config_path}: {error}"
-            ) from error
-        if first_line != MODERN_CONFIG_MARKER:
-            raise ConfigurationError(
-                "Refusing overwrite because the existing file is not a generated modern "
-                f"workflow configuration: {config_path}"
-            )
-
-    input_directory = request.mesh_directory
-    input_template = request.template
-    input_subject_pattern = request.subject_pattern
-    input_landmarks_file = request.landmarks_file
-    preprocessing_report_path: Path | None = None
-    selected_template = request.template or detect_template(request.mesh_directory)
-    selected_sources = tuple(
-        path
-        for path in request.mesh_directory.glob(request.subject_pattern)
-        if path.is_file() and is_supported_surface_path(path)
-    )
-    requires_canonical_conversion = bool(
-        request.landmarks_file is not None
-        and (
-            selected_template is not None
-            and selected_template.suffix.casefold() != ".vtk"
-            or any(path.suffix.casefold() != ".vtk" for path in selected_sources)
-        )
-    )
-    if request.landmarks_file is not None and requires_canonical_conversion:
-        from diffeoforge.mesh_inspection_cache import desktop_locations
-        from diffeoforge.preprocessing import prepare_landmark_aligned_inputs
-
-        inspection_cache, cache_projects = desktop_locations()
-        aligned = prepare_landmark_aligned_inputs(
-            request.mesh_directory,
-            project_directory=request.project_directory,
-            landmarks_file=request.landmarks_file,
-            template=request.template,
-            subject_pattern=request.subject_pattern,
-            scale_to_unit_centroid_size=(
-                request.procrustes_scale_to_unit_centroid_size
-            ),
-            scaling_mode=request.procrustes_scaling_mode,
-            target_size=request.procrustes_target_size,
-            allow_reflection=request.procrustes_allow_reflection,
-            tolerance=request.procrustes_tolerance,
-            max_iterations=request.procrustes_max_iterations,
-            expected_fingerprint=request.approved_procrustes_fingerprint,
-            approved_preview=approved_procrustes_preview,
-            progress_callback=progress_callback,
-            inspection_cache=inspection_cache, cache_projects=cache_projects,
-        )
-        input_directory = aligned.aligned_directory
-        input_template = aligned.template
-        input_subject_pattern = "*.vtk"
-        input_landmarks_file = None
-        preprocessing_report_path = aligned.evidence
-    elif (
-        request.landmarks_file is not None
-        and request.approved_procrustes_fingerprint is not None
-    ):
-        from diffeoforge.preprocessing import preview_landmark_alignment
-
-        preview = preview_landmark_alignment(
-            request.mesh_directory,
-            landmarks_file=request.landmarks_file,
-            template=request.template,
-            subject_pattern=request.subject_pattern,
-            scale_to_unit_centroid_size=(
-                request.procrustes_scale_to_unit_centroid_size
-            ),
-            scaling_mode=request.procrustes_scaling_mode,
-            target_size=request.procrustes_target_size,
-            allow_reflection=request.procrustes_allow_reflection,
-            tolerance=request.procrustes_tolerance,
-            max_iterations=request.procrustes_max_iterations,
-            source_metadata=(
-                approved_procrustes_preview.source_metadata
-                if approved_procrustes_preview is not None
-                else None
-            ),
-            source_scale_metrics=(
-                approved_procrustes_preview.mesh_scale_metrics
-                if approved_procrustes_preview is not None
-                else None
-            ),
-        )
-        if preview.fingerprint != request.approved_procrustes_fingerprint:
-            raise ConfigurationError(
-                "The current Procrustes inputs or settings differ from the approved preview"
-            )
-        if not preview.alignment.converged:
-            raise ConfigurationError("The approved Procrustes preview is not converged")
-
-    initialize_modern_workflow(
-        input_directory,
-        units=request.units,
-        config_path=config_path,
-        template=input_template,
-        subject_pattern=input_subject_pattern,
-        project_name=request.project_name,
-        landmarks_file=input_landmarks_file,
-        pairwise_mode=request.pairwise_mode,
-        query_tile_size=request.query_tile_size,
-        source_tile_size=request.source_tile_size,
-        max_cycles=request.max_cycles,
-        runtime_device=request.modern_runtime_device,
-        template_gradient=request.modern_template_gradient,
-        sobolev_kernel_width_ratio=request.modern_sobolev_kernel_width_ratio,
-        procrustes_scale_to_unit_centroid_size=(
-            request.procrustes_scale_to_unit_centroid_size
-        ),
-        procrustes_scaling_mode=request.procrustes_scaling_mode,
-        procrustes_target_size=request.procrustes_target_size,
-        procrustes_allow_reflection=request.procrustes_allow_reflection,
-        procrustes_tolerance=request.procrustes_tolerance,
-        procrustes_max_iterations=request.procrustes_max_iterations,
-        overwrite=request.overwrite_existing_configuration,
-    )
-    config = load_modern_workflow_config(config_path)
-    inputs = validate_input_paths(config, config_path)
-    notices = [
-        "Geometry-scaled starter values are exploratory and require scientific review.",
-        "Project creation validated the supported meshes and quality gates but did not "
-        "run an atlas.",
-    ]
-    if request.modern_runtime_device == "cuda":
-        notices.insert(
-            0,
-            "Modern CUDA/float64 selected. Project review must bind a separate "
-            "CUDA-capable DiffeoForge runtime before execution; the CPU installer "
-            "does not silently emulate this route.",
-        )
-    if request.modern_template_gradient == "sobolev":
-        notices.insert(
-            0,
-            "Sobolev template-gradient smoothing is explicit and opt-in. Its recorded "
-            "width ratio does not establish superiority for a new anatomy.",
-        )
-    if preprocessing_report_path is not None:
-        notices.insert(
-            0,
-            "Homologous landmarks were validated and generalized Procrustes was applied "
-            f"with {scaling_mode_label(request.procrustes_scaling_mode)}. "
-            "Byte-identical raw copies and canonical aligned VTK meshes were published "
-            "separately; both source meshes and their formats remain recorded.",
-        )
-    if request.max_cycles <= 3:
-        notices.insert(
-            0,
-            "The selected three-cycle optimizer cap is a technical pilot, not a "
-            "convergence attempt.",
-        )
-    else:
-        notices.insert(
-            0,
-            f"The selected {request.max_cycles}-cycle convergence attempt stops earlier if the "
-            "gradient tolerance is reached; the longer cap does not guarantee convergence.",
-        )
-    if request.units == "unitless":
-        notices.insert(0, "Units are declared as unitless; confirm this is intentional.")
-    if request.overwrite_existing_configuration:
-        notices.append(
-            "The previous generated configuration was replaced after explicit confirmation. "
-            "Any generated workload report will be refreshed during parameter review; source "
-            "meshes and completed run directories were not modified."
-        )
-    if request.pairwise_mode == "blockwise":
-        notices.append(
-            "Exact blockwise pairwise evaluation is enabled with explicit "
-            f"{request.query_tile_size} × {request.source_tile_size} tiles. This bounds one "
-            "pairwise XYZ allocation, not total RAM or computation time; benchmark "
-            "representative meshes before a production run."
-        )
-    if inputs.subject_count > 250:
-        notices.append(
-            "This is a large cohort; run a representative pilot and measure memory and "
-            "computation time first."
-        )
-    return ProjectSetupResult(
-        engine=DesktopEngine.MODERN_CPU,
-        config_path=config_path,
-        template_path=inputs.template,
-        subject_count=inputs.subject_count,
-        report_path=None,
-        preprocessing_report_path=preprocessing_report_path,
-        notices=tuple(notices),
-        warnings=tuple(
-            notice for notice in notices
-            if notice.startswith(("Units are declared", "This is a large cohort",
-                                  "The selected three-cycle", "Modern CUDA/float64"))
-        ),
-        modern_runtime_device=request.modern_runtime_device,
-    )
-
-
 def create_project(
     request: ProjectSetupRequest,
     *,
@@ -1033,22 +733,13 @@ def create_project(
             (template is not None and template.suffix.casefold() != ".vtk")
             or any(path.suffix.casefold() != ".vtk" for path in selected)
         ):
-            convert_existing_alignment = (
-                normalized.use_existing_alignment
-                and normalized.engine is DesktopEngine.DEFORMETRICA_REFERENCE
-            )
+            convert_existing_alignment = normalized.use_existing_alignment
             if not convert_existing_alignment:
                 raise ConfigurationError(
                     "PLY, OBJ, and STL sources require an alignment choice. "
-                    "For Deformetrica, confirm the existing mesh alignment to import "
+                    "Confirm the existing mesh alignment to import "
                     "VTK copies, or review and approve a landmark GPA."
                 )
-    if normalized.engine is DesktopEngine.MODERN_CPU:
-        return _create_modern_project(
-            normalized,
-            approved_procrustes_preview,
-            progress_callback,
-        )
     return _create_reference_project(
         normalized,
         approved_procrustes_preview,

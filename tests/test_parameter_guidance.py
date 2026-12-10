@@ -62,16 +62,12 @@ def test_each_deformetrica_control_has_an_expandable_english_guide(
     from PySide6.QtWidgets import QApplication
 
     from diffeoforge.desktop.info_disclosure import InfoDisclosure
-    from diffeoforge.desktop.project_setup import DesktopEngine
     from diffeoforge.desktop.widgets import DiffeoForgeWindow
 
     application = QApplication.instance() or QApplication(
         ["diffeoforge-parameter-guide-test"]
     )
     window = DiffeoForgeWindow()
-    window.engine_combo.setCurrentIndex(
-        window.engine_combo.findData(DesktopEngine.DEFORMETRICA_REFERENCE)
-    )
     window.page_stack.setCurrentIndex(1)
     window.show()
     window.resize(900, 650)
@@ -123,7 +119,7 @@ def test_each_deformetrica_control_has_an_expandable_english_guide(
     disclosures = window.findChildren(InfoDisclosure)
     disclosure_by_title = {item.title: item for item in disclosures}
     for title in {
-        "Workflow details",
+        "Pilot selection",
         "How these three choices work",
         "Analysis details",
         "Pilot plan details",

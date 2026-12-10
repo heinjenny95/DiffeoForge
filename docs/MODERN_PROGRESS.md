@@ -1,5 +1,8 @@
 # Versioned modern workflow progress
 
+> **Archived experiment.** DiffeoForge retired the Modern engine in v256.
+> This guide describes earlier builds. See the [current desktop guide](USER_GUIDE.md).
+
 Status: **implemented observer and desktop transport contract; not an ETA or
 checkpoint protocol**
 

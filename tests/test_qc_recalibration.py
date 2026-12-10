@@ -267,12 +267,11 @@ def test_desktop_qc_button_worker_and_handoff(source, tmp_path, monkeypatch):
     worker.run()
     assert not failures and len(successes) == 1
     window._worker = None
-    window.engine_combo.setCurrentIndex(window.engine_combo.findData(DesktopEngine.MODERN_CPU))
     window._run_result = object()
     window._qc_recalibration_prepared(successes[0])
     app.processEvents()
     assert window._run_result is None and window._result_review is None
-    assert window.engine_combo.currentData() == DesktopEngine.DEFORMETRICA_REFERENCE
+    assert window._result.engine == DesktopEngine.DEFORMETRICA_REFERENCE
     assert window.reference_parameter_profile_combo.currentData() == "data_assisted"
     assert window.project_edit.text() == str(tmp_path / "successor")
     assert window.already_gpa_check.isChecked() and not window.landmarks_edit.text()

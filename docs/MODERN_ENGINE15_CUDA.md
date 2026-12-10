@@ -1,5 +1,8 @@
 # Engine 1.5 CUDA feasibility path
 
+> **Archived experiment.** DiffeoForge retired the Modern engine in v256.
+> This guide describes earlier builds. See the [current desktop guide](USER_GUIDE.md).
+
 Status: **implemented and passing synthetic, five-subject, 16-subject,
 54-of-67-subject full-resolution Weevil, and 236-subject 5k full-atlas gates;
 not a production default**

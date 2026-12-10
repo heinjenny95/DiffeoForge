@@ -1,5 +1,8 @@
 # Resumable multi-tile benchmark matrix study
 
+> **Archived experiment.** DiffeoForge retired the Modern engine in v256.
+> This guide describes earlier builds. See the [current desktop guide](USER_GUIDE.md).
+
 The matrix study service executes exactly one prospectively frozen
 matrix-design v0.1 artifact. It preserves every objective/gradient observation
 as a separate raw benchmark v0.4 report. It does not aggregate, compare, rank,

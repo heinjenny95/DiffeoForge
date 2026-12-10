@@ -93,7 +93,7 @@ def test_desktop_freeze_evidence_is_exact_non_overwriting_and_self_verifying(
     manifest = verify_desktop_freeze_evidence(root)
 
     assert manifest_path == root / MANIFEST_NAME
-    assert manifest["schema_version"] == "0.4"
+    assert manifest["schema_version"] == "0.5"
     assert manifest["status"] == "engineering_evidence_not_a_release"
     assert manifest["target"] == "windows-x86_64-cpu"
     assert manifest["builder"] == {
@@ -205,10 +205,10 @@ def test_desktop_freeze_verifier_rejects_unknown_schema_version(
     root = _bundle(tmp_path)
     _create(root)
     manifest = json.loads((root / MANIFEST_NAME).read_text(encoding="utf-8"))
-    manifest["schema_version"] = "0.5"
+    manifest["schema_version"] = "0.6"
     _rewrite_manifest(root, manifest)
 
-    with pytest.raises(DesktopFreezeEvidenceError, match="Unsupported.*0.5"):
+    with pytest.raises(DesktopFreezeEvidenceError, match="Unsupported.*0.6"):
         verify_desktop_freeze_evidence(root)
 
 

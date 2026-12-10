@@ -2,8 +2,6 @@ param(
     [string]$Python = "python",
     [string]$DistPath = "dist\windows-freeze",
     [string]$WorkPath = "dist\windows-freeze-work",
-    [string]$SmokeConfig = "",
-    [string]$SmokeDestination = "",
     [Parameter(Mandatory = $true)]
     [string]$PreparationApproval,
     [Parameter(Mandatory = $true)]
@@ -43,15 +41,12 @@ try {
     # Do not let unrelated developer tools contribute same-named native DLLs
     # to PyInstaller analysis or to the frozen smoke processes.
     $env:PATH = $controlledPath
-    if ([bool]$SmokeConfig -ne [bool]$SmokeDestination) {
-        throw "SmokeConfig and SmokeDestination must be supplied together."
-    }
     $resolvedPreparationApproval = (Resolve-Path -LiteralPath $PreparationApproval).Path
     $resolvedPreparationConfig = (Resolve-Path -LiteralPath $PreparationConfig).Path
     $expectedPreparationApprovalSha256 = $PreparationApprovalSha256.ToLowerInvariant()
-    & $pythonExecutable -c "import platform, PyInstaller, torch; assert platform.python_version_tuple()[:2] == ('3', '12'); assert PyInstaller.__version__ == '6.21.0'; assert torch.version.cuda is None"
+    & $pythonExecutable -c "import platform, PyInstaller; assert platform.python_version_tuple()[:2] == ('3', '12'); assert PyInstaller.__version__ == '6.21.0'"
     if ($LASTEXITCODE -ne 0) {
-        throw "Python 3.12, PyInstaller 6.21.0, or the CPU-only Torch boundary differs."
+        throw "Python 3.12 or PyInstaller 6.21.0 required."
     }
     $observedPreparationApprovalSha256 = (& $pythonExecutable -c `
         "import hashlib, pathlib, sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())" `
@@ -88,13 +83,10 @@ try {
     if ($mediaProcess.ExitCode -ne 0) {
         throw "Frozen image/video encode/decode smoke failed with exit code $($mediaProcess.ExitCode)."
     }
-    if ($SmokeConfig) {
-        & $pythonExecutable tools\smoke_frozen_desktop_worker.py `
-            (Join-Path $bundle "DiffeoForgeWorker.exe") `
-            $SmokeConfig $SmokeDestination
-        if ($LASTEXITCODE -ne 0) {
-            throw "Frozen worker/controller smoke failed."
-        }
+    $meshWorker = Join-Path $bundle "DiffeoForgeWorker.exe"
+    & $meshWorker --mesh-filter-worker --help | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "Frozen mesh filter dispatch failed."
     }
     & $pythonExecutable tools\smoke_frozen_reference_worker.py `
         (Join-Path $bundle "DiffeoForgeReferenceWorker.exe") `

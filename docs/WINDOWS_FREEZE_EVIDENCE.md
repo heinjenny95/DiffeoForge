@@ -9,15 +9,15 @@ redistributable binary**
 `workflow_dispatch` path for repeating this engineering build on a fresh
 GitHub-hosted `windows-latest` runner. It has read-only repository permission,
 uses pinned checkout/setup/upload action commits, selects Python 3.12, checks
-the pinned PyInstaller and CPU-only Torch boundary, and stages all public
+the pinned PyInstaller boundary, and stages all public
 synthetic configs, meshes, approval, and destinations under `RUNNER_TEMP` so
 the checkout remains clean.
 
 The workflow invokes the same `build-evidence.ps1` contract. Therefore a
-successful run must pass the frozen GUI smoke, full public Modern
-worker/controller smoke, nonnumerical reference harness, reference
+successful run must pass the frozen GUI and media smoke tests, mesh filter
+dispatch check, nonnumerical reference harness, reference
 hard-parent-death audit, execution-worker hard-parent-death audit and
-cancel-before-prepare smoke, preparation-worker hard-parent-death audit, real
+cancel-before-prepare and startup checks, preparation-worker hard-parent-death audit, real
 approval-bound prepared-not-executed worker/controller smoke, exact bundle
 inventory creation, and an independent final verification.
 
@@ -178,13 +178,12 @@ and expiry 1 August 2026. This remains unsigned
 installer/uninstaller, Authenticode, Defender, clean-VM, no-network, crash,
 CPU numerical, and scientific release gates remain open.
 
-DiffeoForge's prospective v0.4 contract can be frozen on a 64-bit Windows
+DiffeoForge's v0.5 contract can be frozen on a 64-bit Windows
 development machine into one directory containing five entry points:
 
 - `DiffeoForge.exe` is the windowed Qt application and does not allocate a
   console;
-- `DiffeoForgeWorker.exe` is the pipe-only numerical worker launched by the
-  desktop parent;
+- `DiffeoForgeWorker.exe` handles mesh filtering;
 - `DiffeoForgeReferenceWorker.exe` is the pipe-only, deliberately
   nonnumerical reference harness supervised by its dedicated parent controller.
 - `DiffeoForgeReferencePreparationWorker.exe` is the separate approval-bound,
@@ -211,46 +210,31 @@ its bundle or work directory.
 
 ```powershell
 py -3.12 -m venv .freeze-venv
-.freeze-venv\Scripts\python.exe -m pip install -e ".[desktop,modern-engine]"
+.freeze-venv\Scripts\python.exe -m pip install -e ".[dev,desktop,sbom-builder]"
 .freeze-venv\Scripts\python.exe -m pip install -r distribution\windows\freeze-requirements.txt
 ```
 
-For the stronger smoke, create a public synthetic Modern configuration outside
-tracked source files. A path with spaces and non-ASCII characters is useful
-because both the JSON-lines transport and Windows process boundary must retain
-it exactly.
-
-The preparation smoke additionally requires a previously reviewed, externally
+The preparation smoke requires a previously reviewed, externally
 created preparation-only approval, its current exact config, and the
 independently recorded SHA-256 of the complete approval file. The build never
 manufactures approval. The approved destination must still be absent.
 
 ```powershell
-.freeze-venv\Scripts\diffeoforge.exe modern-init `
-  examples\synthetic\meshes `
-  --units millimeter `
-  --config "dist\Frozen Smoke Käfer\modern.yaml" `
-  --output-directory "dist\Frozen Smoke Käfer\configured output" `
-  --max-cycles 1
-
 powershell -File distribution\windows\build-evidence.ps1 `
   -Python .freeze-venv\Scripts\python.exe `
   -DistPath "dist\Frozen Evidence Käfer" `
   -WorkPath "dist\Frozen Evidence Work Käfer" `
-  -SmokeConfig "dist\Frozen Smoke Käfer\modern.yaml" `
-  -SmokeDestination "dist\Frozen Smoke Käfer\atlas result" `
   -PreparationApproval "C:\evidence-input\preparation-approval.json" `
   -PreparationConfig "C:\evidence-input\reference.yaml" `
   -PreparationApprovalSha256 $approvalSha256
 ```
 
-The script checks the Python, PyInstaller, CPU-only PyTorch, Windows, x86-64,
+The script checks the Python, PyInstaller, Windows, x86-64,
 and clean-source boundaries. It then:
 
 1. builds the one-directory bundle;
-2. launches the frozen GUI's noninteractive `--smoke` path;
-3. optionally runs the supplied public configuration through the frozen worker
-   using the production parent controller;
+2. checks the frozen GUI and image/video encoding and decoding;
+3. checks mesh filter dispatch with `--mesh-filter-worker --help`;
 4. always runs the frozen nonnumerical reference harness through its contained
    parent controller, requires the exact three-event `stopped_before_prepare`
    lifecycle, and verifies that it created no destination;
@@ -259,7 +243,7 @@ and clean-source boundaries. It then:
    to terminate within the bounded audit deadline;
 6. repeats the suspended Job/hard-parent-death audit for the real reference
    execution sibling, then queues cancellation before its request can prepare a
-   destination or start the external engine;
+   destination or start the external engine, and tests uncancelled startup;
 7. hard-exits the real preparation controller immediately after assigning the
    suspended frozen preparation sibling to the Job, then requires bounded
    worker termination, zero request delivery, zero destination/private-stage
@@ -277,13 +261,9 @@ and clean-source boundaries. It then:
 verification. It fails closed on a changed manifest, unsafe path, missing,
 extra, reordered, resized, or rehashed file, unexpected entry point, or a
 status outside the versioned engineering-evidence schema. Evidence creation is
-non-overwriting. New evidence uses schema v0.4 and requires all five entry
-points. The verifier retains explicit read-only support for genuine v0.1
-two-entry-point, v0.2 three-entry-point, and v0.3 four-entry-point manifests;
-it never silently reinterprets an older artifact as v0.4. A fresh v0.4
-clean-runner observation has not yet been recorded. The prior clean-runner
-observations above are historical v0.1-v0.3 evidence; the local v0.4 observation
-below is not a substitute for repeating it on a clean hosted runner.
+non-overwriting. New evidence uses schema v0.5 and requires all five entry
+points. The verifier reads authentic v0.1–v0.4 manifests under their original
+contracts. The older observations below do not certify a v0.5 build.
 
 ## First developer-host observation
 

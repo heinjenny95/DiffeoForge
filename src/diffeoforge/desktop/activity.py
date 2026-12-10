@@ -42,9 +42,6 @@ _LABELS = {
     "_AbandonedReferenceRecoveryWorker": "Checking interrupted-run recovery",
     "_IterationExtensionWorker": "Verifying the atlas checkpoint for continuation",
     "_ArtifactWorker": "Verifying result file",
-    "_AtlasWorker": "Running atlas",
-    "_RemoteAtlasWorker": "Monitoring remote atlas",
-    "_RemoteAtlasDeletionWorker": "Removing approved remote copy",
     "_ReferenceAtlasWorker": "Running Deformetrica atlas",
     "_CalibrationStageWorker": "Pilot task",
     "_PreparationWorker": "Preparing Validation Lab",
@@ -55,7 +52,7 @@ _LABELS = {
 # These workflows report the actual result (including pauses and cancellations)
 # in their own completion slots. Readiness refreshes are automatic UI housekeeping.
 _SEPARATE_NOTICES = {
-    "_AtlasWorker", "_ReferenceAtlasWorker", "_RemoteAtlasWorker", "_ResultReviewWorker",
+    "_ReferenceAtlasWorker", "_ResultReviewWorker",
     "_CalibrationStageWorker", "_CompletedPilotRefinementWorker", "_PreparationWorker",
     "_ValidationWorker", "_ReferenceReadinessWorker", "_ReferencePreparationStatusWorker",
     "_SavedReferencePreparationStatusVerificationWorker",

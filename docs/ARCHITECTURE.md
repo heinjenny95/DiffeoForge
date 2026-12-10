@@ -13,7 +13,6 @@ Versioned configuration and run-manifest contracts
     |
 Backend interface
     +-- Deformetrica reference backend
-    +-- Modern LDDMM backend (future, validation required)
 ```
 
 The GUI must not implement separate scientific behavior. It edits the same
@@ -81,23 +80,8 @@ collect(run_directory)
 The interface is deliberately defined by observable behavior and artifacts,
 not by Deformetrica's XML structure. The current reference adapter generates
 three XML files and invokes an externally supplied Deformetrica 4.3.0
-executable. A modern backend does not need to use XML or Python 3.8.
-
-Dense PyTorch CPU/float64 is the inspectable modern correctness baseline
-selected by ADR 0002. The experimental `modern-run` application service now
-connects folder preflight, optional labelled-landmark Procrustes alignment,
-deterministic initialization, full block optimization, and an immutable
-atlas/PCA result bundle. Its outer run copies and hashes raw inputs, records
-aligned copies and transformations when enabled, and verifies the nested
-bundle before atomic publication.
-
-The same application layer exposes a read-only `modern-plan` service before
-compute. It inspects the resolved cohort and configuration, applies a versioned
-exact all-pairs operation model, records the largest logical pair separately
-from the largest configured dense matrix or blockwise execution tile, records
-conservative dense-equivalent payload arithmetic and host observations, and
-publishes strict JSON plus self-contained HTML. It deliberately does not cross
-the backend boundary into runtime or peak-memory prediction.
+executable. DiffeoForge retains a read-only compatibility boundary for
+[supported archived results](USER_GUIDE.md#existing-results).
 
 Desktop intake separates source geometry, display geometry, and computation
 geometry. Exact asynchronous preflight records full source evidence with compact
@@ -106,39 +90,8 @@ metadata, while the interactive review retains bounded deterministic face subset
 After approval, project preparation streams the cohort mesh-by-mesh through the
 full-resolution similarity transform and canonical writer. Display proxies never
 cross the engine boundary; no analysis mesh is silently decimated. The client still
-needs memory for its largest individual parsed mesh. The complete boundary and
-remaining server-side preprocessing work are documented in
-`docs/HIGH_RESOLUTION_INPUTS.md`.
-
-`modern-run` now accepts a synchronous read-only progress observer. The
-application service emits versioned workflow-stage events and translates the
-dense optimizer's committed decision records without exposing rejected
-line-search candidates as accepted progress. CLI output and the source-level
-desktop worker protocol consume this same contract. The worker adds a strict
-request/command/event envelope, configuration-hash binding, child-process
-isolation, and nonpublishing cooperative cancellation. A Qt-independent parent
-controller enforces identity, sequence, lifecycle, terminal/exit agreement,
-bounded stderr capture, and independent completed-run verification before a
-caller may accept success. Desktop step 3 runs that controller in a Qt worker
-task, refuses a configuration whose bytes no longer match the completed review,
-and transports the validated event objects through Qt signals without a second
-scientific progress model. Counts describe completed stages and decisions, not
-elapsed-time percentages or ETA.
-
-Private Modern computation is now bound to a versioned marker and an exclusive
-process lease. Exact-destination discovery reports held leases as active and
-released valid leases as abandoned; missing, malformed, indeterminate, and
-symbolic-link state fails closed. Marker and lease are removed before artifact
-inventory and atomic publication. The shared service and
-`modern-private-status` command are observational only and implement no
-deletion, rename, resume, or result promotion. See
-[the private-run discovery contract](PRIVATE_RUN_DISCOVERY.md).
-
-Desktop step 3 consumes that same Qt-independent readiness object. It binds the
-reviewed configuration hash to the exact worker request, displays the discovery
-status and candidate evidence, and repeats the binding plus discovery directly
-before constructing the controller. The GUI never supplies a weaker alternate
-classification and does not expose a destructive recovery action.
+needs memory for its largest individual parsed mesh. See
+[high-resolution inputs](HIGH_RESOLUTION_INPUTS.md).
 
 The external reference path has a separate observational readiness seam in
 desktop step 2. It parses the exact bytes captured by the completed review,
@@ -158,13 +111,11 @@ no preparation or execution itself and is the immutable input contract for the
 contained execution supervisor. See
 [the desktop reference-prelaunch contract](REFERENCE_PRELAUNCH.md).
 
-Reference worker transport now has a separate versioned event vocabulary and
-parent-side ledger because its phase-dependent stop states cannot reuse the
-Modern worker's nonpublishing cancellation claim. The ledger distinguishes no
-destination, an immutable prepared destination, and a terminal interrupted run,
-while rejecting sequence, phase, terminal, and evidence contradictions. This is
-also carries strictly increasing Deformetrica iteration observations only during
-the execute phase; see
+Reference worker transport uses a versioned event vocabulary and a parent-side
+ledger. It distinguishes no destination, an immutable prepared destination and
+a terminal interrupted run. It rejects sequence, phase, terminal and evidence
+contradictions. Deformetrica iteration observations must increase strictly and
+can appear only during execution. See
 [the reference worker protocol](REFERENCE_WORKER_PROTOCOL.md).
 
 A deliberately nonnumerical reference worker harness now exercises that request
@@ -355,7 +306,7 @@ one explicitly selected new JSON file; exclusive creation prevents overwrite,
 and the GUI discloses the byte count, SHA-256, and private-path surface. See
 [desktop reference preparation status](DESKTOP_REFERENCE_PREPARATION_STATUS.md).
 
-Both setup routes can also pass their already selected template path to a
+Desktop setup passes the selected template path to a
 Qt-independent immutable preview model. The model reuses the strict VTK parser,
 binds the source SHA-256 before and after loading, freezes vertices, triangles,
 bounds, and sorted unique edges, and computes deterministic aspect-preserving
@@ -369,158 +320,22 @@ triangle by barycentric interpolation. The editor stores only surface
 coordinates and hash-bound resumable draft state; project setup remains the
 sole boundary that applies those coordinates as Procrustes preprocessing.
 
-Desktop step 4 consumes no alternate scientific model. A Qt-independent result
-reviewer first invokes the complete outer Modern verifier, binds the unchanged
-outer and nested manifest hashes, and reads only schema- and inventory-named
-optimizer, PCA, deformation, and mesh-quality evidence. The Qt task exposes
+For supported archived Modern workflows, the result reviewer verifies the
+outer and nested manifests before reading the listed optimizer, PCA,
+deformation and mesh-quality evidence. The Qt task exposes
 bounded display values and the scientific boundaries recorded by those
 manifests. Before a selected VTK, CSV, JSON, or SVG is handed to the operating
 system, a second read-only task rechecks both manifest hashes and that artifact's
 path containment, regular-file status, byte size, and SHA-256. This is an
 auditable file handoff, not native rendering or biological interpretation.
 
-The application layer also exposes an opt-in `modern-benchmark` service. The
-user must declare a deterministic subject-prefix size. Each repeat runs one
-configured dense or blockwise objective plus gradient in a fresh spawned CPU
-process after declared warm-up evaluations, recording wall-clock nanoseconds
-and 5 ms process-RSS samples. The strict report binds measurements to
-config/input hashes, pairwise plan, and the same exact operation model as
-`modern-plan`. Version 0.3 can replace standard with recompute only inside a
-configured blockwise benchmark worker and records that benchmark-only choice;
-version 0.4 can additionally carry explicit positive query/source tile sizes
-across the spawn boundary for a configured blockwise base plan. The v0.4 report
-separates source-declared and effective plans, and its worker, operation model,
-semantic validator, and HTML all use the effective plan. Neither version
-performs an automatic comparison, scaling extrapolation, or hardware verdict.
-
-`modern-benchmark-design` sits immediately before measurement. Its immutable
-v0.1 JSON/sidecar/HTML artifact binds the complete input inventory, reviewed
-blockwise config, paired subject-prefix sizes, repeats, warm-ups, and a
-versioned deterministic condition order. It contains no result fields and does
-not execute the argument vectors. This separates prospective decisions from
-later benchmark observations; execution, cross-config multi-size designs, and
-analysis remain distinct evidence gates.
-
-`modern-benchmark-study` is the corresponding execution service. Before work,
-it regenerates the frozen design from the supplied config and current complete
-input inventory, requiring exact equality. It executes conditions in their
-stored order, verifies JSON/CSV/regenerated-HTML agreement for every v0.3 raw
-report, tracks an atomic resumable prefix, and publishes a strict completion
-manifest with artifact hashes. It never aggregates the observations. A
-process-identity lock rejects concurrent writers; valid reports found after an
-interruption are reconciled rather than overwritten.
-
-The read-only `modern-benchmark-study-status` path applies the same design,
-source-copy, frozen-prefix, raw-report, event-order, and lock inspection without
-reconciling or writing. It distinguishes a recoverable report-ahead-of-state
-crash from the unsafe inverse: state claiming a missing report is data loss or
-tampering and stops both inspection and execution. A separate
-`modern-benchmark-study-verify` entry point requires the complete state,
-manifest sidecar, regenerated manifest, events, and every raw report.
-
-Long study execution accepts a synchronous immutable progress observer. Strict
-v0.1 events expose lifecycle status, exact completed/total condition counts,
-and the current frozen condition identity. Start, resume, reconciliation,
-interruption, completion, and already-complete paths are explicit. The CLI is
-the first consumer; no event contains a percentage, elapsed-time fraction,
-ETA, runtime forecast, or comparative result. Tests require callback presence
-to leave all published evidence byte-identical.
-
-Optimizer scaling studies use a distinct progress v0.2 transport. Their fresh
-measurement child sends only committed `AtlasOptimizationRecord` values and
-measured optimizer elapsed nanoseconds through the existing one-way process
-pipe. The parent reconstructs the immutable record, adds repeat and exact
-decision-cap context, and emits it without persisting it into the study ledger.
-The CLI can therefore show an observed decision-rate ETA to the declared cap;
-it remains explicitly separate from convergence and fitted scaling forecasts.
-Observer transport time is included in measured wall time and declared in the
-raw report warnings.
-
-The next multi-tile study is governed by
-[ADR 0004](decisions/0004-prospective-multi-tile-matrix.md). It uses one hashed
-base config plus explicit benchmark-only effective tile plans, not a bag of
-hand-edited YAML files. The raw v0.4 report gate and separate matrix-design v0.1
-gate feed a separate matrix-study run v0.2 service. It executes explicit tile
-overrides in frozen order, preserves every raw v0.4 report, supports strict
-prefix recovery, and publishes a tile-aware manifest. Progress v0.2 carries the
-cell and effective plan without ETA. Separate commands and verifiers provide
-explicit version dispatch; the existing v0.1 single-tile study artifacts and
-service retain their exact meaning.
-
-Below the application layer, the engine now contains an explicit blockwise
-Gaussian primitive family. Ordinary Gaussian evaluation uses a centered matrix
-identity and does not materialize rank-3 XYZ differences; query and source tile
-sizes bound the rank-2 pairwise matrices. A custom analytical backward saves
-only coordinates and reconstructs the kernel when differentiation needs it,
-rather than retaining every construction matrix across the cohort. Current and
-Varifold inner products
-accumulate tiles without full face-by-face kernel/orientation matrices. This
-path is non-approximate but changes floating reduction order. An explicit public
-workflow setting now carries the plan through the complete optimizer,
-reconstructions, PCA endpoints, nested bundle, outer run provenance, and
-verifier cross-checks. Workload v0.2 accounts for exact logical pairs and the
-configured execution tile, and benchmark v0.3 measures that same plan; a
-v0.4 benchmark can measure one separately recorded effective blockwise tile
-shape. A prospective multi-size scaling study remains open. The tile shape
-bounds matrix dimensions, but standard autograd may still retain multiple tile
-graphs, so reduced peak RAM remains a measurement gate. Versioned XYZ-payload
-fields are retained as conservative dense-equivalent arithmetic, not allocation
-claims.
-
-The low-level primitives and direct `GaussianTilePlan` expose a `recompute`
-strategy that places deterministic tile calculations behind non-reentrant
-activation checkpointing. The plan now reaches complete Subject/Atlas
-objectives and the block optimizer, trading additional backward computation
-for a smaller tested saved-tensor graph. Public `PairwiseEvaluationPlan`,
-workflow configuration, and provenance intentionally remain standard-only. The
-benchmark protocol can measure either strategy in separately declared fresh
-processes, but a prospective representative study still has to establish the
-tradeoff;
-saved-tensor counts are not peak-RAM claims.
-
-This vertical path remains experimental rather than a common production default.
-Its child-process transport, source GUI supervision, complete-cycle checkpoints,
-exact-state recovery, and fail-closed CUDA/float64 execution now exist. The passing
-236-subject Euclidean and Sobolev gates qualify one declared cohort and protocol;
-they do not establish a general anatomy-independent preset, cross-hardware GPU
-parity, or biological validity.
-
-The transport-neutral remote-atlas contract now has a private, authenticated HTTP(S)
-service. A client verifies and archives one exact request, streams it with a declared
-SHA-256 identity, follows reconnectable progress, requests cooperative cancellation,
-and downloads a result that is reverified against the local request. The server safely
-extracts and reverifies uploads, keeps a bounded persistent queue and append-only event
-log, defaults to one worker, and requires TLS for every non-loopback bind. Queued jobs
-survive restart; formerly running jobs become `interrupted` instead of being silently
-re-executed. Terminal data require explicit authenticated deletion.
-
-This v0.1 layer is intentionally a single-operator private service. Per-job process
-isolation, automatic checkpoint recovery, per-user authorization, governed automatic
-retention, resumable content-addressed transfer, provider deployment, cost governance,
-and managed desktop deployment remain separate production layers.
-
-A Qt-independent desktop remote controller now adds a persistent local session around
-this protocol. It packages before network access, stores no bearer token, records the
-client-known idempotent job ID and event cursor, and can reconnect and finish a strictly
-request-bound download after client interruption. Visible GUI controls and session
-selection now bind the exact server URL, token file, optional CA file, explicit
-raw-mesh/specimen-name upload authorization, and existing-session directory. Closing
-the window detaches monitoring without implicitly cancelling the server job. A completed
-download is independently verified before entering the shared Results & PCA review.
-Terminal server-copy deletion is a distinct confirmation-gated Qt task; success is
-recorded in the persistent session without deleting the local request or result.
+The [historical architecture](https://github.com/heinjenny95/DiffeoForge/blob/cb1b9689340d5396d02ad695973049428b9ba1ff/docs/ARCHITECTURE.md#backend-boundary)
+records the retired Modern optimizer, benchmarks and server protocol.
 
 ## Security and privacy boundary
 
-The application is local-first. Ordinary runs do not upload meshes, metadata,
-logs, or telemetry. Creating a portable remote request still performs no network
-operation and explicitly records that automatic upload is unauthorized. Only the
-separate `modern-remote-submit` command or the affirmatively authorized private-server
-desktop route performs an authenticated transfer to the exact operator-supplied endpoint.
-The package contains raw meshes and specimen filenames, so its destination, account,
-retention, and transfer mechanism must be reviewed before that explicit transfer. Paths
-and specimen identifiers must also be reviewed before public diagnostic bundles are
-created.
+Preparation and execution keep meshes, metadata, logs and telemetry local.
+Review file paths and specimen identifiers before sharing diagnostic bundles.
 
 ## Open questions
 

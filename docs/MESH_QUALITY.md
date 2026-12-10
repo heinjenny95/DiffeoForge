@@ -1,7 +1,6 @@
 # Deterministic mesh-quality evidence
 
-Status: **implemented engineering gates on both engine routes; not a complete
-surface-validity test**
+DiffeoForge checks structural mesh quality before preparing a Deformetrica run.
 
 Tracked prospectively by
 [scientific-change issue #32](https://github.com/heinjenny95/DiffeoForge/issues/32).
@@ -10,17 +9,12 @@ Tracked prospectively by
 
 A readable triangular VTK file is not necessarily suitable atlas input, and an
 output with the expected number of points and faces can still be degenerate.
-DiffeoForge therefore measures the exact meshes used by `modern-run`, applies
-explicit gates before optimization, and assesses every generated template,
-reconstruction, and PCA endpoint before publication. The Deformetrica-reference
-`validate`, desktop review, and execution preflight apply the same default
-structural input gates before preparation or engine launch and include their
-per-mesh counts in `atlas.preflight.html`.
+The `validate` command, desktop review and execution preflight apply structural
+input checks before preparation or launch. The report in `atlas.preflight.html`
+lists counts for each mesh.
 
-The implementation is dependency-free and deterministic. JSON retains the
-complete evidence; CSV exposes a stable review table. The run and bundle
-verifiers recompute both artifacts from the VTK geometry rather than trusting
-stored values or hashes alone.
+The definitions below also explain the evidence stored in archived Modern
+workflows. Their configuration and bundle paths apply to those archives only.
 
 ## Exact definitions
 
@@ -70,7 +64,7 @@ and non-finite coordinates already fail validation.
 
 ## Configuration and gates
 
-`modern-init` writes every decision into `quality_control`:
+Archived Modern configurations recorded the gates in `quality_control`:
 
 ```yaml
 quality_control:
@@ -94,14 +88,13 @@ simplification, scale, anatomy, and model settings. A paper or study protocol
 should predeclare any enabled numeric thresholds and justify them independently
 of the observed outcome.
 
-Structural gates apply to raw inputs, effective inputs after optional
-Procrustes alignment, and all bundle meshes. Local face-area ratio gates apply
-to reconstructions and PCA endpoints relative to the final estimated template.
-Any failure aborts atomic creation: no partial run or bundle is published.
+The retired engine applied structural gates to raw and effective inputs and
+bundle meshes. It assessed local face-area ratios on reconstructions and PCA
+endpoints relative to the final template.
 
 ## Evidence locations
 
-The outer workflow contains:
+An archived Modern workflow contains:
 
 ```text
 quality/input-mesh-quality.json
@@ -132,5 +125,4 @@ self-intersections, non-manifold vertices whose incident edges are individually
 manifold, global embedding validity, anatomical plausibility, registration
 quality, or Deformetrica equivalence. It also does not prove topology
 preservation throughout the continuous deformation path; it assesses the
-stored endpoint meshes. Rendering and interactive inspection remain future
-work.
+stored endpoint meshes.

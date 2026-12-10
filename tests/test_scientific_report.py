@@ -1,20 +1,15 @@
 from __future__ import annotations
 
-import copy
 import json
 from pathlib import Path
 
 import pytest
-import yaml
 
 pytest.importorskip("numpy")
-pytest.importorskip("torch")
+
+from test_reference_pca import _completed_reference_run, _reference_run_with_pca  # noqa: E402
 
 from diffeoforge.cli import main  # noqa: E402
-from diffeoforge.modern_workflow import (  # noqa: E402
-    load_modern_workflow_config,
-    run_modern_workflow,
-)
 from diffeoforge.scientific_report import (  # noqa: E402
     SCIENTIFIC_CLAIMS_CSV,
     SCIENTIFIC_METHODS_TEXT,
@@ -27,43 +22,25 @@ from diffeoforge.scientific_report import (  # noqa: E402
     write_scientific_atlas_report,
 )
 
-ROOT = Path(__file__).parents[1]
-EXAMPLE_CONFIG = ROOT / "examples" / "minimal-modern-atlas.yaml"
 FIXED_TIME = "2026-08-30T12:00:00+00:00"
 
 
-def _run_result(tmp_path: Path) -> Path:
-    config = copy.deepcopy(load_modern_workflow_config(EXAMPLE_CONFIG))
-    meshes = ROOT / "examples" / "synthetic" / "meshes"
-    config["input"]["directory"] = str(meshes)
-    config["input"]["template"] = str(meshes / "template.vtk")
-    config["optimization"]["max_cycles"] = 1
-    config["output"]["directory"] = str(tmp_path / "unused")
-    source = tmp_path / "modern.yaml"
-    source.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
-    return run_modern_workflow(
-        source,
-        destination=tmp_path / "modern-result",
-        created_at=FIXED_TIME,
-    )
-
-
 def test_scientific_report_is_bounded_complete_and_source_verified(tmp_path: Path) -> None:
-    run = _run_result(tmp_path)
+    run = _reference_run_with_pca(tmp_path, created_at=FIXED_TIME)
 
     report = collect_scientific_atlas_report(run, created_at=FIXED_TIME)
 
-    assert report.engine_label == "DiffeoForge Modern Engine"
+    assert report.engine_label == "Deformetrica reference"
     assert len(report.subjects) == 5
     assert [item.rank for item in report.subjects] == list(range(1, 6))
     assert all(item.researcher_decision == "unreviewed" for item in report.subjects)
     statuses = {claim.claim_id: claim.status for claim in report.claims}
     assert statuses["execution_integrity"] == "supported"
-    assert statuses["optimizer_convergence"] == "not_supported"
+    assert statuses["optimizer_convergence"] == "partial"
     assert statuses["parameter_sensitivity"] == "not_assessed"
     assert statuses["template_robustness"] == "not_assessed"
     assert statuses["biological_validity"] == "not_assessed"
-    assert "no landmark atlas attachment term was used" in report.methods_text
+    assert "not used as an atlas attachment term" in report.methods_text
 
     artifact = write_scientific_atlas_report(report, tmp_path / "scientific")
     assert verify_scientific_atlas_report(artifact.directory).directory == artifact.directory
@@ -83,7 +60,8 @@ def test_scientific_report_is_bounded_complete_and_source_verified(tmp_path: Pat
 
 
 def test_scientific_report_refuses_overwrite_and_detects_tampering(tmp_path: Path) -> None:
-    report = collect_scientific_atlas_report(_run_result(tmp_path), created_at=FIXED_TIME)
+    run = _reference_run_with_pca(tmp_path, created_at=FIXED_TIME)
+    report = collect_scientific_atlas_report(run, created_at=FIXED_TIME)
     destination = tmp_path / "scientific"
     artifact = write_scientific_atlas_report(report, destination)
 
@@ -97,7 +75,8 @@ def test_scientific_report_refuses_overwrite_and_detects_tampering(tmp_path: Pat
 
 
 def test_scientific_report_verify_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    report = collect_scientific_atlas_report(_run_result(tmp_path), created_at=FIXED_TIME)
+    run = _reference_run_with_pca(tmp_path, created_at=FIXED_TIME)
+    report = collect_scientific_atlas_report(run, created_at=FIXED_TIME)
     artifact = write_scientific_atlas_report(report, tmp_path / "scientific")
 
     assert main(["scientific-report-verify", str(artifact.directory)]) == 0
@@ -109,7 +88,7 @@ def test_review_completion_does_not_claim_plausibility(tmp_path: Path, decision,
     from diffeoforge.desktop.reference_result_review import finalize_registration_qc_review
     from diffeoforge.scientific_report import render_scientific_report_html
 
-    run = _run_result(tmp_path)
+    run = _reference_run_with_pca(tmp_path, created_at=FIXED_TIME)
     initial = collect_scientific_atlas_report(run, created_at=FIXED_TIME)
     decisions = {item.subject: "pass" for item in initial.subjects}
     decisions[initial.subjects[0].subject] = decision
@@ -124,8 +103,6 @@ def test_review_completion_does_not_claim_plausibility(tmp_path: Path, decision,
 def test_publication_uses_reviewed_reference_cohort_and_preserves_legacy_report(
     tmp_path: Path,
 ) -> None:
-    from test_reference_pca import _completed_reference_run
-
     from diffeoforge.desktop.reference_result_review import (
         review_desktop_reference_result,
         review_reference_result,

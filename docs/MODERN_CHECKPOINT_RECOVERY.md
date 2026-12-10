@@ -1,5 +1,8 @@
 # Guarded Modern complete-cycle recovery
 
+> **Archived experiment.** DiffeoForge retired the Modern engine in v256.
+> This guide describes earlier builds. See the [current desktop guide](USER_GUIDE.md).
+
 Status: **implemented source-level safety path; not automatic and not yet exposed in the GUI**
 
 ## Purpose

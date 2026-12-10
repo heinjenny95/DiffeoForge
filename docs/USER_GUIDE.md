@@ -3,6 +3,15 @@
 This guide describes the source interface. Check [source status](DEVELOPMENT_CONTINUITY.md)
 and your installed application version separately.
 
+## Existing results
+
+From v256, all new fits and atlases use Deformetrica 4.3. Use **Open results**
+for a completed atlas. DiffeoForge can still verify supported results from the
+retired Modern engine and display their saved meshes and PCA. Keep the full
+run folder together, including its manifests, inputs and result bundle.
+A Modern checkpoint cannot initialize a Deformetrica run. To refit such a
+dataset, start a separate Deformetrica project from the original surfaces.
+
 ## Prepare and align
 
 Choose a mesh folder, initial template, project folder and known units. Preserve

@@ -103,7 +103,7 @@ def _pca(review: ModernResultReview):
     try:
         if review.engine_route == "deformetrica_reference":
             return verify_reference_pca_bundle(review.bundle_directory).pca
-        from diffeoforge.modern_pca_stability import verify_modern_pca_bundle
+        from diffeoforge.legacy_results.pca import verify_modern_pca_bundle
 
         return verify_modern_pca_bundle(review.bundle_directory).pca
     except (ConfigurationError, OSError, RuntimeError, TypeError, ValueError) as error:

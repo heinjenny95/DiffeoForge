@@ -48,9 +48,9 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e ".[dev,desktop,modern-engine,sbom-builder]"
+          python -m pip install -e ".[dev,desktop,sbom-builder]"
           python -m pip install -r distribution/windows/freeze-requirements.txt
-          python -c "import platform, PyInstaller, torch; assert platform.python_version_tuple()[:2] == ('3', '12'); assert PyInstaller.__version__ == '6.21.0'; assert torch.version.cuda is None"
+          python -c "import platform, PyInstaller; assert platform.python_version_tuple()[:2] == ('3', '12'); assert PyInstaller.__version__ == '6.21.0'"
 
       - name: Build and verify clean-runner bundle evidence
         shell: pwsh
@@ -62,9 +62,7 @@ jobs:
           Copy-Item -LiteralPath "examples/synthetic" -Destination $synthetic -Recurse
 
           $referenceConfig = Join-Path $smokeRoot "reference-atlas.yaml"
-          $modernConfig = Join-Path $smokeRoot "modern-atlas.yaml"
           Copy-Item -LiteralPath "examples/minimal-atlas-container.yaml" -Destination $referenceConfig
-          Copy-Item -LiteralPath "examples/minimal-modern-atlas.yaml" -Destination $modernConfig
 
           $approval = Join-Path $smokeRoot "preparation-approval.json"
           $fingerprint = (& python -c "import sys; from diffeoforge.reference_preparation_plan import plan_reference_preparation, reference_preparation_plan_fingerprint; print(reference_preparation_plan_fingerprint(plan_reference_preparation(sys.argv[1], run_id='clean-runner-preparation')))" $referenceConfig).Trim()
@@ -85,13 +83,10 @@ jobs:
 
           $dist = Join-Path $env:RUNNER_TEMP "windows-freeze-dist"
           $work = Join-Path $env:RUNNER_TEMP "windows-freeze-work"
-          $modernDestination = Join-Path $smokeRoot "Käfer Modern Result"
           $buildArguments = @{
             Python = (Get-Command python).Source
             DistPath = $dist
             WorkPath = $work
-            SmokeConfig = $modernConfig
-            SmokeDestination = $modernDestination
             PreparationApproval = $approval
             PreparationConfig = $referenceConfig
             PreparationApprovalSha256 = $approvalSha256
@@ -315,7 +310,7 @@ jobs:
       - name: Check native pilot and UI software paths
         run: |
           pytest -q tests/test_pilot_iteration_budget.py tests/test_pilot_iteration_budget_transfer.py \
-            tests/test_reference_calibration_dialog.py tests/test_desktop_worker_controller.py \
+            tests/test_reference_calibration_dialog.py tests/test_desktop_reference_worker_controller.py \
             tests/test_macos_packaging.py tests/test_build_version.py \
             tests/test_reference_morphospace_native.py tests/test_reference_morphospace_stopping.py \
             tests/test_desktop_reference_progress.py \

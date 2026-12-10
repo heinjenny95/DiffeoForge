@@ -1,5 +1,8 @@
 # Verified Modern optimizer continuation
 
+> **Archived experiment.** DiffeoForge retired the Modern engine in v256.
+> This guide describes earlier builds. See the [current desktop guide](USER_GUIDE.md).
+
 Status: **experimental exact complete-cycle successor; not crash recovery**
 
 A Modern atlas that reaches its declared cycle cap without convergence must not

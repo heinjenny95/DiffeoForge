@@ -139,9 +139,9 @@ def test_reference_readiness_supports_native_route(
     assert readiness.launcher == launcher
 
 
-def test_reference_readiness_rejects_modern_review(tmp_path: Path) -> None:
+def test_reference_readiness_rejects_nonreference_review(tmp_path: Path) -> None:
     config = tmp_path / "atlas.yaml"
     config.write_text("not parsed\n", encoding="utf-8")
 
     with pytest.raises(DesktopReferenceReadinessError, match="reference review"):
-        check_reference_environment(_review(config, engine=DesktopEngine.MODERN_CPU))
+        check_reference_environment(_review(config, engine="unsupported"))

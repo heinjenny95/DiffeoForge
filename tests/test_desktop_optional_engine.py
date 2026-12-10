@@ -1,4 +1,4 @@
-"""The reference-oriented GUI must not require the optional local Torch engine."""
+"""The GUI and analysis CLI work without a system PyTorch installation."""
 
 from __future__ import annotations
 
@@ -31,24 +31,6 @@ assert 'torch' not in sys.modules
         capture_output=True,
         text=True,
         timeout=45,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
-
-
-def test_remote_controller_import_keeps_numerical_dependencies_optional() -> None:
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            (
-                "import sys; import diffeoforge.desktop.remote_atlas_controller; "
-                "assert 'torch' not in sys.modules; assert 'PySide6' not in sys.modules"
-            ),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=30,
         check=False,
     )
     assert result.returncode == 0, result.stderr

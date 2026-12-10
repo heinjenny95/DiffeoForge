@@ -16,8 +16,8 @@ DiffeoForge keeps three responsibilities distinct:
    mesh. The dialog labels this explicitly and reports the full-resolution source
    workload.
 3. **Scientific computation meshes** retain the complete input geometry. Landmark GPA,
-   exact topology checks, Deformetrica, and the Modern Engine do not consume the display
-   proxies. DiffeoForge never silently decimates an analysis mesh.
+   exact topology checks and Deformetrica use the analysis geometry.
+   Display proxies serve only the viewer.
 
 The proxy preserves only the selected source faces and their referenced vertices; it
 does not claim to be a watertight reconstruction or a scientific resampling. Its sole
@@ -61,11 +61,9 @@ distinguish biological size, acquisition units, life stages, or previous preproc
 
 ## Server execution boundary
 
-The Modern Engine already supports an explicit private authenticated server route with
-request verification, persistent queueing, reconnectable progress, cancellation, and a
-verified result download. Display-proxy and sequential-GPA preparation reduce the local
-front-end burden before that hand-off, but preprocessing is still performed locally and
-the current remote service is Modern-only.
+DiffeoForge processes input geometry locally. The former Modern remote
+service was retired in v256. For moving a Deformetrica project to a server,
+see [reference server migration](REFERENCE_SERVER_MIGRATION.md).
 
 Production support for datasets that cannot fit even one source mesh on the client still
 requires additional engineering: streamed or isolated-process parsers, resumable

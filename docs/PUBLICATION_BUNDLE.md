@@ -3,7 +3,7 @@
 Status: **implemented immutable export; no automatic raster or video claims**
 
 `publication-export` operates only on an already completed and independently
-verified Modern or Deformetrica-reference atlas. It does not run optimization,
+verified Deformetrica atlas or archived Modern result. It does not run optimization,
 refit PCA, modify a source result, or edit a presentation graphic.
 
 The default destination is an absent sibling named `<run>-publication`. The

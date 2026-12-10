@@ -181,9 +181,12 @@ def load_recent_projects(store_path: Path | str | None = None) -> tuple[RecentPr
 def available_recent_projects(
     store_path: Path | str | None = None,
 ) -> tuple[RecentProject, ...]:
-    """Recent entries whose configuration and mesh folder still exist."""
+    """Resumable Deformetrica entries with an existing configuration and mesh folder."""
 
-    return tuple(entry for entry in load_recent_projects(store_path) if entry.is_available)
+    return tuple(
+        entry for entry in load_recent_projects(store_path)
+        if entry.engine == REFERENCE_ENGINE and entry.is_available
+    )
 
 
 def _same_project(left: RecentProject, right: RecentProject) -> bool:

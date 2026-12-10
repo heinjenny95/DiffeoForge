@@ -1,5 +1,8 @@
 # Public CPU engine comparison protocol v1
 
+> **Archived experiment.** DiffeoForge retired the Modern engine in v256.
+> This guide describes earlier builds. See the [current desktop guide](USER_GUIDE.md).
+
 Prospectively specified on 14 September 2026, before this protocol's paired
 observations. This is a bounded implementation benchmark, not atlas qualification.
 

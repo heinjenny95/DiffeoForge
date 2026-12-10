@@ -1,5 +1,8 @@
 # Experimental full atlas optimizer
 
+> **Archived experiment.** DiffeoForge retired the Modern engine in v256.
+> This guide describes earlier builds. See the [current desktop guide](USER_GUIDE.md).
+
 Status: **dense CPU correctness prototype; not a production atlas estimator**
 
 Tracked prospectively by

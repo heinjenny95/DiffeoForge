@@ -1,5 +1,8 @@
 # Exact complete-cycle optimizer continuation
 
+> **Archived experiment.** DiffeoForge retired the Modern engine in v256.
+> This guide describes earlier builds. See the [current desktop guide](USER_GUIDE.md).
+
 Status: **implemented through Modern Engine 1.5; exact at committed cycle boundaries**
 
 Engine 0.9 extended the private Modern checkpoint format from parameter-only

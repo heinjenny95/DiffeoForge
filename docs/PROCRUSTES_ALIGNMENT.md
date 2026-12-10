@@ -1,8 +1,7 @@
 # Landmark-based Procrustes alignment
 
-Status: **tested engine-independent preprocessing integrated into Modern and
-Deformetrica project setup, with interactive 3D triangle-surface placement and
-hash-validated resumable drafts in the desktop**
+Deformetrica project setup supports interactive 3D surface placement and
+hash-validated resumable landmark drafts.
 
 Tracked by [scientific-change issue #18](https://github.com/heinjenny95/DiffeoForge/issues/18).
 
@@ -81,9 +80,8 @@ writes transformed full-mesh copies in one canonical VTK representation, and
 inventories the complete transformations and convergence evidence. Raw meshes
 are never edited. A content-addressed publication separates byte-identical
 original-format files under `raw/` from transformed products under
-`aligned-vtk/`. Content-addressed aligned cohorts can feed either Deformetrica
-project setup or the [experimental modern workflow](MODERN_WORKFLOW.md);
-identical verified requests reuse the same immutable aligned cohort. See the
+`aligned-vtk/`. Deformetrica project setup can reuse the same immutable
+aligned cohort when a verified request matches. See the
 [format and conversion contract](SURFACE_INPUT_FORMATS.md).
 
 ## Per-mesh landmark imports

@@ -1,5 +1,8 @@
 # Modern engine feasibility baseline
 
+> **Archived experiment.** DiffeoForge retired the Modern engine in v256.
+> This guide describes earlier builds. See the [current desktop guide](USER_GUIDE.md).
+
 Status: **experimental opt-in backend with passing 236-subject CUDA full-atlas
 Euclidean and Sobolev engineering gates; not a production default**
 

@@ -5,9 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import numpy as np
-
-from diffeoforge._atlas_distance_metric import compare_distances, distance_matrix
 from diffeoforge.config import ConfigurationError
 from diffeoforge.mesh import sha256_file
 from diffeoforge.reference_morphospace_native import REPORT_NAME
@@ -93,6 +90,10 @@ def verified_history(source, inventory, checkpoint, report=None):
 
 def _long_windows(rows, stage, width, labels, window):
     """Add longer comparisons when an older policy recorded only the short window."""
+    import numpy as np
+
+    from diffeoforge._atlas_distance_metric import compare_distances, distance_matrix
+
     recent = {}
     for row in rows:
         iteration = row["iteration"]

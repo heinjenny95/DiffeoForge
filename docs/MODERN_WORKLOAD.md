@@ -1,5 +1,8 @@
 # Modern configured-engine workload planning
 
+> **Archived experiment.** DiffeoForge retired the Modern engine in v256.
+> This guide describes earlier builds. See the [current desktop guide](USER_GUIDE.md).
+
 Status: **implemented operation model; not a runtime or peak-memory predictor**
 
 Tracked prospectively by

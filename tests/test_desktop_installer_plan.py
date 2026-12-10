@@ -153,11 +153,11 @@ def _dependency_evidence(
         sort_keys=True,
     ).encode("utf-8")
     document = {
-        "schema_version": "0.2",
+        "schema_version": "0.3",
         "status": ("distribution_metadata_inventory_not_license_or_redistribution_approval"),
         "target": "windows-x86_64-cpu",
         "source": {
-            "freeze_evidence_schema_version": "0.4",
+            "freeze_evidence_schema_version": "0.5",
             "freeze_evidence_sha256": freeze_sha256,
             "source_commit_sha": SOURCE_COMMIT,
             "bundle_inventory_sha256": freeze["bundle"]["inventory_sha256"],

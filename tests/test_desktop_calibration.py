@@ -13,7 +13,6 @@ def _prepared_window(monkeypatch, tmp_path):
     monkeypatch.setenv("DIFFEOFORGE_STATE_HOME", str(tmp_path / "desktop-state"))
     from PySide6.QtWidgets import QApplication
 
-    from diffeoforge.desktop.project_setup import DesktopEngine
     from diffeoforge.desktop.widgets import DiffeoForgeWindow
 
     application = QApplication.instance() or QApplication(
@@ -27,9 +26,6 @@ def _prepared_window(monkeypatch, tmp_path):
 
     window = DiffeoForgeWindow()
     window._thread_pool = FakePool()  # type: ignore[assignment]
-    window.engine_combo.setCurrentIndex(
-        window.engine_combo.findData(DesktopEngine.DEFORMETRICA_REFERENCE)
-    )
     window.mesh_edit.setText(str(ROOT / "examples" / "synthetic" / "meshes"))
     window.project_edit.setText(str(tmp_path / "project"))
     window.units_combo.setCurrentIndex(window.units_combo.findData("unitless"))
@@ -112,6 +108,7 @@ def test_desktop_prepares_pilot_from_existing_alignment_in_mixed_formats(
     monkeypatch, tmp_path
 ):
     import yaml
+    from test_surface_io import TRIANGLES, _transformed, _write_obj, _write_ply, _write_stl
 
     from diffeoforge.config import load_config, validate_input_paths
     from diffeoforge.desktop.project_review import review_project
@@ -120,7 +117,6 @@ def test_desktop_prepares_pilot_from_existing_alignment_in_mixed_formats(
     from diffeoforge.reference_calibration import reference_calibration_plan_from_provenance
     from diffeoforge.reference_calibration_study import create_reference_calibration_study
     from diffeoforge.surface_io import canonical_vtk_filename, load_surface_mesh
-    from test_surface_io import TRIANGLES, _transformed, _write_obj, _write_ply, _write_stl
 
     application, window, queued = _prepared_window(monkeypatch, tmp_path)
     meshes = tmp_path / "mixed-meshes"
@@ -270,7 +266,8 @@ def test_desktop_limits_automatic_pilot_and_accepts_larger_manual_count(monkeypa
     application.processEvents()
 
     manual_plan = window._reference_calibration_plan
-    assert manual_plan.pilot_subject_count == window.reference_pilot_subject_count_spin.value() == 21
+    assert manual_plan.pilot_subject_count == 21
+    assert window.reference_pilot_subject_count_spin.value() == 21
     assert manual_plan.design_suggestion["accepted_count"] == 21
     assert manual_plan.design_suggestion["automatic_count_accepted"] is False
     assert len(queued) == 1

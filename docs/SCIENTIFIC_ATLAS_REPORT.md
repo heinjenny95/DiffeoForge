@@ -3,9 +3,9 @@
 Status: **implemented evidence-composition layer; biological review remains human**
 
 The scientific atlas report is the publication-facing companion to the lower-level
-terminal result report. It works for verified Deformetrica reference runs and verified
-Modern Engine workflows. It does not rerun an atlas, alter its files, or silently turn
-technical success into scientific validity.
+terminal result report. It reads verified Deformetrica runs and archived
+Modern results. It preserves source files and distinguishes technical completion
+from scientific validity.
 
 ## Create and verify a report
 
@@ -16,9 +16,8 @@ diffeoforge scientific-report C:\path\to\atlas-run
 diffeoforge scientific-report-verify C:\path\to\atlas-run-scientific-report
 ```
 
-The default report directory is a sibling named `RUN-scientific-report`. This is
-intentional: Modern workflow directories have an exact immutable inventory, so derived
-reports must not be written into them.
+The default report directory is a sibling named `RUN-scientific-report`. This
+preserves the exact inventory of archived runs.
 
 Completed robustness evidence can be attached explicitly:
 
@@ -72,8 +71,8 @@ Each item has one of four states:
 - `supported`: the attached verified evidence supports the narrow stated claim;
 - `partial`: relevant evidence exists, but the complete claim is not established;
 - `not_assessed`: no suitable verified evidence was attached;
-- `not_supported`: the available evidence contradicts the claim, for example a Modern
-  atlas that completed at the maximum cycle count without meeting its convergence rule.
+- `not_supported`: the available evidence contradicts the claim, for example
+  an atlas reaching its iteration cap before numerical convergence.
 
 ## Subject flags are not exclusion decisions
 
@@ -84,7 +83,7 @@ specimen may be a biological extreme, an underfit registration, a damaged input,
 combination; DiffeoForge never excludes it automatically.
 
 Reference reports use the existing symmetric surface-reconstruction residual p95.
-Modern reports use the final manifested subject residual. These metrics are named
+Archived Modern results use the final recorded subject residual. These metrics are named
 explicitly and are not treated as sharing a scale across engines.
 
 ## Landmarks and downstream measurements

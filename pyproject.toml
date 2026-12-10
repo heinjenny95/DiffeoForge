@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "diffeoforge"
-version = "0.0.0.dev255"
+version = "0.0.0.dev256"
 description = "Reproducible diffeomorphic atlas workflows for 3D surface meshes"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -41,6 +41,7 @@ analysis = [
   "svglib>=1.5,<2",
 ]
 desktop = [
+  "psutil>=7.2,<8",
   "numpy>=2,<3",
   "PySide6>=6.8,<7",
   "matplotlib>=3.10,<4",
@@ -54,11 +55,6 @@ dev = [
   "build>=1.2,<2",
   "pytest>=8.3,<10",
   "ruff>=0.9,<1",
-]
-modern-engine = [
-  "numpy>=2,<3",
-  "psutil>=7.2,<8",
-  "torch>=2.6,<2.14",
 ]
 sbom-builder = [
   "cyclonedx-python-lib==11.11.0",

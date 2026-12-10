@@ -20,8 +20,8 @@ from diffeoforge.desktop.freeze_evidence import (
 from diffeoforge.desktop.freeze_evidence import verify_desktop_freeze_evidence
 from diffeoforge.exact_file import write_new_exact_file
 
-SCHEMA_VERSION = "0.2"
-SUPPORTED_SCHEMA_VERSIONS = ("0.1", SCHEMA_VERSION)
+SCHEMA_VERSION = "0.3"
+SUPPORTED_SCHEMA_VERSIONS = ("0.1", "0.2", SCHEMA_VERSION)
 STATUS = "distribution_metadata_inventory_not_license_or_redistribution_approval"
 TARGET = "windows-x86_64-cpu"
 EVIDENCE_NAME = "freeze-dependency-metadata.json"
@@ -368,9 +368,9 @@ def create_desktop_dependency_metadata_evidence(
     expected = _expected_sha256(expected_freeze_evidence_sha256)
     bundle = Path(bundle_directory).expanduser().absolute().resolve()
     manifest = verify_desktop_freeze_evidence(bundle)
-    if manifest["schema_version"] != "0.4":
+    if manifest["schema_version"] not in ("0.4", "0.5"):
         raise DesktopDependencyMetadataEvidenceError(
-            "Dependency metadata evidence requires desktop freeze schema_version 0.4"
+            "Dependency metadata evidence requires desktop freeze schema_version 0.4 or 0.5"
         )
     manifest_path = bundle / FREEZE_MANIFEST_NAME
     manifest_sha256 = _sha256_bytes(manifest_path.read_bytes())
@@ -395,7 +395,7 @@ def create_desktop_dependency_metadata_evidence(
         packages.append(_package_record(name, version))
     packages.sort(key=lambda package: package["name"])
     evidence = {
-        "schema_version": SCHEMA_VERSION,
+        "schema_version": "0.2" if manifest["schema_version"] == "0.4" else SCHEMA_VERSION,
         "status": STATUS,
         "target": TARGET,
         "source": {

@@ -131,7 +131,7 @@ studies is required merely to fill this checklist.
 
 ## Not prerequisites for this scoped preprint
 
-Replacing Deformetrica with the Modern engine; native installers for every OS;
+Native installers for every OS;
 universal GPU/HPC support; automatic biological interpretation; a proof of one
 optimal parameter set; mandatory Validation Lab runs for all users; or new
 large-scale biological studies. Keep these in the [roadmap](../ROADMAP.md).

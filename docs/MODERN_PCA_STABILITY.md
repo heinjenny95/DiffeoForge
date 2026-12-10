@@ -1,5 +1,8 @@
 # Modern paired PCA stability
 
+> **Archived experiment.** DiffeoForge retired the Modern engine in v256.
+> This guide describes earlier builds. See the [current desktop guide](USER_GUIDE.md).
+
 Status: **implemented numerical evidence path; no biological-validity or engine-winner claim**
 
 Two independently verified Modern atlas bundles can be compared without
