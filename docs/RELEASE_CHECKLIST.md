@@ -2,6 +2,10 @@
 
 Status: **pre-alpha evidence gate**
 
+For the scoped manuscript priorities, see [Preprint readiness](PREPRINT_READINESS.md).
+A preprint and a public binary release are different decisions; a manuscript does
+not waive the applicable distribution gates below.
+
 This checklist defines the minimum evidence required before publishing a
 DiffeoForge release. It does not imply that the current software is validated
 for scientific production. Every checked item must be supported by a link,
@@ -21,6 +25,8 @@ applicable only with a written justification.
 ## 1. Scope and change control
 
 - [ ] The candidate commit and version are fixed for the review.
+- [ ] Private build numbering follows `BUILD_HISTORY.md`; runtime/package,
+  window/editor titles and installer identity agree (`test_build_version.py`).
 - [ ] User-visible, configuration, schema, and artifact changes are listed.
 - [ ] Breaking changes and migration steps are explicit.
 - [ ] Open blocking issues are resolved or documented as release limitations.
@@ -69,8 +75,8 @@ decision and reviewer:
 - [ ] A clean user can run `doctor`, `init`, `validate`, `prepare`, and `report` as documented.
 - [ ] At least one supported backend completes the public example end to end.
 - [ ] Effective configuration, inputs, commands, versions, hashes, events, and outputs are inventoried.
-- [ ] Every advertised modern-atlas bundle passes schema, exact-file inventory, SHA-256, and VTK verification.
-- [ ] Every advertised modern workflow passes outer schema/inventory verification and nested bundle verification.
+- [ ] Legacy result readers verify the outer run and nested bundle, including schemas,
+  exact file inventory, SHA-256 and VTK geometry, without loading the retired solver.
 - [ ] Existing run directories cannot be silently overwritten or executed twice.
 - [ ] Interruption, recovery, and resume behavior is rechecked when lifecycle code changes.
 - [ ] Generated HTML reports remain self-contained and make no network requests.

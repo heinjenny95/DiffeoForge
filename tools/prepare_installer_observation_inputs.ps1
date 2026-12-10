@@ -36,11 +36,8 @@ New-Item -ItemType Directory -Path $smokeRoot | Out-Null
 Copy-Item -LiteralPath (Join-Path $repository "examples\synthetic") `
     -Destination $synthetic -Recurse
 $referenceConfig = Join-Path $smokeRoot "reference-atlas.yaml"
-$modernConfig = Join-Path $smokeRoot "modern-atlas.yaml"
 Copy-Item -LiteralPath (Join-Path $repository "examples\minimal-atlas-container.yaml") `
     -Destination $referenceConfig
-Copy-Item -LiteralPath (Join-Path $repository "examples\minimal-modern-atlas.yaml") `
-    -Destination $modernConfig
 
 Push-Location $repository
 try {
@@ -60,10 +57,8 @@ try {
     $approvalSha256 = (Get-FileHash -LiteralPath $approval -Algorithm SHA256).Hash.ToLowerInvariant()
     $dist = Join-Path $output "freeze-dist"
     $work = Join-Path $output "freeze-work"
-    $modernDestination = Join-Path $smokeRoot "Käfer Modern Result"
     & distribution\windows\build-evidence.ps1 `
         -Python $Python -DistPath $dist -WorkPath $work `
-        -SmokeConfig $modernConfig -SmokeDestination $modernDestination `
         -PreparationApproval $approval -PreparationConfig $referenceConfig `
         -PreparationApprovalSha256 $approvalSha256
     if ($LASTEXITCODE -ne 0) {

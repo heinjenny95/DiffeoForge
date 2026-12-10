@@ -297,7 +297,7 @@ def test_desktop_status_rejects_mutating_core_contract(
         )
 
 
-def test_desktop_status_rejects_modern_review(tmp_path: Path) -> None:
+def test_desktop_status_rejects_nonreference_review(tmp_path: Path) -> None:
     root = _project(tmp_path)
     approval, approval_hash, _request = _approval(root)
 
@@ -306,7 +306,7 @@ def test_desktop_status_rejects_modern_review(tmp_path: Path) -> None:
         match="Deformetrica reference review",
     ):
         review_reference_preparation_status(
-            _review(root / "atlas.yaml", engine=DesktopEngine.MODERN_CPU),
+            _review(root / "atlas.yaml", engine="unsupported"),
             approval,
             approval_hash,
         )

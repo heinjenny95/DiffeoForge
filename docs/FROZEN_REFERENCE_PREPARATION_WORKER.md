@@ -7,7 +7,7 @@ The evidence-only Windows one-directory bundle contains a dedicated
 the same narrow harness used in source mode and is deliberately distinct from:
 
 - `DiffeoForge.exe`, the windowed parent application;
-- `DiffeoForgeWorker.exe`, the Modern numerical worker; and
+- `DiffeoForgeWorker.exe`, the mesh filter worker; and
 - `DiffeoForgeReferenceWorker.exe`, the nonnumerical
   `stopped_before_prepare` harness.
 

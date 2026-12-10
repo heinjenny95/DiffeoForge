@@ -20,8 +20,6 @@ from diffeoforge.desktop.reference_worker_controller import (
 )
 from diffeoforge.desktop.windows_job import WindowsKillOnCloseJob
 from diffeoforge.desktop.worker_protocol import (
-    DesktopWorkerEvent,
-    DesktopWorkerRequest,
     sha256_file,
 )
 from diffeoforge.reference_preparation_approval import (
@@ -188,6 +186,42 @@ def test_reference_parent_death_audit_terminates_suspended_worker(
     assert not (root / "runs" / "frozen-reference-parent-death-evidence").exists()
 
 
+def test_reference_execution_parent_death_audit_terminates_suspended_worker(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "Reference execution parent death"
+    root.mkdir()
+    config = root / "atlas.yaml"
+    shutil.copyfile(ROOT / "examples" / "minimal-atlas-container.yaml", config)
+
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "tools/audit_frozen_reference_parent_death.py",
+            sys.executable,
+            str(config),
+            "--execution",
+        ],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=20,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    summary = json.loads(completed.stdout)
+    assert summary["controller_exit_code"] == 73
+    assert summary["job_assignment_completed"] is True
+    assert summary["worker_started_suspended"] is True
+    assert summary["worker_stopped"] is True
+    assert summary["worker_role"] == "execution"
+    assert summary["destination_exists"] is False
+    assert not (root / "runs" / "frozen-reference-parent-death-evidence").exists()
+
+
 def test_preparation_parent_death_audit_terminates_real_suspended_worker(
     tmp_path: Path,
 ) -> None:
@@ -333,84 +367,3 @@ def test_frozen_preparation_parent_death_audit_terminates_suspended_executable(
     )
     assert approval_path.read_bytes() == before_approval
     assert config.read_bytes() == before_config
-
-
-def test_hard_parent_exit_terminates_controller_worker(tmp_path: Path) -> None:
-    root = tmp_path / "Parent death Käfer"
-    root.mkdir()
-    config = root / "modern.yaml"
-    config.write_text("test config\n", encoding="utf-8")
-    pid_path = root / "worker.pid"
-    stderr_path = root / "parent.stderr"
-    request = DesktopWorkerRequest(
-        request_id="hard-parent-exit",
-        config_path=config.resolve(),
-        destination=(root / "unpublished result").resolve(),
-        expected_config_sha256=sha256_file(config),
-    )
-    started = DesktopWorkerEvent(
-        request_id=request.request_id,
-        sequence=0,
-        kind="started",
-        payload={
-            "engine": request.engine,
-            "config_sha256": request.expected_config_sha256,
-            "destination": str(request.destination),
-            "cancellation": "cooperative_safe_points",
-        },
-    )
-    worker_code = ";".join(
-        (
-            "import os,pathlib,time",
-            f"pathlib.Path({str(pid_path)!r}).write_text(str(os.getpid()), encoding='ascii')",
-            (
-                "print("
-                f"{json.dumps(started.as_dict(), ensure_ascii=True, sort_keys=True)!r}, "
-                "flush=True)"
-            ),
-            "time.sleep(300)",
-        )
-    )
-    launcher_code = "\n".join(
-        (
-            "import os,sys",
-            "from pathlib import Path",
-            "from diffeoforge.desktop.worker_controller import DesktopWorkerController",
-            "from diffeoforge.desktop.worker_protocol import DesktopWorkerRequest",
-            f"request=DesktopWorkerRequest.from_dict({request.as_dict()!r})",
-            (
-                "controller=DesktopWorkerController(request, "
-                f"worker_command=(sys.executable,'-c',{worker_code!r}), cwd={str(ROOT)!r})"
-            ),
-            "def hard_exit_after_started(event):",
-            "    assert event.kind == 'started'",
-            "    process=controller._process",
-            "    assert process is not None",
-            (
-                f"    observed=Path({str(pid_path)!r}).read_text(encoding='ascii')"
-            ),
-            "    assert observed.isdecimal(), observed",
-            "    os._exit(73)",
-            "controller.run(event_callback=hard_exit_after_started)",
-        )
-    )
-    with stderr_path.open("w", encoding="utf-8", newline="\n") as stderr_handle:
-        parent = subprocess.run(
-            [sys.executable, "-c", launcher_code],
-            cwd=ROOT,
-            check=False,
-            timeout=20,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-            stdout=subprocess.DEVNULL,
-            stderr=stderr_handle,
-            text=True,
-        )
-
-    assert parent.returncode == 73, stderr_path.read_text(encoding="utf-8")
-    worker_pid = int(pid_path.read_text(encoding="ascii"))
-    try:
-        assert _wait_until_stopped(worker_pid)
-    finally:
-        if _process_is_active(worker_pid):
-            _terminate_process_id(worker_pid)
-    assert not request.destination.exists()

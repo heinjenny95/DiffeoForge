@@ -2,10 +2,8 @@
 
 Status: **experimental reference environment, Linux x86-64 only**
 
-This image isolates the 2020 Deformetrica stack from the modern DiffeoForge
-core. It is a reproducibility instrument, not the planned modern engine. The
-host runs DiffeoForge on Python 3.11 or newer; Docker runs Deformetrica with
-Python 3.8.20 inside the container.
+The host runs DiffeoForge on Python 3.11 or newer. Docker isolates the
+Deformetrica 4.3 stack in a Python 3.8.20 environment for reproducibility.
 
 ## What is frozen
 
@@ -77,6 +75,12 @@ synthetic case; it is not a biological validation result.
 
 ## Use it for another dataset
 
+Current cross-CPU limitation: September reruns alternated between an 8/10 scalar
+comparison failure and an exact 10/10 AMD pass without changing the numerical
+implementation. The July result is historical same-fixture evidence, not a
+universal cross-CPU guarantee. See [the retained CPU investigation](REFERENCE_CPU_DIAGNOSTICS.md).
+No baseline, tolerance, dependency or production compatibility setting was reset.
+
 Copy `examples/minimal-atlas-container.yaml`, then change the input directory,
 template, subject pattern, output directory, and scientifically chosen model
 parameters. Keep the container launcher block unchanged. DiffeoForge stages
@@ -101,5 +105,4 @@ The numerical reference thresholds remain engineering regression gates, not
 biological equivalence criteria. The image intentionally preserves unsupported
 legacy software and should process only trusted research meshes. Network
 isolation and a read-only root reduce exposure but do not turn old dependencies
-into maintained software. The modern-engine milestone exists to remove this
-legacy stack from future production use.
+into maintained software.

@@ -1,5 +1,8 @@
 # Prospective paired benchmark designs
 
+> **Archived experiment.** DiffeoForge retired the Modern engine in v256.
+> This guide describes earlier builds. See the [current desktop guide](USER_GUIDE.md).
+
 Status: **implemented pre-results design and resumable execution; analysis remains separate**
 
 `modern-benchmark-design` freezes how configured blockwise `standard` and
@@ -21,6 +24,8 @@ diffeoforge modern-benchmark-design modern-atlas.yaml `
   --warmups 1 `
   --order-seed 20260716 `
   --output modern-atlas.benchmark-study
+
+diffeoforge modern-benchmark-design-verify modern-atlas.benchmark-study
 ```
 
 The subject values are unique deterministic prefixes of the same validated

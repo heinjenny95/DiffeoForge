@@ -1,7 +1,7 @@
-# Desktop setup, review, and Modern compute preview
+# Desktop setup, review and computation
 
-Status: **four graphical steps with verified Modern CPU execution and result review;
-same-owner private-alpha installer available**
+The seven-step application uses Deformetrica 4.3 for pilot and atlas runs.
+See the [desktop guide](USER_GUIDE.md) for the current workflow.
 
 Tracked by [engineering issue #75](https://github.com/heinjenny95/DiffeoForge/issues/75)
 and [engineering issue #77](https://github.com/heinjenny95/DiffeoForge/issues/77),
@@ -21,79 +21,105 @@ convergence status, and 10,000-face planning contract are tracked by
 The distribution architecture and its stricter release gates remain in
 [Desktop executable and installer architecture](DESKTOP_DISTRIBUTION.md).
 
+## Pilot display proxy fidelity
+
+The desktop's bounded display reducer uses volume-preserving quadric edge
+collapse so nearby sides of a thin feature are not merged solely because they
+occupy one spatial cell. The 8,000-face limit, exact source identity and immutable
+scientific geometry remain unchanged. Reduction observes cancellation through
+native progress callbacks; a cancelled result cannot become a settled frame.
+The NumPy-only headless fallback retains bounded vertex clustering.
+
+These remain approximate display meshes. A settled matching preview is sufficient
+for visual review, and loading original detail is an explicit optional action.
+Better display fidelity does not establish anatomical suitability, optimizer
+convergence or a change to the saved deformation.
+
 ## What works now
+
+Steps 4–7 are **Compute atlas → Visual quality review → Results & PCA → Visualization**.
+After completion and technical verification, Step 5 opens only the flagged cases
+in descending registration-discrepancy order. **All specimens (optional)** remains
+available for additional checks. The blue original is the verified
+input in atlas coordinates; the orange surface is its reconstruction. Users rotate,
+zoom and toggle the meshes, explicitly acknowledge visual inspection, and record
+Plausible / Uncertain / Implausible. Decisions advance once through the queue and
+are autosaved with the identities of both displayed meshes.
+
+In the Deformetrica workflow, a verified visual decision on every flagged
+reconstruction is required before fitting PCA. **Finish review & compute PCA**
+fits the morphospace after excluding any specimens rated Implausible. Uncertain
+specimens stay included with a QC warning. Every specimen stays in the atlas,
+and the PCA cohort is recorded with the finalized visual review. An empty
+flagged queue starts PCA automatically and uninspected cases stay unreviewed.
+
+The screen uses a descriptive upper Tukey fence. It flags residuals greater than
+`Q3 + 1.5 × IQR`, using linear quartiles over the full cohort. The threshold and
+individual reasons are shown and saved. For fewer than four specimens, screening
+is unavailable and manual review is required. This relative screen can miss
+uniformly poor fits. Exports distinguish completed required review from
+full-cohort manual review.
+
+Release binds the verified run, original/reconstruction hashes and an immutable
+finalized QC review. Reopening resumes the saved visual review. Changed
+decisions require a fresh PCA snapshot before Deformetrica results can be used.
+Review files live in the reference run's `reviews/` directory.
+See [existing results](USER_GUIDE.md#existing-results) for supported archives.
 
 The optional PySide6 application provides one complete setup path without a
 terminal:
 
-1. choose the modern CPU or external Deformetrica 4.3 reference engine;
-2. select a directory of VTK meshes and an explicit template, or allow only a
-   literally named `template.vtk` to be detected;
-3. select the coordinate unit, project directory, optional project name, and
-   subject filename pattern;
-4. for the Modern route, explicitly choose the dense small-pilot baseline or
-   the exact `256 × 256` blockwise high-face-count experiment;
-5. explicitly choose either a three-cycle technical pilot or a convergence
-   attempt capped at 50 cycles, with early stopping only when every parameter
-   block reaches the declared gradient tolerance in one completed cycle;
-6. optionally select a labelled-landmark CSV for the modern workflow;
-7. validate schemas, paths, mesh geometry, and the engine-specific setup
-   contract through the same application services used by the CLI;
-8. create a starter configuration, requiring a destructive confirmation before
-   atomically replacing only a recognized DiffeoForge-generated configuration,
-   and review a visible result summary;
-9. continue to a second screen that reads the effective values back from the
-   validated configuration and explains their role;
-10. optionally load the exact selected template outside the event loop and view
-   native aspect-preserving XY, XZ, or YZ wireframe projections with source
-   hash and displayed/total edge counts;
-11. for the modern route, generate and render the existing exact-count
-   `modern-plan` JSON/HTML evidence; or, for the reference route, render the
-   existing preflight parameter ratios and external-engine boundary, then
-   optionally diagnose the exact configured container engine and image without
-   changing or starting either one, then inspect one externally hash-bound
-   preparation approval and its exact destination/private-stage state through
-   the shared read-only reconciliation core;
-12. for a reviewed Modern project, continue to a third screen that binds the
-   exact reviewed configuration SHA-256, displays and refreshes the read-only
-   destination/private-state evidence, checks it again immediately before
-   starting the separate worker, shows real workflow stages and committed
-   optimizer decisions, and offers one cooperative cancel action; and
-13. expose the result directory only after the parent controller independently
-    verifies the published workflow, manifest hash, subject count, and bundle;
-14. automatically continue to a fourth screen only after a fresh full
-    verification of the workflow, nested bundle, exact inventories, hashes,
-    mesh QC, and static SVG safety checks; and
-15. inspect bounded Atlas, optimizer, momenta-PCA, and QC summaries together
-    with an embedded verified objective/gradient convergence plot plus verified
-    PC1/PC2 and PC2/PC3 score plots, then open only
-    inventoried VTK/CSV/JSON/SVG artifacts whose manifest bindings, size, and
-    SHA-256 pass again immediately before handoff to a local application.
+1. **Data & engine** — choose the input surfaces, units, initial template and
+   destination. Inspect the meshes and any prealignment landmarks.
+2. **Parameter setting** — review alignment and geometry, run the pilot with
+   Current or Varifold and check the selected settings across specimens.
+3. **Review parameters** — check the effective settings and resource requirements.
+4. **Compute atlas** — confirm the start and
+   [stopping rules](ATLAS_MORPHOSPACE_STOP.md), then monitor the run.
+5. **Visual quality review** — inspect the required reconstructions and save
+   each decision.
+6. **Results & PCA** — inspect the verified atlas, PCA and cohort.
+7. **Visualization** — explore the surfaces and export the selected views.
 
 The left workflow rail is state-aware navigation rather than a passive progress
 legend. A completed or otherwise available step can be opened directly; future
 steps and all navigation during an active worker remain disabled. The fixed
-bottom-right primary action also advances with the workflow: project creation
-becomes parameter review, atlas launch becomes verified Results & PCA review,
-and a completed review can be reopened without exposing duplicate primary
-actions inside result cards.
+bottom-right primary action also advances with the workflow: data selection
+continues to parameter setting, aligned-mesh analysis becomes pilot planning,
+pilot planning becomes automatic calibration, and the selected parameters
+become parameter review.
+Atlas launch leads to mandatory visual quality review, then released Results &
+PCA. Both the saved review and released results can be reopened without rerunning
+the atlas.
 
-The reference path creates `atlas.yaml` and `atlas.preflight.html`. The modern
-path creates `modern-atlas.yaml` after its stronger mesh-quality,
-initialization, optional Procrustes, and PCA-dimension checks pass. Its second
-screen publishes `modern-atlas.workload/workload.json` and `workload.html`.
-Both paths label geometry-scaled values as exploratory. Only the Modern route
-can currently continue to numerical work; the external reference button stays
-explicitly unavailable rather than implying unsupported supervision. A passed
-reference diagnostic proves only its listed host/container observations; it is
-not a hidden launch prerequisite or evidence of a completed atlas.
+The reference path creates `atlas.yaml` and `atlas.preflight.html`. Its setup
+screen does not expose a static “recommended” profile. Parameter values remain
+inactive until an aligned-mesh analysis is complete. The guided route labels
+geometry-derived values as provisional pilot centers, places candidate execution
+before the final-value display, and locks the automatically applied
+pilot-selected values. Advanced manual parameters explicitly skip the guided
+pilot requirement. The guided route records geometry measurements,
+researcher-selected surface detail and deformation scale, a recommendation
+fingerprint, and explicit pilot-validation requirements. Every expandable
+parameter guide uses its own bounded vertical scroll area, so its complete
+explanation and example remain available at any window height. The expert panel
+retains attachment type, deformation time discretization, RK2, line search,
+checkpoint/log cadence, step scaling, Sobolev gradient controls, freeze flags,
+CPU threads, and random seed. Values are rendered into the validated
+configuration and exact Deformetrica XML; the fixed float32 reference precision
+is not shown as editable. Geometry-scaled values are exploratory. The workflow
+can continue through contained supervised execution, observed optimizer events,
+elapsed time and a bounded estimate to the configured iteration limit, followed
+by independently verified momenta PCA and result review. A passed reference
+diagnostic proves only its listed host/runtime observations; it is not evidence
+of a completed atlas or scientific convergence.
 
 ## Developer launch
 
 This is a source preview, not an installation instruction for researchers:
 
 ```powershell
-python -m pip install -e ".[desktop,modern-engine]"
+python -m pip install -e ".[desktop]"
 diffeoforge-desktop
 ```
 
@@ -115,60 +141,56 @@ python -m diffeoforge.desktop --smoke
   ownership checks.
 - Review refreshes only reports that carry the expected DiffeoForge generator
   markers; researcher-owned paths are refused.
-- Template preview loading runs outside the GUI event loop, checks the source
+- Template preview and landmark loading check the source
   SHA-256 before and after parsing, and never rewrites or decimates the mesh.
-  Projection switches reuse the same immutable model. A deterministic 20,000-
-  edge display budget is always shown when it omits edges.
+  Projection switches reuse the same immutable model. The inspection preview's
+  deterministic 20,000-edge display budget is always shown when it omits edges.
+  Landmark clicks are resolved against the full triangle set, including when a
+  lower-detail transient rendering is used while rotating a high-face-count mesh.
+  Releasing the mouse always schedules a complete opaque surface repaint, so
+  the transient triangle budget cannot remain visible as the final placement
+  state.
+  Landmark plans require at least three non-collinear points for GPA and have no
+  arbitrary ten-point cap. The editor advances to the next label after every
+  click; automatic loading of the next mesh after the last label is a visible
+  option that can be changed during placement and is retained in draft recovery.
+- Procrustes preview hashes the exact selected meshes and canonical landmark CSV before
+  and after computation, writes nothing, and reports convergence, residual,
+  scale, and fingerprint diagnostics. Project creation is disabled until the
+  exact converged preview is explicitly approved. Form edits clear that
+  approval immediately; in-place source changes are independently detected by
+  the setup service before it creates a configuration or publishes aligned
+  copies.
 - The reference-environment check parses the exact reviewed configuration
   bytes, uses their configured container engine/image, and checks the file hash
   again afterward. It shows raw doctor evidence but performs no install, image
-  build/pull, run preparation, backend start, resume, recovery, or repair.
+  build/pull, run preparation, backend start, resume, recovery, or repair. A
+  passing result unlocks the separate supervised execution page.
 - The reference preparation-status check requires the previously reviewed
   approval file plus its independently recorded complete-file SHA-256. It runs
   outside the event loop, remains bound to the completed config review, and
   discards results after any approval/config input drift. It exposes no prepare,
   publish, delete, rename, repair, resume, recovery, or execute action.
-- Mesh inspection runs in a background GUI thread. Modern numerical work runs
-  in a separate child process supervised by the fail-closed parent controller;
-  Qt receives only validated events through queued signals.
+- Mesh inspection runs in the background. A separate supervised worker
+  reports Deformetrica execution events to the interface.
 - The launch must match the SHA-256 captured by the completed review. An edited
   configuration is refused until it is reviewed again.
-- Before launch, the compute page shows the exact destination, whether it
-  exists, and every exact-name private candidate's raw status, path, and reason.
-  Refresh and the mandatory immediate pre-launch recheck are read-only; the GUI
-  exposes no delete, rename, resume, or publish action for private state.
-- The compute page shows exact completed stages and optimizer decisions. It
-  does not turn them into an ETA, runtime estimate, peak-memory claim, or
-  invented percentage.
-- Normal window close while compute is active requests cooperative cancellation
-  and keeps the window alive until the worker has a reconciled terminal state.
+- Check the destination and available storage before starting. Time to the
+  iteration limit is an estimate. Convergence may occur earlier. See
+  [resume and recovery](RESUME_AND_RECOVERY.md) for interruptions.
 - Result review and per-artifact verification also run outside the GUI event
   loop. A close request waits for those read-only checks to finish; it never
   opens an artifact after a close was requested.
-- Project files stay in the user-selected directory, separate from future
-  application files.
-- The window performs no upload, telemetry, update check, or network request.
-- A passed setup proves supported file/schema/geometry checks only. It does not
-  establish biological validity, parameter suitability, Deformetrica
-  equivalence, or production suitability for more than 300 specimens.
-- The blockwise high-face-count choice preserves exact all-pairs mathematics and
-  bounds one declared pairwise tile allocation. It does not promise total RAM,
-  runtime, convergence, or 300-subject feasibility. See
-  [High-detail surface workflow foundation](HIGH_DETAIL_SURFACES.md).
+- Project files stay in the user-selected directory. Computation keeps
+  specimen files local.
 
 ## Current limitations
 
-The GUI does not yet edit scientific parameters, render meshes interactively in
-3D, place landmarks, resume a Modern atlas, reconcile an already dead parent application, or supervise the
-external Deformetrica engine. Its reference cards are read-only environment and
-preparation-state diagnosis only;
-the start button remains disabled even when every check passes. The projection
-preview is not mesh QC or registration evidence. Step 4 is a detailed read-only evidence and
-artifact-handoff view, not an interactive 3D renderer or a scientific
-interpretation system. A developer-machine PyInstaller one-directory evidence
-freeze exists, but it is not a redistributable release and is not wrapped in an
-Inno Setup installer. Those capabilities require their own tests and release
-gates.
+Passing setup confirms only the checks listed in the report. It cannot
+establish biological validity, parameter suitability or production capacity
+for a particular cohort. Landmarks guide prealignment. They are not an
+additional atlas attachment term. Older Modern checkpoints cannot resume
+under Deformetrica.
 
 ## Preliminary Qt licensing boundary
 

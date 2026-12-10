@@ -28,6 +28,7 @@ def test_windows_evidence_builder_is_explicitly_pinned_and_onedir() -> None:
     assert 'name="DiffeoForgeWorker"' in spec
     assert 'name="DiffeoForgeReferenceWorker"' in spec
     assert 'name="DiffeoForgeReferencePreparationWorker"' in spec
+    assert 'name="DiffeoForgeReferenceExecutionWorker"' in spec
     assert "console=False" in spec
     assert "console=True" in spec
     assert "bundle = COLLECT(" in spec
@@ -60,7 +61,7 @@ def test_windows_freeze_excludes_and_audits_builder_only_sbom_modules() -> None:
     assert "*builder_only_module_prefixes" in spec
     assert "for module_name, *_ in analysis.pure" in spec
     assert "contains builder-only modules" in spec
-    assert spec.count("assert_builder_only_modules_absent(") == 5
+    assert spec.count("assert_builder_only_modules_absent(") == 6
     compile(spec, str(WINDOWS / "DiffeoForge.spec"), "exec")
 
 
@@ -73,24 +74,39 @@ def test_windows_freeze_has_separate_desktop_and_pipe_worker_entry_points() -> N
     preparation_worker = (
         WINDOWS / "diffeoforge_reference_preparation_worker.py"
     ).read_text(encoding="utf-8")
+    execution_worker = (
+        WINDOWS / "diffeoforge_reference_execution_worker.py"
+    ).read_text(encoding="utf-8")
     build = (WINDOWS / "build-evidence.ps1").read_text(encoding="utf-8")
 
     assert "diffeoforge.desktop.app import main" in desktop
-    assert "diffeoforge.desktop.worker import _process_main" in worker
+    assert "diffeoforge.mesh_filter_worker import main" in worker
     assert "diffeoforge.desktop.reference_worker_harness import main" in reference_worker
     assert (
         "diffeoforge.desktop.reference_preparation_worker_harness import ("
         in preparation_worker
     )
     assert "main," in preparation_worker
-    assert "git status --porcelain=v1 --untracked-files=all" in build
+    assert "diffeoforge.desktop.reference_execution_worker import _process_main" in (
+        execution_worker
+    )
+    assert "$gitExecutable status --porcelain=v1 --untracked-files=all" in build
+    assert build.count("Select-Object -First 1") >= 2
+    assert "$originalPath = $env:PATH" in build
+    assert "$env:PATH = $controlledPath" in build
+    assert "$env:PATH = $originalPath" in build
+    assert "[Environment]::SystemDirectory" in build
+    assert "$pythonExecutable -m PyInstaller" in build
     assert "DiffeoForgeWorker.exe" in build
     assert "DiffeoForgeReferenceWorker.exe" in build
     assert "DiffeoForgeReferencePreparationWorker.exe" in build
+    assert "DiffeoForgeReferenceExecutionWorker.exe" in build
     assert "smoke_frozen_reference_worker.py" in build
     assert "audit_frozen_reference_parent_death.py" in build
     assert "audit_frozen_reference_preparation_parent_death.py" in build
     assert "smoke_frozen_reference_preparation_worker.py" in build
+    assert "smoke_frozen_reference_execution_worker.py" in build
+    assert "--execution" in build
     assert "PreparationApprovalSha256" in build
     assert "reference-plan-approval-verify" in build
     assert "Preparation approval does not match" in build
@@ -106,9 +122,14 @@ def test_windows_freeze_workflow_is_manual_pinned_and_evidence_only() -> None:
     text = WORKFLOW.read_text(encoding="utf-8")
     workflow = yaml.load(text, Loader=yaml.BaseLoader)
 
-    assert workflow["on"] == {"workflow_dispatch": ""}
+    assert set(workflow["on"]) == {"workflow_dispatch"}
+    target = workflow["on"]["workflow_dispatch"]["inputs"]["target"]
+    assert target["type"] == "choice"
+    assert target["default"] == "windows"
+    assert target["options"] == ["windows", "macos-probe", "macos", "macos-verify"]
     assert workflow["permissions"] == {"contents": "read"}
     job = workflow["jobs"]["freeze-evidence"]
+    assert job["if"] == "${{ inputs.target == 'windows' || inputs.target == '' }}"
     assert job["runs-on"] == "windows-latest"
     assert job["timeout-minutes"] == "60"
     assert job["env"] == {"PYTHONUTF8": "1", "QT_QPA_PLATFORM": "offscreen"}
@@ -121,19 +142,18 @@ def test_windows_freeze_workflow_is_manual_pinned_and_evidence_only() -> None:
     ]
     install = next(step["run"] for step in steps if step["name"].startswith("Install"))
     assert (
-        'python -m pip install -e ".[dev,desktop,modern-engine,sbom-builder]"'
+        'python -m pip install -e ".[dev,desktop,sbom-builder]"'
         in install
     )
     assert "distribution/windows/freeze-requirements.txt" in install
     assert "PyInstaller.__version__ == '6.21.0'" in install
-    assert "torch.version.cuda is None" in install
+    assert "modern-engine" not in install
 
     build = next(step["run"] for step in steps if step["name"].startswith("Build"))
     assert '$env:RUNNER_TEMP "DiffeoForge Freeze K\u00e4fer"' in build
     assert "clean-runner-preparation" in build
     assert "PreparationApprovalSha256 = $approvalSha256" in build
-    assert "SmokeConfig = $modernConfig" in build
-    assert "SmokeDestination = $modernDestination" in build
+    assert "minimal-modern-atlas" not in build
     assert "distribution/windows/build-evidence.ps1" in build
     assert "tools/desktop_bundle_evidence.py verify" in build
     assert build.count("Copy-Item -LiteralPath (Join-Path $bundle") == 2
