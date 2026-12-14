@@ -68,6 +68,7 @@ def present(window, view, *, preferred_retry):
         input_decision=inputs.get("decision") if footer and inputs.get("reference") == footer[2]
         else None, repeated=bool(identifier and guidance.get("repeated_selection") == identifier),
         duplicate=evidence.get("projected_repeat"),
+        common_reason=(guidance.get("common_recovery") or {}).get("reason", ""),
     )
     if route.role in {"method", "waiting"}:
         window._pilot_route = (view.snapshot, footer, route, None)

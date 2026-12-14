@@ -52,6 +52,10 @@ def test_precedence(role, action, options):
 
 
 def test_only_offer_a_real_action():
+    reason = "Check retained Test 7 before changing settings."
+    exhausted = decide(available={"next", "adjust"}, action="common_retained",
+                       common_reason=reason)
+    assert exhausted.role == "adjust" and exhausted.reason == reason
     assert decide(available=set(), action="common_retained").role == "none"
     assert decide(available={"start"}, action=None, duplicate=True).role == "repeat"
     assert decide(available={"review", "work"}, action=None).role == "work"

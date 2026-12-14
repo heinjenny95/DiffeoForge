@@ -54,7 +54,7 @@ def prepare(snapshot, guidance):
 
 
 def decide(*, available, action, running=False, pending=False, preferred_retry=False,
-           input_decision=None, repeated=False, duplicate=False, blocked=""):
+           input_decision=None, repeated=False, duplicate=False, blocked="", common_reason=""):
     """Never infer permission to advance, rate, or run from an inspection or metric."""
     if running:
         return Decision("waiting")
@@ -78,10 +78,11 @@ def decide(*, available, action, running=False, pending=False, preferred_retry=F
         if "adjust" in available and (action == "common_retained" or (
                 repeated and action in {"fit_direction_compare", "fit_direction_working",
                                         "fit_direction_inputs"})):
-            reason = ("The common fit stalled. Check the retained shape or change one setting."
-                      if action == "common_retained" else
-                      "The same fit and areas were saved twice. Try a different adjustment.")
-            return Decision("adjust", reason)
+            if action == "common_retained":
+                # Keep the exact test number and the evidence against another common trial.
+                return Decision("adjust", common_reason)
+            return Decision("adjust", "The same fit and areas were saved twice. "
+                            "Try a different adjustment.")
         return Decision("next")
     if "start" in available:
         if duplicate:
