@@ -37,38 +37,47 @@ def test_refresh_removes_nested_controls_without_waiting_for_deferred_delete(tmp
             dialog.resize(width, height)
             dialog._render(prepared=prepared)
             # Must hold even before deleteLater is processed.
-            buttons = [b for b in dialog.content.findChildren(QPushButton)
-                       if b.property("pilotCandidate")]
-            choices = [c for c in dialog.content.findChildren(QComboBox)
-                       if c.accessibleName() == "Fit to inspect"]
-            assert len(buttons) == 2 and not choices
-            app.processEvents()
-            for button, candidate in zip(buttons, snapshot.candidates, strict=True):
-                assert not button.isHidden()
-                button.click()
-                assert opened[-1].candidate_id == candidate.candidate_id
             cards = [c for c in dialog.content.findChildren(QFrame)
                      if c.property("pilotCandidate")]
-            assert len(cards) == 2 and not cards[0].geometry().intersects(cards[1].geometry())
+            choices = [c for c in dialog.content.findChildren(QComboBox)
+                       if c.accessibleName() == "Fit to inspect"]
+            assert len(cards) == 2 and not choices
+            assert {c.property("pilotCandidate") for c in cards} == {
+                candidate.candidate_id for candidate in snapshot.candidates
+            }
+            app.processEvents()
+            for card in cards:
+                (button,) = [b for b in card.findChildren(QPushButton) if b.text() == "Inspect"]
+                assert button.isVisible() and button.isEnabled()
+                before = len(opened)
+                button.click()
+                assert len(opened) == before + 1
+                assert opened[-1].candidate_id == card.property("pilotCandidate")
+            assert not cards[0].geometry().intersects(cards[1].geometry())
         dialog._worker = object()
         dialog._render(prepared=prepared)
+        assert dialog._method_comparison_view is None
         assert not [b for b in dialog.content.findChildren(QPushButton)
-                    if b.property("pilotCandidate")]
+                    if b.property("pilotCandidate") or b.text() in {
+                        "Inspect", "Use Current", "Use Varifold", "Compare another specimen"
+                    }]
         assert not dialog.start_button.isEnabled()
         assert dialog.start_button.objectName() == "secondary"
         assert dialog.cancel_button.isEnabled()
         dialog._worker = None
         dialog._render(prepared=prepared)
         decisions = [b for b in dialog.content.findChildren(QPushButton)
-                     if b.text().startswith(("Both good", "Both unfit", "Use "))]
-        assert all(b.isHidden() for b in decisions)
+                     if b.text() in {"Use Current", "Use Varifold"}]
+        assert len(decisions) == 2
+        assert all(not b.isHidden() and not b.isEnabled() for b in decisions)
+        assert not snapshot.visual_reviews
     finally:
         dialog._worker = None
         dialog.close()
         app.processEvents()
 
 
-def test_primary_run_and_reviewed_continuation_are_prominent(tmp_path, monkeypatch):
+def test_primary_run_gives_way_to_two_reviewed_methods_and_a_tie(tmp_path, monkeypatch):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     from pilot_view_helpers import wait_pilot_view
     from PySide6.QtWidgets import QApplication, QPushButton
@@ -85,9 +94,11 @@ def test_primary_run_and_reviewed_continuation_are_prominent(tmp_path, monkeypat
         done = approve(approve(run_batch(child, monkeypatch), "guided-current"), "guided-varifold")
         dialog._render(done)
         wait_pilot_view(dialog)
-        tie = next(b for b in dialog.content.findChildren(QPushButton)
-                   if b.text().startswith("No clear preference"))
-        assert not tie.isHidden() and tie.isEnabled() and tie.objectName() == "primary"
+        buttons = dialog.content.findChildren(QPushButton)
+        for label in ("Use Current", "Use Varifold", "Compare another specimen"):
+            (action,) = [b for b in buttons if b.text() == label]
+            assert not action.isHidden() and action.isEnabled()
+        assert dialog.next_step_button.isHidden()
         assert dialog.start_button.isHidden()
     finally:
         dialog.close()

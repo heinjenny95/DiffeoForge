@@ -372,13 +372,12 @@ def test_guided_dialog_opens_inert_and_tie_prepares_only_the_next_pair(tmp_path,
         wait_pilot_view(dialog)
         assert dialog.start_button.isHidden()
         assert dialog.find_fit_button.isHidden()
-        labels = [w.text() for w in dialog.findChildren(QLabel)]
-        assert any("Current uses oriented surfaces" in t for t in labels)
-        button = next(
-            b for b in dialog.findChildren(QPushButton)
-            if b.text().startswith("No clear preference")
-        )
-        assert button.isEnabled()
+        assert dialog.pilot_title.text() == "Method comparison"
+        labels = {w.text() for w in dialog.content.findChildren(QLabel)}
+        assert {"Current", "Varifold", "No clear winner"} <= labels
+        (button,) = [b for b in dialog.content.findChildren(QPushButton)
+                     if b.text() == "Compare another specimen"]
+        assert button.isEnabled() and not button.isHidden()
         queued = []
         monkeypatch.setattr(dialog._thread_pool, "start", queued.append)
         button.click()
@@ -387,7 +386,12 @@ def test_guided_dialog_opens_inert_and_tie_prepares_only_the_next_pair(tmp_path,
         wait_pilot_view(dialog)
         assert dialog.snapshot.study_directory != child.study_directory
         assert dialog.snapshot.plan.pilot_subject_count == 1
-        assert all(c.attempts == 0 for c in dialog.snapshot.candidates)
+        assert guided.record(dialog.snapshot)["target"] != guided.record(child)["target"]
+        assert set(dialog.snapshot.attachment_comparison["methods"].values()) == {
+            "current", "varifold"
+        }
+        assert len(dialog.snapshot.candidates) == 2 and not dialog.snapshot.visual_reviews
+        assert all(c.attempts == 0 and c.status == "pending" for c in dialog.snapshot.candidates)
     finally:
         dialog.close()
         app.processEvents()
