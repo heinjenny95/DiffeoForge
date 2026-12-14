@@ -59,6 +59,34 @@ fit have their own reasons. The display reports missing comparisons and lets
 the researcher choose a retained fit without approving a later failed attempt.
 These comparisons cannot establish a global optimum or anatomical adequacy.
 
+### Matched surface comparisons from dev261
+
+New actions record `stable-local-v2`. A later check can refine the surface
+used to measure an error. Previously that refinement could also change the
+mesh supplied to the next optimization. The starting comparison now defines
+the original grid, the retained and automatic positions, the marked patches
+and their weights for all three tests. Preparation and verification check
+the common material and objective against that comparison. The denser test
+changes the control basis. The last test uses that same basis at half the
+movement width. Independent surface checks may still refine their own grids.
+
+These protected fits use double precision from the initial reading of each
+triangle through the evaluation of moving surfaces. A genuine collapse
+stops evaluation before normalizing the triangle. No face is discarded to
+make a fit pass. The optimizer uses a fixed coordinate scale based on the
+actual control locations and kernel widths. See
+[regional coordinates](PILOT_REGIONAL_COORDINATES.md). A higher-precision
+individual fit needs a separate transfer check for the shared model.
+
+Existing plans keep their recorded profiles. When a previous wide comparison
+stopped with a nonfinite objective or gradient, the pilot can offer a new
+correction from the verified original starting field and marks. This requires
+the failed comparison to remain current with that same retained field.
+Preparation rechecks the old failure and reservation. It creates a separate
+action and requires a separate Run decision. It does not import failed
+coefficients, spend the old reservation again or approve a fit. A failure
+under the new profile does not offer a repeat of that same correction.
+
 Every stage, including a discarded test, consumes the same action allowance.
 Preparation, fixed-field evaluation, fitting and checks share a two-hour deadline.
 A hash-chained durable ledger reserves work before native dispatch. An unresolved

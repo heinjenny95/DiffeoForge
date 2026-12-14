@@ -4,6 +4,7 @@ from PySide6.QtWidgets import QComboBox, QLabel, QPushButton
 
 
 def render(window, snapshot, candidate, layout, guidance, action):
+    from diffeoforge.desktop.pilot_common_model import pin_action
     from diffeoforge.desktop.reference_calibration_dialog import _set_action_emphasis
     from diffeoforge.pilot_regions import SYMPTOMS
 
@@ -30,8 +31,29 @@ def render(window, snapshot, candidate, layout, guidance, action):
         layout.addWidget(inspect)
     if not evidence.get("available"):
         return
+    replacement = guidance.get("replacement_comparison") if pinned else None
+    replacement_action = "adaptive_replace_failed_comparison"
+
+    def offer_replacement():
+        retained = guidance["bounded_adaptive"]["retained_label"]
+        pin_action(window, snapshot, f"Prepare new adaptive correction · {retained}",
+                   replacement_action, identifier,
+                   "Review the new plan before choosing Run. The stopped test stays saved.",
+                   goal=replacement)
+        window.status.setText(guidance["guard_failures"][identifier]["message"])
+
+    if replacement:
+        plan = QLabel(f"Use {guidance['bounded_adaptive']['retained_label']} with areas {areas} "
+                      "and the updated numerical settings. A new correction allows up to "
+                      "600 iterations in 2 hours. Choose Run separately.")
+        plan.setObjectName("replacementPlan")
+        plan.setWordWrap(True)
+        layout.addWidget(plan)
+        offer_replacement()
     proposals = guidance.get("failed_proposals", {}).get(identifier) or {}
     if not any(proposal.get("available") for proposal in proposals.values()):
+        if replacement:
+            return
         reason = evidence.get("adjustment_error") or next(
             (p["blocked_reason"] for p in proposals.values() if p.get("blocked_reason")), "")
         note = QLabel("No different test is available from this fit. " + reason)
@@ -50,7 +72,8 @@ def render(window, snapshot, candidate, layout, guidance, action):
     selector = QComboBox()
     selector.setObjectName("retainedAdjustment-" + identifier)
     selector.setAccessibleName("Different test for " + evidence["parent_label"])
-    selector.addItem("Choose a different test from the retained fit", None)
+    selector.addItem("Other adjustments" if replacement else
+                     "Choose a different test from the retained fit", None)
     for request, proposal in proposals.items():
         if proposal.get("available"):
             if (request == "other_method"
@@ -67,7 +90,9 @@ def render(window, snapshot, candidate, layout, guidance, action):
     layout.addWidget(selector)
     prompt = ("Choose one change to test. A fresh fit starts from the template. "
               "Check the starting field and iteration limit in the prepared test before Run.")
-    reason = QLabel(prompt)
+    reason = QLabel("" if replacement else prompt)
+    if replacement:
+        reason.hide()
     reason.setWordWrap(True)
     layout.addWidget(reason)
     prepare = action(
@@ -97,15 +122,16 @@ def render(window, snapshot, candidate, layout, guidance, action):
         proposal = proposals.get(request)
         available = ready()
         prepare.setEnabled(available)
+        reason.setVisible(bool(proposal or not replacement))
         reason.setText(proposal["reason"] if proposal else prompt)
         if not pinned:
             return
-        from diffeoforge.desktop.pilot_common_model import pin_action
         from diffeoforge.guided_failed_parent import selection
 
         footer = window._guided_footer_action
         if footer and footer != (snapshot.study_directory, "adaptive_recover_from_retained",
-                                 identifier):
+                                 identifier) and not (replacement and footer == (
+                                     snapshot.study_directory, replacement_action, identifier)):
             return
         window._guided_footer_action = None
         window._guided_footer_goal = None
@@ -117,9 +143,14 @@ def render(window, snapshot, candidate, layout, guidance, action):
                        goal=selection(request, proposal))
             window.status.setText("Selected for a new test: " + selector.currentText()
                                   + ". Prepare it to review the plan.")
+        elif (replacement and request is None and window._worker is None
+              and not window._restoring_search):
+            offer_replacement()
         else:
             window.status.setText(target["explanation"])
-        _set_action_emphasis(window.review_next_button, not available)
+        if replacement:
+            plan.setVisible(request is None)
+        _set_action_emphasis(window.review_next_button, not window._guided_footer_action)
 
     def selected_prepare():
         from diffeoforge.guided_failed_parent import selection

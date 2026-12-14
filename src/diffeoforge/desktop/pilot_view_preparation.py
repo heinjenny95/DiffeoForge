@@ -128,6 +128,13 @@ def _guidance(snapshot, manifest, *, local_worker=False):
         from diffeoforge.pilot_adaptive_run import presentation as adaptive_presentation
 
         result['bounded_adaptive'] = adaptive_presentation(snapshot)
+        if (result["bounded_adaptive"] and len(snapshot.candidates) == 1
+                and context["guard_failures"] and not qualification and not locked):
+            from diffeoforge.pilot_failed_comparison import preview
+
+            identifier = snapshot.candidates[0].candidate_id
+            if (context["guard_failures"].get(identifier) or {}).get("verified"):
+                result["replacement_comparison"] = preview(snapshot, identifier)
         result['qualification_pending'] = context['qualification_pending']
         declaration = snapshot.attachment_comparison.get('regional_objective')
         if declaration:

@@ -62,6 +62,7 @@ def retain_review_for_trial(snapshot, identifier, strategy):
 def _protocol(snapshot, identifier, *, use_direct=True):
     from diffeoforge.guided_density import controls_for
     from diffeoforge.guided_feedback import reference, verify_reference
+    from diffeoforge.reference_surface_gather import double_surface
 
     current = next(c for c in snapshot.candidates if c.candidate_id == identifier)
     config = load_config(current.config_path)
@@ -87,7 +88,7 @@ def _protocol(snapshot, identifier, *, use_direct=True):
         raise ValueError("The original-basis protocol must keep template and controls fixed")
     result = dict(reference=ref,
         integration={k: config["model"]["deformation"][k] for k in ("timepoints", "use_rk2")},
-        precision=config["runtime"]["precision"],
+        precision=(basis_config if double_surface(config) else config)["runtime"]["precision"],
         tolerance=config["optimization"]["convergence_tolerance"])
     if use_direct and snapshot.attachment_comparison.get("regional_objective"):
         from diffeoforge.pilot_common_basis import transferable_direct_field

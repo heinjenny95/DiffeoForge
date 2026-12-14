@@ -53,6 +53,17 @@
     "then": {"properties": {"project": {"properties": {"parameter_provenance": {
       "required": ["finite_accepted_guard", "regional_fit"]
     }}}}}
+  }, {
+    "if": {"properties": {"project": {"required": ["parameter_provenance"], "properties": {
+      "parameter_provenance": {"required": ["surface_gather"], "properties": {
+        "surface_gather": {"const": {"version": "bounded-float64-surface-gather-v2"}}
+      }}
+    }}}},
+    "then": {"properties": {
+      "runtime": {"properties": {"precision": {"const": "float64"}}},
+      "project": {"properties": {"parameter_provenance": {"required": ["python_child_isolation"]}}}
+    }},
+    "else": {"properties": {"runtime": {"properties": {"precision": {"const": "float32"}}}}}
   }],
   "properties": {
     "schema_version": {
@@ -134,7 +145,9 @@
             "surface_gather": {
               "type": "object", "additionalProperties": false,
               "required": ["version"],
-              "properties": {"version": {"const": "deterministic-cpu-surface-gather-v1"}}
+              "properties": {"version": {"enum": [
+                "deterministic-cpu-surface-gather-v1", "bounded-float64-surface-gather-v2"
+              ]}}
             },
             "pilot_review": {
               "type": "object", "additionalProperties": false,
@@ -1425,7 +1438,7 @@
           "const": 1
         },
         "precision": {
-          "const": "float32"
+          "enum": ["float32", "float64"]
         },
         "random_seed": {
           "type": "integer",

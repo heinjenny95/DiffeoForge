@@ -50,6 +50,17 @@ def fixture(tmp_path, *, guides=True):
     return config, sv, tv, faces
 
 
+def test_no_outside_anchors_reports_the_mark_problem_before_filtering(tmp_path):
+    fixture(tmp_path, guides=False)
+    with pytest.raises(ValueError, match="too little surface for outside protection"):
+        prepare(
+            tmp_path / "no-anchors", tmp_path / "source.vtk", tmp_path / "target.vtk",
+            [dict(center=[0, 0, 0], radius=10, symptom="gap")],
+            focus_width=.1, focus_noise=.02, protection_noise=.001,
+            protection_close_distance=.01, protection_tolerance=.001,
+        )
+
+
 def test_explicit_objective_is_immutable_singleton_and_native_terms_are_bound(tmp_path):
     config, *_ = fixture(tmp_path)
     original = {p: sha256_file(p) for p in tmp_path.glob("*.vtk")}

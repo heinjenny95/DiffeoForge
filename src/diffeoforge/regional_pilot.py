@@ -25,6 +25,11 @@ def verify(root, manifest, record):
     from diffeoforge.regional_fit import read_plan
 
     plan = read_plan(dict(project=dict(parameter_provenance=dict(regional_fit=declaration))))
+    from diffeoforge.pilot_probe_frame import baseline
+
+    frame = baseline(record)
+    if frame:
+        frame.verify(record, plan)
     feedback = record["guided"]["feedback"]
     if recipe.get("previous_focus_regions"):
         previous = recipe["previous_focus_regions"]
@@ -671,10 +676,13 @@ def bind(root, manifest, record):
     recipe = (record.get("guided", {}).get("strategy") or {}).get("regional_recipe")
     if not recipe:
         return record
+    from diffeoforge.pilot_probe_frame import baseline
+
+    frame = baseline(record)
     if recipe.get("residual"):
         from diffeoforge.regional_residual import bind as bind_residual
 
-        record = bind_residual(root, manifest, record, recipe)
+        record = bind_residual(root, manifest, record, recipe, comparison=frame)
     if record.get("refinement", {}).get("initialization") not in {"learned", "residual"}:
         raise ValueError(
             "Protected local fitting requires the compatible retained field; "
@@ -725,7 +733,8 @@ def bind(root, manifest, record):
         retained = Path(evaluated["path"])
     from diffeoforge.regional_residual import retained_evaluation
 
-    anchor_evaluation = retained_evaluation(record, run, feedback["target"])
+    anchor_evaluation = (frame.retained if frame else
+                         retained_evaluation(record, run, feedback["target"]))
     from diffeoforge.regional_frame import compatible, qualify, verify_source
 
     parent_evaluation = record.get("refinement", {}).get("parent_evaluation")
@@ -798,7 +807,8 @@ def bind(root, manifest, record):
     seed_candidate = next(c for c in seed_parent.candidates
                           if c.candidate_id == seed_ref['candidate_id'])
     seed_run = study.calibration_candidate_run_directory(seed_candidate)
-    automatic_evaluation = (anchor_evaluation if seed_run.resolve() == run.resolve()
+    automatic_evaluation = (frame.automatic if frame else
+                            anchor_evaluation if seed_run.resolve() == run.resolve()
                             else retained_evaluation(record, seed_run, feedback['target']))
     if not compatible(automatic_evaluation):
         automatic_evaluation = record.get('refinement', {}).get('parent_evaluation')
@@ -918,6 +928,8 @@ def bind(root, manifest, record):
             from diffeoforge.regional_material_support import bind as bind_material_support
 
             record = bind_material_support(root, manifest, record, data, path.parent)
+    if frame:
+        frame.verify(record, data)
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     declaration["sha256"] = sha256_file(path)
     return dict(record, regional_objective=declaration)

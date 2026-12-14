@@ -39,8 +39,11 @@ def direct_field_physics(config):
 
 def transferable_direct_field(config):
     """Regional losses may learn a direct field; a residual is not the whole map."""
+    from diffeoforge.reference_surface_gather import double_surface
     from diffeoforge.regional_fit import read_plan
 
+    if double_surface(config):
+        return False  # The cohort must independently reproduce the approved endpoint.
     plan = read_plan(config) or {}
     return bool(config["optimization"]["freeze_template"]
                 and config["optimization"]["freeze_control_points"]

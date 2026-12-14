@@ -642,15 +642,11 @@ def _prepare_stage(
         from diffeoforge.reference_attachment_comparison import configure as configure_method
 
         configure_method(config, root, manifest, candidate.candidate_id)
-        from diffeoforge.reference_finite_accepted_guard import mark_new_configuration
-
-        mark_new_configuration(config)
-        from diffeoforge.reference_python_child_isolation import mark as isolate_children
-
-        isolate_children(config, manifest.get("attachment_comparison") or {})
+        from diffeoforge.reference_surface_gather import prepare_candidate
         from diffeoforge.regional_continuation import marker as numerical_successor
         from diffeoforge.regional_coordinates import prepare_new as prepare_coordinates
 
+        prepare_candidate(config, manifest.get("attachment_comparison") or {})
         prepare_coordinates(config, candidate_directory,
             same_objective=bool(numerical_successor(manifest.get('attachment_comparison') or {})))
         from diffeoforge.pilot_preview_configuration import mark as mark_live_preview

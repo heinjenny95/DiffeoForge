@@ -4462,6 +4462,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             if provisional_candidate_id
             else "Verifying the saved fit and preparing the +300 continuation…"
             if guided_action and guided_action[0] == "adaptive_extend_bounded"
+            else "Checking the retained fit and preparing a new correction with its saved areas…"
+            if guided_action and guided_action[0] == "adaptive_replace_failed_comparison"
             else "Saving your starting method…"
             if guided_action and guided_action[0] == "adaptive_prefer"
             else "Preparing Current and Varifold on the next specimen…"

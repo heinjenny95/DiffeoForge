@@ -22,6 +22,32 @@ iteration/review budgets and geometry/Retain approval bounds are unchanged.
 Coordinate trajectories and stopping behavior can differ; this is not a claim of
 identity with the previous unconditioned optimization path.
 
+## Physical scale of the first comparison step
+
+For new `stable-local-v2` adaptive fits, the number and spacing of control
+points enter the initial step scale. Nearby controls can add their effects
+even when the optimizer takes a unit step. Let K be the Gaussian Gram matrix
+of the declared controls at the movement width. Let B be the fixed coordinate
+map above, or the identity when there is no explicit fixed patch.
+
+For a unit change in optimizer coordinates, the induced change in initial
+velocity at any position has norm at most
+`sqrt(lambda_max(B.T K B))`. The bound follows from the kernel norm of the
+coefficient change and the unit diagonal of the Gaussian kernel. The pilot
+uniformly scales B down where necessary so this bound does not exceed the
+smaller of one quarter of the narrowest focus width and one eighth of the
+movement width. These fractions are an engineering choice for the initial
+scale. They do not measure anatomical error or bound a whole trajectory.
+Later line searches can still choose other step lengths.
+
+The resulting matrix stays fixed for the trial. Its hash, ordered controls,
+native gradients, transformed stopping test and finite-state checks have the
+same verification requirements as before. Same-objective successors reuse
+the saved matrix. This leaves the native likelihood and protection weights
+unchanged. It does not guarantee convergence.
+
+## Original coordinate protocol
+
 Automatic preparation is confined to newly prepared, frozen regional plans with
 explicit fixed protection and the current material-selection contract. Ordinary
 cohort staging clears the complete coordinate marker. Existing plans are not

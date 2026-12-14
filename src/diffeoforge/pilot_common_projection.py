@@ -21,9 +21,13 @@ def _candidate(parent, ref):
 
 
 def _has_composed_endpoint(candidate):
+    from diffeoforge.reference_surface_gather import double_surface
     from diffeoforge.regional_fit import read_plan
 
-    return bool((read_plan(load_config(candidate.config_path)) or {}).get("residual"))
+    config = load_config(candidate.config_path)
+    # A higher-precision adaptive endpoint also needs a fresh transfer check,
+    # including when the approved map was a single direct field.
+    return double_surface(config) or bool((read_plan(config) or {}).get("residual"))
 
 
 def offer(snapshot, candidate_id=None, *, target=None, value=None, approved_reference=None):
@@ -135,7 +139,7 @@ def _sources(choice):
         raise ValueError("The approved reference or the frozen common basis is unavailable")
     endpoint_row = endpoint(_candidate(approved, a), subject=a["target"])
     if not endpoint_row:
-        raise ValueError("The approved composed fit has no verified complete surface endpoint")
+        raise ValueError("The approved fit has no verified complete surface endpoint")
     ma = study._verify_manifest(approved.study_directory)
     mb = study._verify_manifest(basis.study_directory)
     if ma["inputs"]["template"]["sha256"] != mb["inputs"]["template"]["sha256"]:

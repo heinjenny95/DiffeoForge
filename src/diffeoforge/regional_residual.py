@@ -47,7 +47,7 @@ def matching_retained_evaluation(evaluations, run):
     return None
 
 
-def bind(root, manifest, record, recipe, *, source_grid=None):
+def bind(root, manifest, record, recipe, *, source_grid=None, comparison=None):
     """Preserve the parent deformation and fit only a new residual field."""
     import numpy as np
 
@@ -80,7 +80,14 @@ def bind(root, manifest, record, recipe, *, source_grid=None):
     # A rejected attempt may still have supplied a better original reference
     # grid and a fresh evaluation of the unchanged preferred field on it.
     previous = record.get("guided", {}).get("strategy", {}).get("previous")
-    if previous:
+    if comparison:
+        # A later qualification may have refined the unchanged field. Its
+        # denser grid is evidence for review, not a new experimental input.
+        evaluation = comparison.automatic
+        evaluated = evaluation["endpoint"]
+        if Path(evaluation["source_run"]).resolve() != run.resolve():
+            raise ValueError("The comparison frame belongs to a different automatic field")
+    elif previous:
         latest = study.load_reference_calibration_study(previous["directory"])
         for row in latest.candidates:
             q = (
@@ -153,13 +160,13 @@ def bind(root, manifest, record, recipe, *, source_grid=None):
     elif not bounded:
         controls, spacing = control_grid(source.metadata.bounds, target=1000)
     else:
-        from diffeoforge.pilot_adaptive_fit import WIDE_PROBES
+        from diffeoforge.pilot_adaptive_fit import wide_probes
         from diffeoforge.pilot_adaptive_native import residual_basis
 
         target = next(r for r in manifest['inputs']['subjects'] if r['filename'] == ref['target'])
         original = load_surface_mesh(root / target['copy'])
         material = None
-        wide = bounded["contract"].get("probe_profile") == WIDE_PROBES
+        wide = wide_probes(bounded["contract"])
         needs_anchor = recipe.get("joint_surface") or (wide and bounded["contract"]["green_limits"])
         if (bounded["plan"]["purpose"] == "cp_probe" and needs_anchor
                 and bounded["seed_reference"] != ref):
@@ -167,7 +174,10 @@ def bind(root, manifest, record, recipe, *, source_grid=None):
             human = verify_reference(anchor)
             row = next(c for c in human.candidates if c.candidate_id == anchor["candidate_id"])
             anchor_run = study.calibration_candidate_run_directory(row)
-            frame = retained_evaluation(record, anchor_run, ref["target"])
+            frame = (comparison.retained if comparison else
+                     retained_evaluation(record, anchor_run, ref["target"]))
+            if comparison and Path(frame["source_run"]).resolve() != anchor_run.resolve():
+                raise ValueError("The comparison frame belongs to a different protected field")
             grid = evaluation["reference_source"]
             if not compatible(frame) or frame["reference_source"]["sha256"] != grid["sha256"]:
                 frame = qualify(anchor_run, root / "control-material-frame", source=grid["path"])

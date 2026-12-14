@@ -19,9 +19,9 @@ from diffeoforge.mesh import sha256_file
 from diffeoforge.pilot_adaptive_fit import (
     HARD_QUALITY_FLAGS,
     VERSION,
-    WIDE_PROBES,
     _contract,
     digest,
+    wide_probes,
 )
 
 PROBES = {"baseline_probe", "cp_probe", "motion_probe"}
@@ -509,7 +509,7 @@ def residual_basis(root, manifest, record, source, target, *, source_faces=None,
     from diffeoforge.regional_search import controls
 
     purpose, row = marker["plan"]["purpose"], marker["basis_source"]
-    wide = marker["contract"].get("probe_profile") == WIDE_PROBES
+    wide = wide_probes(marker["contract"])
     path = Path(row["path"])
     if (
         not path.is_absolute()

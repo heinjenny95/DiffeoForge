@@ -620,6 +620,18 @@ def bind(root, manifest, record):
     inputs = frozen["inputs"]
     cp, mp = Path(root) / "continuation-controls.txt", Path(root) / "continuation-momenta.txt"
     _copy_bound(inputs.control_points_path, cp, sha256_file(inputs.control_points_path))
+    from diffeoforge.reference_surface_gather import DOUBLE_GATHER
+
+    provenance = frozen["config"]["project"]["parameter_provenance"]
+    if provenance.get("surface_gather") == DOUBLE_GATHER:
+        # Copy the exact staged optimizer map, even for an extension whose
+        # action has no probe profile. The source preparation may be archived.
+        conditioning = provenance["regional_conditioning"]
+        _copy_bound(
+            run / "engine/conditioning.npy",
+            cp.with_name("continuation-conditioning.npy"),
+            conditioning["sha256"],
+        )
     _write_momenta(mp, frozen["accepted"])
     from diffeoforge.reference_pca import read_deformetrica_momenta
 
@@ -723,6 +735,19 @@ def configure(config, record):
     )
     config["project"]["parameter_provenance"]["regional_fit"] = record["regional_objective"]
     config["project"]["parameter_provenance"]["finite_accepted_guard"] = copy.deepcopy(GUARD)
+    from diffeoforge.reference_surface_gather import DOUBLE_GATHER
+
+    previous = old["project"]["parameter_provenance"]
+    if previous.get("surface_gather") == DOUBLE_GATHER:
+        from diffeoforge.regional_coordinates import validate
+
+        matrix = Path(seeds["initial_control_points"]).with_name("continuation-conditioning.npy")
+        config["project"]["parameter_provenance"].update(
+            surface_gather=dict(DOUBLE_GATHER),
+            python_child_isolation=dict(previous["python_child_isolation"]),
+            regional_conditioning=dict(previous["regional_conditioning"], matrix=str(matrix)),
+        )
+        validate(config)
     if physics(config) != physics(old):
         raise ValueError("A numerical successor must retain the exact objective and integrator")
     return True

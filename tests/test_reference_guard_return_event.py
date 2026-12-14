@@ -52,6 +52,11 @@ def harness(tmp_path, *, failure=None):
     class Guard:
         def __init__(self):
             self.accepted = None
+            self.status = "running"
+            self.root = tmp_path
+
+        def _active(self):
+            return self.status == "running"
 
         def fail(self, reason, **details):
             raise Violation(reason)
@@ -121,7 +126,9 @@ def harness(tmp_path, *, failure=None):
     generated_globals = {}
     exec(compile(RUNTIME_SOURCE, "generated-regional-guard-runtime.py", "exec"), generated_globals)
     namespace.update(
-        {name: generated_globals[name] for name in ("NATIVE_SCIPY_SHA", "DECLARATION")}
+        {name: generated_globals[name] for name in (
+            "NATIVE_SCIPY_SHA", "DECLARATION", "_df_bind_owner_interruption",
+        )}
     )
     tree = ast.parse(RUNTIME_SOURCE.decode("utf-8"))
     node = next(

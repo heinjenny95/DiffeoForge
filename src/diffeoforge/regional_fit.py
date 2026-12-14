@@ -459,7 +459,7 @@ def prepare(
         # Explicit Retain has its own numerical source. Do not pull those same
         # material vertices toward a different automatic numerical seed as well.
         ids = ids[~np.isin(ids, fixed_ids)]
-    if protection_close_distance is not None:
+    if protection_close_distance is not None and len(ids) >= 4:
         close = distances_to_surface(selection[ids], tv, tf) <= protection_close_distance
         ids = ids[close | mask(selection[ids], fixed_regions)]
     if len(ids) < 4:

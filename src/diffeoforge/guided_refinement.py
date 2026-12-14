@@ -86,6 +86,7 @@ def bind(root, manifest, record):
     run = study.calibration_candidate_run_directory(candidate)
     inputs = load_field(run)
     config = inputs.run_report.manifest["effective_config"]
+    from diffeoforge.reference_surface_gather import double_surface, stable_profile
     from diffeoforge.regional_fit import read_plan
 
     regional = read_plan(config)
@@ -95,6 +96,14 @@ def bind(root, manifest, record):
                    "trial cannot reuse that residual alone on the original template. "
                    "Use protected regional refinement to retain the full field chain."))
     requested = load_config(root / manifest["source_config"]["copy"])
+    # The source document still represents the cohort. The stable singleton
+    # is prepared separately in Double and checked again before reservation.
+    expected_precision = requested["runtime"]["precision"]
+    if double_surface(config):
+        if not (stable_profile(record) and recipe):
+            raise ValueError("This higher-precision fit requires an approved-shape transfer "
+                             "or another protected adaptive fit.")
+        expected_precision = "float64"
     upgrade = integration_upgrade(config['model']['deformation'],
                                   requested['model']['deformation'], recipe)
     controls = controls_for(old["attachment_comparison"], ref["candidate_id"])
@@ -119,7 +128,7 @@ def bind(root, manifest, record):
         or not config["optimization"]["freeze_control_points"]
         or config["model"]["attachment"]["type"] != ref["method"]
         or config["model"]["deformation"]["kernel_width"] != values["deformation_kernel_width"]
-        or config["runtime"]["precision"] != requested["runtime"]["precision"]
+        or config["runtime"]["precision"] != expected_precision
         or inputs.control_points.shape != original.shape
         or not np.allclose(inputs.control_points, original, rtol=0, atol=5.000001e-7)
         or inputs.momenta.shape != (1, len(original), 3)

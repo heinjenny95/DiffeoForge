@@ -1299,8 +1299,13 @@ def transition(snapshot, action, identifier, *, goal=None):
                 raise ValueError("Choose the current reviewed adaptive correction first")
             actual_action = goal["bounded_action"].removeprefix("adaptive_")
             actual_goal = goal["goal"]
-        plan = _plan_transition(verified, actual_action, identifier, goal=actual_goal)
-    if action == "bounded_fit":
+        if action == "replace_failed_comparison":
+            from diffeoforge.pilot_failed_comparison import plan as replacement_plan
+
+            plan = replacement_plan(verified, identifier, goal)
+        else:
+            plan = _plan_transition(verified, actual_action, identifier, goal=actual_goal)
+    if action in {"bounded_fit", "replace_failed_comparison"}:
         from diffeoforge.pilot_adaptive_run import prepare
 
         result = prepare(plan)

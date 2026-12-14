@@ -12,6 +12,7 @@ VERSION = "local-field-shared-check-v1"
 def declaration(snapshot, identifier):
     from diffeoforge import reference_guided_pilot as guided
     from diffeoforge.guided_strategy import _reference
+    from diffeoforge.reference_surface_gather import double_surface
     from diffeoforge.regional_fit import read_plan
 
     if not snapshot.attachment_comparison.get("regional_objective"):
@@ -19,6 +20,9 @@ def declaration(snapshot, identifier):
     guided._approved_record(snapshot, identifier)
     candidate = next(c for c in snapshot.candidates if c.candidate_id == identifier)
     config = load_config(candidate.config_path)
+    if double_surface(config):
+        raise ValueError("This local fit uses higher precision. Check the approved shape "
+                         "on the shared model before fitting the original specimen.")
     regional = read_plan(config)
     if not regional or regional.get("residual"):
         raise ValueError("This composed residual cannot initialize the standard model alone. "

@@ -21,6 +21,7 @@ from uuid import uuid4
 
 VERSION = "bounded-adaptive-fit-v1"
 WIDE_PROBES = "wide-local-v1"
+STABLE_PROBES = "stable-local-v2"
 STAGNATION = "Limited further improvement in the marked areas."
 MAX_ITERATIONS = 600
 EXTENSION_ITERATIONS = 300
@@ -38,6 +39,11 @@ HARD_QUALITY_FLAGS = (
     "explicit_fixed_preserved",
     "numerical_selection_suitable",
 )
+
+
+def wide_probes(contract):
+    """Both local profiles use the same wide basis and half-width contrast."""
+    return contract.get("probe_profile") in (WIDE_PROBES, STABLE_PROBES)
 
 
 class StaleLedger(ValueError):
@@ -152,7 +158,7 @@ def create_contract(
         automatic_user_preference=False,
     )
     if probe_profile is not None:
-        if probe_profile != WIDE_PROBES or extension_of is not None:
+        if probe_profile not in (WIDE_PROBES, STABLE_PROBES) or extension_of is not None:
             raise ValueError("Unsupported adaptive probe profile")
         contract["probe_profile"] = probe_profile
     if residual_start:
@@ -470,7 +476,7 @@ def next_decision(state):
         )
     if state.now >= state.deadline:
         return stop("The declared wall-time allowance ended; retain the best feasible field.")
-    wide = contract.get("probe_profile") == WIDE_PROBES
+    wide = wide_probes(contract)
     if wide and stagnation_evidence(state):
         return stop(STAGNATION)
     if state.remaining == 0:
@@ -608,7 +614,7 @@ def _binding(binding, decision, state):
             or row["parent_basis_sha256"] != cp["basis_sha256"]
             or row["control_count"] != cp["control_count"]
             or row["movement_width"] >= cp["movement_width"]
-            or (state.contract.get("probe_profile") == WIDE_PROBES
+            or (wide_probes(state.contract)
                 and row["movement_width"] != cp["movement_width"] * 0.5)
         ):
             raise ValueError(

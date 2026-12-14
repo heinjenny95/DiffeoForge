@@ -124,6 +124,12 @@ def action(tmp_path, monkeypatch):
                 freeze_control_points=True,
             )
         )
+        if mark["contract"].get("probe_profile") == policy.STABLE_PROBES:
+            from diffeoforge.reference_python_child_isolation import DECLARATION as ISOLATION
+            from diffeoforge.reference_surface_gather import DOUBLE_GATHER
+
+            config.update(runtime=dict(precision="float64"), project=dict(parameter_provenance=dict(
+                python_child_isolation=dict(ISOLATION), surface_gather=dict(DOUBLE_GATHER))))
         config_path = root / "config.json"
         config_path.write_text(json.dumps(config))
         snapshot = SimpleNamespace(
@@ -469,7 +475,7 @@ def test_full_policy_run_reserves_every_arm_and_stays_within600(action):
     assert all(p["strategy"]["anchor"] == action.seed for p in action.args_seen)
     assert probes[1]["strategy"]["adaptive_fit"]["basis_relation"] == "nested"
     assert probes[2]["strategy"]["adaptive_fit"]["basis_relation"] == "unchanged"
-    assert state.contract["probe_profile"] == policy.WIDE_PROBES
+    assert state.contract["probe_profile"] == policy.STABLE_PROBES
     assert probes[2]["values"]["deformation_kernel_width"] == 0.5
     assert probes[2]["strategy"]["adaptive_fit"]["basis_source"]["count"] == 3
     finish = [e for e in events if e["event"] == "adaptive_fit_finished"][-1]

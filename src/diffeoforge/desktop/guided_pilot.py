@@ -294,6 +294,9 @@ def render(window, prepared):
         review = None  # Both reviewed fits have their own equally accessible inspection buttons.
     window._guided_review_target = review
     guard_failures = guidance.get("guard_failures", {})
+    stopped_probe = bool(guard_failures and bounded_action and bounded_action["closed"]
+                         and bounded_action.get("held") and bounded_action.get("purpose") in {
+                             "baseline_probe", "cp_probe", "motion_probe"})
     checks_pending = guidance.get('qualification_pending', {})
     common_failures = guidance.get("common_stage_failures", {})
     window.status.setObjectName("statusWarning" if guard_failures or common_failures else "status")
@@ -436,6 +439,10 @@ def render(window, prepared):
             f"{bounded_action['stage_iterations']} maximum in this stage. "
             f"{bounded_action['wall_seconds'] / 3600:g} h deadline includes preparation "
             "and checks. Saved fits and approvals stay available.")
+        if stopped_probe:
+            effort.setText(
+                f"Stopped correction · {bounded_action['spent']} / {bounded_action['total']} "
+                f"iterations accounted for · {bounded_action['held']} reserved for this test")
         effort.setObjectName("adaptiveEffort")
         effort.setWordWrap(True)
         effort_layout.addWidget(effort)
@@ -447,6 +454,13 @@ def render(window, prepared):
             outcome = bounded_action["reason"]
             if not regional_accepted:
                 outcome = advice or outcome + " Anatomical review is still required."
+            if stopped_probe:
+                skipped = {
+                    "baseline_probe": "The extra controls and narrower kernel were not tested.",
+                    "cp_probe": "The narrower kernel was not tested.",
+                    "motion_probe": "The narrower kernel could not be assessed.",
+                }
+                outcome = "Comparison incomplete. " + skipped[bounded_action["purpose"]]
             adaptive_note = QLabel(outcome)
             adaptive_note.setObjectName("adaptiveResult")
             adaptive_note.setToolTip(bounded_action["reason"])
@@ -901,8 +915,11 @@ def render(window, prepared):
         if not (starting_choice or common_flow or window._guided_footer_action or marked_direction
                 or (review and review["pending"])):
             return
+        replacement = (window._guided_footer_action
+                       and window._guided_footer_action[1] == "adaptive_replace_failed_comparison")
         primary = (
-            window.next_step_button if starting_choice or (retry_selected and direction_pinned) else
+            window.next_step_button if starting_choice or replacement
+            or (retry_selected and direction_pinned) else
             window.review_next_button if review and review["pending"]
             and not window.review_next_button.isHidden()
             else window.next_step_button if window._guided_footer_action
@@ -1052,8 +1069,16 @@ def render(window, prepared):
         card.setProperty("pilotCandidate", candidate.candidate_id)
         layout = QVBoxLayout(card)
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        candidate_label = candidate.label
+        if stopped_probe:
+            method = snapshot.attachment_comparison["methods"][candidate.candidate_id]
+            candidate_label = method.title() + " · " + {
+                "baseline_probe": "Starting control points",
+                "cp_probe": "Additional control points",
+                "motion_probe": "Narrower movement kernel",
+            }[bounded_action["purpose"]]
         method_title = QLabel(("Latest attempt · saved for comparison: " if separate_start else "")
-                              + candidate.label)
+                              + candidate_label)
         method_title.setObjectName("sectionTitle")
         layout.addWidget(method_title)
         from diffeoforge.pilot_multiscale_study import marker as multiscale_marker
@@ -1269,7 +1294,7 @@ def render(window, prepared):
             if decision is True and snapshot.attachment_comparison.get("regional_objective"):
                 check = guidance.get("shared_model_checks", {}).get(candidate.candidate_id)
                 if check and check["available"]:
-                    next_check = action(layout,
+                    next_check = action(window.content_layout if accepted_to_common else layout,
                         f"Prepare atlas-model check · {info['target']} · Test "
                         f"{info['screen_trials_spent']}", "shared_check", candidate.candidate_id,
                         available=guidance.get("allowed", {}).get(candidate.candidate_id, False),

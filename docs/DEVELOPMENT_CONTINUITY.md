@@ -1,5 +1,22 @@
 # Development continuity
 
+## dev261 — stable adaptive comparisons
+
+New local comparisons keep the baseline material and protections across
+control-point and movement-width tests. The native reader and moving
+surfaces use double precision. A fixed scale accounts for the combined
+influence of nearby controls. The optimizer, iteration and time limits,
+numerical checks and explicit anatomical review remain in force.
+
+For a verified older wide comparison that stopped on a nonfinite objective
+or gradient, **Prepare new adaptive correction** reuses the saved starting
+fit and marks in a new action. **Run** is separate. A missing comparison is
+reported as incomplete. Existing trials, reservations and approvals are
+preserved. When another form is next, the separate atlas-model check also
+stays visible outside the collapsed individual results.
+See [adaptive comparisons](BOUNDED_ADAPTIVE_CORRECTION.md)
+and [step scaling](PILOT_REGIONAL_COORDINATES.md).
+
 ## dev260 — finishing checks on a saved adaptive fit
 
 An adaptive stage whose optimizer finished but whose surface checks failed

@@ -169,13 +169,15 @@ def test_new_profile_is_explicit_and_sealed():
     with pytest.raises(ValueError, match="probe profile"):
         contract(probe_profile="unrecognized")
     assert adaptive._contract(contract(probe_profile=adaptive.WIDE_PROBES))["probe_profile"]
+    assert adaptive._contract(contract(probe_profile=adaptive.STABLE_PROBES))["probe_profile"]
 
 
 @pytest.mark.parametrize("exception", [
     None, "legacy", "bad_checks", "protection", "no_work", "tradeoff", "gain", "target"
 ])
-def test_plateau_needs_three_qualified_matched_probes(tmp_path, exception):
-    profile = None if exception == "legacy" else adaptive.WIDE_PROBES
+@pytest.mark.parametrize("local_profile", [adaptive.WIDE_PROBES, adaptive.STABLE_PROBES])
+def test_plateau_needs_three_qualified_matched_probes(tmp_path, exception, local_profile):
+    profile = None if exception == "legacy" else local_profile
     root, state = create(tmp_path, probe_profile=profile)
     for purpose in ("warm", *adaptive._PROBES):
         assert adaptive.next_decision(state)["kind"] == "stage"

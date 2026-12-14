@@ -23,9 +23,13 @@ def declaration(config):
 def clear_runtime_markers(config):
     """Remove the complete regional runtime contract from a cohort staging config."""
     from diffeoforge.reference_python_child_isolation import declaration as child_isolation
+    from diffeoforge.reference_surface_gather import DOUBLE_GATHER
 
     child_isolation(config)
     provenance = config.get("project", {}).get("parameter_provenance", {})
+    if provenance.get("surface_gather") == DOUBLE_GATHER:
+        # Float64 applies only to this regional adaptive optimization.
+        config["runtime"]["precision"] = "float32"
     for name in (
         "finite_accepted_guard", "pilot_review", "pilot_live_preview",
         "surface_gather", "regional_conditioning", "python_child_isolation",
@@ -129,13 +133,22 @@ def extend_engine_files(config, subject_count, rendered):
     gather = config["project"].get("parameter_provenance", {}).get("surface_gather")
     if gather is not None:
         from diffeoforge.reference_surface_gather import DECLARATION as GATHER
+        from diffeoforge.reference_surface_gather import DOUBLE_GATHER, DOUBLE_SOURCE
         from diffeoforge.reference_surface_gather import SOURCE as GATHER_SOURCE
 
-        if gather != GATHER:
+        if gather == DOUBLE_GATHER:
+            from diffeoforge.reference_python_child_isolation import declaration as isolation
+
+            if not isolation(config) or config["runtime"]["precision"] != "float64":
+                raise ConfigurationError("Guarded Float64 surfaces require isolated Float64 runs")
+            source = DOUBLE_SOURCE
+        elif gather == GATHER:
+            source = GATHER_SOURCE
+        else:
             raise ConfigurationError("Unsupported deterministic CPU surface gather declaration")
-        result["cpu_surface_gather.py"] = GATHER_SOURCE
+        result["cpu_surface_gather.py"] = source
         policy["surface_gather"] = dict(
-            declaration=dict(GATHER), sha256=hashlib.sha256(GATHER_SOURCE).hexdigest()
+            declaration=dict(gather), sha256=hashlib.sha256(source).hexdigest()
         )
     coordinates = config['project'].get('parameter_provenance', {}).get('regional_conditioning')
     if coordinates:

@@ -1,8 +1,69 @@
 """Run-local deterministic CPU triangle indexing for newly prepared guarded fits."""
 
 DECLARATION = {"version": "deterministic-cpu-surface-gather-v1"}
+DOUBLE_GATHER = {"version": "bounded-float64-surface-gather-v2"}
 
-SOURCE = br'''"""Equivalent CPU vertex selection with reproducible gradient accumulation."""
+
+def stable_profile(record):
+    from diffeoforge.pilot_adaptive_fit import STABLE_PROBES
+
+    marker = ((record.get("guided") or {}).get("strategy") or {}).get("adaptive_fit") or {}
+    return marker.get("contract", {}).get("probe_profile") == STABLE_PROBES
+
+
+def double_surface(config):
+    """This higher precision is local to the protected single-specimen fit."""
+    return config.get("project", {}).get("parameter_provenance", {}).get(
+        "surface_gather"
+    ) == DOUBLE_GATHER
+
+
+def prepare_candidate(config, record):
+    """Apply regional hooks after reconstructing the exact continuation settings."""
+    from diffeoforge.reference_finite_accepted_guard import mark_new_configuration
+    from diffeoforge.reference_python_child_isolation import mark as isolate_children
+    from diffeoforge.regional_continuation import marker as continuation
+
+    provenance = config["project"].get("parameter_provenance", {})
+    inherited = bool(continuation(record) and provenance.get("surface_gather") == DOUBLE_GATHER)
+    mark_new_configuration(config)
+    if not inherited:
+        isolate_children(config, record)
+    mark_bounded(config, record, inherited=inherited)
+
+
+def mark_bounded(config, record, *, inherited=False):
+    """Only newly prepared stable comparisons opt in, including their successors."""
+    if not (stable_profile(record) or inherited):
+        return
+    from diffeoforge.config import ConfigurationError
+    from diffeoforge.regional_continuation import marker as continuation
+
+    # A same-objective successor must already have inherited its exact precision.
+    if continuation(record):
+        if not inherited:
+            raise ConfigurationError("The saved adaptive surface declaration changed")
+    else:
+        config["runtime"]["precision"] = "float64"
+    config["project"]["parameter_provenance"]["surface_gather"] = dict(DOUBLE_GATHER)
+    validate_candidate(config, record)
+
+
+def validate_candidate(config, record):
+    """Recheck the sealed numerical profile before reserving native work."""
+    from diffeoforge.config import ConfigurationError
+    from diffeoforge.reference_python_child_isolation import declaration as isolation
+
+    gather = config.get("project", {}).get("parameter_provenance", {}).get("surface_gather")
+    if (stable_profile(record) or gather == DOUBLE_GATHER) and (
+        gather != DOUBLE_GATHER
+        or config["runtime"]["precision"] != "float64"
+        or not isolation(config)
+    ):
+        raise ConfigurationError("The adaptive fit requires its guarded Float64 surface model")
+
+
+_HEADER = br'''"""Equivalent CPU vertex selection with reproducible gradient accumulation."""
 import hashlib
 import inspect
 import json
@@ -35,7 +96,9 @@ def install(context):
             or hashlib.sha256(Path(native).read_bytes()).hexdigest() != NATIVE_SHA):
         raise ValueError('CPU surface gather requires the qualified original native method')
 
-    def selected(points, triangles, tensor_scalar_type=default.tensor_scalar_type,
+'''
+
+_LEGACY = br'''    def selected(points, triangles, tensor_scalar_type=default.tensor_scalar_type,
                  tensor_integer_type=default.tensor_integer_type, device='cpu'):
         if torch.device(device).type != 'cpu':
             return original(points, triangles, tensor_scalar_type, tensor_integer_type, device)
@@ -47,7 +110,9 @@ def install(context):
         assert torch.device(device) == centers.device == normals.device
         return centers, normals
 
-    SurfaceMesh._get_centers_and_normals = staticmethod(selected)
+'''
+
+_RECEIPT = br'''    SurfaceMesh._get_centers_and_normals = staticmethod(selected)
     SurfaceMesh._df_cpu_surface_gather = True
     context.verify_content()
     with (context.root / 'output/surface-gather-runtime.json').open('x') as stream:
@@ -56,3 +121,44 @@ def install(context):
                        cpu_threads=torch.get_num_threads(),
                        mathematical_formula='unchanged', gradient_tolerance='unchanged'), stream)
 '''
+
+SOURCE = _HEADER + _LEGACY + _RECEIPT
+
+# SurfaceMesh captures its constructor and cached-reader precision in function
+# defaults *before* Deformetrica processes model.xml. Both have to agree with the
+# precision of the later dynamic (deformed) surface, even on the first read.
+_DOUBLE = br'''    if context.manifest['effective_config']['runtime']['precision'] != 'float64':
+        raise ValueError('The protected adaptive surface model must use Float64')
+    original_get = SurfaceMesh.get_centers_and_normals
+
+    def selected(points, triangles, tensor_scalar_type=torch.DoubleTensor,
+                 tensor_integer_type=default.tensor_integer_type, device='cpu'):
+        if points.dtype != torch.float64 or tensor_scalar_type is not torch.DoubleTensor:
+            raise RuntimeError('Adaptive surface coordinates lost Float64 precision')
+        points = utilities.move_data(points, dtype=tensor_scalar_type, device=device)
+        triangles = utilities.move_data(triangles, dtype=tensor_integer_type, device=device)
+        a, b, c = (torch.index_select(points, 0, triangles[:, i]) for i in range(3))
+        centers = (a + b + c) / 3.
+        normals = torch.cross(b - a, c - a, dim=1) / 2
+        # Exactly the native varifold denominator. Never repair, clip, or
+        # remove a face. Reject a true collapse before native normalization.
+        lengths = torch.norm(normals.detach(), 2, 1)
+        if (not lengths.numel() or not torch.isfinite(centers.detach()).all()
+                or not (torch.isfinite(lengths) & (lengths > 0)).all()):
+            raise RuntimeError('Invalid or zero-area Float64 surface triangle. '
+                               'Inspect the saved starting surface before retrying.')
+        return centers, normals
+
+    def get(self, points=None, tensor_scalar_type=torch.DoubleTensor,
+            tensor_integer_type=default.tensor_integer_type, device='cpu'):
+        if tensor_scalar_type is not torch.DoubleTensor:
+            raise RuntimeError('Adaptive surface normals require Float64 precision')
+        return original_get(self, points, tensor_scalar_type, tensor_integer_type, device)
+
+    SurfaceMesh.get_centers_and_normals = get
+'''
+
+DOUBLE_SOURCE = (
+    _HEADER.replace(repr(DECLARATION).encode(), repr(DOUBLE_GATHER).encode())
+    + _DOUBLE + _RECEIPT
+)

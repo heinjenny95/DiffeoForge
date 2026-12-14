@@ -368,7 +368,7 @@ def prepare(arguments):
         outside_limit=tolerance,
         wall_seconds=WALL_SECONDS,
         residual_start=residual_start,
-        probe_profile=policy.WIDE_PROBES,
+        probe_profile=policy.STABLE_PROBES,
         now=action_started,
     )
     baseline = native.baseline_receipt(
@@ -520,7 +520,10 @@ def authorize_launch(root, manifest, candidate_id):
     candidate = snapshot.candidates[0]
     if candidate.status != "pending" or candidate.attempts != 0:
         raise ValueError("An adaptive child cannot restart an attempted or unverified native run")
+    from diffeoforge.reference_surface_gather import validate_candidate
+
     config = load_config(candidate.config_path)
+    validate_candidate(config, record)
     if (
         config["optimization"]["max_iterations"] != mark["plan"]["iterations"]
         or not config["optimization"]["freeze_template"]
@@ -989,7 +992,7 @@ def _next_child(current, ledger, state, context, decision):
             cp_snapshot = _snapshot(cp_stage["receipt"]["reference"])
             cp_info = _record(cp_snapshot)["controls"]
             basis = _basis(cp_snapshot.study_directory / cp_info["copy"], cp_info["spacing"])
-            wide = state.contract.get("probe_profile") == policy.WIDE_PROBES
+            wide = policy.wide_probes(state.contract)
             args["values"]["deformation_kernel_width"] *= 0.5 if wide else 0.7
         args["values"]["initial_control_point_spacing"] = basis["spacing"]
     else:
