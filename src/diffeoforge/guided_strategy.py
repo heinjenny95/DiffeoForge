@@ -204,7 +204,7 @@ def _read_state(snapshot):
                 and not snapshot.attachment_comparison.get("regional_objective")):
             covered.add(info["target"])
     from diffeoforge.guided_feedback import presentation
-    from diffeoforge.method_comparison_followup import provisional_comparison
+    from diffeoforge.method_comparison_followup import provisional_comparison, screen_references
 
     result = dict(preferred=preferred, checked=len(covered), total=len(info["pilot_order"]),
                 phase=info["phase"], preference=preference, cases=cases, last_adjustment=last,
@@ -232,6 +232,10 @@ def _read_state(snapshot):
         seed = refinement.get("reference") if refinement.get("initialization") == "nested" else None
         result["common_capacity_start"] = start_description(capacity, info["target"], seed)
     result["provisional_comparison"] = provisional_comparison(snapshot, context=result)
+    if (len(snapshot.candidates) == 2 and info["phase"] == "screen"
+            and any(c.candidate_id not in snapshot.visual_reviews for c in snapshot.candidates)
+            and not preference):
+        result["screen_references"] = screen_references(snapshot)
     from diffeoforge.guided_early_density import preview as density_comparison
 
     result["density_comparisons"] = {
@@ -370,7 +374,11 @@ def prepare_proposals(snapshot, context):
             and all(snapshot.visual_reviews.get(c.candidate_id) is False
                     for c in snapshot.candidates)
         )
-        if context["method_choice_pending"]:
+        # A mark on one arm of a still unrated pair must not choose that method
+        # or replace the comparison with its proposed correction.
+        if context["method_choice_pending"] or (
+            context.get("screen_references") and not any(snapshot.visual_reviews.values())
+        ):
             context["fit_direction"] = None
             return context
         for candidate in snapshot.candidates:
@@ -1249,9 +1257,20 @@ def transition(snapshot, action, identifier, *, goal=None):
         return (select(snapshot.study_directory, identifier, goal) if action == "select_start"
                 else save_feedback(snapshot.study_directory, identifier, goal))
     if action == "prefer":
-        reference = _reference(snapshot, identifier)
+        evidence = {}
+        if goal is not None:
+            from diffeoforge.method_comparison_followup import verify_paired_preview
+
+            references = verify_paired_preview(snapshot, goal)
+            if identifier not in references:
+                raise ValueError("Choose a displayed method.")
+            reference = references[identifier]
+            evidence["paired_preview"] = goal
+        else:
+            reference = _reference(snapshot, identifier)
         study._append_event(snapshot.study_directory, "guided_method_preference", dict(
-            preference=reference, anatomical_approval_created=False, optimizer_started=False))
+            preference=reference, anatomical_approval_created=False, optimizer_started=False,
+            **evidence))
         return study.load_reference_calibration_study(snapshot.study_directory)
     if guided.record(snapshot)["phase"] == "joint" and action not in {"recover", "recover_start"}:
         raise ValueError("Review the joint fit, or refine a failed form before continuing")

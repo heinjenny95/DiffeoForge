@@ -502,6 +502,11 @@ def verified_endpoint(directory, stage):
         raise ValueError("Unknown transfer stage")
     root = Path(directory).resolve()
     d = verified_inputs(root)
+    return _receipt_endpoint(root, stage, d)
+
+
+def _receipt_endpoint(root, stage, d):
+    """Verify a saved result against its contract. Execution also needs verified_inputs."""
     receipt = _receipt(root, stage)
     saved = receipt["endpoint"]
     run = Path(saved["run_directory"]).resolve()
@@ -538,6 +543,25 @@ def verified_endpoint(directory, stage):
     ):
         raise ValueError("The native endpoint does not belong to this approved reference")
     return dict(saved, retention=receipt["retention"])
+
+
+def preview_surfaces(directory, choice, stage):
+    """Load display references from the exact sealed copies, without replaying the pilot."""
+    from diffeoforge.anatomy_retention import SurfaceEvidence
+
+    root = Path(directory).resolve()
+    d = contract(root)
+    if d["choice"] != choice or stage not in ("approved", "projection", "original"):
+        raise ValueError("This transfer belongs to a different comparison.")
+
+    def asset(name):
+        row = d["assets"][name]
+        return SurfaceEvidence(study._safe_study_path(root, row["copy"]), row["sha256"])
+
+    if stage == "approved":
+        return asset("original"), asset("approved")
+    saved = _receipt_endpoint(root, stage, d)
+    return asset("original"), SurfaceEvidence(Path(saved["path"]), saved["sha256"])
 
 
 class ProjectionRunner:

@@ -329,6 +329,82 @@ def test_preparation_creates_only_new_action_and_normalizes_warm_field(action):
     assert result.visual_reviews == {}
 
 
+def test_large_regional_evidence_round_trips_compact_and_indented(action):
+    # Per-face flags nested in a prior fit can exceed 4 MiB when pretty printed.
+    flags = [[n, n + 1] for n in range(90_000)]
+    action.arguments["feedback"]["global_baseline"] = {
+        "regional_quality": {"preexisting_intersection_flags": flags},
+    }
+    result = orchestration.prepare(action.arguments)
+    mark = orchestration.marker(result.attachment_comparison)
+    path = Path(mark["ledger"]).parent / "action.json"
+    compact = path.read_bytes()
+    _, state, context = orchestration._context(mark)
+    assert compact == study._canonical_json(context).encode("utf-8")
+    assert context["feedback"]["global_baseline"]["regional_quality"][
+        "preexisting_intersection_flags"
+    ] == flags
+    legacy = study._canonical_json(context, indent=2).encode("utf-8")
+    assert len(compact) < 4 * 1024**2 < len(legacy)
+    path.write_bytes(legacy)
+    _, reopened, restored = orchestration._context(mark)
+    assert reopened.head == state.head and restored == context
+    assert path.read_bytes() == legacy and not action.launches
+
+
+def test_oversize_preparation_does_not_claim_a_directory(action, monkeypatch):
+    monkeypatch.setattr(orchestration, "_ACTION_LIMIT", 128)
+    with pytest.raises(ValueError, match="No new fit was prepared"):
+        orchestration.prepare(action.arguments)
+    assert not list(action.base.study_directory.parent.glob("adaptive-fit-*"))
+    assert not action.launches
+
+
+def test_extension_size_failure_keeps_the_single_extension_available(action, monkeypatch):
+    child = orchestration.prepare(action.arguments)
+    finished = orchestration.run(action.Runner(child.study_directory))
+    offer = orchestration.presentation(finished)["extension"]
+    assert offer
+    with monkeypatch.context() as scoped:
+        # A failed write must not consume the one permitted extension directory.
+        original = orchestration._create_action
+
+        def too_large(directory, value):
+            scoped.setattr(orchestration, "_ACTION_LIMIT", 128)
+            original(directory, value)
+
+        scoped.setattr(orchestration, "_create_action", too_large)
+        with pytest.raises(ValueError, match="No new fit was prepared"):
+            orchestration.prepare_extension(finished, offer)
+    assert orchestration.presentation(finished)["extension"] == offer
+    assert not (finished.study_directory.parent / "extension-300").exists()
+
+
+def test_action_byte_limits_are_distinct_from_pointer_limits(tmp_path, monkeypatch):
+    path = tmp_path / "action.json"
+    monkeypatch.setattr(orchestration, "_ACTION_LIMIT", 10)
+    monkeypatch.setattr(orchestration, "_POINTER_LIMIT", 8)
+    with pytest.raises(ValueError, match="missing"):
+        orchestration._read(path)
+    with pytest.raises(ValueError, match="saved evidence"):
+        orchestration._create_action(tmp_path / "new", {"a": "éé"})
+    path.write_bytes('{"a":"é"}'.encode())
+    assert orchestration._read(path) == {"a": "é"}
+    pointer = path.with_name("fit-search-latest.json")
+    pointer.write_bytes(path.read_bytes())
+    with pytest.raises(ValueError, match="fit-search-latest.json exceeds"):
+        orchestration._read(pointer)
+    path.write_bytes(path.read_bytes() + b" ")
+    with pytest.raises(ValueError, match="action.json exceeds"):
+        orchestration._read(path)
+    path.write_bytes(b"NaN")
+    with pytest.raises(ValueError, match="Nonfinite"):
+        orchestration._read(path)
+    monkeypatch.setattr(Path, "is_symlink", lambda _: True)
+    with pytest.raises(ValueError, match="link"):
+        orchestration._read(path)
+
+
 def test_stale_adaptive_prepare_refuses_refined_material_before_sealing(
     tmp_path, monkeypatch, action,
 ):

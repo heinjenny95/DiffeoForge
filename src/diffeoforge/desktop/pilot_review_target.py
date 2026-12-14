@@ -69,10 +69,14 @@ def choose(snapshot, guidance, info):
         and (guidance.get("feedback", {}).get(repair.candidate_id) or {}).get(
             "current_inspected") is True
     )
-    # Once both methods have decisions, reopen the method the researcher is
-    # working on. A required review of the other method still takes priority.
-    if feedback_only or (scope == "individual" and repair is not None
-                         and all(c.candidate_id in snapshot.visual_reviews for c in completed)):
+    # A preference from the settled comparison makes the other arm optional,
+    # even when the chosen arm already had a rating and the other did not.
+    paired_choice = (guidance.get("provisional_comparison", {}).get("eligible")
+                     and (guidance.get("preference") or {}).get("candidate_id")
+                     == direction.get("identifier"))
+    if feedback_only or (scope == "individual" and repair is not None and (
+        paired_choice or all(c.candidate_id in snapshot.visual_reviews for c in completed)
+    )):
         candidate = repair
     pending = candidate.candidate_id not in snapshot.visual_reviews and not feedback_only
     name = info["target"] or f"{snapshot.plan.pilot_subject_count} forms"

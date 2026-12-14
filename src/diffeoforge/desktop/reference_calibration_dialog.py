@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSpinBox,
+    QStackedLayout,
     QVBoxLayout,
     QWidget,
 )
@@ -1747,14 +1748,21 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self.resize(1040, 820)
         self.setMinimumSize(850, 650)
 
-        root = QVBoxLayout(self)
+        shell = QVBoxLayout(self)
         title = QLabel("Automatic staged pilot calibration")
         self.pilot_title = title
         title.setObjectName("title")
         header = QHBoxLayout()
         header.addWidget(title, 1)
         header.addWidget(self.full_screen_button)
-        root.addLayout(header)
+        shell.addLayout(header)
+        self._projection_page = None
+        self._pilot_pages = QStackedLayout()
+        shell.addLayout(self._pilot_pages, 1)
+        self._pilot_body = QWidget()
+        self._pilot_pages.addWidget(self._pilot_body)
+        root = QVBoxLayout(self._pilot_body)
+        root.setContentsMargins(0, 0, 0, 0)
         root.addWidget(self._thread_pool.indicator)
         boundary = QLabel(
             "Run the options in this stage, then inspect every specimen before advancing."
@@ -2163,8 +2171,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 for index in range(item.layout().count()):
                     yield from child_widgets(item.layout().itemAt(index))
 
-        while root.indexOf(self.progress) > 3:
-            item = root.takeAt(3)
+        while root.indexOf(self.progress) > 2:
+            item = root.takeAt(2)
             visibility = [(widget, widget.isHidden()) for widget in child_widgets(item)]
             if item.widget() is not None:
                 options_layout.addWidget(item.widget())
@@ -2210,6 +2218,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         # Moving the guide out of the main layout changes the scroll insertion index.
         root.insertLayout(content_index - 1, workspace, 1)
         details_toggle = QPushButton("Details")
+        self._details_toggle = details_toggle
         details_toggle.setCheckable(True)
         details_toggle.setChecked(True)
         details_toggle.toggled.connect(self.details_pane.setVisible)
@@ -3354,7 +3363,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
 
     def _perform_final_next_step(self) -> None:
         if (self._worker is not None or self._restoring_search
-                or self._view_loading or self._review_saving):
+                or self._view_loading or self._review_saving
+                or getattr(self, "_projection_page", None) is not None):
             return
         guided_action = getattr(self, "_guided_footer_action", None)
         if guided_action is not None:
@@ -4292,7 +4302,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         )
 
     def _start_pilot(self, **kwargs) -> None:
-        if self._worker is not None or self._review_saving or self._view_loading:
+        if (self._worker is not None or self._review_saving or self._view_loading
+                or getattr(self, "_projection_page", None) is not None):
             return  # Repeated clicks must not replace a still-active worker.
         try:
             self._dispatch_pilot(**kwargs)
@@ -5651,6 +5662,9 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             loader.cancel()
 
     def closeEvent(self, event: QCloseEvent) -> None:
+        if self._projection_page is not None and self._projection_page.operation is not None:
+            event.ignore()
+            return
         if self._review_saving:
             QMessageBox.information(self, "Saving review", "Wait until your review is saved.")
             event.ignore()
@@ -5674,6 +5688,9 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
 
     def reject(self) -> None:
         """Escape must not hide/destroy a running pilot or lose its controller."""
+        if self._projection_page is not None and not self._view_closed:
+            self._projection_page.reject()
+            return
         if self._review_saving:
             return
         self._release_finished_worker()

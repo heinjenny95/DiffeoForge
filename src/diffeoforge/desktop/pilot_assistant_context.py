@@ -44,6 +44,12 @@ def context_for_view(window, view):
         return not button.isHidden() and button.isEnabled() and not running
 
     if not running and getattr(window, "_method_comparison_view", None) is view:
+        if guidance.get("screen_references"):
+            facts["next_reason"] = (
+                "Once both previews are ready, choose Use Current or Use Varifold "
+                "under the fit you prefer. Inspect is optional. Your choice leaves "
+                "the ratings unchanged and starts no fit.")
+            return dict(assistant_actions=labels, facts=facts), callbacks
         if guidance.get("method_choice_pending"):
             from diffeoforge.desktop.guided_pilot import choose_method
 

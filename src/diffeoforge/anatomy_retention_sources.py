@@ -215,7 +215,7 @@ def _joint_parts(snapshot, target, cancelled):
     return parts
 
 
-def pilot_report(directory, candidate_id, target, context_directory, cancelled):
+def pilot_report(directory, candidate_id, target, context_directory, cancelled, progress=None):
     from diffeoforge.pilot_common_review import common_review
 
     with study.calibration_verification_scope():
@@ -225,6 +225,9 @@ def pilot_report(directory, candidate_id, target, context_directory, cancelled):
         if not info:
             raise ValueError("This pilot has no anatomical comparison record")
         candidate = _candidate(current, candidate_id)
+        if progress:
+            progress("Checking the approved fit and its linked pilot surfaces…", None)
+        _check_cancelled(cancelled)
         if info["phase"] == "joint":
             original, marks, stages, lineages = _joint_parts(current, target, cancelled)
             surface, lineages["pilot_joint"] = _surface(candidate, target, cancelled)
@@ -241,7 +244,7 @@ def pilot_report(directory, candidate_id, target, context_directory, cancelled):
             stages.append(_stage("pilot_joint", reason="Open the joint pilot after it completes."))
         stages.append(_stage("atlas", reason="Open the saved full atlas to compare this stage."))
         return assess_stages(target, original, marks, stages,
-                             lineages=lineages, cancelled=cancelled)
+                             lineages=lineages, cancelled=cancelled, progress=progress)
 
 
 def _source_joint(config, target):
@@ -299,11 +302,14 @@ def _atlas_start(report, plan, target):
     return SurfaceEvidence(study._safe_study_path(root, rows[0]["path"]), rows[0]["sha256"])
 
 
-def atlas_report(directory, target, cancelled):
+def atlas_report(directory, target, cancelled, progress=None):
     with study.calibration_verification_scope():
         _check_cancelled(cancelled)
         report = collect_run_report(Path(directory))
         final = _output(report, target)
+        if progress:
+            progress("Checking the saved link between the atlas and the pilot…", None)
+        _check_cancelled(cancelled)
         joint, candidate, plan = _source_joint(report.manifest["effective_config"], target)
         original, marks, stages, lineages = _joint_parts(joint, target, cancelled)
         inputs = [r for r in report.manifest["inputs"] if r["role"] == "subject"
@@ -333,10 +339,10 @@ def atlas_report(directory, target, cancelled):
                              "This run has no separate export from the start of the full atlas.",
                              atlas_template))
         return assess_stages(target, original, marks, stages,
-                             lineages=lineages, cancelled=cancelled)
+                             lineages=lineages, cancelled=cancelled, progress=progress)
 
 
-def projection_report(directory, cancelled):
+def projection_report(directory, cancelled, progress=None):
     """Inspect actual native endpoints on the original in a staged transfer experiment."""
     from diffeoforge.pilot_common_projection import contract, status, verified_endpoint
 
@@ -345,6 +351,9 @@ def projection_report(directory, cancelled):
         data = contract(directory)
         state = status(directory)
         ref = state["approved_reference"]
+        if progress:
+            progress("Checking the approved fit and transfer surfaces…", None)
+        _check_cancelled(cancelled)
         original, approved, _, lineage = approved_source(ref, cancelled)
         stages = [approved]
         for proof, key in (("projection", "transfer"), ("original", "common")):
@@ -362,4 +371,4 @@ def projection_report(directory, cancelled):
             stages.append(_stage(key, SurfaceEvidence(Path(item["path"]), item["sha256"]),
                                  material_template=template))
         return assess_stages(ref["target"], original, data["regions"], stages,
-                             lineages={"approved": lineage}, cancelled=cancelled)
+                             lineages={"approved": lineage}, cancelled=cancelled, progress=progress)

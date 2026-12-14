@@ -46,11 +46,17 @@ class RetentionRow:
 
 
 @dataclass(frozen=True)
-class AnatomyRetentionReport:
+class RetentionSurfaces:
+    """Source identities for display while full-resolution measurements are pending."""
+
     target: str
     original: SurfaceEvidence
     regions: tuple[dict, ...]
     stages: tuple[RetentionStage, ...]
+
+
+@dataclass(frozen=True)
+class AnatomyRetentionReport(RetentionSurfaces):
     rows: tuple[RetentionRow, ...]
     summary: str
     warnings: tuple[tuple[str, str], ...] = ()
@@ -214,7 +220,8 @@ def _interpret(stages, rows, warnings, regions):
     return " ".join(messages)
 
 
-def assess_stages(target, original, regions, stages, *, lineages=None, cancelled=None):
+def assess_stages(target, original, regions, stages, *, lineages=None, cancelled=None,
+                  progress=None):
     """Compare every verified full surface with the same original and review marks."""
     regions = tuple(pilot_regions.validate({target: regions}, {target: original.sha256})[target]
                     if regions else ())
@@ -230,13 +237,23 @@ def assess_stages(target, original, regions, stages, *, lineages=None, cancelled
     patches = None
     templates = {}
     _check_cancelled(cancelled)
+    if progress:
+        progress("Checking the original surface…",
+                 RetentionSurfaces(target, original, regions, stages))
+    _check_cancelled(cancelled)
     original_mesh = _load(original)
+    total = sum(stage.surface is not None for stage in stages)
+    current = 0
     scope = mesh_filter_cancellation(cancelled) if cancelled is not None else nullcontext()
     with scope:
         for stage in stages:
             _check_cancelled(cancelled)
             values = {}
             if stage.surface:
+                current += 1
+                if progress:
+                    progress(f"Measuring surface {current} of {total} ({stage.label})…", None)
+                _check_cancelled(cancelled)
                 lineage = (lineages or {}).get(stage.key)
                 key = stage.surface.sha256, id(lineage)
                 if key in cached:
@@ -245,6 +262,7 @@ def assess_stages(target, original, regions, stages, *, lineages=None, cancelled
                         raise ValueError("The saved anatomy comparison mesh changed")
                 else:
                     fitted = _load(stage.surface)
+                    _check_cancelled(cancelled)
                     distances, notes = _distances(original_mesh, fitted, original.sha256, regions,
                                                   lineage)
                     cached[key] = distances, notes, fitted if fixed_areas else None
@@ -267,6 +285,7 @@ def assess_stages(target, original, regions, stages, *, lineages=None, cancelled
                 if metric in fixed.METRICS and ref is not None and obs is not None:
                     change = "worse" if obs[1] > fixed.LIMIT_PERCENT else "unclear"
                 rows.append(RetentionRow(stage.key, index, metric, ref, obs, change))
+    _check_cancelled(cancelled)
     stages = _stage_notes(stages, rows)
     return AnatomyRetentionReport(target, original, regions, stages, tuple(rows),
                                  _interpret(stages, rows, warnings, regions), tuple(warnings))
@@ -302,16 +321,16 @@ def compare_approved_endpoint(approved_reference, path, sha256, *, regions=None,
 
 
 def prepare_pilot_retention(directory, candidate_id, target, *, context_directory=None,
-                            cancelled=None):
+                            cancelled=None, progress=None):
     from diffeoforge.anatomy_retention_sources import pilot_report
 
-    return pilot_report(directory, candidate_id, target, context_directory, cancelled)
+    return pilot_report(directory, candidate_id, target, context_directory, cancelled, progress)
 
 
-def prepare_atlas_retention(run, target, *, cancelled=None):
+def prepare_atlas_retention(run, target, *, cancelled=None, progress=None):
     from diffeoforge.anatomy_retention_sources import atlas_report
 
-    return atlas_report(run, target, cancelled)
+    return atlas_report(run, target, cancelled, progress)
 
 
 def atlas_retention_targets(config):
@@ -325,7 +344,7 @@ def atlas_retention_targets(config):
     return tuple(labels) if len(set(labels)) == len(labels) else ()
 
 
-def prepare_projection_retention(directory, *, cancelled=None):
+def prepare_projection_retention(directory, *, cancelled=None, progress=None):
     from diffeoforge.anatomy_retention_sources import projection_report
 
-    return projection_report(directory, cancelled)
+    return projection_report(directory, cancelled, progress)

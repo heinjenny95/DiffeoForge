@@ -44,7 +44,7 @@ def test_stage_trace_opens_first_lost_saved_area_and_clears_missing_stage(monkey
     report = AnatomyRetentionReport(
         "specimen.vtk", source, marks, stages, rows, "Area B regressed."
     )
-    dialog = AnatomyRetentionDialog(None, report.target, lambda *, cancelled: report)
+    dialog = AnatomyRetentionDialog(None, report.target, lambda *, cancelled, progress: report)
     try:
         dialog._loaded("report", pending.pop()[1]())
         assert dialog.stage.currentData() == "transfer" and dialog.area.currentData() == 1

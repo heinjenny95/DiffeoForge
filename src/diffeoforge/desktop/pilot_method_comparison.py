@@ -42,6 +42,8 @@ class MethodPreview(QWidget):
 
     def __init__(self, root, candidate, subject, parent):
         super().__init__(parent)
+        self.identifier = candidate.candidate_id
+        self.models = None
         self.stack = QStackedLayout(self)
         self.stack.setContentsMargins(0, 0, 0, 0)
         placeholder = QWidget()
@@ -60,8 +62,7 @@ class MethodPreview(QWidget):
         loading.addStretch()
         self.stack.addWidget(placeholder)
         self.canvas = CalibrationComparisonCanvas3D(show_inspection_hints=False,
-                                                    fit_review_viewport=True,
-                                                    method_overview=True)
+                                                    fit_review_viewport=True)
         self.canvas.setMinimumHeight(248)
         self.canvas.original_detail.hide()
         self.stack.addWidget(self.canvas)
@@ -72,7 +73,10 @@ class MethodPreview(QWidget):
                                      lambda: _load_pair(root, candidate, subject))
 
     @Slot(object, object)
-    def _loaded(self, _key, models):
+    def _loaded(self, key, models):
+        if key != self.identifier:
+            return
+        self.models = models
         self.canvas.set_models(*models)
         self.stack.setCurrentWidget(self.canvas)
         self.modelsReady.emit()
@@ -81,6 +85,14 @@ class MethodPreview(QWidget):
     def _failed(self, _key, error):
         self.progress.hide()
         self.message.setText("Preview unavailable\n" + error)
+
+    def display_scope(self):
+        if (self.models is None or self.stack.currentWidget() is not self.canvas
+                or not self.canvas.comparison_ready
+                or self.canvas.original_model is not self.models[0]
+                or self.canvas.reconstruction_model is not self.models[1]):
+            return None
+        return "original" if self.canvas.full_resolution_ready else "preview"
 
 
 def render(window, prepared, info, *, choose, inspect):
@@ -100,6 +112,8 @@ def render(window, prepared, info, *, choose, inspect):
     layout.addLayout(grid)
     detail = [f"{guidance['total']} selected specimens", "", "Elapsed time"]
     previews = []
+    direct_buttons = []
+    references = guidance.get("screen_references")
     for column, candidate in enumerate(candidates):
         method = methods[candidate.candidate_id].title()
         card = QFrame()
@@ -123,7 +137,7 @@ def render(window, prepared, info, *, choose, inspect):
         decision = snapshot.visual_reviews.get(candidate.candidate_id)
         usable = guidance.get("allowed", {}).get(candidate.candidate_id, False)
         state = ("Suitable fit" if decision is True else "Needs improvement"
-                 if decision is False else "Awaiting review")
+                 if decision is False else "Not rated" if references else "Awaiting review")
         if decision is not None and not usable:
             state += " · checks failed"
         bottom = QHBoxLayout()
@@ -131,13 +145,21 @@ def render(window, prepared, info, *, choose, inspect):
         status.setWordWrap(True)
         bottom.addWidget(status, 1)
         use = QPushButton("Use " + method)
-        use.setEnabled(decision is not None and usable)
-        use.setObjectName("primary" if use.isEnabled() else "secondary")
-        use.setToolTip("Inspect and rate the fit first." if decision is None else
-                       "This result failed its required checks." if not usable else
-                       "Use this reviewed fit as the starting method.")
-        use.clicked.connect(lambda _checked=False, c=candidate, approved=decision:
-                            choose("confirm" if approved else "prefer", c.candidate_id))
+        if references and decision is not True:
+            use.setEnabled(False)
+            use.setObjectName("primary")
+            use.setToolTip("Choose a starting method once both previews are ready. "
+                           "This leaves ratings unchanged and starts no fit.")
+            direct_buttons.append((use, candidate.candidate_id))
+        else:
+            use.setEnabled(decision is not None and usable)
+            use.setObjectName("primary" if use.isEnabled() and not guidance.get(
+                "method_choice_pending") else "secondary")
+            use.setToolTip("Inspect and rate the fit first." if decision is None else
+                           "This result failed its required checks." if not usable else
+                           "Use this reviewed fit as the starting method.")
+            use.clicked.connect(lambda _checked=False, c=candidate, approved=decision:
+                                choose("confirm" if approved else "prefer", c.candidate_id))
         bottom.addWidget(use)
         box.addLayout(bottom)
         metrics = candidate.metrics or {}
@@ -150,6 +172,30 @@ def render(window, prepared, info, *, choose, inspect):
     left, right = (preview.canvas for preview in previews)
     left.cameraChanged.connect(right.set_linked_camera)
     right.cameraChanged.connect(left.set_linked_camera)
+
+    def paired_evidence():
+        scopes = {p.identifier: p.display_scope() for p in previews}
+        if not all(scopes.values()) or left.original_model.sha256 != right.original_model.sha256:
+            return None
+        return dict(references=references, display_scopes=scopes)
+
+    def refresh_buttons():
+        ready = paired_evidence() is not None
+        for button, _ in direct_buttons:
+            button.setEnabled(ready)
+
+    def choose_displayed(identifier):
+        # A camera change can precede the next repaint. Recheck at the click itself.
+        evidence = paired_evidence()
+        if evidence is not None:
+            choose("prefer", identifier, evidence)
+
+    for button, identifier in direct_buttons:
+        button.clicked.connect(lambda _checked=False, key=identifier: choose_displayed(key))
+    if direct_buttons:
+        for canvas in (left, right):
+            canvas.fullResolutionReadyChanged.connect(refresh_buttons)
+            canvas.cameraChanged.connect(refresh_buttons)
 
     def share_bounds():
         if not (left.original_model and left.reconstruction_model and right.reconstruction_model):

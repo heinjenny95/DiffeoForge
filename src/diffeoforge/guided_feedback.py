@@ -64,7 +64,23 @@ def _local_events(snapshot, identifier=None):
 
 
 def inspected(snapshot, identifier):
-    return identifier in snapshot.visual_reviews or any(_local_events(snapshot, identifier))
+    if identifier in snapshot.visual_reviews or any(_local_events(snapshot, identifier)):
+        return True
+    if len(snapshot.candidates) != 2 or (guided.record(snapshot) or {}).get("phase") != "screen":
+        return False
+    # A direct method choice witnesses both settled overlays. No rating, approval
+    # or individual feedback is implied by this display evidence.
+    for event in reversed(study._load_events(snapshot.study_directory)):
+        if event["event"] == "guided_method_preference" and "paired_preview" in event:
+            from diffeoforge.method_comparison_followup import verify_paired_preview
+
+            refs = verify_paired_preview(snapshot, event["paired_preview"])
+            if (event["preference"] not in refs.values()
+                    or event.get("anatomical_approval_created") is not False
+                    or event.get("optimizer_started") is not False):
+                raise ValueError("The saved method choice no longer matches this pair.")
+            return identifier in refs
+    return False
 
 
 def verify_reference(ref):

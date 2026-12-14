@@ -348,8 +348,9 @@ def render(window, prepared):
         else "Suitable fit saved"
         if regional_accepted
         else "Improve the fit"
-        if info.get("goal") or (guidance["preferred"] and any(
-            value is False for value in snapshot.visual_reviews.values()))
+        if info.get("goal") or (guidance["preferred"] and (
+            guidance.get("fit_direction") or any(
+                value is False for value in snapshot.visual_reviews.values())))
         else "Check another form"
         if info["phase"] == "validate"
         else "Choose a starting method: Current or Varifold"
@@ -939,10 +940,10 @@ def render(window, prepared):
                         window._view_loading or window._view_closed or window._review_saving
                         or window._worker or window._restoring_search))
 
-        def choose(kind, identifier):
+        def choose(kind, identifier, evidence=None):
             if current_view():
                 window._start_pilot(adaptive=False,
-                                    guided_action=("adaptive_" + kind, identifier, None))
+                                    guided_action=("adaptive_" + kind, identifier, evidence))
 
         def inspect(candidate):
             if current_view():
@@ -952,9 +953,10 @@ def render(window, prepared):
         window.next_step_button.hide()
         window.review_next_button.hide()
         window.progress.hide()
-        window.status.setText("Choose a starting method." if all(
-            c.candidate_id in snapshot.visual_reviews for c in completed
-        ) else "Inspect and rate the fits.")
+        can_choose = guidance.get("screen_references") or all(
+            c.candidate_id in snapshot.visual_reviews for c in completed)
+        window.status.setText("Choose a starting method." if can_choose
+                              else "Inspect and rate the fits.")
         window.status.hide()
         return
 
@@ -1280,7 +1282,9 @@ def render(window, prepared):
                     "alignment before retrying; it cannot be a starting fit.")
                 explanation.setWordWrap(True)
                 layout.addWidget(explanation)
-            if (decision is False and valid and not unresolved and not method_choice
+            can_switch = (already_inspected and decision is None
+                          and guidance.get("provisional_comparison", {}).get("eligible"))
+            if ((decision is False or can_switch) and valid and not unresolved and not method_choice
                     and guidance["preferred"] != method and info["phase"] != "joint"):
                 action(layout, "Use " + candidate.label + " as starting method → improve",
                        "prefer", candidate.candidate_id)

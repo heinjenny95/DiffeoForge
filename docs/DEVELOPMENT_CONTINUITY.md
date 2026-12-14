@@ -1,5 +1,25 @@
 # Development continuity
 
+## dev258 — pilot corrections and comparisons
+
+Adaptive preparation writes compact UTF-8 action metadata and checks the byte
+count before creating a new action or extension. The reader accepts existing
+indented action files up to 16 MiB. Search pointers retain their 4 MiB limit.
+The ledger still verifies the original content digest, marks, starting field
+and effort. If an earlier preparation stopped before linking the new study,
+reopen the last reviewed study and prepare the correction again. Starting it
+requires an explicit Run.
+
+The first Current and Varifold comparison lets the researcher pick a starting
+method when both matching overlays have settled. The saved preference records
+both views and leaves visual ratings unchanged. The orange original uses the
+same line weight and opacity as individual inspection.
+
+The common fit opens inside the pilot. Its preview shows a saved surface while
+progress and elapsed time describe the current operation. Preparation, execution
+and approval remain separate. The anatomy trace loads verified previews while
+full-resolution measurements continue in the background.
+
 ## dev257 — consistent desktop previews
 
 The workflow palette applies at startup and when switching themes. Check the

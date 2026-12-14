@@ -1,24 +1,53 @@
-"""Explicit bounded transfer and original-target refit, supervised by the native runner."""
+"""A common fit uses the existing pilot window and its ordinary review workflow."""
 
 from functools import partial
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QElapsedTimer, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
-    QDialog,
+    QCheckBox,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
+    QWidget,
 )
 
+from diffeoforge.desktop.calibration_comparison_widget import CalibrationComparisonCanvas3D
 from diffeoforge.desktop.notifications import notify
+from diffeoforge.desktop.pilot_preview import load_pilot_preview
 from diffeoforge.desktop.preview_mesh_loader import PreviewMeshLoader
 
 
-class CommonProjectionDialog(QDialog):
+def _saved_preview(directory, choice, stage):
+    """Keep the saved comparison independent of live progress and approval."""
+    from diffeoforge.anatomy_retention_sources import approved_source
+    from diffeoforge.pilot_common_projection import preview_surfaces
+    from diffeoforge.reference_calibration_study import calibration_verification_scope
+
+    ref = choice["approved_reference"]
+    if ref["target"] != choice["target"]:
+        raise ValueError("The approved fit belongs to another specimen.")
+    with calibration_verification_scope():
+        if stage == "approved" and not directory.exists():
+            original, approved, _, _ = approved_source(ref)
+            fit = approved.surface
+        else:
+            original, fit = preview_surfaces(directory, choice, stage)
+        models = load_pilot_preview(original.path), load_pilot_preview(fit.path)
+        if (models[0].sha256, models[1].sha256) != (original.sha256, fit.sha256):
+            raise ValueError("The saved surfaces changed. Reopen the pilot.")
+        return models
+
+
+class CommonProjectionDialog(QWidget):
+    """Inline pilot page. The parent owns window controls and close protection."""
+
+    finished = Signal()
     progress = Signal(object)
 
     def __init__(self, parent, snapshot, choice):
@@ -35,35 +64,102 @@ class CommonProjectionDialog(QDialog):
         self.stage_finished = False
         self._finished_operation = None
         self.recovery_run = None
-        self.setProperty("processRecordingPilotReview", True)
-        self.setWindowTitle("Transfer approved anatomy to the common model")
-        self.resize(640, 290)
         layout = QVBoxLayout(self)
-        title = QLabel(choice["target"])
-        title.setTextFormat(Qt.TextFormat.PlainText)
-        title.setObjectName("heading")
-        title.setWordWrap(True)
-        layout.addWidget(title)
-        count = choice.get("approved_region_count", 0)
-        area_note = f" and {count} saved {'area' if count == 1 else 'areas'}" if count else ""
-        instruction = QLabel(
-            "Test the approved shape on the shared control points. "
-            f"Compare the whole specimen{area_note} with the original before starting the next fit."
-        )
-        instruction.setWordWrap(True)
-        layout.addWidget(instruction)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setAccessibleName("Common fit progress")
+        layout.addWidget(self.progress_bar)
+        status_row = QHBoxLayout()
         self.status = QLabel()
         self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.status.setWordWrap(True)
-        layout.addWidget(self.status)
-        self.progress_bar = QProgressBar()
-        self.progress_bar.setAccessibleName("Common fit progress")
-        layout.addWidget(self.progress_bar)
-        layout.addStretch()
+        self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        status_row.addWidget(self.status, 1)
+        self.elapsed = QLabel()
+        self.clock = QElapsedTimer()
+        self.timer = QTimer(self)
+        self.timer.setInterval(1000)
+        self.timer.timeout.connect(self._tick)
+        status_row.addWidget(self.elapsed)
+        layout.addLayout(status_row)
+
+        workspace = QHBoxLayout()
+        layout.addLayout(workspace, 1)
+        body = QVBoxLayout()
+        workspace.addLayout(body, 1)
+        title = QLabel(choice["target"])
+        title.setTextFormat(Qt.TextFormat.PlainText)
+        title.setObjectName("pilotScope")
+        title.setWordWrap(True)
+        title.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        body.addWidget(title)
+        self.preview = PreviewMeshLoader(self)
+        self.preview.loaded.connect(self._preview_ready)
+        self.preview.failed.connect(self._preview_failed)
+        self.preview_stage = None
+        self.loading = QWidget()
+        loading = QVBoxLayout(self.loading)
+        loading.addStretch()
+        self.preview_message = QLabel()
+        self.preview_message.setWordWrap(True)
+        self.preview_message.setTextFormat(Qt.TextFormat.PlainText)
+        self.preview_message.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        loading.addWidget(self.preview_message)
+        self.preview_progress = QProgressBar()
+        self.preview_progress.setAccessibleName("Loading saved surfaces")
+        self.preview_progress.setRange(0, 0)
+        self.preview_progress.setMaximumWidth(150)
+        self.preview_progress.setTextVisible(False)
+        self.preview_progress.setFixedHeight(6)
+        loading.addWidget(self.preview_progress, alignment=Qt.AlignmentFlag.AlignHCenter)
+        loading.addStretch()
+        self.loading.hide()
+        body.addWidget(self.loading, 1)
+        self.preview_panel = QWidget()
+        preview_layout = QVBoxLayout(self.preview_panel)
+        preview_layout.setContentsMargins(0, 0, 0, 0)
+        self.canvas = CalibrationComparisonCanvas3D(
+            show_inspection_hints=False, fit_review_viewport=True
+        )
+        self.canvas.setMinimumHeight(174)
+        self.canvas.original_detail.hide()
+        controls = QHBoxLayout()
+        self.original = QCheckBox("Original (orange)")
+        self.reconstruction = QCheckBox()
+        for box, switch in ((self.original, self.canvas.set_show_original),
+                            (self.reconstruction, self.canvas.set_show_reconstruction)):
+            box.setChecked(True)
+            box.toggled.connect(switch)
+            controls.addWidget(box)
+        controls.addStretch()
+        reset = QPushButton("Reset view")
+        reset.clicked.connect(self.canvas.reset_view)
+        controls.addWidget(reset)
+        preview_layout.addLayout(controls)
+        preview_layout.addWidget(self.canvas, 1)
+        self.preview_panel.hide()
+        body.addWidget(self.preview_panel, 1)
+        self.details_pane = QFrame()
+        self.details_pane.setObjectName("workflowDetails")
+        self.details_pane.setFixedWidth(220)
+        detail = QVBoxLayout(self.details_pane)
+        detail.addWidget(QLabel("Details", objectName="sectionTitle"))
+        count = choice.get("approved_region_count", 0)
+        area_note = f" and {count} saved {'area' if count == 1 else 'areas'}" if count else ""
+        self.stage = QLabel()
+        self.stage.setWordWrap(True)
+        detail.addWidget(self.stage)
+        instruction = QLabel(f"Check the whole specimen{area_note} against the original. "
+                             "The approved individual fit stays saved.")
+        instruction.setWordWrap(True)
+        detail.addWidget(instruction)
+        detail.addStretch()
+        workspace.addWidget(self.details_pane)
         self.inspect = QPushButton("Compare saved anatomy")
         self.inspect.clicked.connect(self._inspect)
-        layout.addWidget(self.inspect)
+        self.inspect.hide()
+        body.addWidget(self.inspect)
         footer = QHBoxLayout()
         self.cancel_run = QPushButton("Cancel safely")
         self.cancel_run.clicked.connect(self._cancel)
@@ -74,10 +170,11 @@ class CommonProjectionDialog(QDialog):
         footer.addWidget(self.refresh_status)
         footer.addStretch()
         self.primary = QPushButton()
+        self.primary.setAutoDefault(False)
         self.primary.setObjectName("primary")
         self.primary.clicked.connect(self._dispatch)
         footer.addWidget(self.primary)
-        self.close_button = QPushButton("Close")
+        self.close_button = QPushButton("Return to pilot")
         self.close_button.clicked.connect(self.reject)
         footer.addWidget(self.close_button)
         layout.addLayout(footer)
@@ -85,11 +182,52 @@ class CommonProjectionDialog(QDialog):
         self.loader.loaded.connect(self._loaded)
         self.loader.failed.connect(self._failed)
         self.finished.connect(self.loader.cancel)
+        self.finished.connect(self.preview.cancel)
         self.progress.connect(self._progress)
         self._refresh()
 
+    def _tick(self):
+        seconds = self.clock.elapsed() // 1000
+        self.elapsed.setText(f"Elapsed  {seconds // 60:02d}:{seconds % 60:02d}")
+
+    def _show_preview(self, stage):
+        if not self.choice.get("approved_reference") or self.preview_stage == stage:
+            return
+        self.preview_stage = stage
+        self.preview_panel.hide()
+        self.preview_message.setText("Verifying and loading saved surfaces…")
+        self.preview_progress.show()
+        self.loading.show()
+        self.preview.request_operation(stage, partial(_saved_preview, self.directory,
+                                                       self.choice, stage))
+
+    def _preview_ready(self, stage, models):
+        try:
+            self.canvas.set_models(*models)
+        except ValueError as exc:
+            self._preview_failed(stage, str(exc))
+            return
+        self.original.setChecked(True)
+        self.reconstruction.setChecked(True)
+        self.reconstruction.setText({
+            "approved": "Approved individual fit (blue)",
+            "projection": "Saved transfer (blue)",
+            "original": "Saved common fit (blue)",
+        }[stage])
+        self.loading.hide()
+        self.preview_panel.show()
+
+    def _preview_failed(self, _stage, message):
+        self.preview_stage = None
+        self.preview_progress.hide()
+        self.preview_message.setText("Saved preview unavailable\n" + message)
+
     def _start(self, operation, text, fn):
         self.operation = operation
+        self.clock.start()
+        self._tick()
+        self.timer.start()
+        self.elapsed.show()
         self.primary.hide()
         self.primary.setEnabled(False)
         self.progress_bar.setRange(0, 0)
@@ -124,14 +262,15 @@ class CommonProjectionDialog(QDialog):
 
         self.operation = None
         self.runner = None
+        self.timer.stop()
+        self.elapsed.hide()
         self.progress_bar.hide()
         self.setProperty("processRecordingWaiting", False)
         self.cancel_run.hide()
         self.close_button.setEnabled(True)
-        self.close_button.setText("Close")
         if key == "attach":
             self.successor = value
-            self.accept()
+            self.finished.emit()
             return
         if key == "review":
             notify(self, "Fit review needed",
@@ -148,14 +287,20 @@ class CommonProjectionDialog(QDialog):
         self.recovery_run = Path(value["previous_run"]) if projection == "recovery" else None
         self.refresh_status.setVisible(self.recovery_run is not None)
         ready = projection == "completed"
+        self._show_preview("original" if original == "completed" else
+                           "projection" if ready else "approved")
+        self.stage.setText(
+            "Review the common fit" if original == "completed" else
+            "2 of 2 · Fit to the original" if ready and value.get("can_fit_original") else
+            "1 of 2 · Transfer the approved shape"
+        )
         self.inspect.setVisible(ready)
         self.inspect.setEnabled(ready)
         if not value:
             self._show_action(
                 "prepare",
                 "Prepare transfer",
-                "Preparation records the approved "
-                "fit, the original specimen and the common model for this test.",
+                "Prepare the approved shape for the common model. Choose Run separately.",
             )
         elif original == "completed":
             approved = value.get("approved")
@@ -170,7 +315,6 @@ class CommonProjectionDialog(QDialog):
                 notes.append(
                     "Return to the pilot to choose the next common fit."
                 )
-                self.close_button.setText("Return to pilot")
                 self._show_action(None, "", " ".join(notes))
             elif value.get("can_attach") is True:
                 self._show_action(
@@ -218,16 +362,14 @@ class CommonProjectionDialog(QDialog):
             reason = check.get("summary") or "The transfer needs review."
             if value.get("projection_numerical", {}).get("passed") is not True:
                 reason += " The numerical checks for the transferred field did not pass."
-            self.close_button.setText("Return to pilot")
             self._show_action(
                 None, "", reason + " Return to the pilot to prepare the next common fit."
             )
         elif ready:
             self._show_action(
                 "original",
-                "Fit original from transfer",
-                "The transfer endpoint is "
-                "ready for inspection. The next fit uses the original specimen as its target.",
+                f"Run fit to original · up to {transfer.BUDGET} iterations",
+                "Inspect the transfer before fitting the original specimen.",
             )
         else:
             self._show_action(
@@ -312,10 +454,16 @@ class CommonProjectionDialog(QDialog):
 
             self._start(action, "Opening the saved fit to the original…", load)
         elif action == "attach":
+            def attach():
+                result = transfer.attach_original(self.directory, self.snapshot)
+                if isinstance(result, (str, Path)):
+                    return load_reference_calibration_study(result)
+                return result
+
             self._start(
                 action,
                 "Verifying the reviewed fit…",
-                lambda: transfer.attach_original(self.directory, self.snapshot),
+                attach,
             )
 
     def _review(self, data):
@@ -387,6 +535,8 @@ class CommonProjectionDialog(QDialog):
 
     def _failed(self, key, message):
         self.runner = self.operation = self._finished_operation = None
+        self.timer.stop()
+        self.elapsed.hide()
         notify(self, "Common fit needs attention", "Open the transfer to inspect its status.",
                warning=True)
         self.progress_bar.hide()
@@ -397,26 +547,38 @@ class CommonProjectionDialog(QDialog):
 
     def reject(self):
         if self.operation is None:
-            super().reject()
-
-    def closeEvent(self, event):  # noqa: N802
-        if self.operation is not None:
-            event.ignore()
-        else:
-            super().closeEvent(event)
+            self.finished.emit()
 
 
 def open_projection(window, snapshot, choice):
-    dialog = CommonProjectionDialog(window, snapshot, choice)
-    try:
-        if dialog.exec() and dialog.successor is not None:
-            from diffeoforge.reference_calibration_study import load_reference_calibration_study
+    """Switch views inside the pilot. Only an explicit Run dispatches a fit."""
+    if (window._projection_page is not None or window._worker is not None
+            or window._view_loading or window._review_saving or window._restoring_search
+            or window._view_closed or snapshot is not window.snapshot):
+        return
+    page = CommonProjectionDialog(window, snapshot, choice)
+    window._projection_page = page
+    previous_title = window.pilot_title.text()
+    window.pilot_title.setText("Common fit")
+    window._pilot_body.setEnabled(False)
+    window._pilot_pages.addWidget(page)
+    window._pilot_pages.setCurrentWidget(page)
+    window._details_toggle.toggled.connect(page.details_pane.setVisible)
+    page.details_pane.setVisible(window._details_toggle.isChecked())
+    window.finished.connect(page.preview.cancel)
 
-            result = dialog.successor
-            if isinstance(result, (str, Path)):
-                result = load_reference_calibration_study(result)
-            window._succeeded(result)
-        elif dialog.stage_finished:
+    def finish():
+        if window._projection_page is not page:
+            return
+        window._projection_page = None
+        window._pilot_pages.setCurrentWidget(window._pilot_body)
+        window._pilot_body.setEnabled(True)
+        window._pilot_pages.removeWidget(page)
+        window.pilot_title.setText(previous_title)
+        page.deleteLater()
+        if page.successor is not None:
+            window._succeeded(page.successor)
+        elif page.stage_finished:
             window._render()
-    finally:
-        dialog.deleteLater()
+
+    page.finished.connect(finish)

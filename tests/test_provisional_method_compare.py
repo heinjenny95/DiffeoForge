@@ -221,6 +221,139 @@ def test_genuine_both_approved_tie_flow_keeps_approval_credit(tmp_path, monkeypa
     assert all(c.attempts == 0 for c in result.candidates)
 
 
+def _bind_previews(snapshot, tmp_path, monkeypatch):
+    from diffeoforge.desktop import reference_calibration_dialog as pilot_dialog
+
+    subject = guided.record(snapshot)["target"]
+    original = snapshot.study_directory / "inputs" / "subjects" / subject
+    digest = sha256_file(original)
+    pairs = {}
+    for candidate in snapshot.candidates:
+        reconstruction = tmp_path / (candidate.candidate_id + ".vtk")
+        reconstruction.write_bytes(original.read_bytes())
+        pairs[candidate.candidate_id] = (pilot_dialog.CalibrationQcPair(
+            "subject:" + subject, subject, original, reconstruction, True, digest, digest),)
+    monkeypatch.setattr(pilot_dialog, "collect_calibration_qc_pairs",
+                        lambda _root, candidate: pairs[candidate.candidate_id])
+
+
+@pytest.mark.parametrize("choice", ["Current", "Varifold"])
+@pytest.mark.parametrize("rated", [False, True])
+def test_direct_method_preference_from_settled_pair(tmp_path, monkeypatch, choice, rated):
+    import time
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from pilot_view_helpers import wait_pilot_view
+    from PySide6.QtWidgets import QApplication, QPushButton
+    from test_guided_pilot import run_batch
+    from test_interactive_pilot import geometry_receipt, initial
+    from test_pilot_region_feedback import reject
+
+    from diffeoforge.desktop.pilot_assistant_context import context_for_view
+    from diffeoforge.desktop.pilot_method_comparison import MethodPreview
+    from diffeoforge.desktop.reference_calibration_dialog import ReferenceCalibrationDialog
+    from diffeoforge.pilot_assistant import reply
+
+    app = QApplication.instance() or QApplication([])
+    snapshot = run_batch(initial(tmp_path), monkeypatch)
+    if rated:
+        snapshot = reject(snapshot, "guided-current", marked=True)
+        for item in snapshot.candidates:
+            geometry_receipt(snapshot, item.candidate_id, monkeypatch)
+    _bind_previews(snapshot, tmp_path, monkeypatch)
+    monkeypatch.setattr(study.ReferenceCalibrationStudyRunner, "run_current_stage",
+                        lambda *_a, **_k: pytest.fail("Choice launched a fit"))
+    dialog = ReferenceCalibrationDialog(snapshot.study_directory)
+    dialog.show()
+    monkeypatch.setattr(dialog, "_open_candidate",
+                        lambda *_a: pytest.fail("Unrequested inspection"))
+
+    def wait_for(condition):
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline and not condition():
+            app.processEvents()
+            time.sleep(.002)
+        assert condition(), dialog.operation_error.text()
+
+    try:
+        wait_pilot_view(dialog)
+        previews = dialog.content.findChildren(MethodPreview)
+        buttons = {b.text(): b for b in dialog.content.findChildren(QPushButton)
+                   if b.isVisible() and b.text() in {"Use Current", "Use Varifold"}}
+        assert len(previews) == len(buttons) == 2
+        context, _ = context_for_view(dialog, dialog._prepared_view)
+        assert "Use Current or Use Varifold" in reply(context, "What next?")["message"]
+        wait_for(lambda: all(b.isEnabled() for b in buttons.values()))
+        assert all(p.canvas.comparison_ready for p in previews)
+        left = previews[0].canvas
+        left.set_view_preset("top")
+        assert all(not b.isEnabled() for b in buttons.values())
+        wait_for(lambda: all(b.isEnabled() for b in buttons.values()))
+        original = previews[0].models
+        previews[0].models = previews[1].models
+        buttons["Use " + choice].click()
+        assert dialog._worker is None
+        previews[0].models = original
+        buttons["Use " + choice].click()
+        wait_for(lambda: not dialog._worker and not dialog._view_loading)
+        wait_pilot_view(dialog)
+        saved = study.load_reference_calibration_study(snapshot.study_directory)
+        assert saved.visual_reviews == snapshot.visual_reviews
+        assert saved.problem_regions == snapshot.problem_regions
+        assert not saved.selected_candidate_ids and not guided.record(saved)["approved"]
+        assert all(c.attempts == 1 for c in saved.candidates)
+        event = study._load_events(snapshot.study_directory)[-1]
+        assert event["event"] == "guided_method_preference"
+        assert not event["optimizer_started"] and not event["anatomical_approval_created"]
+        assert set(event["paired_preview"]["display_scopes"]) == {
+            "guided-current", "guided-varifold"}
+        guidance = dialog._prepared_view.guidance
+        assert guidance["preferred"] == choice.lower()
+        assert not dialog._guided_review_target["pending"]
+        assert dialog.next_step_button.isVisible() and dialog.next_step_button.isEnabled()
+        assert dialog._guided_footer_action[2] == "guided-" + choice.lower()
+        assert guidance["fit_direction"]["identifier"] == "guided-" + choice.lower()
+        with pytest.raises(ValueError, match="approve"):
+            guided.next_action(saved.study_directory, "adaptive_confirm",
+                               "guided-" + choice.lower())
+        if not rated and choice == "Varifold":
+            # The next explicit click must really prepare from the chosen arm.
+            dialog.next_step_button.click()
+            wait_for(lambda: not dialog._worker and not dialog._view_loading)
+            wait_pilot_view(dialog)
+            prepared = dialog._prepared_view.snapshot
+            assert prepared.study_directory != saved.study_directory, dialog.operation_error.text()
+            assert guided.record(prepared)["strategy"]["baseline"] == event["preference"]
+            assert not prepared.visual_reviews and not guided.record(prepared)["approved"]
+            assert all(c.attempts == 0 for c in prepared.candidates)
+    finally:
+        dialog.close()
+        app.processEvents()
+
+
+def test_direct_preference_rejects_stale_or_incomplete_pair(tmp_path, monkeypatch):
+    from test_guided_pilot import run_batch
+    from test_interactive_pilot import initial
+
+    from diffeoforge.method_comparison_followup import screen_references
+
+    snapshot = run_batch(initial(tmp_path), monkeypatch)
+    refs = screen_references(snapshot)
+    root = snapshot.study_directory
+    prefix = study._load_events(root)
+    scopes = {key: "preview" for key in refs}
+    stale = deepcopy(refs)
+    stale["guided-current"]["binding"]["inventory_sha256"] = "0" * 64
+    for receipt in (dict(references=refs, display_scopes={"guided-varifold": "preview"}),
+                    dict(references=stale, display_scopes=scopes),
+                    dict(references=refs, display_scopes=dict.fromkeys(refs, "navigation"))):
+        with pytest.raises(ValueError, match="matching previews"):
+            guided.next_action(root, "adaptive_prefer", "guided-varifold", goal=receipt)
+    with pytest.raises(ValueError, match="Inspect"):
+        guided.next_action(root, "adaptive_prefer", "guided-varifold")
+    assert study._load_events(root) == prefix
+
+
 @pytest.mark.parametrize("choice", ["Current", "Varifold", "No clear winner"])
 def test_reviewed_method_choice_through_paired_previews(tmp_path, monkeypatch, choice):
     import time
@@ -237,7 +370,6 @@ def test_reviewed_method_choice_through_paired_previews(tmp_path, monkeypatch, c
     from diffeoforge.desktop.info_disclosure import InfoDisclosure
     from diffeoforge.desktop.pilot_assistant_context import context_for_view
     from diffeoforge.desktop.pilot_method_comparison import MethodPreview
-    from diffeoforge.desktop import reference_calibration_dialog as pilot_dialog
     from diffeoforge.desktop.reference_calibration_dialog import ReferenceCalibrationDialog
     from diffeoforge.pilot_assistant import reply
 
@@ -246,17 +378,7 @@ def test_reviewed_method_choice_through_paired_previews(tmp_path, monkeypatch, c
     snapshot = reject(reject(snapshot, "guided-current"), "guided-varifold")
     # The runner fixture records receipts only. Provide a real, hash-bound pair per method
     # so this UI exercise also checks the worker, camera and the two reconstruction paths.
-    subject = guided.record(snapshot)["target"]
-    original = snapshot.study_directory / "inputs" / "subjects" / subject
-    digest = sha256_file(original)
-    pairs = {}
-    for candidate in snapshot.candidates:
-        reconstruction = tmp_path / (candidate.candidate_id + ".vtk")
-        reconstruction.write_bytes(original.read_bytes())
-        pairs[candidate.candidate_id] = (pilot_dialog.CalibrationQcPair(
-            "subject:" + subject, subject, original, reconstruction, True, digest, digest),)
-    monkeypatch.setattr(pilot_dialog, "collect_calibration_qc_pairs",
-                        lambda _root, candidate: pairs[candidate.candidate_id])
+    _bind_previews(snapshot, tmp_path, monkeypatch)
     # Only one arm has evidence for continuing past its cap. It cannot choose the method.
     monkeypatch.setattr(pilot_capped_direction, "_objective_tail", lambda c:
                         ((115, -20.), (120, -19.)) if c.candidate_id == "guided-varifold" else None)

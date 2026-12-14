@@ -38,12 +38,11 @@ class CalibrationComparisonCanvas3D(QWidget):
 
     def __init__(
         self, parent: QWidget | None = None, *, show_inspection_hints: bool = True,
-        fit_review_viewport: bool = False, method_overview: bool = False,
+        fit_review_viewport: bool = False,
     ) -> None:
         super().__init__(parent)
         self._show_inspection_hints = show_inspection_hints
         self._fit_review_viewport = fit_review_viewport
-        self._method_overview = method_overview
         self._home_view_size: tuple[float, float] | None = None
         self._original: MeshPreviewModel | None = None
         self._reconstruction: MeshPreviewModel | None = None
@@ -474,9 +473,8 @@ class CalibrationComparisonCanvas3D(QWidget):
                     original_vertices,
                     original_indices,
                     wireframe=self._original_wireframe,
-                    color=(193, 87, 42, 46 if self._method_overview else
-                           150 if self._original_wireframe else 255),
-                    wire_width=0.65 if self._method_overview else 1.05,
+                    color=(193, 87, 42, 150 if self._original_wireframe else 255),
+                    wire_width=1.05,
                 )
             )
         scene = SurfaceScene(

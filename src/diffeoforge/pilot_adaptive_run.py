@@ -18,12 +18,16 @@ from pathlib import Path
 from uuid import uuid4
 
 from diffeoforge import pilot_adaptive_fit as policy
+from diffeoforge.atomic_io import write_text_safely
 from diffeoforge.mesh import sha256_file
 
 WALL_SECONDS = 7200
 _EXTENSION_DIRECTORY = "extension-300"
 _LATEST_SEARCH = "fit-search-latest.json"
-_LIMIT = 4 * 1024 * 1024
+_POINTER_LIMIT = 4 * 1024 * 1024
+# Actions contain per-face regional evidence, including intersection flags.
+# Allow room for the indented representation used by older pilot studies.
+_ACTION_LIMIT = 16 * 1024 * 1024
 _PROBES = {"baseline_probe", "cp_probe", "motion_probe"}
 _RECIPE_MECHANISM = {
     "phase",
@@ -84,20 +88,40 @@ def eligible(proposal):
 
 def _read(path):
     path = Path(path)
-    if path.is_symlink() or not path.is_file() or path.stat().st_size > _LIMIT:
-        raise ValueError("Adaptive action metadata is absent, linked, or oversized")
+    limit = _ACTION_LIMIT if path.name == "action.json" else _POINTER_LIMIT
+    if path.is_symlink():
+        raise ValueError(f"Adaptive pilot cannot use a link for {path.name}")
+    if not path.is_file():
+        raise ValueError(f"Adaptive pilot file is missing: {path.name}")
+    size = path.stat().st_size
+    if size > limit:
+        raise ValueError(f"Adaptive pilot file {path.name} exceeds {limit // 1024**2} MiB")
+    with path.open("rb") as stream:
+        data = stream.read(size + 1)
+    if len(data) != size:
+        raise ValueError(f"Adaptive pilot file changed while reading {path.name}")
     return json.loads(
-        path.read_text(encoding="utf-8"),
+        data.decode("utf-8"),
         parse_constant=lambda _v: (_ for _ in ()).throw(
             ValueError("Nonfinite adaptive action metadata")
         ),
     )
 
 
-def _write(path, value):
-    from diffeoforge import reference_calibration_study as study
+def _create_action(directory, value):
+    """Check the exact bytes before claiming a new action or its one-off extension."""
+    from diffeoforge.reference_calibration_study import _canonical_json
 
-    study._write_json(Path(path), value, overwrite=False)
+    text = _canonical_json(value)
+    size = len(text.encode("utf-8"))
+    if size > _ACTION_LIMIT:
+        raise ValueError(
+            f"Adaptive correction needs {size / 1024**2:.2f} MiB of saved evidence "
+            f"(limit {_ACTION_LIMIT // 1024**2} MiB). No new fit was prepared. "
+            "Your previous fit and marks are unchanged."
+        )
+    directory.mkdir(exist_ok=False)
+    write_text_safely(directory / "action.json", text, overwrite=False)
 
 
 def _record(snapshot):
@@ -308,7 +332,6 @@ def prepare(arguments):
         raise ValueError("The adaptive preparation used its wall allowance; no child was prepared")
     parent = Path(args.get("destination_parent") or args["source"].study_directory.parent).resolve()
     action = parent / ("adaptive-fit-" + uuid4().hex[:12])
-    action.mkdir(exist_ok=False)
     template = {
         key: copy.deepcopy(value)
         for key, value in args.items()
@@ -356,7 +379,7 @@ def prepare(arguments):
         **({"recipe": recipe} if joint else {}),
     )
     baseline.update(reference=copy.deepcopy(ref), preparation_sha256=policy.digest(template))
-    _write(action / "action.json", template)
+    _create_action(action, template)
     state = policy.create_ledger(action / "ledger", contract, baseline=baseline)
     decision = policy.next_decision(state)
     if decision["kind"] != "stage":
@@ -756,8 +779,7 @@ def prepare_extension(snapshot, expected_offer):
         now=started, total_iterations=policy.EXTENSION_ITERATIONS,
         warm_iterations=policy.EXTENSION_ITERATIONS, extension_of=state.head,
     )
-    action.mkdir(exist_ok=False)
-    _write(action / "action.json", context)
+    _create_action(action, context)
     extension = policy.create_ledger(action / "ledger", contract,
                                      baseline=_extension_baseline(state, context))
     decision = policy.next_decision(extension)

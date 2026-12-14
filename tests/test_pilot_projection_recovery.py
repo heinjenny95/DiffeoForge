@@ -121,3 +121,137 @@ def test_transfer_recovery_requires_confirmation_and_only_refreshes(tmp_path, mo
     finally:
         dialog.close()
         app.processEvents()
+
+
+def test_common_fit_stays_in_pilot_with_separate_prepare_run_and_cancel(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from test_reference_calibration_dialog import _model
+
+    from diffeoforge.desktop import common_projection_dialog as ui
+    from diffeoforge.desktop.reference_calibration_dialog import ReferenceCalibrationDialog
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    snapshot = SimpleNamespace(study_directory=tmp_path, plan=SimpleNamespace(
+        qc_recalibration_source=None))
+    choice = dict(target="subject.vtk", approved_reference={"target": "subject.vtk"},
+                  approved_region_count=2)
+    operations, prepared, cancelled = [], [], []
+    monkeypatch.setattr(ReferenceCalibrationDialog, "_render", lambda *_: None)
+    monkeypatch.setattr(PreviewMeshLoader, "request_operation",
+                        lambda self, key, fn: operations.append((key, fn)))
+    monkeypatch.setattr(ui, "notify", lambda *_, **kw: None)
+    monkeypatch.setattr(transfer, "prepare", lambda *args: prepared.append(args))
+    monkeypatch.setattr(transfer.ProjectionRunner, "request_cancel",
+                        lambda runner: cancelled.append(runner))
+    pilot = ReferenceCalibrationDialog(tmp_path, verified_snapshot=snapshot)
+    pilot.resize(850, 650)
+    pilot.show()
+    app.processEvents()
+    try:
+        old_title = pilot.pilot_title.text()
+        pilot._guided_footer_action = (tmp_path, "project_approved", choice)
+        pilot._perform_final_next_step()
+        page = pilot._projection_page
+        assert page.window() is pilot and page.isVisible() and not pilot._pilot_body.isVisible()
+        assert pilot.pilot_title.text() == "Common fit" and pilot.full_screen_button.isVisible()
+        assert page.operation == "status" and page.progress_bar.isVisible()
+        page._loaded("status", {})
+        assert operations[-1][0] == "approved" and page.next_action == "prepare"
+        assert page.preview_progress.isVisible()
+        models = (_model(tmp_path / "input.vtk"), _model(tmp_path / "approved.vtk"))
+        page._preview_ready("approved", models)
+        assert page.canvas.isVisible() and page.canvas.original_model is models[0]
+        assert not page.preview_progress.isVisible()
+        assert "Approved individual" in page.reconstruction.text()
+        assert page.primary.isVisible() and not prepared and not page.runner
+        pilot._details_toggle.click()
+        assert not page.details_pane.isVisible()
+        pilot._perform_final_next_step()
+        assert pilot._projection_page is page and pilot._pilot_pages.count() == 2
+        page.primary.click()
+        key, prepare = operations[-1]
+        assert key == "prepare" and page.runner is None
+        page._loaded(key, prepare())
+        assert prepared == [(snapshot, choice, page.directory)]
+        page._loaded("status", {"projection": "pending"})
+        assert page.runner is None and page.primary.text().startswith("Run transfer")
+        page.primary.click()
+        assert operations[-1][0] == "projection"
+        assert page.elapsed.isVisible() and page.progress_bar.isVisible()
+        pilot.reject()
+        pilot.close()
+        assert pilot.isVisible() and not pilot._view_closed and not page.close_button.isEnabled()
+        page.cancel_run.click()
+        assert cancelled == [page.runner] and not page.cancel_run.isEnabled()
+        page._failed("projection", "Cancelled")
+        assert not page.timer.isActive() and page.close_button.isEnabled()
+        page.close_button.click()
+        assert pilot._projection_page is None and pilot._pilot_pages.count() == 1
+        assert pilot._pilot_body.isVisible() and pilot._pilot_body.isEnabled()
+        assert pilot.pilot_title.text() == old_title and not pilot.details_pane.isVisible()
+
+        # An existing transfer opens its saved result, never a new run or implicit approval.
+        completed = []
+        monkeypatch.setattr(pilot, "_succeeded", completed.append)
+        monkeypatch.setattr(transfer, "attach_original", lambda *_: tmp_path / "child")
+        successor = object()
+        monkeypatch.setattr(study, "load_reference_calibration_study", lambda _: successor)
+        pilot._perform_final_next_step()
+        page = pilot._projection_page
+        page._loaded("status", dict(projection="completed", can_fit_original=True))
+        assert page.next_action == "original" and page.runner is None
+        assert page.preview_stage == "projection" and not page.canvas.isVisible()
+        page._preview_ready("projection", models)
+        assert "Saved transfer" in page.reconstruction.text()
+        saved = dict(projection="completed", original="completed",
+                     original_retention={"status": "comparable"},
+                     original_numerical={"passed": True})
+        page._loaded("status", saved)
+        assert page.next_action == "review" and page.preview_stage == "original"
+        assert not page.canvas.isVisible() and not completed
+        page._loaded("status", dict(saved, approved=True, can_attach=True))
+        assert page.next_action == "attach" and not completed
+        page.primary.click()
+        key, attach = operations[-1]
+        assert key == "attach"
+        page._loaded(key, attach())
+        assert completed == [successor] and pilot._pilot_body.isVisible()
+        assert pilot._projection_page is None
+    finally:
+        pilot.close()
+        app.processEvents()
+
+
+def test_projected_preview_rejects_mismatched_results_and_changed_surfaces(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from diffeoforge import anatomy_retention_sources as sources
+    from diffeoforge.desktop import common_projection_dialog as ui
+
+    ref = {"target": "subject.vtk"}
+    basis = {"id": "common"}
+    choice = dict(target=ref["target"], approved_reference=ref, basis_reference=basis)
+    original = SimpleNamespace(path=tmp_path / "input.vtk", sha256="input")
+    approved = SimpleNamespace(path=tmp_path / "approved.vtk", sha256="approved")
+    monkeypatch.setattr(sources, "approved_source", lambda _: (
+        original, SimpleNamespace(surface=approved), (), None))
+    monkeypatch.setattr(ui, "load_pilot_preview", lambda path: SimpleNamespace(sha256=path.stem))
+    saved = dict(approved_reference=ref, original_sha256="input", basis_reference=basis,
+                 path=str(tmp_path / "projected.vtk"), sha256="projected")
+    monkeypatch.setattr(transfer, "_receipt_endpoint", lambda *_: saved)
+    monkeypatch.setattr(transfer, "contract", lambda _: dict(choice=choice, assets={
+        "original": dict(copy="input.vtk", sha256="input"),
+        "approved": dict(copy="approved.vtk", sha256="approved")}))
+    original.path.touch()
+    approved.path.touch()
+    assert ui._saved_preview(tmp_path / "new", choice, "approved")[1].sha256 == "approved"
+    assert ui._saved_preview(tmp_path, choice, "approved")[1].sha256 == "approved"
+    assert ui._saved_preview(tmp_path, choice, "projection")[1].sha256 == "projected"
+    saved["sha256"] = "changed"
+    with pytest.raises(ValueError, match="surfaces changed"):
+        ui._saved_preview(tmp_path, choice, "projection")
+    other = dict(choice, basis_reference={"id": "other"})
+    with pytest.raises(ValueError, match="different comparison"):
+        ui._saved_preview(tmp_path, other, "projection")

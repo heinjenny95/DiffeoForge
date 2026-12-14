@@ -39,6 +39,53 @@ def test_pilot_plain_content_has_contrast_after_light_dark_switch(tmp_path, monk
         app.processEvents()
 
 
+def test_method_overlays_keep_the_inspection_wireframe_in_both_themes(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication, QMainWindow
+    from test_reference_calibration_dialog import _model
+
+    from diffeoforge.desktop.appearance import Appearance, AppearanceController
+    from diffeoforge.desktop.calibration_comparison_widget import CalibrationComparisonCanvas3D
+    from diffeoforge.desktop.pilot_method_comparison import MethodPreview
+    from diffeoforge.desktop.preview_mesh_loader import PreviewMeshLoader
+    from diffeoforge.desktop.widgets import _STYLE
+
+    app = QApplication.instance() or QApplication([])
+    window = QMainWindow()
+    theme = AppearanceController(window, _STYLE, QSettings(
+        str(tmp_path / "comparison.ini"), QSettings.Format.IniFormat
+    ))
+    models = (_model(tmp_path / "original.vtk"), _model(tmp_path / "fit.vtk"))
+    monkeypatch.setattr(PreviewMeshLoader, "request_operation", lambda *_: None)
+    inspect = CalibrationComparisonCanvas3D(window, fit_review_viewport=True)
+    inspect.set_models(*models)
+    canvases = [inspect]
+    for method in ("current", "varifold"):
+        preview = MethodPreview(tmp_path, SimpleNamespace(candidate_id=method), "original.vtk",
+                                window)
+        preview._loaded(method, models)
+        canvases.append(preview.canvas)
+    try:
+        for mode in ("light", "dark"):
+            theme.apply(Appearance(mode))
+            for canvas in canvases:
+                scenes = []
+                monkeypatch.setattr(canvas._frames, "request",
+                                    lambda _, scene, log=scenes: log.append(scene))
+                canvas.resize(600, 400)
+                canvas.grab()
+                fit, original = scenes[-1].layers
+                assert fit.color == (17, 94, 163, 255)
+                assert original.wireframe and original.color == (193, 87, 42, 150)
+                assert original.wire_width == 1.05
+    finally:
+        window.close()
+        app.processEvents()
+
+
 def test_comparison_detail_checkbox_paints_all_dark_states(tmp_path, monkeypatch):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtCore import QPoint, QSettings
