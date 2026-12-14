@@ -1,5 +1,31 @@
 # Pilot workflow and recovery checks
 
+## Repeated decisions and corrections
+
+1. Reject a result. Compare the highlighted working-fit action and the chat
+   callback, including the field they open. On an interrupted correction
+   without a red area both should lead to the editor. After saving a valid
+   selection the next step should prepare a separate correction.
+2. Inspect the template overlay. Close without saving, then repeat with each
+   explicit alignment verdict. Only the latter writes a decision. Reopen
+   with the same inputs to check changed advice. A different field, changed
+   marks or new fit feedback must invalidate the previous advice.
+3. Check two consecutive saves of identical areas against a real edit. If
+   another adjustment is available, the alternative must reveal the selector
+   for that candidate, including inside collapsed common-model sections.
+4. Compare a qualified plateau with a cancellation, a technical failure and
+   missing checks. Only qualified evidence supports a plateau. The history
+   panel compares retained distances against initial values per marked area.
+   It can follow up to three prior linked actions. Different contracts,
+   baselines, marks or settings cannot establish a duplicate.
+5. Prepare the same search after a verified plateau or exhausted budget with
+   no retained gain. Inspecting the starting fit must leave the prepared
+   trial untouched. Run remains a deliberate choice. Neither the warning
+   nor the inspection may approve anatomy or add an iteration.
+
+These are workflow checks with synthetic outcomes. They do not establish
+anatomical accuracy or the optimality of any parameter search.
+
 ## Check a complete user journey
 
 A usable next step must open the right saved fit, prepare a successor that can

@@ -1226,6 +1226,10 @@ def _plan_transition(snapshot, action, identifier, *, goal=None):
 
 def transition(snapshot, action, identifier, *, goal=None):
     """Called under the existing transition lock; never dispatch an optimizer."""
+    if action == "input_review":
+        from diffeoforge.pilot_input_review import save
+
+        return save(snapshot, identifier, goal)
     if action not in {"restore_accepted", "working_start", "select_start", "feedback", "prefer"}:
         from diffeoforge.guided_feedback import require_starting_fit_choice
 

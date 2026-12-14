@@ -152,6 +152,10 @@ def _guidance(snapshot, manifest, *, local_worker=False):
 
             result['regional_scope'] = summary(read_plan(dict(project=dict(
                 parameter_provenance=dict(regional_fit=declaration)))))
+        if not (locked or local_worker or qualification or context["guard_failures"]):
+            from diffeoforge.pilot_next_step import prepare
+
+            prepare(snapshot, result)
         return result
     return None
 

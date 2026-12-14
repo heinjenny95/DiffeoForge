@@ -1,5 +1,14 @@
 # Development continuity
 
+## dev265 — pilot guidance across decisions
+
+Pilot chat and the highlighted control now share a decision for each prepared
+guided view. This covers explicit method choices, reviews, interruptions,
+repeated input inspections and common-model recovery. Alignment decisions
+are bound to the displayed inputs and recorded separately from approval.
+The [journey checks](PILOT_DEAD_END_CHECKS.md) describe what the pilot can
+infer from linked corrections. No optimizer, effort or QC threshold changed.
+
 ## dev264 — leave the review loop after cancelling a correction
 
 After an interrupted adaptive fit, saving the inspected retained fit and

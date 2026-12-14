@@ -2,7 +2,7 @@
 
 import re
 
-__version__ = "0.0.0.dev264"
+__version__ = "0.0.0.dev265"
 
 
 def display_version(version: str = __version__) -> str:

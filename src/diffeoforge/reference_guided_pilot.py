@@ -637,7 +637,7 @@ def _next_action(directory, action, candidate_id=None, *, goal=None):
     # rechecks the live journal, so cached guidance cannot silently restore an
     # older field after Better feedback with unresolved quality warnings.
     local_action = action.removeprefix("adaptive_")
-    if local_action not in {"working_start", "select_start", "feedback", "prefer",
+    if local_action not in {"input_review", "working_start", "select_start", "feedback", "prefer",
                             "restore_accepted"}:
         from diffeoforge.guided_feedback import require_starting_fit_choice
 

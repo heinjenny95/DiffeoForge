@@ -61,13 +61,29 @@ def context_for_view(window, view):
             offer("review", review["label"], window._open_next_review)
             facts.update(next_label=labels["review"], next_action="review")
 
+    footer = window._guided_footer_action
+    route = getattr(window, "_pilot_route", None)
+    if route and (route[0] is not snapshot or route[1] != footer or running):
+        route = None
+
+    def selected(button):
+        # Older/non-guided error views can replace a control after rendering.
+        return button is route[3] if route else button.objectName() == "primary"
+
     if enabled(window.review_next_button):
         offer("review", window.review_next_button.text(), window.review_next_button.click)
-        if window.review_next_button.objectName() == "primary":
+        if selected(window.review_next_button):
             facts["next_label"], facts["next_action"] = labels["review"], "review"
-    footer = window._guided_footer_action
     footer_action = footer[1] if footer else None
-    if enabled(window.next_step_button) and window.next_step_button.objectName() == "primary":
+    if route:
+        _, _, decision, button = route
+        if decision.reason:
+            facts["next_reason"] = decision.reason
+        if decision.role in {"work", "adjust", "repeat"} and enabled(button):
+            name = "adjustments" if decision.role == "adjust" else "retained"
+            offer(name, button.text(), button.click)
+            facts.update(next_label=button.text(), next_action=name)
+    if enabled(window.next_step_button) and selected(window.next_step_button):
         facts["next_label"] = window.next_step_button.text()
         # A chat action may open a view. Trial preparation stays in the regular pilot.
         mode = {"choose_method": "choose_method",
@@ -81,7 +97,7 @@ def context_for_view(window, view):
             offer(mode, facts["next_label"], window.next_step_button.click)
             facts["next_action"] = mode
     if (not facts.get("next_label") and enabled(window.start_button)
-            and window.start_button.objectName() == "primary"):
+            and selected(window.start_button)):
         facts["next_label"] = window.start_button.text()
     if facts.get("next_label") and not window.status.isHidden():
         facts["next_status"] = window.status.text()
@@ -99,14 +115,16 @@ def context_for_view(window, view):
                          and common.get("mode") == "inspect_alignment")
     if failure and not running:
         facts["next_reason"] = failure["message"]
-    elif common.get("reason") and (inspecting_common
-            or footer_action in {"adaptive_common_continue", "common_retained"}):
+    elif not facts.get("next_reason") and selected(window.next_step_button) and (
+            common.get("reason") and (inspecting_common
+            or footer_action in {"adaptive_common_continue", "common_retained"})):
         facts["next_reason"] = common["reason"]
         facts["expected_result"] = common.get("expected")
-    elif direction and footer_action in {
+    elif (direction and not facts.get("next_reason")
+          and selected(window.next_step_button) and footer_action in {
         "fit_direction_compare", "fit_direction_inputs", "fit_direction_working",
         "adaptive_recover", "adaptive_recover_start", "adaptive_density_comparison",
-    }:
+    }):
         facts["next_reason"] = direction["reason"]
     accepted = ((common.get("diagnosis") or {}).get("accepted")
                 or common.get("accepted_reference"))

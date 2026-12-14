@@ -326,6 +326,7 @@ def render_starting_fits(window, snapshot, identifier, layout, data, *, edit_cur
         if edit_current or not selection["current"]:
             work = QPushButton("Work from this starting fit · mark / edit areas")
             work.setObjectName("workingStartingFit")
+            work.setProperty("pilotWorkingCandidate", identifier)
             target = getattr(window, "_guided_review_target", None)
             _set_action_emphasis(work, not edit_current
                                  and not (target and target["kind"] == "common"))

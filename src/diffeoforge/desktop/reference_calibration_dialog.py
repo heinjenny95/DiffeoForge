@@ -5436,19 +5436,23 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             dialog.setWindowTitle("Original inputs — template alignment (no fit)")
             dialog.findChild(QLabel, "title").setText(
                 "Original template alignment — before fitting")
+            from diffeoforge.desktop.pilot_input_review import ask
+
             dialog._comparison_intro.setText(
-                "Orange: original specimen. Blue: starting template in the saved alignment. "
-                "Compare the area that needs work. If its pose or the template needs correction, "
-                "close the pilot and return to Data & engine. If the inputs look suitable, "
-                "return to the pilot and review the saved attempts before choosing another test.")
+                "Orange: original specimen. Blue: starting template. "
+                "Check orientation and coverage. This does not approve a fit.")
             dialog.show_reconstruction.setText("Show original template (blue surface)")
             try:
-                dialog.exec()
+                decision = ask(dialog, pairs[0])
             finally:
                 dialog.deleteLater()
-            view = self._prepared_view
+            view = getattr(self, "_prepared_view", None)
             if (key[1] == self.study_directory and view and not self._view_closed
                     and not self._view_loading and self._worker is None):
+                if decision:
+                    self._start_pilot(adaptive=False, guided_action=(
+                        "adaptive_input_review", decision["binding"]["candidate_id"], decision))
+                    return
                 direction = (view.guidance or {}).get("fit_direction") or {}
                 if direction.get("mode") == "inputs" and direction["current"] == key[2]:
                     from diffeoforge.desktop.guided_pilot import show_adjustments

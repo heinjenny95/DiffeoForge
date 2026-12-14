@@ -59,7 +59,7 @@ def render(window, snapshot, identifier, layout, guidance):
     button(body, "Inspect retained starting fit",
            lambda: window._open_guided_saved_fit(reference))
     button(body, "Inspect original template alignment — no fit",
-           lambda: inspect_inputs(window, reference))
+           lambda: inspect_inputs(window, reference, identifier))
     help_text = QLabel("In the input view, check orientation and whether the template can "
                        "represent the relevant features. If inputs need correction, close the "
                        "pilot and correct landmarks or choose a template in Step 1. Existing "
@@ -71,10 +71,18 @@ def render(window, snapshot, identifier, layout, guidance):
     return disclosure
 
 
-def inspect_inputs(window, reference):
+def inspect_inputs(window, reference, identifier=None):
     if window._worker or window._view_loading or window._view_closed or window._review_saving:
         return
     origin = window.study_directory
+    current = getattr(window, "_snapshot", None)
+    guidance = getattr(getattr(window, "_prepared_view", None), "guidance", None) or {}
+    direction = guidance.get("fit_direction") or {}
+    if identifier is None and direction.get("current") == reference:
+        identifier = direction.get("identifier")
+    if identifier is None and current is not None:
+        identifier = (current.candidates[0].candidate_id if len(current.candidates) == 1
+                      else reference["candidate_id"])
 
     def prepare():
         from diffeoforge import reference_calibration_study as study
@@ -84,22 +92,29 @@ def inspect_inputs(window, reference):
             parent = verify_reference(reference)
             candidate = next(c for c in parent.candidates
                              if c.candidate_id == reference["candidate_id"])
-            return _prepare_inputs(parent, candidate, reference["target"])
+            review = None
+            if current is not None and any(
+                    c.candidate_id == identifier and c.status == "completed"
+                    for c in current.candidates):
+                from diffeoforge.pilot_input_review import offer
+
+                review = offer(current, identifier, reference)
+            return _prepare_inputs(parent, candidate, reference["target"], review=review)
 
     window._viewer_preparation.request_operation(("guided-inputs", origin, reference), prepare)
 
 
-def _prepare_inputs(snapshot, candidate, target_name):
+def _prepare_inputs(snapshot, candidate, target_name, *, review=None):
     from diffeoforge import reference_calibration_study as study
-    from diffeoforge.desktop.reference_calibration_dialog import CalibrationQcPair
+    from diffeoforge.desktop.pilot_input_review import InputPair
 
     manifest = study._verify_manifest(snapshot.study_directory)
     target = next(r for r in manifest["inputs"]["subjects"] if r["filename"] == target_name)
     template = manifest["inputs"]["template"]
-    pair = CalibrationQcPair("input-alignment", target_name,
+    pair = InputPair("input-alignment", target_name,
         snapshot.study_directory / target["copy"],
         snapshot.study_directory / template["copy"], True,
-        target["sha256"], template["sha256"])
+        target["sha256"], template["sha256"], input_offer=review)
     return snapshot, candidate, (pair,)
 
 

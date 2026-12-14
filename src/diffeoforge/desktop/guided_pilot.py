@@ -240,18 +240,28 @@ def _adaptive_checks_view(window, info, action, running):
 
 
 def show_adjustments(window, identifier):
-    panel = window.content.findChild(InfoDisclosure, "adjustments-" + identifier)
-    if panel is not None:
-        panel.toggle_button.setChecked(True)
-        choices = panel.findChild(InfoDisclosure, "adjustmentChoices")
-        if choices is not None:
-            choices.toggle_button.setChecked(True)
-            selector = choices.findChild(QComboBox)
-            window.scroll.ensureWidgetVisible(selector)
-            selector.setFocus()
+    selector = window.content.findChild(QComboBox, "pilotAdjustment-" + identifier)
+    if selector is None:
+        window.status.setText("Review the saved fit before choosing an adjustment.")
+        return
+    parent = selector.parentWidget()
+    while parent is not None and parent is not window.content:
+        if isinstance(parent, InfoDisclosure):
+            parent.toggle_button.setChecked(True)
+        parent = parent.parentWidget()
+    window.scroll.ensureWidgetVisible(selector)
+    selector.setFocus()
 
 
 def render(window, prepared):
+    from diffeoforge.desktop.pilot_routing import present
+
+    window._pilot_route = None
+    preferred_retry = _render(window, prepared)
+    present(window, prepared, preferred_retry=bool(preferred_retry))
+
+
+def _render(window, prepared):
     from diffeoforge.desktop.pilot_common_model import pin_action, pin_recovery, pin_revision
     from diffeoforge.desktop.reference_calibration_dialog import _set_action_emphasis
 
@@ -934,26 +944,6 @@ def render(window, prepared):
         layout.addWidget(button)
         return button
 
-    def emphasize_next_action():
-        if not (starting_choice or common_flow or window._guided_footer_action or marked_direction
-                or (review and review["pending"])):
-            return
-        replacement = (window._guided_footer_action
-                       and window._guided_footer_action[1] == "adaptive_replace_failed_comparison")
-        primary = (
-            window.next_step_button if starting_choice or replacement
-            or (retry_selected and direction_pinned) else
-            window.review_next_button if review and review["pending"]
-            and not window.review_next_button.isHidden()
-            else window.next_step_button if window._guided_footer_action
-            else window.start_button
-        )
-        for button in window.content.findChildren(QPushButton, "primary"):
-            _set_action_emphasis(button, False)
-        for button in (window.review_next_button, window.next_step_button, window.start_button):
-            _set_action_emphasis(button, button is primary and not button.isHidden()
-                                 and button.isEnabled())
-
     if starting_choice and not running and not unresolved:
         pending_choice = starting_choice["starting_fit_choice"]
         pin_action(window, snapshot, "Choose starting fit", "fit_direction_choose_start",
@@ -1481,8 +1471,7 @@ def render(window, prepared):
         else:
             window.content_layout.addWidget(card)
     if running or not completed:
-        emphasize_next_action()
-        return
+        return retry_selected and direction_pinned
     approved = [c for c in completed if snapshot.visual_reviews.get(c.candidate_id) is True]
     if info["phase"] == "joint":
         action(
@@ -1494,7 +1483,6 @@ def render(window, prepared):
             available=len(approved) == 1,
             fixed=True,
         )
-        emphasize_next_action()
         return
     if len(snapshot.candidates) == 2 and not density_pair and not method_choice:
         covered = {r["filename"] for r in info["approved"]} | {info["target"]}
@@ -1536,7 +1524,7 @@ def render(window, prepared):
     )
     unsure.setWordWrap(True)
     window.content_layout.addWidget(InfoDisclosure("Help with visual assessment", unsure))
-    emphasize_next_action()
+    return retry_selected and direction_pinned
 
 
 def _density_label(option):
@@ -1593,6 +1581,7 @@ def _recovery(window, snapshot, candidate, layout, guidance, *, optional=False,
     layout.addWidget(prepare)
     state = {}
     alternatives = QComboBox()
+    alternatives.setObjectName("pilotAdjustment-" + identifier)
     alternatives.setAccessibleName("Alternative adjustment for " + candidate.label)
     alternatives.addItem("Use the suggested next step", None)
     proposals = working or guidance["proposals"][identifier]
