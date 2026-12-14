@@ -1,5 +1,18 @@
 # Development continuity
 
+## dev257 — consistent desktop previews
+
+The workflow palette applies at startup and when switching themes. Check the
+live pilot, atlas progress, QC, saved PCA figures and movies in both modes.
+The comparison grids reflow when resized. Use the wheel to scroll stacked
+views, Ctrl+wheel to zoom and a double-click to fit the view again.
+
+The desktop adapts gallery backgrounds and captions in memory. Individual
+saved files and the ZIP keep their original content. If interactive map
+coloring cannot verify its vertex mapping, the Maps tab can show the saved
+negative and positive plates for the selected component and map type. This
+fallback does not repair or reinterpret the underlying correspondence.
+
 ## dev256 — Deformetrica-only execution
 
 New desktop and command-line runs use Deformetrica. The experimental Modern

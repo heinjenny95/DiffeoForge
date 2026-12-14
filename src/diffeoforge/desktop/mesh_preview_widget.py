@@ -6,12 +6,14 @@ from PySide6.QtCore import QPointF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPaintEvent, QPen
 from PySide6.QtWidgets import QCheckBox, QWidget
 
+from diffeoforge.desktop.appearance import canvas_palette
 from diffeoforge.desktop.display_proxy import DEFAULT_DISPLAY_FACES
 from diffeoforge.desktop.mesh_preview import (
     DEFAULT_EDGE_BUDGET,
     MeshPreviewModel,
     PreviewPlane,
 )
+from diffeoforge.desktop.surface_rendering import draw_marker_label
 
 
 class MeshPreviewCanvas(QWidget):
@@ -117,10 +119,11 @@ class MeshPreviewCanvas(QWidget):
     def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802 - Qt API name
         del event
         painter = QPainter(self)
-        painter.fillRect(self.rect(), self.palette().base())
+        palette = canvas_palette(self)
+        painter.fillRect(self.rect(), palette.base())
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         if self._model is None or self._projection_geometry() is None:
-            painter.setPen(self.palette().text().color())
+            painter.setPen(palette.text().color())
             painter.drawText(
                 self.rect().adjusted(18, 18, -18, -18),
                 Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
@@ -139,7 +142,8 @@ class MeshPreviewCanvas(QWidget):
         for start, end in projection.edges:
             path.moveTo(point(projection.points[start]))
             path.lineTo(point(projection.points[end]))
-        painter.setPen(QPen(QColor("#167c6b"), 0.8))
+        dark = palette.base().color().lightnessF() < 0.5
+        painter.setPen(QPen(QColor("#62cbb7" if dark else "#167c6b"), 0.8))
         painter.drawPath(path)
         # Marker indexes always refer to the original, never clustered vertices.
         if self._markers:
@@ -155,14 +159,13 @@ class MeshPreviewCanvas(QWidget):
             painter.setPen(QPen(QColor("#ffffff"), 1.2))
             painter.setBrush(QColor("#d9481c"))
             painter.drawEllipse(rendered, 6.0, 6.0)
-            painter.setPen(QPen(QColor("#7a240b"), 1.0))
-            painter.drawText(rendered + QPointF(8.0, -8.0), f"{marker_number}: {label}")
+            draw_marker_label(painter, rendered, f"{marker_number}: {label}", palette)
         if (
             not self.original_detail.isHidden()
             and not self.original_detail.isChecked()
             and self._model.triangle_count > DEFAULT_DISPLAY_FACES
         ):
-            painter.setPen(self.palette().text().color())
+            painter.setPen(palette.text().color())
             painter.drawText(
                 10, self.height() - 10, "Reduced display; original-vertex picking disabled."
             )

@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from diffeoforge.analysis.pca_artifacts import pca_csv_label
+from diffeoforge.desktop.appearance import canvas_palette, readable_accent
 from diffeoforge.desktop.media_export import export_media
 from diffeoforge.desktop.result_review import ModernResultReviewError, verify_result_artifact
 
@@ -47,7 +48,7 @@ class ScorePlot(QWidget):
     def paintEvent(self, event):  # noqa: N802
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        palette = self.palette()
+        palette = canvas_palette(self)
         painter.fillRect(self.rect(), palette.base())
         painter.setPen(palette.text().color())
         self._points = []
@@ -82,12 +83,14 @@ class ScorePlot(QWidget):
                 frame.bottom() - frame.height() * (y - y_min) / (y_max - y_min),
             )
 
+        grid = palette.text().color()
+        grid.setAlpha(42)
         for tick in range(5):
             frac = tick / 4
             x_value = x_min + (x_max - x_min) * frac
             y_value = y_min + (y_max - y_min) * frac
             pos = point(x_value, y_value)
-            painter.setPen(palette.mid().color())
+            painter.setPen(grid)
             painter.drawLine(QPointF(frame.left(), pos.y()), QPointF(frame.right(), pos.y()))
             if not self.scree:
                 painter.drawLine(QPointF(pos.x(), frame.top()), QPointF(pos.x(), frame.bottom()))
@@ -118,9 +121,12 @@ class ScorePlot(QWidget):
             y_title,
         )
         painter.restore()
+        accent = readable_accent(
+            palette.highlight().color(), palette.base().color().lightnessF() < 0.5
+        )
         for index, (x, y) in enumerate(zip(xs, ys, strict=True)):
             pos = point(x, y)
-            painter.setBrush(palette.highlight())
+            painter.setBrush(accent)
             painter.setPen(Qt.PenStyle.NoPen)
             if self.scree:
                 half = frame.width() / len(xs) * 0.3

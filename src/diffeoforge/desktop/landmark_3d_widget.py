@@ -20,10 +20,16 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QCheckBox, QWidget
 
+from diffeoforge.desktop.appearance import canvas_palette
 from diffeoforge.desktop.display_proxy import DEFAULT_DISPLAY_FACES
 from diffeoforge.desktop.mesh_preview import MeshPreviewModel
 from diffeoforge.desktop.preview_mesh_loader import PreviewMeshLoader
-from diffeoforge.desktop.surface_rendering import SurfaceFrameCache, SurfaceLayer, SurfaceScene
+from diffeoforge.desktop.surface_rendering import (
+    SurfaceFrameCache,
+    SurfaceLayer,
+    SurfaceScene,
+    draw_marker_label,
+)
 from diffeoforge.desktop.surface_snap import closest_surface_point
 
 INTERACTIVE_TRIANGLE_BUDGET = 5_000
@@ -626,10 +632,11 @@ class InteractiveMeshCanvas3D(QWidget):
     def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802 - Qt API name
         del event
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor("#f7f9f9"))
+        palette = canvas_palette(self)
+        painter.fillRect(self.rect(), palette.base())
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         if self._model is None:
-            painter.setPen(QColor("#64777c"))
+            painter.setPen(palette.text().color())
             painter.drawText(
                 self.rect().adjusted(20, 20, -20, -20),
                 Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
@@ -665,6 +672,7 @@ class InteractiveMeshCanvas3D(QWidget):
             tuple(layers),
             navigation=navigation,
             margin=64.0,
+            background="transparent",
         )
         image = self._frames.request(key, scene)
         if image is not None:
@@ -681,8 +689,8 @@ class InteractiveMeshCanvas3D(QWidget):
             navigation or not self._frames.ready(key) or not self.full_resolution_ready
             or self._pick_pending or self._pick_error
         ):
-            painter.fillRect(0, 0, self.width(), 34, QColor("#fff3d6"))
-            painter.setPen(QColor("#705419"))
+            painter.fillRect(0, 0, self.width(), 34, palette.alternateBase())
+            painter.setPen(palette.text().color())
             painter.drawText(
                 12,
                 23,
@@ -721,11 +729,10 @@ class InteractiveMeshCanvas3D(QWidget):
             marker_color = self._marker_colors.get(label)
             painter.setBrush(QColor(marker_color or "#d9481c"))
             painter.drawEllipse(rendered, 6.5, 6.5)
-            painter.setPen(QPen(QColor(marker_color or "#702109"), 1.0))
             text = label if marker_color else f"{marker_number}: {label}"
-            painter.drawText(rendered + QPointF(9.0, -9.0), text)
+            draw_marker_label(painter, rendered, text, palette)
 
-        painter.setPen(QColor("#52666b"))
+        painter.setPen(palette.text().color())
         painter.drawText(
             self.rect().adjusted(14, 10, -14, -10),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom,

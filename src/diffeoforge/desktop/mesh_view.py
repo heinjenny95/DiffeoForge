@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from diffeoforge.desktop.appearance import canvas_palette
 from diffeoforge.mesh import sha256_file
 
 _JOBS = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mesh-view")
@@ -466,13 +467,13 @@ class MeshViewPreview(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setMinimumSize(440, 320)
+        self.setMinimumSize(260, 200)
         self.image = QImage()
         self.last = None
 
     def paintEvent(self, event):  # noqa: N802
         painter = QPainter(self)
-        painter.fillRect(self.rect(), Qt.GlobalColor.white)
+        painter.fillRect(self.rect(), canvas_palette(self).base())
         if not self.image.isNull():
             size = self.image.size().scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatio)
             painter.drawImage(
@@ -509,10 +510,12 @@ class MeshViewDialog(QDialog):
         self.setWindowTitle("Choose the mesh view")
         self.resize(720, 650)
         layout = QVBoxLayout(self)
-        layout.addWidget(
-            QLabel("Turn the relevant surface towards you, then apply it to all visualizations.")
-        )
         self.specimens = QComboBox()
+        self.specimens.setAccessibleName("Preview specimen")
+        self.specimens.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.specimens.currentTextChanged.connect(self.specimens.setToolTip)
         self.specimens.addItems(labels)
         scores = controller.data[3]
         representative = int(np.linalg.norm(scores - scores.mean(0), axis=1).argmin())
@@ -520,7 +523,13 @@ class MeshViewDialog(QDialog):
         layout.addWidget(self.specimens)
         self.preview = MeshViewPreview()
         layout.addWidget(self.preview, 1)
+        layout.addWidget(QLabel("Drag the mesh to rotate it."))
         self.preset = QComboBox()
+        self.preset.setAccessibleName("View preset")
+        self.preset.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.preset.currentTextChanged.connect(self.preset.setToolTip)
         self.preset.addItem("Current view", controller.rotation.copy())
         for name, rotation in preset_views():
             self.preset.addItem(name, rotation)
@@ -530,8 +539,10 @@ class MeshViewDialog(QDialog):
         row = QHBoxLayout()
         self.angles = []
         for label in ("Turn", "Tilt", "Roll"):
-            row.addWidget(QLabel(label))
             spin = QDoubleSpinBox()
+            caption = QLabel(label)
+            caption.setBuddy(spin)
+            row.addWidget(caption)
             spin.setRange(-180, 180)
             spin.setSingleStep(5)
             spin.setSuffix("°")
@@ -539,6 +550,7 @@ class MeshViewDialog(QDialog):
             row.addWidget(spin)
         layout.addLayout(row)
         self.name = QLineEdit(controller.label if controller.selected else "Project view")
+        self.name.setAccessibleName("View name")
         self.name.setMaxLength(80)
         self.name.setPlaceholderText("Name this view")
         layout.addWidget(self.name)

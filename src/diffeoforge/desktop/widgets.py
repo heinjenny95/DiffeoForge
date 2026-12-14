@@ -350,21 +350,6 @@ QPushButton#infoDisclosureButton:hover { color: #0f5f52; text-decoration: underl
 QFrame#infoDisclosurePanel {
     background: #f2f8f6; border: 1px solid #cee3dd; border-radius: 7px;
 }
-QTabWidget#visualizationTabs::pane {
-    border: 1px solid #dbe4e6; background: #ffffff;
-}
-QTabWidget#visualizationTabs QTabBar::tab {
-    color: #17252a; background: #eef3f4; border: 1px solid #c8d5d7;
-    border-top-left-radius: 5px; border-top-right-radius: 5px;
-    padding: 6px 10px; margin-right: 2px;
-}
-QTabWidget#visualizationTabs QTabBar::tab:selected {
-    background: #ffffff; border-bottom: 2px solid #167c6b; font-weight: 600;
-}
-QTabWidget#visualizationTabs QTabBar::tab:hover { background: #eaf7f4; }
-QTabWidget#visualizationTabs QTabBar::tab:disabled {
-    color: #64777c; background: #f4f7f8; border-color: #dbe4e6;
-}
 QLabel#infoDisclosureText { color: #405d61; font-size: 12px; }
 QFrame#parameterHelpPanel {
     background: #f2f8f6; border: 1px solid #cee3dd; border-radius: 7px;
@@ -2209,7 +2194,7 @@ class DiffeoForgeWindow(QMainWindow):
         footer_layout = QHBoxLayout()
         footer_outer.addLayout(footer_layout)
         footer_layout.setSpacing(12)
-        back = QPushButton("Back to data & engine")
+        back = QPushButton("Back to data && engine")
         back.setObjectName("secondary")
         back.clicked.connect(self._show_setup_page)
         footer_layout.addWidget(back)
@@ -2968,7 +2953,7 @@ class DiffeoForgeWindow(QMainWindow):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         container = QWidget()
         layout = QVBoxLayout(container)
-        layout.setContentsMargins(52, 40, 52, 24)
+        layout.setContentsMargins(24, 24, 24, 24)
         layout.setSpacing(15)
 
         self.results_page_title = QLabel("Results & PCA")
@@ -3024,8 +3009,8 @@ class DiffeoForgeWindow(QMainWindow):
         atlas_viewer_layout = QVBoxLayout(atlas_viewer)
         atlas_viewer_layout.setContentsMargins(24, 22, 24, 24)
         atlas_viewer_layout.setSpacing(12)
-        atlas_mesh_group_controls = QHBoxLayout()
-        atlas_mesh_group_controls.setSpacing(10)
+        atlas_mesh_group_controls = QVBoxLayout()
+        atlas_mesh_group_controls.setSpacing(6)
         atlas_mesh_group_controls.addWidget(QLabel("Content"))
         self.result_atlas_mesh_group_combo = QComboBox()
         self.result_atlas_mesh_group_combo.setObjectName("resultAtlasMeshGroupCombo")
@@ -3040,7 +3025,7 @@ class DiffeoForgeWindow(QMainWindow):
         self.result_atlas_mesh_group_combo.currentIndexChanged.connect(
             self._populate_selected_atlas_mesh_group
         )
-        atlas_mesh_group_controls.addWidget(self.result_atlas_mesh_group_combo, 1)
+        atlas_mesh_group_controls.addWidget(self.result_atlas_mesh_group_combo)
         atlas_mesh_controls = QHBoxLayout()
         atlas_mesh_controls.setSpacing(10)
         atlas_mesh_controls.addWidget(QLabel("Surface"))
@@ -3222,7 +3207,8 @@ class DiffeoForgeWindow(QMainWindow):
         atlas_viewer_layout.addLayout(decision_controls)
         atlas_viewer_layout.addWidget(self.result_qc_last_action_label)
         self._registration_viewer_card = atlas_viewer
-        open_mesh_review = QPushButton("Open 3D atlas / visual quality review (Step 5)")
+        open_mesh_review = QPushButton("Visual quality review")
+        open_mesh_review.setToolTip("Open the 3D atlas and review individual fits in step 5.")
         open_mesh_review.setObjectName("secondary")
         open_mesh_review.clicked.connect(lambda: self._navigate_to_step(4))
         layout.addWidget(open_mesh_review)
@@ -3329,7 +3315,7 @@ class DiffeoForgeWindow(QMainWindow):
         self.result_pca_short_help = QLabel()
         self.result_pca_short_help.setWordWrap(True)
         pca_plots_layout.addWidget(self.result_pca_short_help)
-        self.export_r_results_button = QPushButton("Export data for R / geomorph")
+        self.export_r_results_button = QPushButton("Export for R / geomorph")
         self.export_r_results_button.setObjectName("secondary")
         self.export_r_results_button.clicked.connect(self._open_r_export)
         pca_plots_layout.addWidget(self.export_r_results_button, 0, Qt.AlignmentFlag.AlignLeft)
@@ -3700,7 +3686,7 @@ class DiffeoForgeWindow(QMainWindow):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         content = QWidget()
         layout = QVBoxLayout(content)
-        layout.setContentsMargins(52, 32, 52, 24)
+        layout.setContentsMargins(24, 24, 24, 24)
         title = QLabel("Visual quality review")
         title.setObjectName("title")
         boundary = QLabel(
@@ -7799,7 +7785,7 @@ class DiffeoForgeWindow(QMainWindow):
             self.start_atlas_button.setEnabled(False)
         elif self._result_review is not None:
             self.start_atlas_button.setText(
-                "Open Results & PCA"
+                "Open Results && PCA"
                 if self._registration_results_released()
                 else "Review registrations before results"
             )

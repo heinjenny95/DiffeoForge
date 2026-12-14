@@ -7,10 +7,40 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, QSize
-from PySide6.QtGui import QMouseEvent, QPainter, QPaintEvent
+from PySide6.QtCore import QByteArray, QEvent, QPointF, QRectF, QSize
+from PySide6.QtGui import QMouseEvent, QPainter, QPaintEvent, QPalette
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QSizePolicy, QToolTip, QWidget
+
+from diffeoforge.desktop.appearance import canvas_palette
+
+
+def _chart_preview(source: bytes, palette: QPalette) -> bytes:
+    """Adapt DiffeoForge's plot styles in memory, leaving scores and labels intact."""
+    if palette.base().color().lightnessF() >= 0.5:
+        return source
+    header, start, rest = source.partition(b"<style>")
+    styles, end, body = rest.partition(b"</style>")
+    if not end:
+        return source
+    base = palette.base().color().name().encode("ascii")
+    colors = {
+        b"#ffffff": base,
+        b"#17343a": palette.text().color().name().encode("ascii"),
+        b"#52666b": b"#c5c3ce",
+        b"#31535a": b"#a9a7b3",
+        b"#e3ebec": b"#505057",
+        b"#dfe8e9": b"#505057",
+        b"#178a78": b"#62cbb7",
+        b"#087f6b": b"#62cbb7",
+        b"#2c6e9b": b"#81bdf4",
+        b"#b86620": b"#ffc26b",
+    }
+    for light, dark in colors.items():
+        styles = styles.replace(light, dark)
+    # Both PCA and convergence charts start with the paper rectangle.
+    body = body.replace(b'fill="#ffffff"', b'fill="' + base + b'"', 1)
+    return header + start + styles + end + body
 
 
 @dataclass(frozen=True)
@@ -26,6 +56,8 @@ class AspectRatioSvgWidget(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self._renderer = QSvgRenderer(self)
+        self._source = b""
+        self._preview_colors = None
         policy = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         policy.setHeightForWidth(True)
         self.setSizePolicy(policy)
@@ -41,11 +73,23 @@ class AspectRatioSvgWidget(QWidget):
     def load(self, filename: str) -> None:
         """Load one verified SVG file and refresh layout geometry."""
 
-        self._renderer.load(filename)
-        self._hover_points = self._read_hover_points(Path(filename))
+        try:
+            self._source = Path(filename).read_bytes()
+        except OSError:
+            self._source = b""
+        self._preview_colors = None
+        self._apply_chart_palette()
+        self._hover_points = self._read_hover_points(self._source)
         self._visible_tooltip = None
         self.updateGeometry()
         self.update()
+
+    def _apply_chart_palette(self) -> None:
+        palette = canvas_palette(self)
+        colors = palette.base().color().rgb(), palette.text().color().rgb()
+        if colors != self._preview_colors:
+            self._preview_colors = colors
+            self._renderer.load(QByteArray(_chart_preview(self._source, palette)))
 
     @property
     def hover_point_count(self) -> int:
@@ -80,6 +124,7 @@ class AspectRatioSvgWidget(QWidget):
 
     def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802 - Qt virtual method name
         del event
+        self._apply_chart_palette()
         if not self._renderer.isValid():
             return
         painter = QPainter(self)
@@ -141,10 +186,10 @@ class AspectRatioSvgWidget(QWidget):
         return 1100 / 720
 
     @staticmethod
-    def _read_hover_points(path: Path) -> tuple[_SvgHoverPoint, ...]:
+    def _read_hover_points(source: bytes) -> tuple[_SvgHoverPoint, ...]:
         try:
-            root = ET.parse(path).getroot()
-        except (OSError, ET.ParseError):
+            root = ET.fromstring(source)
+        except ET.ParseError:
             return ()
         points: list[_SvgHoverPoint] = []
         for element in root.iter():

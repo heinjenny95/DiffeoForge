@@ -3,21 +3,23 @@
 from __future__ import annotations
 
 import json
+import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QRectF, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QImage, QPainter, QPen, QPixmap
+from PySide6.QtGui import QImage, QPainter, QPen, QPixmap, QTransform
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
 from PySide6.QtWidgets import (
     QApplication,
+    QBoxLayout,
     QCheckBox,
     QComboBox,
     QFileDialog,
     QGraphicsItem,
     QGraphicsLineItem,
-    QGraphicsSimpleTextItem,
     QGraphicsScene,
+    QGraphicsSimpleTextItem,
     QGraphicsView,
     QHBoxLayout,
     QLabel,
@@ -30,10 +32,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from diffeoforge.desktop.info_disclosure import InfoDisclosure
+from diffeoforge.desktop.appearance import canvas_palette
 from diffeoforge.desktop.axis_shape_view import AxisShapeView
-from diffeoforge.desktop.media_comparison import VideoComparison
+from diffeoforge.desktop.info_disclosure import InfoDisclosure
+from diffeoforge.desktop.media_comparison import MoviePreview, VideoComparison
 from diffeoforge.desktop.media_export import export_media
+from diffeoforge.desktop.media_preview import themed_plate
 from diffeoforge.desktop.mesh_view import MeshViewController, mesh_view_button
 from diffeoforge.desktop.morphospace_3d import Morphospace3D
 from diffeoforge.desktop.notifications import notify
@@ -44,11 +48,16 @@ _EXPORTS = ThreadPoolExecutor(max_workers=1, thread_name_prefix="media-export")
 class MediaView(QGraphicsView):
     hovered = Signal(str)
     specimen_clicked = Signal(int)
+    layout_changed = Signal()
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, kind=None):
         super().__init__(parent)
+        self._kind = kind
+        self._plates = []
+        self._theme = None
         self.setScene(QGraphicsScene(self))
         self.setRenderHint(QPainter.RenderHint.Antialiasing)
+        self.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.auto_fit = True
@@ -57,10 +66,16 @@ class MediaView(QGraphicsView):
         self._specimen_press = None
 
     def apply_palette(self):
-        palette = self.palette()
-        self.setBackgroundBrush(palette.base())
+        palette = canvas_palette(self)
         if self.scene() is None:
             return
+        self.setBackgroundBrush(palette.base())
+        theme = palette.base().color().rgb(), palette.text().color().rgb()
+        if self._theme != theme:
+            for item, original in self._plates:
+                image = themed_plate(original, palette, kind=self._kind)
+                item.setPixmap(QPixmap.fromImage(image))
+            self._theme = theme
         for item in self.scene().items():
             if isinstance(item, QGraphicsSimpleTextItem):
                 item.setBrush(palette.text())
@@ -69,7 +84,7 @@ class MediaView(QGraphicsView):
 
     def changeEvent(self, event):  # noqa: N802
         super().changeEvent(event)
-        if event.type() == QEvent.Type.PaletteChange:
+        if event.type() in (QEvent.Type.PaletteChange, QEvent.Type.StyleChange):
             self.apply_palette()
 
     def mousePressEvent(self, event):  # noqa: N802
@@ -111,40 +126,98 @@ class MediaView(QGraphicsView):
         super().leaveEvent(event)
 
     def wheelEvent(self, event):  # noqa: N802
+        if self.fit_width and not event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            super().wheelEvent(event)
+            return
         self.auto_fit = False
         factor = 1.15 if event.angleDelta().y() > 0 else 1 / 1.15
         if 0.05 < self.transform().m11() * factor < 30:
             self.scale(factor, factor)
         event.accept()
 
-    def image(self, path):
-        self.auto_fit = True
-        self.fit_width = False
+    def clear_images(self):
+        self._plates.clear()
+        self._theme = None
         self.scene().clear()
-        pixmap = QPixmap(str(path))
-        if pixmap.isNull():
-            raise ValueError("Visualization image could not be decoded")
-        self.scene().addPixmap(pixmap)
-        self.scene().setSceneRect(self.scene().itemsBoundingRect())
+        self.scene().setSceneRect(QRectF())
+
+    def show_images(self, entries):
+        self.clear_images()
+        self.auto_fit = True
+        self.fit_width = len(entries) > 1
+        for title, path in entries:
+            image = QImage(str(path))
+            if image.isNull():
+                self.clear_images()
+                raise ValueError("Visualization image could not be decoded")
+            item = self.scene().addPixmap(QPixmap())
+            item.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
+            item.setToolTip(title)
+            self._plates.append((item, image))
+        self.apply_palette()
         self.fit_content()
 
+    def _plate_rects(self, columns):
+        row_top = row_height = x = 0
+        for index, (_, image) in enumerate(self._plates):
+            if index and index % columns == 0:
+                row_top += row_height + 24
+                x = row_height = 0
+            yield QRectF(x, row_top, image.width(), image.height())
+            x += image.width() + 24
+            row_height = max(row_height, image.height())
+
+    def export_plates(self):
+        """Compose original gallery files independently of UI theme, zoom and wrapping."""
+        rects = list(self._plate_rects(3))
+        if not rects:
+            raise ValueError("No saved images to export")
+        width = max(r.right() for r in rects)
+        height = max(r.bottom() for r in rects)
+        factor = min(3600 / width, 6000 / height)
+        result = QImage(round(width * factor), round(height * factor), QImage.Format.Format_RGB32)
+        result.fill(Qt.GlobalColor.white)
+        with QPainter(result) as painter:
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            painter.scale(factor, factor)
+            for rect, (_, original) in zip(rects, self._plates, strict=True):
+                painter.drawImage(rect, original)
+        return result
+
     def fit_content(self):
+        if self._plates:
+            # Keep baked labels readable. A narrow window scrolls by row instead
+            # of compressing every PC, endpoint and scale into a single strip.
+            columns = min(len(self._plates), 3, max(1, (self.width() - 24) // 760))
+            for (item, _), rect in zip(self._plates, self._plate_rects(columns), strict=True):
+                item.setPos(rect.topLeft())
+            self.scene().setSceneRect(self.scene().itemsBoundingRect())
         if self.fit_width and self.sceneRect().width() > 0:
-            self.resetTransform()
             factor = max(0.05, (self.viewport().width() - 24) / self.sceneRect().width())
-            self.scale(factor, factor)
+            self.setTransform(QTransform.fromScale(factor, factor))
             self.verticalScrollBar().setValue(self.verticalScrollBar().minimum())
         else:
             self.fitInView(self.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
 
     def showEvent(self, event):  # noqa: N802
         super().showEvent(event)
+        self.apply_palette()
         if self.auto_fit and not self.sceneRect().isEmpty():
             self.fit_content()
+
+    def mouseDoubleClickEvent(self, event):  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.auto_fit = True
+            self.layout_changed.emit()
+            self.fit_content()
+            event.accept()
+        else:
+            super().mouseDoubleClickEvent(event)
 
     def resizeEvent(self, event):  # noqa: N802
         super().resizeEvent(event)
         if self.auto_fit and not self.sceneRect().isEmpty():
+            self.layout_changed.emit()
             self.fit_content()
 
 
@@ -153,18 +226,28 @@ class ResponsiveMediaImage(QLabel):
 
     def __init__(self, path, parent=None):
         super().__init__(parent)
-        self.original = QPixmap(str(path))
+        self.original = QImage(str(path))
         self.setMinimumWidth(1)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
     def resizeEvent(self, event):  # noqa: N802
         super().resizeEvent(event)
-        if not self.original.isNull():
-            scaled = self.original.scaledToWidth(
-                max(1, self.width()), Qt.TransformationMode.SmoothTransformation
-            )
-            self.setPixmap(scaled)
-            self.setFixedHeight(scaled.height())
+        self._refresh_image()
+
+    def changeEvent(self, event):  # noqa: N802
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.PaletteChange, QEvent.Type.StyleChange):
+            self._refresh_image()
+
+    def _refresh_image(self):
+        if self.original.isNull():
+            return
+        image = themed_plate(self.original, canvas_palette(self), kind="shape")
+        scaled = image.scaledToWidth(
+            max(1, self.width()), Qt.TransformationMode.SmoothTransformation
+        )
+        self.setPixmap(QPixmap.fromImage(scaled))
+        self.setFixedHeight(scaled.height())
 
 
 class VisualizationPanel(QWidget):
@@ -198,12 +281,17 @@ class VisualizationPanel(QWidget):
         self._export_timer.setInterval(50)
         self._export_timer.timeout.connect(self._export_finished)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 16, 20, 16)
+        layout.setContentsMargins(24, 24, 24, 16)
+        layout.setSpacing(10)
+        heading = QHBoxLayout()
         title = QLabel("Visualization")
         title.setObjectName("title")
-        layout.addWidget(title)
+        heading.addWidget(title)
+        heading.addStretch()
+        layout.addLayout(heading)
         self.status = QLabel("Open a reviewed atlas result to view its PCA media.")
         self.status.setWordWrap(True)
+        self.status.setObjectName("muted")
         layout.addWidget(self.status)
         actions = QHBoxLayout()
         self.retry = QPushButton("Retry media preparation")
@@ -227,13 +315,20 @@ class VisualizationPanel(QWidget):
         self.workflow_details = QWidget()
         details = QVBoxLayout(self.workflow_details)
         details.setContentsMargins(0, 0, 0, 0)
-        self.export_r = QPushButton("Export data for R / geomorph")
+        details.setSpacing(9)
+        self.export_r = QPushButton("Export for R / geomorph")
         self.export_r.setObjectName("secondary")
         self.export_r.clicked.connect(self.r_export_requested)
         self.view_description = QLabel()
         self.view_description.setWordWrap(True)
         self.view_description.setObjectName("visualizationViewHelp")
         details.addWidget(self.view_description)
+        self.mesh_view_status = QLabel()
+        self.mesh_view_status.setWordWrap(True)
+        self.mesh_view_status.setTextFormat(Qt.TextFormat.PlainText)
+        self.mesh_views.status_changed.connect(self.mesh_view_status.setText)
+        details.addWidget(self.mesh_view_status)
+        details.addSpacing(8)
         details.addWidget(self.export)
         details.addWidget(self.export_r)
         details.addWidget(
@@ -260,25 +355,21 @@ class VisualizationPanel(QWidget):
                 self,
             )
         )
-        self.mesh_view_status = QLabel()
-        self.mesh_view_status.setWordWrap(True)
-        self.mesh_view_status.setTextFormat(Qt.TextFormat.PlainText)
-        self.mesh_views.status_changed.connect(self.mesh_view_status.setText)
-        details.addWidget(self.mesh_view_status)
         details.addStretch()
-        view_controls.addStretch()
+        heading.addWidget(self.mesh_view_controls)
         self.mesh_size_label = QLabel("Mesh size")
-        view_controls.addWidget(self.mesh_size_label)
         self.mesh_size = QSlider(Qt.Orientation.Horizontal)
         self.mesh_size.setRange(30, 180)
         self.mesh_size.setValue(90)
         self.mesh_size.setMaximumWidth(130)
         self.mesh_size.valueChanged.connect(self._show_plot)
-        view_controls.addWidget(self.mesh_size)
-        layout.addWidget(self.mesh_view_controls)
         self.tabs.currentChanged.connect(self._tab_changed)
         layout.addWidget(self.tabs, 1)
-        self.plot_combo, self.plot_view = self._picture_tab("2D scores")
+        self.plot_combo, self.plot_view, plot_tools = self._picture_tab("2D scores", "Axes")
+        plot_tools.addStretch()
+        plot_tools.addWidget(self.mesh_size_label)
+        plot_tools.addWidget(self.mesh_size)
+        self.mesh_size.setAccessibleName("Mesh size")
         self.plot_combo.addItem("PC1 / PC2", (0, 1))
         self.plot_combo.addItem("PC1 / PC3", (0, 2))
         self.plot_combo.addItem("PC2 / PC3", (1, 2))
@@ -286,44 +377,58 @@ class VisualizationPanel(QWidget):
         self.plot_combo.addItem("PC1 only", (0, None))
         self.plot_combo.currentIndexChanged.connect(self._show_plot)
         self.hover_label = QLabel()
+        self.hover_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.hover_label.setTextFormat(Qt.TextFormat.PlainText)
         self.plot_view.parentWidget().layout().addWidget(self.hover_label)
         self.plot_view.hovered.connect(self.hover_label.setText)
+        self.plot_view.hovered.connect(self.hover_label.setToolTip)
         self.plot_view.specimen_clicked.connect(self._open_specimen)
-        self.sd_combo, self.sd_view = self._picture_tab("PC shapes")
+        self._plot_columns = 1
+        self.plot_view.layout_changed.connect(self._reflow_plot)
+        self.sd_combo, self.sd_view, shape_tools = self._picture_tab(
+            "PC shapes", "Component", "shape"
+        )
         self.sd_range_combo = QComboBox()
-        self.sd_range_combo.addItem("−2 SD / Mean / +2 SD", "SD")
-        self.sd_range_combo.addItem("Observed minimum / Mean / Observed maximum", "observed")
+        self.sd_range_combo.addItem("±2 SD", "SD")
+        self.sd_range_combo.addItem("Observed limits", "observed")
         self.sd_range_combo.setEnabled(False)
         self.sd_range_combo.currentIndexChanged.connect(self._show_pc_shapes)
-        self.sd_view.parentWidget().layout().insertWidget(1, self.sd_range_combo)
-        self.interactive_shapes = QCheckBox("Rotate shapes together")
+        self._add_field(shape_tools, "Range", self.sd_range_combo)
+        shape_tools.addStretch()
+        self.interactive_shapes = QCheckBox("Interactive 3D")
+        self.interactive_shapes.setToolTip(
+            "Rotate shapes together. Clear to see the saved score distribution and endpoints."
+        )
         self.interactive_shapes.setChecked(True)
         self.interactive_shapes.toggled.connect(self._show_pc_shapes)
-        self.sd_view.parentWidget().layout().insertWidget(2, self.interactive_shapes)
+        shape_tools.addWidget(self.interactive_shapes)
         self.axis_shapes = AxisShapeView()
         self.axis_shapes.hide()
         self.axis_shapes.failed.connect(self._shape_view_failed)
         self.axis_shapes.frame_changed.connect(self._update_export_state)
         self.sd_view.parentWidget().layout().addWidget(self.axis_shapes, 1)
-        self.heat_combo, self.heat_view = self._picture_tab("Maps")
+        self.shape_notice = self._notice(self.sd_view.parentWidget().layout())
+        self.heat_combo, self.heat_view, map_tools = self._picture_tab("Maps", "", "map")
+        self.heat_combo.setAccessibleName("Saved map")
         maps_layout = self.heat_view.parentWidget().layout()
         self.interactive_maps = QCheckBox("Compare endpoints")
         self.interactive_maps.setChecked(True)
         self.interactive_maps.toggled.connect(self._show_map_pair)
-        maps_layout.insertWidget(0, self.interactive_maps)
         self.map_options = QWidget()
         map_options = QHBoxLayout(self.map_options)
         map_options.setContentsMargins(0, 0, 0, 0)
         self.map_pc, self.map_type = QComboBox(), QComboBox()
-        self.map_type.addItem("Displacement distance", False)
-        self.map_type.addItem("Signed normal movement", True)
+        self.map_type.addItem("Displacement", False)
+        self.map_type.addItem("Signed normal", True)
         for label, combo in (("Component", self.map_pc), ("Map", self.map_type)):
-            map_options.addWidget(QLabel(label))
-            map_options.addWidget(combo)
+            self._add_field(map_options, label, combo)
             combo.currentIndexChanged.connect(self._show_map_pair)
-        map_options.addStretch()
-        maps_layout.insertWidget(1, self.map_options)
+        map_tools.addWidget(self.map_options)
+        self._map_tools = map_tools
+        map_actions = QHBoxLayout()
+        map_actions.addStretch()
+        map_actions.addWidget(self.interactive_maps)
+        map_tools.addLayout(map_actions)
         self.map_pair = AxisShapeView()
         self.map_pair.setAccessibleName("Displacement maps for the negative and positive endpoint")
         self.map_pair.failed.connect(self._map_view_failed)
@@ -333,29 +438,36 @@ class VisualizationPanel(QWidget):
         self.heat_scale = QLabel()
         self.heat_scale.setWordWrap(True)
         self.heat_scale.setTextFormat(Qt.TextFormat.PlainText)
-        self.heat_view.parentWidget().layout().insertWidget(1, self.heat_scale)
-        self.all_heatmaps_button = QPushButton("Show all heatmaps · all PCs, signs and map types")
+        self.heat_scale.setObjectName("muted")
+        maps_layout.insertWidget(1, self.heat_scale)
+        self.map_notice = self._notice(maps_layout)
+        self._saved_map_pair = False
+        self.all_heatmaps_button = QPushButton("All maps")
+        self.all_heatmaps_button.setToolTip("Show all components, endpoints and map types.")
         self.all_heatmaps_button.setEnabled(False)
         self.all_heatmaps_button.clicked.connect(self._show_all_heatmaps)
-        self.heat_view.parentWidget().layout().insertWidget(2, self.all_heatmaps_button)
+        map_actions.addWidget(self.all_heatmaps_button)
         self.sd_combo.currentIndexChanged.connect(self._show_pc_shapes)
         self.heat_combo.currentIndexChanged.connect(
             lambda: self._show_image(self.heat_combo, self.heat_view)
         )
         video_page = QWidget()
         video_layout = QVBoxLayout(video_page)
+        video_layout.setContentsMargins(0, 10, 0, 0)
+        video_tools = QHBoxLayout()
         self.video_combo = QComboBox()
         self.video_combo.currentIndexChanged.connect(self._select_video)
-        video_layout.addWidget(self.video_combo)
-        self.video = QLabel()
-        self.video.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.video.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self._add_field(video_tools, "Component", self.video_combo)
+        video_tools.addStretch()
+        video_layout.addLayout(video_tools)
+        self.video_notice = self._notice(video_layout)
+        self.video = MoviePreview()
         self.video.setMinimumHeight(220)
         video_layout.addWidget(self.video, 1)
         self.video_comparison = VideoComparison()
         video_layout.addWidget(self.video_comparison, 1)
         self.video_comparison.hide()
-        self.video_comparison.failed.connect(lambda text: self.status.setText(f"Video: {text}"))
+        self.video_comparison.failed.connect(self._video_failed)
         self.player = QMediaPlayer(self)
         self.player.setLoops(QMediaPlayer.Loops.Infinite)
         self.audio = QAudioOutput(self)
@@ -363,9 +475,11 @@ class VisualizationPanel(QWidget):
         self.player.setAudioOutput(self.audio)
         self.video_sink = QVideoSink(self)
         self.player.setVideoSink(self.video_sink)
-        self.video_sink.videoFrameChanged.connect(self._video_frame)
+        self.video_sink.videoFrameChanged.connect(self.video.set_frame)
         controls = QHBoxLayout()
-        self.play = QPushButton("Play / Pause")
+        self.play = QPushButton("Play")
+        self.player.playbackStateChanged.connect(self._playback_changed)
+        self.video_comparison.playback_changed.connect(self._playback_changed)
         self.play.clicked.connect(self._play_pause)
         self.slider = QSlider(Qt.Orientation.Horizontal)
         self.slider.sliderMoved.connect(self._seek_video)
@@ -382,7 +496,7 @@ class VisualizationPanel(QWidget):
         self.video_comparison.position_changed.connect(self.slider.setValue)
         self.video_comparison.duration_changed.connect(lambda value: self.slider.setRange(0, value))
         self.player.errorOccurred.connect(
-            lambda _error, text: self.status.setText(f"Video: {text}")
+            lambda _error, text: self._video_failed(text)
         )
         controls.addWidget(self.play)
         controls.addWidget(self.slider, 1)
@@ -398,7 +512,24 @@ class VisualizationPanel(QWidget):
         self.morphospace.canvas.specimen_clicked.connect(self._open_specimen_row)
         self.tabs.addTab(self.morphospace, "3D scores")
         layout.addLayout(actions)
+        self._show_map_pair()
         self._tab_changed(0)
+
+    @staticmethod
+    def _notice(layout):
+        notice = QLabel()
+        notice.setWordWrap(True)
+        notice.setTextFormat(Qt.TextFormat.PlainText)
+        notice.hide()
+        layout.insertWidget(1, notice)
+        return notice
+
+    def resizeEvent(self, event):  # noqa: N802
+        super().resizeEvent(event)
+        self._map_tools.setDirection(
+            QBoxLayout.Direction.TopToBottom if self.width() < 720
+            else QBoxLayout.Direction.LeftToRight
+        )
 
     def _tab_changed(self, index):
         descriptions = (
@@ -478,14 +609,30 @@ class VisualizationPanel(QWidget):
             "Save the selected view." if ready else "Wait for a saved view to finish loading."
         )
 
-    def _picture_tab(self, title):
+    @staticmethod
+    def _add_field(row, title, combo):
+        label = QLabel(title)
+        label.setBuddy(combo)
+        label.setObjectName("detailKey")
+        combo.setAccessibleName(title)
+        row.addWidget(label)
+        row.addWidget(combo)
+
+    def _picture_tab(self, title, field, kind=None):
         page = QWidget()
         layout = QVBoxLayout(page)
-        combo, view = QComboBox(), MediaView()
-        layout.addWidget(combo)
+        layout.setContentsMargins(0, 10, 0, 0)
+        tools = QHBoxLayout()
+        tools.setSpacing(9)
+        combo, view = QComboBox(), MediaView(kind=kind)
+        if field:
+            self._add_field(tools, field, combo)
+        else:
+            tools.addWidget(combo)
+        layout.addLayout(tools)
         layout.addWidget(view, 1)
         self.tabs.addTab(page, title)
-        return combo, view
+        return combo, view, tools
 
     def set_busy(self, text):
         self.retry.hide()
@@ -513,6 +660,10 @@ class VisualizationPanel(QWidget):
         self.export_current.setEnabled(False)
         self._records = {}
         self._map_sources = ()
+        self._saved_map_pair = False
+        self.map_notice.hide()
+        self.shape_notice.hide()
+        self.video_notice.hide()
         self.map_pair.clear()
         self.map_pair.hide()
         self.map_pc.clear()
@@ -524,7 +675,7 @@ class VisualizationPanel(QWidget):
         self.morphospace.clear()
         for combo, view in ((self.sd_combo, self.sd_view), (self.heat_combo, self.heat_view)):
             combo.clear()
-            view.scene().clear()
+            view.clear_images()
         self.plot_view.scene().clear()
         self.hover_label.clear()
         self.video_combo.clear()
@@ -586,9 +737,16 @@ class VisualizationPanel(QWidget):
             if path.stem.endswith("-SD"):
                 self.sd_combo.addItem(path.stem.removesuffix("-SD"), path)
             elif "displacement" in path.stem:
-                self.heat_combo.addItem(path.stem.replace("-", " "), path)
+                match = re.fullmatch(r"(PC\d+)-(minus|plus)-(normal-)?displacement", path.stem)
+                label = path.stem.replace("-", " ")
+                if match:
+                    pc, side, normal = match.groups()
+                    endpoint = "−2 SD" if side == "minus" else "+2 SD"
+                    kind = "Signed normal" if normal else "Displacement"
+                    label = f"{pc} · {endpoint} · {kind}"
+                self.heat_combo.addItem(label, path)
         for path in sorted((gallery / "videos").glob("*.mp4")):
-            self.video_combo.addItem(path.stem.replace("-", " "), path)
+            self.video_combo.addItem(path.stem.removesuffix("-six-views"), path)
         self.map_pc.blockSignals(True)
         self.map_pc.clear()
         for i in range(self.sd_combo.count()):
@@ -599,12 +757,14 @@ class VisualizationPanel(QWidget):
             (self.sd_combo, self.heat_combo, self.video_combo), selections, strict=True
         ):
             if combo.count() > 1:
-                combo.addItem("All · side by side", "all")
+                combo.addItem("All maps" if combo is self.heat_combo else "All components", "all")
             previous = combo.findText(selection)
             if previous >= 0:
                 combo.setCurrentIndex(previous)
             combo.blockSignals(False)
         self._show_pc_shapes()
+        self._saved_map_pair = False
+        self.map_notice.hide()
         self._show_image(self.heat_combo, self.heat_view)
         self.all_heatmaps_button.setEnabled(self.heat_combo.findData("all") >= 0)
         self._select_video()
@@ -622,10 +782,7 @@ class VisualizationPanel(QWidget):
             )
         else:
             self.morphospace.status.setText("Prepare media again to add a verified 3D view.")
-        self.status.setText(
-            f"Saved PCA · {self._axis_count()} saved "
-            f"{'axis' if self._axis_count() == 1 else 'axes'} · prepared media only"
-        )
+        self.status.setText(f"{len(self._items)} specimens · {self._axis_count()} PCs")
         self._update_export_state()
         self.view_applied.emit(directory)
         view_label = metadata.get("mesh_view", {}).get("name", "Original mesh view")
@@ -651,26 +808,41 @@ class VisualizationPanel(QWidget):
             self._specimen_labels, images, self.mesh_views.label, self._source_run
         )
 
+    def _score_columns(self):
+        return min(3, max(1, self.plot_view.width() // 510))
+
+    def _reflow_plot(self):
+        if self.plot_combo.currentData() == "all" and self._score_columns() != self._plot_columns:
+            self._show_plot()
+
+    def _plot_pairs(self):
+        selection = self.plot_combo.currentData()
+        pairs = ([(0, 1), (0, 2), (1, 2)] if selection == "all" else [selection])
+        axes = self._axis_count()
+        return [pair for pair in pairs if pair is not None and all(
+            axis < axes for axis in pair if axis is not None)]
+
     def _show_plot(self):
         scene = self.plot_view.scene()
         scene.clear()
         if not self._items:
             self._update_export_state()
             return
-        selection = self.plot_combo.currentData()
-        pairs = ([(0, 1), (0, 2), (1, 2)] if selection == "all" else [selection])
-        pairs = [pair for pair in pairs if pair is not None and all(
-            axis < self._axis_count() for axis in pair if axis is not None)]
+        pairs = self._plot_pairs()
         self.hover_label.clear()
+        self.hover_label.setToolTip("")
+        self._plot_columns = self._score_columns()
+        columns = max(1, min(self._plot_columns, len(pairs)))
         for panel, pair in enumerate(pairs):
-            self._draw_plot(pair, panel, len(pairs))
+            self._draw_plot(scene, pair, panel, columns)
         self.plot_view.apply_palette()
-        scene.setSceneRect(scene.itemsBoundingRect().adjusted(-80, -80, 80, 80))
+        scene.setSceneRect(scene.itemsBoundingRect().adjusted(-48, -42, 60, 54))
         self.plot_view.auto_fit = True
-        self.plot_view.fitInView(scene.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+        self.plot_view.fit_width = len(pairs) > columns
+        self.plot_view.fit_content()
         self._update_export_state()
 
-    def _draw_plot(self, pair, panel=0, count=1):
+    def _draw_plot(self, scene, pair, panel, columns):
         x, y = pair
         if any(len(item["scores"]) <= max(axis for axis in pair if axis is not None)
                for item in self._items):
@@ -682,15 +854,16 @@ class VisualizationPanel(QWidget):
         spans = [b-a if b > a else max(abs(a)*.01, 1.) for a, b in zip(low, high, strict=True)]
         # Pad the axis extent rather than moving any specimen away from its score.
         # Fixed-pixel mesh glyphs otherwise cover the outer tick labels and title.
-        padding = .3 * max(20, self.mesh_size.value() // count) / 90
+        glyph_size = max(20, self.mesh_size.value() // columns)
+        padding = .3 * glyph_size / 90
         low = [a-span*padding for a, span in zip(low, spans, strict=True)]
         high = [b+span*padding for b, span in zip(high, spans, strict=True)]
         ranges = [b-a for a, b in zip(low, high, strict=True)]
-        scene = self.plot_view.scene()
-        offset_x = panel * 1240 - low[0] / ranges[0] * 1000
-        offset_y = high[1] / ranges[1] * 700
-        left, top = panel * 1240, 0
-        pen = QPen(self.plot_view.palette().mid().color())
+        row, col = divmod(panel, columns)
+        left, top = col * 1280, row * 960
+        offset_x = left - low[0] / ranges[0] * 1000
+        offset_y = top + high[1] / ranges[1] * 700
+        pen = QPen(canvas_palette(self.plot_view).mid().color())
         for j in range(6):
             scene.addLine(left + j * 200, top, left + j * 200, top + 700, pen)
             if y is not None:
@@ -703,21 +876,18 @@ class VisualizationPanel(QWidget):
             if y is not None:
                 ty = scene.addSimpleText(f"{b:.3g}")
                 ty.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
-                ty.setPos(left - 70, top + j * 140)
+                ty.setPos(left - 130, top + j * 140 - 10)
         if y is None:
             scene.addLine(left, top+350, left+1000, top+350, pen)
         title = scene.addSimpleText(
             f"PC{x + 1} / PC{y + 1}" if y is not None else f"PC{x + 1} · one saved axis"
         )
         title.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
-        title.setPos(left + 400, top - 60)
-        caption = scene.addSimpleText("Mesh view: " + self.mesh_views.label)
-        caption.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
-        caption.setPos(left, top - 90)
+        title.setPos(left + 440, top - 72)
         for item, (a, b) in zip(self._items, values, strict=True):
             pixmap = self._thumbnails[item["id"]].scaled(
-                max(20, self.mesh_size.value() // count),
-                max(20, self.mesh_size.value() // count),
+                glyph_size,
+                glyph_size,
                 Qt.AspectRatioMode.KeepAspectRatio,
                 Qt.TransformationMode.SmoothTransformation,
             )
@@ -737,6 +907,30 @@ class VisualizationPanel(QWidget):
                 f" · PC{y + 1}: {b:.6g}" if y is not None else ""))
             glyph.setData(0, glyph.toolTip())
             glyph.setData(1, item["id"])
+
+    def _export_plot(self):
+        pairs = self._plot_pairs()
+        if not self._items or not pairs:
+            raise ValueError("No plot is available for the selected components")
+        # A compact window may stack the score panels. Keep a single row in the
+        # export and identify the mesh orientation once for the complete figure.
+        scene = QGraphicsScene()
+        palette = canvas_palette(self.plot_view)
+        for panel, pair in enumerate(pairs):
+            self._draw_plot(scene, pair, panel, len(pairs))
+        scene.addSimpleText(self.mesh_views.label).setPos(-130, -142)
+        for item in scene.items():
+            if isinstance(item, QGraphicsSimpleTextItem):
+                item.setBrush(palette.text())
+        bounds = scene.itemsBoundingRect().adjusted(-40, -30, 60, 50)
+        width = 2400 if len(pairs) == 1 else 3600
+        height = round(width * bounds.height() / bounds.width())
+        image = QImage(width, height, QImage.Format.Format_RGB32)
+        image.fill(palette.base().color())
+        with QPainter(image) as painter:
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            scene.render(painter, QRectF(0, 0, width, height), bounds)
+        return image
 
     def _open_specimen_row(self, row: int) -> None:
         if 0 <= row < len(self._items):
@@ -769,6 +963,7 @@ class VisualizationPanel(QWidget):
         )
 
     def _show_pc_shapes(self):
+        self.shape_notice.hide()
         entries = []
         for index in range(self.sd_combo.count()):
             path = self.sd_combo.itemData(index)
@@ -807,27 +1002,39 @@ class VisualizationPanel(QWidget):
 
     def _shape_view_failed(self, message):
         self.interactive_shapes.setChecked(False)
-        self.status.setText(f"Interactive shapes unavailable · {message}")
+        self.shape_notice.setText("Showing saved shapes. Interactive rotation is unavailable.")
+        self.shape_notice.setToolTip(message)
+        self.shape_notice.show()
 
     def _show_all_heatmaps(self):
         index = self.heat_combo.findData("all")
         if index >= 0:
             self.interactive_maps.setChecked(False)
             self.heat_combo.setCurrentIndex(index)
-            self._show_image(self.heat_combo, self.heat_view)
 
     def _show_map_pair(self):
         names = {Path(source["path"]).name for source in self._map_sources}
         pc = self.map_pc.currentData()
-        available = (pc is not None and "native-display-samples/samples.json" in self._records
-                     and "mean-momenta.vtk" in names and f"pc-{pc:04d}-plus.vtk" in names)
+        records = {
+            "native-display-samples/samples.json", "rendering.json", "proxy-source-vertex-ids.npy"
+        }
+        available = (
+            pc is not None
+            and records <= self._records.keys()
+            and {"mean-momenta.vtk", f"pc-{pc:04d}-plus.vtk", f"pc-{pc:04d}-minus.vtk"} <= names
+        )
         self.interactive_maps.setVisible(available)
         active = available and self.interactive_maps.isChecked()
+        self.map_notice.hide()
         self.map_options.setVisible(active)
         self.heat_combo.setVisible(not active)
         self.heat_view.setVisible(not active)
         self.map_pair.setVisible(active)
+        if self._saved_map_pair and not active:
+            self._saved_map_pair = False
+            self._show_image(self.heat_combo, self.heat_view)
         if active and self.tabs.currentIndex() == 2:
+            self._saved_map_pair = False
             self.map_pair.load_map(self.directory, self._records, self._source_run,
                                    self._map_sources, pc, self.map_type.currentData())
         else:
@@ -835,39 +1042,48 @@ class VisualizationPanel(QWidget):
         self._update_export_state()
 
     def _map_view_failed(self, message):
-        self.interactive_maps.setChecked(False)
-        self.status.setText(f"Interactive map unavailable · {message}")
+        # A previous atlas may have valid gallery files but no one-to-one
+        # correspondence for interactive coloring. Preserve the requested PC,
+        # map type and both signs. Never infer a new vertex mapping.
+        pc = self.map_pc.currentData()
+        kind = "normal-displacement" if self.map_type.currentData() else "displacement"
+        paths = {path.stem: (self.heat_combo.itemText(i), path)
+                 for i in range(self.heat_combo.count())
+                 if isinstance(path := self.heat_combo.itemData(i), Path)}
+        entries = [paths[key] for side in ("minus", "plus")
+                   if (key := f"PC{pc}-{side}-{kind}") in paths]
+        if len(entries) == 2:
+            self._saved_map_pair = True
+            self.map_pair.hide()
+            self.heat_view.show()
+            self.heat_view.show_images(entries)
+            self.map_notice.setText("Showing both saved maps. Interactive rotation is unavailable.")
+        else:
+            self.interactive_maps.setChecked(False)
+            self.map_notice.setText("Interactive comparison unavailable. Choose a saved map.")
+        self.map_notice.setToolTip(message)
+        self.map_notice.show()
+        self._update_export_state()
 
     def _show_image(self, combo, view):
         if combo.currentData() == "all":
-            scene = view.scene()
-            scene.clear()
             entries = [(combo.itemText(i), combo.itemData(i)) for i in range(combo.count())
                        if combo.itemData(i) not in (None, "all")]
             if combo is self.heat_combo:
                 entries.sort(key=lambda entry: (entry[1].stem.split("-", 1)[-1], entry[1].stem))
-            for index, (title, path) in enumerate(entries):
-                pixmap = QPixmap(str(path)).scaledToWidth(
-                    1260, Qt.TransformationMode.SmoothTransformation
-                )
-                row, column = divmod(index, 3)
-                x, y = column * 1300, row * 930
-                label = scene.addSimpleText(title)
-                label.setBrush(view.palette().text())
-                label.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
-                label.setPos(x, y)
-                scene.addPixmap(pixmap).setPos(x, y + 40)
-            scene.setSceneRect(scene.itemsBoundingRect().adjusted(-20, -20, 20, 20))
-            view.auto_fit = True
-            view.fit_width = True
-            view.fit_content()
+            view.show_images(entries)
         elif combo.currentData() is not None:
-            view.image(combo.currentData())
+            view.show_images([(combo.currentText(), combo.currentData())])
         else:
-            view.scene().clear()
+            view.clear_images()
         self._update_export_state()
 
+    def _video_failed(self, message):
+        self.video_notice.setText(f"Video unavailable · {message}")
+        self.video_notice.show()
+
     def _select_video(self):
+        self.video_notice.hide()
         self.player.stop()
         self.video.clear()
         path = self.video_combo.currentData()
@@ -887,6 +1103,8 @@ class VisualizationPanel(QWidget):
             self._update_export_state()
             return
         self.player.setSource(QUrl.fromLocalFile(str(path)) if path else QUrl())
+        if path:
+            self.player.pause()
         self._update_export_state()
 
     def _seek_video(self, position):
@@ -894,18 +1112,6 @@ class VisualizationPanel(QWidget):
             self.video_comparison.seek(position)
         else:
             self.player.setPosition(position)
-
-    def _video_frame(self, frame):
-        if frame.isValid():
-            image = frame.toImage()
-            if not image.isNull():
-                self.video.setPixmap(
-                    QPixmap.fromImage(image).scaled(
-                        self.video.size(),
-                        Qt.AspectRatioMode.KeepAspectRatio,
-                        Qt.TransformationMode.SmoothTransformation,
-                    )
-                )
 
     def hideEvent(self, event):  # noqa: N802
         self.player.pause()
@@ -920,6 +1126,12 @@ class VisualizationPanel(QWidget):
             self.player.pause()
         else:
             self.player.play()
+
+    def _playback_changed(self):
+        players = self.video_comparison.players
+        player = players[0] if players and self.video_combo.currentData() == "all" else self.player
+        playing = player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+        self.play.setText("Pause" if playing else "Play")
 
     def _export(self):
         if self.directory is None or self._view_preparing:
@@ -975,40 +1187,14 @@ class VisualizationPanel(QWidget):
                 name = f"{self.map_pc.currentText()}-{self.map_type.currentText()}.png"
                 image = self.map_pair.grab().toImage()
             elif index == 0:
-                scene = self.plot_view.scene()
-                if scene.itemsBoundingRect().isEmpty():
-                    raise ValueError("No plot is available for the selected components")
-                image = QImage(2400, 1600, QImage.Format.Format_RGB32)
-                image.fill(self.plot_view.palette().base().color())
-                painter = QPainter(image)
-                scene.render(
-                    painter,
-                    QRectF(20, 20, 2360, 1560),
-                    scene.sceneRect(),
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                )
-                painter.end()
+                image = self._export_plot()
             else:
                 combo = self.sd_combo if index == 1 else self.heat_combo
                 source = combo.currentData()
-                if source == "all":
+                if source == "all" or (index == 2 and self._saved_map_pair):
                     view = self.sd_view if index == 1 else self.heat_view
-                    height = max(
-                        200,
-                        min(
-                            6000, round(3600 * view.sceneRect().height() / view.sceneRect().width())
-                        ),
-                    )
-                    image = QImage(3600, height, QImage.Format.Format_RGB32)
-                    image.fill(view.palette().base().color())
-                    painter = QPainter(image)
-                    view.scene().render(
-                        painter,
-                        QRectF(0, 0, 3600, height),
-                        view.sceneRect(),
-                        Qt.AspectRatioMode.KeepAspectRatio,
-                    )
-                    painter.end()
+                    image = view.export_plates()
+                    name = "PC-shapes.png" if index == 1 else "displacement-maps.png"
                     source = None
                 if source:
                     name = source.name

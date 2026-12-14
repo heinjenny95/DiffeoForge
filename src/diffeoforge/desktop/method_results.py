@@ -9,13 +9,17 @@ from pathlib import Path
 from threading import Event, Lock
 
 import numpy as np
-from PySide6.QtCore import QRectF, Qt, QTimer
-from PySide6.QtGui import QBrush, QColor, QImage, QPainter
+from PySide6.QtCore import QEvent, QRectF, Qt, QTimer
+from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QFileDialog,
+    QGraphicsEllipseItem,
+    QGraphicsItem,
+    QGraphicsLineItem,
     QGraphicsScene,
+    QGraphicsSimpleTextItem,
     QGraphicsView,
     QHBoxLayout,
     QLabel,
@@ -26,6 +30,7 @@ from PySide6.QtWidgets import (
 )
 
 from diffeoforge.analysis.method_labels import shape_method_description
+from diffeoforge.desktop.appearance import canvas_palette, readable_accent
 from diffeoforge.desktop.media_export import MediaExportController
 from diffeoforge.desktop.morphospace_3d import Morphospace3D
 from diffeoforge.desktop.morphospace_geometry import glyph_topology
@@ -187,7 +192,7 @@ class Method3DDialog(QDialog):
         self.viewer.canvas.axis_prefix = axis_prefix(method["method_id"])
         self.viewer.canvas.method_label = method["label"]
         layout.addWidget(self.viewer, 1)
-        self.export = QPushButton("Export current view…")
+        self.export = QPushButton("Export 3D view")
         self.export.clicked.connect(self._export)
         self.export_task = MediaExportController(self)
         self.export_task.active_changed.connect(lambda active: self.export.setEnabled(not active))
@@ -198,7 +203,6 @@ class Method3DDialog(QDialog):
             lambda error: QMessageBox.warning(self, "Export failed", error)
         )
         layout.addWidget(self.export)
-        layout.addWidget(QLabel("Mesh positions use saved scores; mesh size is for display."))
         by_name = {item.subject_name: item for item in review.registration_qc}
         if set(labels) != set(by_name):
             raise ValueError("Method specimens differ from the loaded atlas reconstructions")
@@ -233,6 +237,41 @@ class Method3DDialog(QDialog):
             QMessageBox.warning(self, "Export unavailable", str(error))
 
 
+class _MethodPlot(QGraphicsView):
+    """Keep the live plot legible independently of the paper export."""
+
+    def __init__(self):
+        super().__init__()
+        self.setScene(QGraphicsScene(self))
+        self.setMinimumHeight(360)
+        self.setRenderHint(QPainter.RenderHint.Antialiasing)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+    def apply_palette(self):
+        palette = canvas_palette(self)
+        self.setBackgroundBrush(palette.base())
+        dark = palette.base().color().lightness() < 128
+        point = readable_accent(palette.highlight().color(), dark)
+        for item in self.scene().items():
+            if isinstance(item, QGraphicsSimpleTextItem):
+                item.setBrush(palette.text())
+            elif isinstance(item, QGraphicsLineItem):
+                item.setPen(QPen(palette.mid().color(), 0))
+            elif isinstance(item, QGraphicsEllipseItem):
+                item.setPen(QPen(point))
+                item.setBrush(point)
+
+    def changeEvent(self, event):  # noqa: N802
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.PaletteChange and self.scene() is not None:
+            self.apply_palette()
+
+    def resizeEvent(self, event):  # noqa: N802
+        super().resizeEvent(event)
+        self.fitInView(self.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+
+
 class MethodResultsPanel(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -243,6 +282,12 @@ class MethodResultsPanel(QWidget):
         layout = QVBoxLayout(self)
         controls = QHBoxLayout()
         self.methods, self.x_axis, self.y_axis = QComboBox(), QComboBox(), QComboBox()
+        self.methods.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.methods.currentTextChanged.connect(self.methods.setToolTip)
+        self.x_axis.setAccessibleName("Horizontal axis")
+        self.y_axis.setAccessibleName("Vertical axis")
         self.methods.currentIndexChanged.connect(self._method)
         self.x_axis.currentIndexChanged.connect(self._plot)
         self.y_axis.currentIndexChanged.connect(self._plot)
@@ -250,10 +295,10 @@ class MethodResultsPanel(QWidget):
         controls.addWidget(self.methods, 1)
         controls.addWidget(self.x_axis)
         controls.addWidget(self.y_axis)
-        self.three_d = QPushButton("Open interactive 3D…")
+        self.three_d = QPushButton("3D scores")
         self.three_d.clicked.connect(self._three_d)
         controls.addWidget(self.three_d)
-        self.export = QPushButton("Export plot…")
+        self.export = QPushButton("Export plot")
         self.export.clicked.connect(self._export)
         self.export_task = MediaExportController(self)
         self.export_task.active_changed.connect(
@@ -273,10 +318,7 @@ class MethodResultsPanel(QWidget):
         self.status = QLabel("Choose methods above to calculate or reopen their saved results.")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
-        self.plot = QGraphicsView()
-        self.plot.setScene(QGraphicsScene(self.plot))
-        self.plot.setMinimumHeight(360)
-        self.plot.setRenderHint(QPainter.RenderHint.Antialiasing)
+        self.plot = _MethodPlot()
         layout.addWidget(self.plot)
         self.timer = QTimer(self)
         self.timer.setInterval(50)
@@ -391,22 +433,33 @@ class MethodResultsPanel(QWidget):
         x, y = self.x_axis.currentData(), self.y_axis.currentData()
         if x is None or y is None:
             return
-        method = next(m for m in self.result[1] if m["method_id"] == key)
+        dimensions = self.result[2][key].shape[1]
         self.status.setText(
-            f"{method['label']} · {self.result[2][key].shape[1]} saved axes. "
-            "Hover for specimen scores."
+            f"{dimensions} saved {'axis' if dimensions == 1 else 'axes'} · Hover for scores"
         )
         scene = self.plot.scene()
         scene.clear()
-        scene.setBackgroundBrush(QColor("white"))
+        for j in range(6):
+            scene.addLine(j * 148, 0, j * 148, -440)
+            scene.addLine(0, -j * 88, 740, -j * 88)
+        self._draw_scores(scene)
+        for item in scene.items():
+            if isinstance(item, (QGraphicsSimpleTextItem, QGraphicsEllipseItem)):
+                item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIgnoresTransformations)
+        scene.setSceneRect(scene.sceneRect().adjusted(0, 0, 60, 16))
+        self.plot.apply_palette()
+        self.plot.fitInView(scene.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+
+    def _draw_scores(self, scene):
+        key = self.methods.currentData()
+        x, y = self.x_axis.currentData(), self.y_axis.currentData()
         values = self.result[2][key][:, [x, y]]
         low, high = values.min(0), values.max(0)
         span = np.maximum(high - low, 1e-12)
         for index, value in enumerate(values):
             pos = (value - low) / span * [740, -440]
-            item = scene.addEllipse(
-                float(pos[0]) - 4, float(pos[1]) - 4, 8, 8, brush=QBrush(QColor("#167c6b"))
-            )
+            item = scene.addEllipse(-4, -4, 8, 8, brush=QBrush(QColor("#167c6b")))
+            item.setPos(float(pos[0]), float(pos[1]))
             item.setToolTip(
                 f"{self.result[0][index]} · {axis_prefix(key)}{x + 1}: {value[0]:.8g} · "
                 f"{axis_prefix(key)}{y + 1}: {value[1]:.8g}"
@@ -417,9 +470,8 @@ class MethodResultsPanel(QWidget):
             scene.addSimpleText(f"{b:.4g}").setPos(-95, -j * 88 - 8)
         scene.addSimpleText(f"{axis_prefix(key)}{x + 1}").setPos(340, 55)
         scene.addSimpleText(f"{axis_prefix(key)}{y + 1}").setPos(-95, -490)
-        scene.addSimpleText(method["label"]).setPos(0, -505)
+        scene.addSimpleText(self.methods.currentText()).setPos(0, -505)
         scene.setSceneRect(scene.itemsBoundingRect().adjusted(-20, -20, 20, 20))
-        self.plot.fitInView(scene.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
 
     def _three_d(self):
         if self.result is None or self.review is None:
@@ -443,10 +495,14 @@ class MethodResultsPanel(QWidget):
     def _export(self):
         if self.result is None:
             return
+        # A separate scene keeps exported figures on their original white background
+        # and avoids flashing an alternate palette in the interactive view.
+        scene = QGraphicsScene()
+        self._draw_scores(scene)
         image = QImage(2000, 1400, QImage.Format.Format_RGB32)
         image.fill(QColor("white"))
         painter = QPainter(image)
-        self.plot.scene().render(painter, QRectF(10, 10, 1980, 1380), self.plot.sceneRect())
+        scene.render(painter, QRectF(10, 10, 1980, 1380), scene.sceneRect())
         painter.end()
         name, selected = QFileDialog.getSaveFileName(
             self, "Export method plot", "method.png", "PNG (*.png);;JPEG (*.jpg *.jpeg)"

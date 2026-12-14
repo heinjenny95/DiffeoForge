@@ -11,11 +11,22 @@ from dataclasses import dataclass
 from queue import Empty, SimpleQueue
 
 import numpy as np
-from PySide6.QtCore import QObject, QPointF, QRunnable, QThreadPool, QTimer, Signal, Slot
-from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QPolygonF
+from PySide6.QtCore import QObject, QPointF, QRunnable, Qt, QThreadPool, QTimer, Signal, Slot
+from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPalette, QPen, QPolygonF
 
 NAVIGATION_FACES = 1_500
 NAVIGATION_EDGES = 6_000
+
+
+def draw_marker_label(painter: QPainter, point: QPointF, text: str, palette: QPalette) -> None:
+    """Keep annotations legible over both the mesh and the surrounding canvas."""
+    rect = painter.fontMetrics().boundingRect(text).adjusted(-3, -2, 3, 2)
+    rect.moveBottomLeft((point + QPointF(9, -3)).toPoint())
+    painter.save()
+    painter.fillRect(rect, palette.base())
+    painter.setPen(palette.text().color())
+    painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+    painter.restore()
 
 
 @dataclass(frozen=True)
@@ -27,6 +38,7 @@ class SurfaceLayer:
     color: tuple[int, int, int, int] | None = None
     face_colors: np.ndarray | None = None
     wire_width: float = 1.05
+    directional_shading: bool = False
 
 
 @dataclass(frozen=True)
@@ -42,6 +54,21 @@ class SurfaceScene:
     navigation: bool = False
     margin: float = 72.0
     background: str = "#f7f9f9"
+
+
+def _directional_shades(normals: np.ndarray, rgba: tuple[int, int, int, int]):
+    """Two-sided camera lighting for solid shapes, with matching face and edge tones."""
+    direction = np.array([-0.35, 0.45, 0.85])
+    direction /= np.linalg.norm(direction)
+    diffuse = (normals @ direction) * np.sign(normals[:, 2])
+    diffuse /= np.maximum(np.linalg.norm(normals, axis=1), 1e-12)
+    levels = (np.clip(diffuse, 0, 1) * 255).astype(np.uint8)
+    # Reuse pens instead of creating one for every triangle in a dense surface.
+    tones = []
+    for level in np.linspace(0.30, 1.0, 256):
+        color = QColor(*(int(channel * level) for channel in rgba[:3]), rgba[3])
+        tones.append((color, QPen(color, 0.30)))
+    return levels, tones
 
 
 def render_surface_scene(scene: SurfaceScene, cancelled: threading.Event) -> QImage | None:
@@ -93,33 +120,47 @@ def render_surface_scene(scene: SurfaceScene, cancelled: threading.Event) -> QIm
                 camera_triangles[:, 1] - camera_triangles[:, 0],
                 camera_triangles[:, 2] - camera_triangles[:, 0],
             )
-            light = np.abs(normals[:, 2]) / np.maximum(np.linalg.norm(normals, axis=1), 1e-12)
             order = np.argsort(np.mean(camera_triangles[:, :, 2], axis=1))
-            painter.setPen(
-                QPen(QColor(*layer.color), 0.30)
-                if layer.color is not None
-                else QPen(QColor(193, 87, 42, 105), 0.30)
-                if layer.orange
-                else QPen(QColor("#6e9992"), 0.35)
+            directional = (
+                layer.directional_shading and layer.color is not None and face_colors is None
             )
+            if directional:
+                levels, tones = _directional_shades(normals, layer.color)
+            else:
+                light = np.abs(normals[:, 2]) / np.maximum(np.linalg.norm(normals, axis=1), 1e-12)
+                painter.setPen(
+                    QPen(QColor(*layer.color), 0.30)
+                    if layer.color is not None
+                    else QPen(QColor(193, 87, 42, 105), 0.30)
+                    if layer.orange
+                    else QPen(QColor("#6e9992"), 0.35)
+                )
             for count, index in enumerate(order):
                 if count % 128 == 0 and cancelled.is_set():
                     return None
-                shade = int(
-                    (218 + 27 * light[index]) if layer.orange else (198 + 38 * light[index])
-                )
-                color = (tuple(int(v) for v in face_colors[index])
-                         if face_colors is not None else layer.color)
-                painter.setBrush(
-                    QColor(
-                        *(int(c * (0.82 + 0.18 * light[index])) for c in color[:3]),
-                        color[3],
+                if directional:
+                    brush, pen = tones[levels[index]]
+                    painter.setPen(pen)
+                    painter.setBrush(brush)
+                else:
+                    shade = int(
+                        (218 + 27 * light[index]) if layer.orange else (198 + 38 * light[index])
                     )
-                    if color is not None
-                    else QColor(242, max(150, shade - 42), 116, 190)
-                    if layer.orange
-                    else QColor(shade - 38, shade, shade - 16, 255)
-                )
+                    color = (
+                        tuple(int(v) for v in face_colors[index])
+                        if face_colors is not None
+                        else layer.color
+                    )
+                    painter.setBrush(
+                        QColor(
+                            *(int(c * (0.82 + 0.18 * light[index])) for c in color[:3]),
+                            color[3],
+                        )
+                        if color is not None
+                        else QColor(242, max(150, shade - 42), 116, 190)
+                        if layer.orange
+                        else QColor(shade - 38, shade, shade - 16, 255)
+                    )
                 painter.drawPolygon(
                     QPolygonF([QPointF(float(x), float(y)) for x, y in screen[indices[index]]])
                 )

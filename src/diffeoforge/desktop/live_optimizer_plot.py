@@ -18,6 +18,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from diffeoforge.desktop.appearance import canvas_palette
+
 MAX_LIVE_SAMPLES = 5000
 _OBJECTIVE_COLOR = "#147d70"
 _ATTACHMENT_COLOR = "#c47d16"
@@ -206,34 +208,39 @@ class _OptimizerCanvas(QWidget):
     def paintEvent(self, event: object) -> None:  # noqa: N802
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.fillRect(self.rect(), self.palette().base())
+        palette = canvas_palette(self)
+        painter.fillRect(self.rect(), palette.base())
+        painter.setPen(palette.text().color())
         samples = self.plot.chart_samples()
         if not samples:
-            painter.setPen(self.palette().color(QPalette.ColorRole.Text))
             painter.drawText(
                 self.rect(), Qt.AlignmentFlag.AlignCenter, "Waiting for logged objective values"
             )
             return
         separate = self.plot.regularity_checkbox.isChecked()
         main_height = 210 if separate else self.height()
-        dark = self.palette().base().color().lightnessF() < 0.5
+        dark = palette.base().color().lightnessF() < 0.5
         series = [("objective", "#62cbb7" if dark else _OBJECTIVE_COLOR, Qt.PenStyle.SolidLine)]
         if self.plot.attachment_checkbox.isChecked():
-            series.append(("weighted_fit_error", _ATTACHMENT_COLOR, Qt.PenStyle.DashLine))
+            fit_color = "#ffc26b" if dark else _ATTACHMENT_COLOR
+            series.append(("weighted_fit_error", fit_color, Qt.PenStyle.DashLine))
         self._draw_panel(
-            painter, QRectF(0, 0, self.width(), main_height), "Objective / log-likelihood", series
+            painter, palette, QRectF(0, 0, self.width(), main_height),
+            "Objective / log-likelihood", series,
         )
         if separate:
             self._draw_panel(
                 painter,
+                palette,
                 QRectF(0, main_height, self.width(), self.height() - main_height),
                 "Regularity · separate scale",
-                [("regularity", _REGULARITY_COLOR, Qt.PenStyle.SolidLine)],
+                [("regularity", "#c5a9ff" if dark else _REGULARITY_COLOR, Qt.PenStyle.SolidLine)],
             )
 
     def _draw_panel(
         self,
         painter: QPainter,
+        palette: QPalette,
         bounds: QRectF,
         title: str,
         series: list[tuple[str, str, Qt.PenStyle]],
@@ -249,18 +256,18 @@ class _OptimizerCanvas(QWidget):
         lower, upper = lower - padding, upper + padding
         first, last = samples[0].iteration, samples[-1].iteration
         x_span = max(last - first, 1)
-        painter.setPen(self.palette().color(QPalette.ColorRole.Text))
+        painter.setPen(palette.text().color())
         painter.drawText(QPointF(chart.left(), bounds.top() + 17), title)
+        grid = palette.text().color()
+        grid.setAlpha(42)
         for tick in range(5):
             fraction = tick / 4
             y = chart.bottom() - fraction * chart.height()
-            grid = self.palette().color(QPalette.ColorRole.Text)
-            grid.setAlpha(42)
             painter.setPen(QPen(grid, 1))
             painter.drawLine(QPointF(chart.left(), y), QPointF(chart.right(), y))
             value = (lower + fraction * (upper - lower)) * scale
             label = f"{value:.4g}" if math.isfinite(value) else ""
-            painter.setPen(self.palette().color(QPalette.ColorRole.Text))
+            painter.setPen(palette.text().color())
             painter.drawText(
                 QRectF(bounds.left() + 4, y - 9, 96, 18), Qt.AlignmentFlag.AlignRight, label
             )

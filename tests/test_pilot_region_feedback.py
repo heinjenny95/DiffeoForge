@@ -212,9 +212,11 @@ def test_visible_recovery_and_both_bound_method_actions_survive_refresh(tmp_path
         buttons = [
             b
             for b in dialog.content.findChildren(QPushButton)
-            if "as starting method" in b.text()
+            if b.text() in {"Use Current", "Use Varifold"}
         ]
-        assert len(buttons) == 2 and all(b.isVisible() for b in buttons)
+        assert [b.text() for b in buttons] == ["Use Current", "Use Varifold"]
+        assert all(b.isVisible() and b.isEnabled() for b in buttons)
+        # Neither reviewed method takes visual precedence over the other.
         assert all(b.objectName() == "primary" for b in buttons)
         assert not [
             c
@@ -223,8 +225,10 @@ def test_visible_recovery_and_both_bound_method_actions_survive_refresh(tmp_path
         ]
         queued = []
         monkeypatch.setattr(dialog, "_start_pilot", lambda **kw: queued.append(kw))
+        buttons[0].click()
         buttons[1].click()
         assert queued == [
+            dict(adaptive=False, guided_action=("adaptive_prefer", "guided-current", None)),
             dict(adaptive=False, guided_action=("adaptive_prefer", "guided-varifold", None))
         ]
     finally:

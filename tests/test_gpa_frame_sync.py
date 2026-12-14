@@ -109,7 +109,7 @@ def assert_markers(image, canvas, scene):
         color = cohort_overlay_color(index, 2, selected=False)
         alpha = color.alphaF()
         expected = alpha * np.array(color.getRgb()[:3]) + (
-            (1 - alpha) * np.array(QColor("#f7f9f9").getRgb()[:3])
+            (1 - alpha) * np.array(canvas.palette().base().color().getRgb()[:3])
         )
         actual = rgb_at(image, point_pixel(visual.meshes[index].landmarks[0], scene))
         assert np.max(np.abs(actual - expected)) < 3
@@ -218,7 +218,7 @@ def test_no_orphan_markers_when_frame_identity_changes(app, canvas, monkeypatch,
         wait(app, entered.is_set)
         for point in (old_visual.meshes[0].landmarks[0], old_visual.mean_landmarks[0]):
             pixel = np.rint(point_pixel(point, old_scene)).astype(int)
-            assert pending.pixelColor(*pixel).name() == "#f7f9f9"
+            assert pending.pixelColor(*pixel) == canvas.palette().base().color()
     finally:
         release.set()
     wait(app, lambda: ready(canvas), canvas)

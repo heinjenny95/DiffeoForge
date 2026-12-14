@@ -132,6 +132,7 @@ def render(window, prepared, info, *, choose, inspect):
         bottom.addWidget(status, 1)
         use = QPushButton("Use " + method)
         use.setEnabled(decision is not None and usable)
+        use.setObjectName("primary" if use.isEnabled() else "secondary")
         use.setToolTip("Inspect and rate the fit first." if decision is None else
                        "This result failed its required checks." if not usable else
                        "Use this reviewed fit as the starting method.")

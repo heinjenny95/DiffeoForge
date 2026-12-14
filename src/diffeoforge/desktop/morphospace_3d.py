@@ -12,16 +12,20 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSizePolicy,
     QSlider,
+    QStackedLayout,
     QToolTip,
     QVBoxLayout,
     QWidget,
 )
 
+from diffeoforge.desktop.appearance import canvas_palette, readable_accent
 from diffeoforge.desktop.surface_rendering import SurfaceFrameCache, SurfaceLayer, SurfaceScene
 from diffeoforge.mesh import sha256_file
 
 _LOADERS = ThreadPoolExecutor(max_workers=1, thread_name_prefix="morphospace-display")
+_DEFAULT_GLYPH_SIZE = 0.045
 
 
 def load_geometry(path, expected=None, scores_expected=None):
@@ -61,6 +65,7 @@ def load_geometry(path, expected=None, scores_expected=None):
 class MorphospaceCanvas(QWidget):
     hovered = Signal(str)
     specimen_clicked = Signal(int)
+    selection_changed = Signal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -70,7 +75,7 @@ class MorphospaceCanvas(QWidget):
         self.cache.changed.connect(self.update)
         self.data = None
         self.glyph_images = []
-        self.glyph_size = 0.045
+        self.glyph_size = _DEFAULT_GLYPH_SIZE
         self.selected = -1
         self.labels = []
         self.axis_prefix = "PC"
@@ -110,16 +115,24 @@ class MorphospaceCanvas(QWidget):
         cy, sy, cp, sp = np.cos(self.yaw), np.sin(self.yaw), np.cos(self.pitch), np.sin(self.pitch)
         rotation = np.array([[cy, 0, sy], [sp * sy, cp, -sp * cy], [-cp * sy, sp, cp * cy]])
         layer = SurfaceLayer(placed.reshape(-1, 3), indices.reshape(-1, 3))
+        # A rotated score box can extend beyond its longest unrotated axis. Fit a
+        # common radius so rotating never rescales the cloud or crops an outer glyph.
+        side = min(self.width(), self.height())
+        radius = float(np.linalg.norm(scores - center, axis=1).max()) / scale
+        extent = radius * 0.9 * max(1.0, side - SurfaceScene.margin)
+        extent += 2 * _DEFAULT_GLYPH_SIZE * side
+        space = max(1, side / 2 - self.fontMetrics().height() - 12)
+        framing = min(1.0, space / max(1, extent))
         scene = SurfaceScene(
             self.width(),
             self.height(),
             center,
             scale,
             rotation,
-            self.zoom,
+            self.zoom * framing,
             self.pan,
             () if self.glyph_images else (layer,),
-            background=self.palette().base().color().name(),
+            background=canvas_palette(self).base().color().name(),
         )
         key = (
             id(self.data),
@@ -128,7 +141,7 @@ class MorphospaceCanvas(QWidget):
             self.height(),
             self.yaw,
             self.pitch,
-            self.zoom,
+            scene.zoom,
             self.pan,
             self.glyph_size,
         )
@@ -162,38 +175,55 @@ class MorphospaceCanvas(QWidget):
 
     def _decorate(self, painter, scene):
         scores, _, _, ratios = self.data
-        painter.setPen(QPen(self.palette().text().color(), 1))
-        label_y = 20
-        if self.method_label:
-            title = painter.fontMetrics().elidedText(
-                self.method_label, Qt.TextElideMode.ElideRight, self.width() - 24
-            )
-            painter.drawText(12, 20, title)
-            label_y += 20
-        if self.mesh_view_label:
-            painter.drawText(12, label_y, "Mesh view: " + self.mesh_view_label)
-            label_y += 20
+        palette = canvas_palette(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        metrics = painter.fontMetrics()
+        text = palette.text().color()
+        axis_color = palette.text().color()
+        axis_color.setAlpha(110)
+        painter.setPen(text)
+        view_label = f"Mesh view: {self.mesh_view_label}" if self.mesh_view_label else ""
+        caption = " · ".join(filter(None, (self.method_label, view_label)))
+        painter.drawText(
+            12, 8 + metrics.ascent(),
+            metrics.elidedText(caption, Qt.TextElideMode.ElideRight, self.width() - 24),
+        )
         # One common spatial scale: equal score distances have equal lengths on all axes.
-        for axis in range(3):
+        for index in range(3):
             a = scene.center.copy()
             b = scene.center.copy()
-            a[axis] -= scene.scale * 0.55
-            b[axis] += scene.scale * 0.55
+            a[index] -= scene.scale * 0.55
+            b[index] += scene.scale * 0.55
             xy = self._project(np.array([a, b]), scene)
+            painter.setPen(QPen(axis_color, 1))
             painter.drawLine(QPointF(*xy[0]), QPointF(*xy[1]))
-            label = f"{self.axis_prefix}{axis + 1}"
+            label = f"{self.axis_prefix}{index + 1}"
             if ratios is not None:
-                label += f" ({ratios[axis]:.1%})"
-            painter.drawText(QPointF(*xy[1]), label)
+                label += f" ({ratios[index]:.1%})"
+            x, y = xy[1]
+            if 0 <= x < scene.width and 0 <= y < scene.height:
+                width = metrics.horizontalAdvance(label)
+                x += 5 if x >= xy[0, 0] else -width - 5
+                x = max(6, min(x, scene.width - width - 6))
+                y = max(metrics.ascent() + 6, min(y - 4, scene.height - metrics.descent() - 6))
+                painter.setPen(text)
+                painter.drawText(QPointF(x, y), label)
         if self.selected >= 0:
             xy = self._project(scores[self.selected : self.selected + 1], scene)[0]
-            painter.setPen(QPen(self.palette().highlight().color(), 2))
+            dark = palette.base().color().lightness() < 128
+            accent = readable_accent(palette.highlight().color(), dark)
+            painter.setPen(QPen(accent, 2))
             painter.drawEllipse(QPointF(*xy), 12, 12)
-            painter.drawText(12, label_y, self._label(self.selected))
+            label = metrics.elidedText(
+                self._label(self.selected), Qt.TextElideMode.ElideMiddle, self.width() - 24
+            )
+            painter.drawText(12, self.height() - 8 - metrics.descent(), label)
 
     def paintEvent(self, event):  # noqa: N802
         painter = QPainter(self)
-        painter.fillRect(self.rect(), self.palette().base())
+        palette = canvas_palette(self)
+        painter.fillRect(self.rect(), palette.base())
+        painter.setPen(palette.text().color())
         if self.data is None:
             painter.drawText(
                 self.rect(), Qt.AlignmentFlag.AlignCenter, "3D morphospace is not available yet."
@@ -204,7 +234,7 @@ class MorphospaceCanvas(QWidget):
             self._draw_glyphs(painter, scene)
             return
         image = self.cache.request(key, scene)
-        if image is not None:
+        if image is not None and self.cache.image_scene.background == scene.background:
             painter.drawImage(0, 0, image)
             self._decorate(painter, self.cache.image_scene)
         if not self.cache.ready(key):
@@ -216,7 +246,7 @@ class MorphospaceCanvas(QWidget):
         key, scene = self._scene()
         if self.glyph_images:
             image = QImage(self.width(), self.height(), QImage.Format.Format_ARGB32)
-            image.fill(self.palette().base().color())
+            image.fill(canvas_palette(self).base().color())
             painter = QPainter(image)
             self._draw_glyphs(painter, scene)
             painter.end()
@@ -306,6 +336,7 @@ class MorphospaceCanvas(QWidget):
         self.last = None
         if clicked:
             self.selected = self._pick(event.position())
+            self.selection_changed.emit(self.selected)
             self.update()
             if event.button() == Qt.MouseButton.LeftButton and self.selected >= 0:
                 self.specimen_clicked.emit(self.selected)
@@ -323,16 +354,24 @@ class Morphospace3D(QWidget):
         super().__init__(parent)
         layout = QVBoxLayout(self)
         controls = QHBoxLayout()
-        reset = QPushButton("Reset PCA camera")
+        reset = QPushButton("Reset view")
         self.canvas = MorphospaceCanvas()
         reset.clicked.connect(self.canvas.reset)
-        controls.addWidget(reset)
         self.specimens = QComboBox()
-        self.specimens.setPlaceholderText("Select a mesh…")
+        self.specimens.setPlaceholderText("Select a specimen")
+        self.specimens.setAccessibleName("Specimen")
+        self.specimens.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.specimens.setMinimumContentsLength(12)
+        self.specimens.currentTextChanged.connect(self.specimens.setToolTip)
         self.specimens.currentIndexChanged.connect(self._select)
+        self.canvas.selection_changed.connect(self.specimens.setCurrentIndex)
         controls.addWidget(self.specimens, 1)
         controls.addWidget(QLabel("Mesh size"))
         size = QSlider(Qt.Orientation.Horizontal)
+        size.setAccessibleName("Mesh size")
+        size.setMaximumWidth(160)
         size.setToolTip(
             "Display size only. Meshes are centered on their saved scores; "
             "one common size scale preserves their relative dimensions."
@@ -341,23 +380,34 @@ class Morphospace3D(QWidget):
         size.setValue(5)
         size.valueChanged.connect(self._size)
         controls.addWidget(size)
+        controls.addWidget(reset)
         layout.addLayout(controls)
-        self.status = QLabel(
-            "Drag to rotate · Right-drag to pan · Wheel to zoom · Click a mesh for scores"
-        )
+        self.messages = QStackedLayout()
+        self.status = QLabel("Drag to rotate · Right-drag to pan · Scroll to zoom")
         self.status.setWordWrap(True)
-        layout.addWidget(self.status)
-        self.hover_label = QLabel()
+        self.messages.addWidget(self.status)
+        # An empty QLabel can change the stack height when the first score appears.
+        self.hover_label = QLabel(" ")
         self.hover_label.setTextFormat(Qt.TextFormat.PlainText)
         self.hover_label.setWordWrap(True)
-        self.canvas.hovered.connect(self.hover_label.setText)
-        layout.addWidget(self.hover_label)
+        self.hover_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.canvas.hovered.connect(self._hover)
+        self.messages.addWidget(self.hover_label)
+        layout.addLayout(self.messages)
         layout.addWidget(self.canvas, 1)
         self.timer = QTimer(self)
         self.timer.setInterval(40)
         self.timer.timeout.connect(self._poll)
         self.future = None
         self._images = None
+
+    def _hover(self, text):
+        self.messages.setCurrentWidget(self.hover_label if text else self.status)
+        self.hover_label.setText(
+            self.hover_label.fontMetrics().elidedText(
+                text or " ", Qt.TextElideMode.ElideMiddle, self.hover_label.width()
+            )
+        )
 
     def _size(self, value):
         self.canvas.glyph_size = value / 100
@@ -379,7 +429,7 @@ class Morphospace3D(QWidget):
         self.timer.start()
 
     def clear(self):
-        self.hover_label.clear()
+        self._hover("")
         self.timer.stop()
         if self.future is not None:
             self.future.cancel()
@@ -412,11 +462,7 @@ class Morphospace3D(QWidget):
                     for i in range(len(self.canvas.data[0]))
                 ]
             )
-            self.status.setText(
-                "Rotate PCA: drag · Pan: right-drag · Zoom: wheel · Mesh view stays fixed"
-                if self._images
-                else "Drag to rotate · Right-drag to pan · Wheel to zoom · Click for scores"
-            )
+            self.status.setText("Drag to rotate · Right-drag to pan · Scroll to zoom")
         except (OSError, ValueError, KeyError) as error:
             self.canvas.data = None
             self.canvas.glyph_images = []

@@ -17,10 +17,16 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QCheckBox, QSizePolicy, QVBoxLayout, QWidget
 
+from diffeoforge.desktop.appearance import canvas_palette
 from diffeoforge.desktop.display_proxy import DEFAULT_DISPLAY_FACES
 from diffeoforge.desktop.landmark_3d_widget import camera_rotation
 from diffeoforge.desktop.mesh_preview import MeshPreviewModel
-from diffeoforge.desktop.surface_rendering import SurfaceFrameCache, SurfaceLayer, SurfaceScene
+from diffeoforge.desktop.surface_rendering import (
+    SurfaceFrameCache,
+    SurfaceLayer,
+    SurfaceScene,
+    draw_marker_label,
+)
 
 
 class CalibrationComparisonCanvas3D(QWidget):
@@ -183,7 +189,6 @@ class CalibrationComparisonCanvas3D(QWidget):
             self._show_reconstruction,
             self._original_wireframe,
             self.original_detail.isChecked(),
-            self.palette().base().color().name(),
             self._interacting or self._wheel_timer.isActive() or self._linked_navigation,
         )
 
@@ -414,10 +419,11 @@ class CalibrationComparisonCanvas3D(QWidget):
     def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
         del event
         painter = QPainter(self)
-        painter.fillRect(self.rect(), self.palette().base())
+        palette = canvas_palette(self)
+        painter.fillRect(self.rect(), palette.base())
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         if self._original is None or self._reconstruction is None:
-            painter.setPen(self.palette().text().color())
+            painter.setPen(palette.text().color())
             painter.drawText(
                 self.rect().adjusted(20, 20, -20, -20),
                 Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
@@ -483,7 +489,8 @@ class CalibrationComparisonCanvas3D(QWidget):
             self._pan,
             tuple(layers),
             navigation=key[-1],
-            background=self.palette().base().color().name(),
+            # Keep the settled geometry reusable when the appearance changes.
+            background="transparent",
         )
         image = self._frames.request(key, scene)
         if image is not None:
@@ -509,10 +516,7 @@ class CalibrationComparisonCanvas3D(QWidget):
                     painter.drawEllipse(QPointF(x, y), 8, 8)
                     painter.setPen(QPen(QColor(self._marker_colors.get(label, "#aa1551")), 2))
                     painter.drawEllipse(QPointF(x, y), 8, 8)
-                    rect = painter.fontMetrics().boundingRect(label).adjusted(-3, -2, 3, 2)
-                    rect.moveBottomLeft(QPointF(x + 10, y - 3).toPoint())
-                    painter.fillRect(rect, QColor("white"))
-                    painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, label)
+                    draw_marker_label(painter, QPointF(x, y), label, palette)
         has_geometry = bool(layers) and all(
             len(layer.vertices) and len(layer.indices) for layer in layers
         )
@@ -523,8 +527,8 @@ class CalibrationComparisonCanvas3D(QWidget):
             self._presented_key = presented
             self.fullResolutionReadyChanged.emit()
         if presented is None:
-            painter.fillRect(0, 0, self.width(), 34, self.palette().alternateBase())
-            painter.setPen(self.palette().text().color())
+            painter.fillRect(0, 0, self.width(), 34, palette.alternateBase())
+            painter.setPen(palette.text().color())
             if scene.navigation:
                 message = (
                     "Navigation preview — QC decisions are disabled during movement."
@@ -541,10 +545,10 @@ class CalibrationComparisonCanvas3D(QWidget):
         elif self._show_inspection_hints and not (
             self._show_original and self._show_reconstruction
         ):
-            painter.setPen(self.palette().text().color())
+            painter.setPen(palette.text().color())
             painter.drawText(12, 23, "Show both layers before confirming the QC inspection.")
         elif self._show_inspection_hints and not self.full_resolution_ready:
-            painter.setPen(self.palette().text().color())
+            painter.setPen(palette.text().color())
             size = f"{len(reconstruction_triangles):,} faces"
             hint = (f"Preview · {size}" if self._fit_review_viewport else
                     f"Display proxies: reconstruction {size}. "

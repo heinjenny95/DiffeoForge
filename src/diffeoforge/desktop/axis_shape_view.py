@@ -11,11 +11,13 @@ from PySide6.QtCore import QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QLinearGradient, QPainter
 from PySide6.QtWidgets import QWidget
 
+from diffeoforge.desktop.appearance import canvas_palette
 from diffeoforge.desktop.landmark_3d_widget import camera_rotation, screen_drag_rotation
 from diffeoforge.desktop.surface_rendering import SurfaceFrameCache, SurfaceLayer, SurfaceScene
 from diffeoforge.mesh import sha256_file
 
 _LOADER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pc-display-shapes")
+_SHAPE_COLOR = (68, 161, 197, 255)
 
 
 def checked_file(directory, relative, record):
@@ -67,7 +69,7 @@ def read_axis_shapes(directory, records, pc, observed):
             or not np.array_equal(triangles, layers[0].indices)
         ):
             raise ValueError("Endpoint surface topology differs")
-        layers.append(SurfaceLayer(coords, triangles))
+        layers.append(SurfaceLayer(coords, triangles, color=_SHAPE_COLOR, directional_shading=True))
     bounds = np.vstack([np.vstack((item.vertices.min(0), item.vertices.max(0))) for item in layers])
     low, high = bounds.min(0), bounds.max(0)
     return layers, (low + high) / 2, max(float(np.max(high - low)), 1e-12), None
@@ -209,11 +211,14 @@ class AxisShapeView(QWidget):
         if self._future is None or not self._future.done():
             return
         self._timer.stop()
+        # A failure handler can synchronously queue a different component.
+        future, self._future = self._future, None
         try:
-            self._layers, self._center, self._scale, self._map_scale = self._future.result()
+            self._layers, self._center, self._scale, self._map_scale = future.result()
         except (OSError, KeyError, TypeError, IndexError, ValueError, RuntimeError) as error:
+            self._key = None
             self.failed.emit(str(error))
-        self._future = None
+            return
         self.update()
 
     @property
@@ -224,14 +229,21 @@ class AxisShapeView(QWidget):
 
     def paintEvent(self, event):  # noqa: N802
         painter = QPainter(self)
-        background = self.palette().base().color()
-        painter.fillRect(self.rect(), background)
-        painter.setPen(self.palette().text().color())
+        palette = canvas_palette(self)
+        painter.fillRect(self.rect(), palette.base())
+        painter.setPen(palette.text().color())
         if self._layers is None:
             painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "Loading saved shapes")
             return
         width = max(1, self.width() // len(self._layers))
-        height = max(1, self.height() - (79 if self._map_scale is not None else 42))
+        caption_height = max(27, painter.fontMetrics().height() + 8)
+        legend_height = 46 if self._map_scale is not None else 0
+        # The renderer uses the shorter side for a common scale. Center square
+        # cells and captions together when a tall viewport leaves extra space.
+        available = self.height() - caption_height - legend_height
+        height = max(1, min(width, available - 12))
+        top = (available - height) // 2
+        image_y = top + caption_height
         keys = []
         for i, (layer, frame) in enumerate(zip(self._layers, self._frames, strict=False)):
             scene = SurfaceScene(
@@ -245,7 +257,7 @@ class AxisShapeView(QWidget):
                 (layer,),
                 navigation=self._drag is not None,
                 margin=12,
-                background=background.name(),
+                background="transparent",
             )
             key = (
                 self._key,
@@ -254,32 +266,34 @@ class AxisShapeView(QWidget):
                 self._rotation.tobytes(),
                 self._zoom,
                 scene.navigation,
-                scene.background,
             )
             keys.append(key)
             image = frame.request(key, scene)
-            if image is not None:
-                painter.drawImage(i * width, 33, image)
+            if image is not None and image.width() == width and image.height() == height:
+                painter.drawImage(i * width, image_y, image)
             painter.drawText(
-                QRect(i * width, 6, width, 27), Qt.AlignmentFlag.AlignCenter, self._captions[i]
+                QRect(i * width, top, width, caption_height),
+                Qt.AlignmentFlag.AlignCenter,
+                self._captions[i],
             )
         self._keys = tuple(keys)
         if self._map_scale is not None:
             low, high, colors = self._map_scale
+            legend_y = image_y + height
             start, end = self.width() * 0.25, self.width() * 0.75
             gradient = QLinearGradient(start, 0, end, 0)
             for i, rgba in enumerate(colors):
                 gradient.setColorAt(i / (len(colors) - 1), QColor(*map(int, rgba)))
-            painter.fillRect(QRect(int(start), self.height() - 40, int(end - start), 9), gradient)
-            painter.drawText(int(start), self.height() - 10, f"{low:.3g}")
+            painter.fillRect(QRect(int(start), legend_y + 6, int(end - start), 9), gradient)
+            painter.drawText(int(start), legend_y + 36, f"{low:.3g}")
             high_text = f"{high:.3g}"
             painter.drawText(
                 int(end) - painter.fontMetrics().horizontalAdvance(high_text),
-                self.height() - 10,
+                legend_y + 36,
                 high_text,
             )
             painter.drawText(
-                QRect(0, self.height() - 32, self.width(), 30),
+                QRect(0, legend_y + 14, self.width(), 30),
                 Qt.AlignmentFlag.AlignCenter,
                 "Model units",
             )

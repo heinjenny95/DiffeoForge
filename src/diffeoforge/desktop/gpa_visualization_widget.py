@@ -11,16 +11,23 @@ from PySide6.QtGui import (
     QMouseEvent,
     QPainter,
     QPaintEvent,
+    QPalette,
     QPen,
     QWheelEvent,
 )
 from PySide6.QtWidgets import QWidget
 
+from diffeoforge.desktop.appearance import canvas_palette
 from diffeoforge.desktop.display_proxy import DEFAULT_DISPLAY_FACES
 from diffeoforge.desktop.gpa_visualization import GpaAlignmentVisual
 from diffeoforge.desktop.landmark_3d_widget import camera_rotation
 from diffeoforge.desktop.mesh_preview import MeshPreviewModel
-from diffeoforge.desktop.surface_rendering import SurfaceFrameCache, SurfaceLayer, SurfaceScene
+from diffeoforge.desktop.surface_rendering import (
+    SurfaceFrameCache,
+    SurfaceLayer,
+    SurfaceScene,
+    draw_marker_label,
+)
 
 
 class GpaAlignmentCanvas3D(QWidget):
@@ -256,7 +263,7 @@ class GpaAlignmentCanvas3D(QWidget):
             return
         super().mouseDoubleClickEvent(event)
 
-    def _draw_landmarks(self, painter: QPainter) -> None:
+    def _draw_landmarks(self, painter: QPainter, palette: QPalette) -> None:
         scene = self._frames.image_scene
         if self._visual is None or not self._show_landmarks or scene is None:
             return
@@ -291,17 +298,16 @@ class GpaAlignmentCanvas3D(QWidget):
         ):
             point = QPointF(float(x), float(y))
             painter.drawEllipse(point, 5.7, 5.7)
-            painter.setPen(QPen(QColor("#0b302f"), 1.0))
-            painter.drawText(point + QPointF(8.0, -8.0), label)
-            painter.setPen(QPen(QColor("#0b302f"), 1.5))
+            draw_marker_label(painter, point, label, palette)
 
     def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
         del event
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor("#f7f9f9"))
+        palette = canvas_palette(self)
+        painter.fillRect(self.rect(), palette.base())
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         if self._visual is None or self._detail_vertices.size == 0:
-            painter.setPen(QColor("#64777c"))
+            painter.setPen(palette.text().color())
             painter.drawText(
                 self.rect().adjusted(20, 20, -20, -20),
                 Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
@@ -347,27 +353,26 @@ class GpaAlignmentCanvas3D(QWidget):
             tuple(layers),
             navigation=self._interacting,
             margin=72.0,
+            background="transparent",
         )
         image = self._frames.request(key, scene)
         if image is not None:
             painter.drawImage(0, 0, image)
-        self._draw_landmarks(painter)
+        self._draw_landmarks(painter, palette)
 
+        painter.setPen(palette.text().color())
         if not self._frames.ready(key):
-            painter.setPen(QColor("#705419"))
             painter.drawText(
                 14, 44,
                 "View could not be updated." if self._frames.error
                 else "Updating view…",
             )
 
-        painter.setPen(QColor("#52666b"))
         painter.drawText(
             self.rect().adjusted(14, 10, -14, -10),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom,
             "Drag: rotate  |  Right-drag: pan  |  Wheel: zoom  |  Double-click: reset view",
         )
-        painter.setPen(QColor("#0b302f"))
         painter.drawText(
             self.rect().adjusted(14, 10, -14, -10),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
@@ -382,7 +387,7 @@ def cohort_overlay_color(
     *,
     selected: bool = False,
 ) -> QColor:
-    """Return one stable, high-contrast cohort color for a light canvas."""
+    """Return the same cohort identity color for each view of a specimen."""
 
     if isinstance(index, bool) or not isinstance(index, int):
         raise TypeError("cohort color index must be an integer")

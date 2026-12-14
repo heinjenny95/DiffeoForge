@@ -23,6 +23,18 @@ from PySide6.QtWidgets import (
 _DEFAULT_ACCENTS = {"light": "#476dc1", "dark": "#6d4de5"}
 
 
+def canvas_palette(widget: QWidget) -> QPalette:
+    """Resolve the owning workflow palette even after Qt repolishes a child."""
+    window = widget.window()
+    while window is not None:
+        palette = window.property("workflowCanvasPalette")
+        if isinstance(palette, QPalette):
+            return palette
+        parent = window.parentWidget()
+        window = parent.window() if parent is not None else None
+    return widget.palette()
+
+
 @dataclass(frozen=True)
 class Appearance:
     mode: str = "light"
@@ -119,6 +131,9 @@ def themed_style(source: str, appearance: Appearance) -> str:
                 "#eef3f4": "#333338",
                 "#f2f5f6": "#333338",
                 "#f2f8f6": "#252f38",
+                "#f2f5f4": "#303035",
+                "#d5dfdc": "#494951",
+                "#78918d": "#a9a7b3",
                 "#dbe4e6": "#414147",
                 "#bdcbce": "#57575f",
                 "#c8d5d7": "#57575f",
@@ -188,6 +203,8 @@ QCheckBox#comparisonOriginalDetail::indicator:checked:disabled {{
         edge = "#414147" if dark else "#dbe0e6"
         secondary = "#c5c3ce" if dark else "#4e5e70"
         active = _mix(accent, rail, 0.60 if dark else 0.84)
+        if dark and _contrast(QColor(active), QColor(heading)) < 4.5:
+            active = _mix(accent, rail, 0.70)
         result += f"""
 QMainWindow, QStackedWidget, QScrollArea, QWidget#content, QScrollArea > QWidget > QWidget,
 QStatusBar {{ background: {paper}; border: 0; }}
@@ -219,9 +236,40 @@ QPushButton#detailsToggle {{ text-align: center; padding: 0; font-size: 19px; }}
 QPushButton:focus, QPushButton#actionLink:focus, QPushButton#detailsToggle:focus,
 QPushButton#appearanceButton:focus, QPushButton#stepAvailable:focus,
 QPushButton#infoDisclosureButton:focus {{ border: 1px solid {link.name()}; }}
-QAbstractSpinBox, QTabWidget::pane, QTabBar::tab, QHeaderView::section {{
+QAbstractSpinBox, QHeaderView::section {{
     background: {rail}; color: {heading}; border: 1px solid {edge}; padding: 3px 6px; }}
-QTabBar::tab:selected {{ background: {paper}; border-bottom: 2px solid {link.name()}; }}
+QTabWidget::pane {{ border: 0; border-top: 1px solid {edge}; background: {paper}; }}
+QTabBar::tab {{
+    background: {paper}; color: {secondary}; padding: 7px 12px;
+    border: 0; border-bottom: 2px solid transparent; margin-right: 2px; }}
+QTabBar::tab:hover:!selected {{ background: {rail}; color: {heading}; }}
+QTabBar::tab:selected {{ color: {heading}; border-bottom: 2px solid {link.name()}; }}
+QTabBar::tab:disabled {{ color: {"#9695a0" if dark else "#6c7885"}; }}
+QGraphicsView, QTableView, QListView, QTreeView, QTextBrowser {{
+    background: {checkbox_surface}; color: {checkbox_text}; border: 1px solid {edge};
+    alternate-background-color: {rail}; gridline-color: {edge};
+    selection-background-color: {active}; selection-color: {heading}; }}
+QComboBox QAbstractItemView, QMenu {{
+    background: {checkbox_surface}; color: {heading}; border: 1px solid {edge};
+    selection-background-color: {active}; selection-color: {heading}; }}
+QMenu::item:selected {{ background: {active}; color: {heading}; }}
+QToolTip {{ background: {checkbox_surface}; color: {heading}; border: 1px solid {edge}; }}
+QHeaderView, QTableCornerButton::section {{ background: {rail}; border: 0; }}
+QTabWidget#visualizationTabs QGraphicsView {{ border: 0; }}
+QScrollBar:vertical {{ width: 12px; background: {paper}; margin: 0; }}
+QScrollBar:horizontal {{ height: 12px; background: {paper}; margin: 0; }}
+QScrollBar::handle {{ background: {"#666671" if dark else "#b1bdcb"}; border-radius: 4px; }}
+QScrollBar::handle:vertical {{ min-height: 26px; margin: 2px; }}
+QScrollBar::handle:horizontal {{ min-width: 26px; margin: 2px; }}
+QScrollBar::handle:hover {{ background: {"#94949e" if dark else "#8796a7"}; }}
+QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
+QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
+QSlider::groove:horizontal {{ height: 4px; background: {edge}; border-radius: 2px; }}
+QSlider::sub-page:horizontal {{ background: {link.name()}; border-radius: 2px; }}
+QSlider::handle:horizontal {{
+    background: {link.name()}; width: 14px; margin: -5px 0; border-radius: 7px; }}
+QSlider::handle:horizontal:disabled {{ background: {secondary}; }}
+QLabel#visualizationViewHelp {{ color: {secondary}; }}
 QComboBox, QLineEdit {{ background: {"#29292e" if dark else paper}; }}
 QPushButton#choiceSegment:checked {{ background: {active}; border: 1px solid {link.name()};
 color: {heading}; font-weight: 600; }}
@@ -264,9 +312,11 @@ class AppearanceController(QObject):
         return False
 
     def eventFilter(self, obj, event):  # noqa: N802
-        if event.type() == QEvent.Type.Polish and not self._applying:
+        if event.type() in (QEvent.Type.Polish, QEvent.Type.Show) and not self._applying:
             if isinstance(obj, QWidget) and obj is not self.window and self._owned(obj):
                 self._apply_surface_palette(obj)
+                if event.type() == QEvent.Type.Show:
+                    return False
                 base = obj.styleSheet()
                 if base:
                     if base == self.window.styleSheet():
@@ -282,13 +332,13 @@ class AppearanceController(QObject):
         for role in (QPalette.ColorRole.Base, QPalette.ColorRole.AlternateBase,
                      QPalette.ColorRole.Highlight, QPalette.ColorRole.HighlightedText):
             palette.setColor(role, self._surface_palette.color(role))
-        widget.setPalette(palette)
+        if palette != widget.palette():
+            widget.setPalette(palette)
 
     def apply(self, value, *, save=False):
         self.current = value
         self._applying = True
         try:
-            self.window.setStyleSheet(themed_style(self.base_style, value))
             palette = QPalette()
             if value.mode == "dark":
                 for role, color in (
@@ -296,6 +346,8 @@ class AppearanceController(QObject):
                     (QPalette.ColorRole.Base, "#29292e"),
                     (QPalette.ColorRole.AlternateBase, "#333338"),
                     (QPalette.ColorRole.Button, "#333338"),
+                    (QPalette.ColorRole.Mid, "#57575f"),
+                    (QPalette.ColorRole.PlaceholderText, "#b7b6c1"),
                     (QPalette.ColorRole.Text, "#f2f1f5"),
                     (QPalette.ColorRole.WindowText, "#f2f1f5"),
                     (QPalette.ColorRole.ButtonText, "#f2f1f5"),
@@ -306,11 +358,19 @@ class AppearanceController(QObject):
             else:
                 palette.setColor(QPalette.ColorRole.Window, QColor("#ffffff"))
                 palette.setColor(QPalette.ColorRole.Base, QColor("#ffffff"))
+                palette.setColor(QPalette.ColorRole.AlternateBase, QColor("#f1f5f9"))
+                palette.setColor(QPalette.ColorRole.Mid, QColor("#ccd4dd"))
+                palette.setColor(QPalette.ColorRole.Text, QColor("#17252a"))
+                palette.setColor(QPalette.ColorRole.WindowText, QColor("#17252a"))
+                palette.setColor(QPalette.ColorRole.ButtonText, QColor("#17252a"))
+                palette.setColor(QPalette.ColorRole.PlaceholderText, QColor("#526b70"))
             palette.setColor(QPalette.ColorRole.Highlight, QColor(value.accent))
             palette.setColor(
                 QPalette.ColorRole.HighlightedText, QColor(contrast_text(QColor(value.accent)))
             )
             self._surface_palette = palette
+            self.window.setProperty("workflowCanvasPalette", palette)
+            self.window.setStyleSheet(themed_style(self.base_style, value))
             self.window.setPalette(palette)
             for widget in QApplication.allWidgets():
                 if widget is self.window or not self._owned(widget):

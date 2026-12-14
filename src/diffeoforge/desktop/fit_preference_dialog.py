@@ -95,12 +95,6 @@ class _FitPreferencePanel(QWidget):
         policy = self.feedback_controls.sizePolicy()
         policy.setRetainSizeWhenHidden(True)
         self.feedback_controls.setSizePolicy(policy)
-        self.feedback_controls.setStyleSheet(
-            "QPushButton { background: #f2f8f6; border: 1px solid #cee3dd; "
-            "border-radius: 6px; min-height: 28px; padding: 2px 10px; }"
-            "QPushButton:checked { background: #167c6b; border-color: #167c6b; color: white; }"
-            "QPushButton:disabled { color: #78918d; background: #f2f5f4; }"
-        )
         feedback_layout = QVBoxLayout(self.feedback_controls)
         feedback_layout.setContentsMargins(0, 0, 0, 0)
         self.step_label = QLabel("1. Compared with the saved fit")
@@ -114,6 +108,7 @@ class _FitPreferencePanel(QWidget):
             ("About the same", "same"),
         ]:
             button = QPushButton(label)
+            button.setObjectName("choiceSegment")
             button.setEnabled(False)
             button.setCheckable(True)
             self.button_group.addButton(button)
@@ -121,6 +116,7 @@ class _FitPreferencePanel(QWidget):
             self.feedback_buttons[outcome] = button
             buttons.addWidget(button)
         self.start_button = QPushButton("First fit — use as starting point")
+        self.start_button.setObjectName("choiceSegment")
         self.start_button.setEnabled(False)
         self.start_button.setCheckable(True)
         self.button_group.addButton(self.start_button)

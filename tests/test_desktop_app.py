@@ -3154,7 +3154,7 @@ def test_desktop_window_verifies_and_renders_step_five_before_artifact_handoff(
         True,
     ]
     assert window.rail_steps[5].toolTip() == "Open Results & PCA."
-    assert window.start_atlas_button.text() == "Open Results & PCA"
+    assert window.start_atlas_button.text() == "Open Results && PCA"
     assert "Käfer-Atlas" in window.result_summary_label.text()
     assert "did not converge" in window.result_completion_label.text()
     assert window.result_completion_label.objectName() == "statusWarning"

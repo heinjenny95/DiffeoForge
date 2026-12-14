@@ -218,7 +218,7 @@ class LandmarkEditorDialog(QDialog):
         self.status_label = QLabel()
         self.status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.draft_status_label = QLabel("No landmark draft has been written yet.")
-        self.draft_status_label.setStyleSheet("color: #52666b;")
+        self.draft_status_label.setObjectName("reviewDetail")
         self.draft_status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         navigation.addWidget(previous_mesh)
         progress = QVBoxLayout()
@@ -272,7 +272,7 @@ class LandmarkEditorDialog(QDialog):
             self.draft_status_label.setText(
                 "Autosave paused to protect the existing draft that was not loaded."
             )
-            self.draft_status_label.setStyleSheet("color: #a56700;")
+            self._draft_status_style("statusWarning")
             return
         try:
             write_text_safely(
@@ -283,10 +283,14 @@ class LandmarkEditorDialog(QDialog):
             )
         except OSError as error:
             self.draft_status_label.setText(f"Draft autosave failed: {error}")
-            self.draft_status_label.setStyleSheet("color: #a93419;")
+            self._draft_status_style("statusError")
             return
         self.draft_status_label.setText(f"Progress autosaved: {self.draft_path.name}")
-        self.draft_status_label.setStyleSheet("color: #167c6b;")
+        self._draft_status_style("statusSuccess")
+
+    def _draft_status_style(self, name: str) -> None:
+        self.draft_status_label.setObjectName(name)
+        self.draft_status_label.setStyleSheet("")
 
     def _restore_draft_if_available(self) -> None:
         if not self.draft_path.is_file():
@@ -304,7 +308,7 @@ class LandmarkEditorDialog(QDialog):
             self.draft_status_label.setText(
                 "Existing draft was not loaded; autosave is paused to protect it."
             )
-            self.draft_status_label.setStyleSheet("color: #a56700;")
+            self._draft_status_style("statusWarning")
             return
         try:
             payload = json.loads(self.draft_path.read_text(encoding="utf-8"))
@@ -380,7 +384,7 @@ class LandmarkEditorDialog(QDialog):
         self.auto_advance_mesh_check.setChecked(auto_advance_mesh)
         self.auto_advance_mesh_check.blockSignals(False)
         self.draft_status_label.setText("Validated autosaved progress was resumed.")
-        self.draft_status_label.setStyleSheet("color: #167c6b;")
+        self._draft_status_style("statusSuccess")
 
     def _current_mesh_name(self) -> str:
         return str(self.mesh_combo.currentData())
