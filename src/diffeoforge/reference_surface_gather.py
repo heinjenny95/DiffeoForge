@@ -5,10 +5,11 @@ DOUBLE_GATHER = {"version": "bounded-float64-surface-gather-v2"}
 
 
 def stable_profile(record):
-    from diffeoforge.pilot_adaptive_fit import STABLE_PROBES
+    from diffeoforge.pilot_adaptive_fit import STABLE_PROBES, search_enabled
 
     marker = ((record.get("guided") or {}).get("strategy") or {}).get("adaptive_fit") or {}
-    return marker.get("contract", {}).get("probe_profile") == STABLE_PROBES
+    contract = marker.get("contract", {})
+    return contract.get("probe_profile") == STABLE_PROBES or search_enabled(contract)
 
 
 def double_surface(config):

@@ -1,5 +1,19 @@
 # Development continuity
 
+## dev262 — adaptive search for marked areas
+
+New adaptive corrections share a 600-iteration budget. **Limit correction
+time** is off by default. When enabled before preparation, the limit includes
+preparation and surface checks. Existing actions keep their recorded deadlines.
+User cancellation, numerical safety checks and explicit review still apply.
+
+After the first fit, the pilot can compare six settings for control density,
+movement width and red-area weight. The starting field, material, protected
+areas and surface-distance checks stay fixed across those comparisons.
+The best qualified result can continue with its exact weighting. This is a
+bounded search, with no guarantee of optimal or anatomically adequate results.
+See [adaptive comparisons](BOUNDED_ADAPTIVE_CORRECTION.md).
+
 ## dev261 — stable adaptive comparisons
 
 New local comparisons keep the baseline material and protections across

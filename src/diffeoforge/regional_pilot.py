@@ -16,6 +16,8 @@ def split_regions(regions):
 
 
 def verify(root, manifest, record):
+    import math
+
     declaration = record.get("regional_objective")
     recipe = (record.get("guided", {}).get("strategy") or {}).get("regional_recipe")
     if bool(declaration) != bool(recipe):
@@ -25,11 +27,12 @@ def verify(root, manifest, record):
     from diffeoforge.regional_fit import read_plan
 
     plan = read_plan(dict(project=dict(parameter_provenance=dict(regional_fit=declaration))))
-    from diffeoforge.pilot_probe_frame import baseline
+    from diffeoforge.pilot_probe_frame import baseline, verified_weight
 
     frame = baseline(record)
     if frame:
         frame.verify(record, plan)
+    weight = verified_weight(record, plan)
     feedback = record["guided"]["feedback"]
     if recipe.get("previous_focus_regions"):
         previous = recipe["previous_focus_regions"]
@@ -60,7 +63,7 @@ def verify(root, manifest, record):
                     [o["kernel_width"] for o in terms] != recipe["joint_widths"])):
             raise ValueError("The prepared terms must match every improvement mark")
     if (
-        joint.get("nominal_noise", focus["noise_std"]) != recipe["focus_noise"]
+        joint.get("nominal_noise", focus["noise_std"]) != recipe["focus_noise"] / math.sqrt(weight)
         or joint.get("nominal_width", focus["kernel_width"]) != recipe["focus_width"]
         or protect["noise_std"] != recipe["protection_noise"]
         or plan["protection_halo"] != recipe["protection_halo"]
@@ -676,7 +679,7 @@ def bind(root, manifest, record):
     recipe = (record.get("guided", {}).get("strategy") or {}).get("regional_recipe")
     if not recipe:
         return record
-    from diffeoforge.pilot_probe_frame import baseline
+    from diffeoforge.pilot_probe_frame import baseline, weighted_plan
 
     frame = baseline(record)
     if recipe.get("residual"):
@@ -929,6 +932,7 @@ def bind(root, manifest, record):
 
             record = bind_material_support(root, manifest, record, data, path.parent)
     if frame:
+        data = weighted_plan(record, data)
         frame.verify(record, data)
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     declaration["sha256"] = sha256_file(path)

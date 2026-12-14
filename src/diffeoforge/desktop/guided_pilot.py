@@ -18,6 +18,12 @@ from PySide6.QtWidgets import (
 )
 
 from diffeoforge.desktop.info_disclosure import InfoDisclosure
+from diffeoforge.desktop.pilot_adaptive_display import (
+    COMPARISONS,
+    CorrectionTime,
+    adaptive_phase,
+    describe_limit,
+)
 from diffeoforge.guided_strategy import remaining_forms
 from diffeoforge.reference_guided_pilot import ATLAS_FIRST, record
 
@@ -202,16 +208,18 @@ def _adaptive_checks_view(window, info, action, running):
     scope.setObjectName("pilotScope")
     scope.setWordWrap(True)
     window.content_layout.addWidget(scope)
-    deadline = datetime.fromtimestamp(action["deadline_unix"]).strftime("%d %b %Y, %H:%M:%S")
+    deadline = action["deadline_unix"]
+    if deadline is not None:
+        deadline = datetime.fromtimestamp(deadline).strftime("%d %b %Y, %H:%M:%S")
     if action["checks_only"]:
         label = "Check saved fit only"
-        message = (f"The original deadline passed ({deadline} local time). "
-                   "Only surface checks will run. No further fitting or comparisons.")
+        message = (f"The original deadline passed ({deadline} local time). " if deadline else "")
+        message += "Only surface checks will run. No further fitting or comparisons."
     else:
         label = "Resume checks on saved fit"
         message = ("This fit will not run again. After its checks, planned comparisons may "
-                   f"start automatically within the original {action['total']}-iteration limit "
-                   f"and deadline ({deadline} local time).")
+                   f"start automatically within the original {action['total']}-iteration limit")
+        message += f" and deadline ({deadline} local time)." if deadline else ". No time limit."
     note = QLabel(message)
     note.setObjectName("adaptiveCheckPlan")
     note.setWordWrap(True)
@@ -248,6 +256,7 @@ def render(window, prepared):
     window._method_comparison_view = None
     window._guided_footer_action = None
     window._guided_footer_goal = None
+    window._guided_footer_time = None
     window.next_step_button.hide()
     # Let the scroll area grow its content rather than compressing recovery cards.
     window.content_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
@@ -295,8 +304,8 @@ def render(window, prepared):
     window._guided_review_target = review
     guard_failures = guidance.get("guard_failures", {})
     stopped_probe = bool(guard_failures and bounded_action and bounded_action["closed"]
-                         and bounded_action.get("held") and bounded_action.get("purpose") in {
-                             "baseline_probe", "cp_probe", "motion_probe"})
+                         and bounded_action.get("held")
+                         and bounded_action.get("purpose") in COMPARISONS)
     checks_pending = guidance.get('qualification_pending', {})
     common_failures = guidance.get("common_stage_failures", {})
     window.status.setObjectName("statusWarning" if guard_failures or common_failures else "status")
@@ -437,8 +446,8 @@ def render(window, prepared):
             f"{effort_label} · {bounded_action['spent']} / {bounded_action['total']} "
             f"iterations used across all attempts · "
             f"{bounded_action['stage_iterations']} maximum in this stage. "
-            f"{bounded_action['wall_seconds'] / 3600:g} h deadline includes preparation "
-            "and checks. Saved fits and approvals stay available.")
+            f"{describe_limit(bounded_action['wall_seconds'])} "
+            "Saved fits and approvals stay available.")
         if stopped_probe:
             effort.setText(
                 f"Stopped correction · {bounded_action['spent']} / {bounded_action['total']} "
@@ -455,12 +464,15 @@ def render(window, prepared):
             if not regional_accepted:
                 outcome = advice or outcome + " Anatomical review is still required."
             if stopped_probe:
-                skipped = {
+                legacy_note = {
                     "baseline_probe": "The extra controls and narrower kernel were not tested.",
                     "cp_probe": "The narrower kernel was not tested.",
                     "motion_probe": "The narrower kernel could not be assessed.",
                 }
-                outcome = "Comparison incomplete. " + skipped[bounded_action["purpose"]]
+                reason = "The search stopped before this test could be assessed."
+                if not bounded_action.get("search"):
+                    reason = legacy_note.get(bounded_action["purpose"], reason)
+                outcome = "Comparison incomplete. " + reason
             adaptive_note = QLabel(outcome)
             adaptive_note.setObjectName("adaptiveResult")
             adaptive_note.setToolTip(bounded_action["reason"])
@@ -841,8 +853,8 @@ def render(window, prepared):
                     title + " · " + direction['start_label'],
                     "adaptive_bounded_fit" if bounded else direction.get(
                         "action", "adaptive_recover_start"), direction["identifier"],
-                    ("Run fits the marked areas. If an area stalls, compare additional control "
-                     "points and a narrower movement kernel within 600 iterations and two hours."
+                    ("Prepare a search across control points, movement widths and red-area "
+                     "weights. All tests share 600 iterations. Choose Run separately."
                      if bounded
                      else "Prepare this one test. Fitting starts only when you choose Run."),
                     goal=(dict(bounded_action=direction.get(
@@ -998,6 +1010,10 @@ def render(window, prepared):
             if advice:
                 adaptive_note.hide()
 
+    if window._guided_footer_action and window._guided_footer_action[1] == "adaptive_bounded_fit":
+        window._guided_footer_time = CorrectionTime()
+        window.content_layout.addWidget(window._guided_footer_time)
+
     # Once a starting method is chosen, its own recovery or continuation takes over.
     screen_methods = snapshot.attachment_comparison.get("methods", {})
     if (info["phase"] == "screen" and len(completed) == len(snapshot.candidates) == 2
@@ -1070,13 +1086,12 @@ def render(window, prepared):
         layout = QVBoxLayout(card)
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         candidate_label = candidate.label
-        if stopped_probe:
+        if stopped_probe or (bounded_action and bounded_action.get("search")):
             method = snapshot.attachment_comparison["methods"][candidate.candidate_id]
-            candidate_label = method.title() + " · " + {
-                "baseline_probe": "Starting control points",
-                "cp_probe": "Additional control points",
-                "motion_probe": "Narrower movement kernel",
-            }[bounded_action["purpose"]]
+            phase = (COMPARISONS[bounded_action["purpose"]] if not bounded_action.get("search")
+                     else "Marked-area search" if bounded_action.get("joint_status")
+                     else adaptive_phase(bounded_action))
+            candidate_label = method.title() + " · " + phase
         method_title = QLabel(("Latest attempt · saved for comparison: " if separate_start else "")
                               + candidate_label)
         method_title.setObjectName("sectionTitle")
@@ -1541,6 +1556,8 @@ def _recovery(window, snapshot, candidate, layout, guidance, *, optional=False,
     explanation.setWordWrap(True)
     explanation.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
     layout.addWidget(explanation)
+    time_choice = CorrectionTime()
+    layout.addWidget(time_choice)
     prepare = QPushButton()
     layout.addWidget(prepare)
     state = {}
@@ -1608,9 +1625,8 @@ def _recovery(window, snapshot, candidate, layout, guidance, *, optional=False,
                         proposed["title"] + " · prepare 1 trial on 1 specimen")
         if state["bounded"]:
             explanation.setText(
-                "Adaptive correction: ≤600 total iterations, including comparison tests; "
-                "2 h deadline from preparation. Check every red area and protect green "
-                "areas. Earlier fits stay saved. Anatomical review is required.")
+                "Compare control points, movement widths and red-area weights within "
+                "600 iterations. Check the red and green areas after Run.")
         duplicates_footer = request == pinned_request
         explanation.setVisible(not duplicates_footer)
         prepare.setEnabled(proposed["available"] and not duplicates_footer)
@@ -1618,6 +1634,8 @@ def _recovery(window, snapshot, candidate, layout, guidance, *, optional=False,
         _set_action_emphasis(prepare, proposed["available"] and not duplicates_footer
                              and not optional and not getattr(window, "_guided_common_flow", False))
         data = guidance.get("feedback", {}).get(identifier)
+        time_choice.setVisible(state["bounded"] and not duplicates_footer
+                               and not (data and data["needs_direction"]))
         if data and data["needs_direction"]:
             prepare.setEnabled(False)
             _set_action_emphasis(prepare, False)
@@ -1633,7 +1651,7 @@ def _recovery(window, snapshot, candidate, layout, guidance, *, optional=False,
         action = "adaptive_recover_start" if working else "adaptive_recover"
         payload = state["request"]
         if state.get("bounded"):
-            payload = dict(bounded_action=action, goal=payload)
+            payload = time_choice.request(dict(bounded_action=action, goal=payload))
             action = "adaptive_bounded_fit"
         window._start_pilot(adaptive=False, guided_action=(action, identifier, payload))
 

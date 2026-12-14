@@ -1291,6 +1291,10 @@ def transition(snapshot, action, identifier, *, goal=None):
         raise ValueError("Review the joint fit, or refine a failed form before continuing")
     with study.calibration_verification_scope():
         verified = study.load_reference_calibration_study(snapshot.study_directory)
+        wall_seconds = None
+        if action in {"bounded_fit", "replace_failed_comparison"} and isinstance(goal, dict):
+            goal = dict(goal)
+            wall_seconds = goal.pop("wall_seconds", None)
         actual_action, actual_goal = action, goal
         if action == "bounded_fit":
             if (not isinstance(goal, dict)
@@ -1308,7 +1312,7 @@ def transition(snapshot, action, identifier, *, goal=None):
     if action in {"bounded_fit", "replace_failed_comparison"}:
         from diffeoforge.pilot_adaptive_run import prepare
 
-        result = prepare(plan)
+        result = prepare(plan) if wall_seconds is None else prepare(plan, wall_seconds=wall_seconds)
     else:
         result = guided._batch(**plan)
     study._append_event(snapshot.study_directory, "guided_pilot_decision", dict(

@@ -3,6 +3,7 @@
 import copy
 import hashlib
 import json
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -23,6 +24,11 @@ def h(value):
 
 @pytest.fixture
 def action(tmp_path, monkeypatch):
+    # Preserve the v261 replay fixtures, including their two-hour expiry tests.
+    # New-policy integration tests call prepare_search with the current defaults.
+    prepare_search = orchestration.prepare
+    monkeypatch.setattr(orchestration, "prepare", partial(
+        prepare_search, probe_profile=policy.STABLE_PROBES, wall_seconds=7200))
     states, fields, args_seen, launches = {}, {}, [], []
     marks = [
         dict(purpose="problem", symptom="detail", center=[0, 0, 0], radius=1),
@@ -63,6 +69,8 @@ def action(tmp_path, monkeypatch):
             )
         )
         result = dict(
+            **({"red_weight": mark["plan"]["red_weight"]}
+               if mark and policy.search_enabled(mark["contract"]) else {}),
             reference=ref(snapshot, identifier),
             field_sha256=h(snapshot.study_directory),
             basis_sha256=basis["basis_sha256"],
@@ -124,7 +132,7 @@ def action(tmp_path, monkeypatch):
                 freeze_control_points=True,
             )
         )
-        if mark["contract"].get("probe_profile") == policy.STABLE_PROBES:
+        if mark["contract"].get("probe_profile") in (policy.STABLE_PROBES, policy.SEARCH_PROBES):
             from diffeoforge.reference_python_child_isolation import DECLARATION as ISOLATION
             from diffeoforge.reference_surface_gather import DOUBLE_GATHER
 
@@ -268,6 +276,7 @@ def action(tmp_path, monkeypatch):
                     "native_receipt_sha256",
                 )
             },
+            **({"red_weight": f["red_weight"]} if policy.search_enabled(contract) else {}),
             **{k: contract[k] for k in ("objective_sha256", "marks_sha256", "evaluation_sha256")},
             finite=True,
             accepted=True,
@@ -306,6 +315,8 @@ def action(tmp_path, monkeypatch):
             return current
 
     return SimpleNamespace(
+        prepare_search=prepare_search,
+        errors=red_by_stage,
         arguments=arguments,
         states=states,
         base=base,

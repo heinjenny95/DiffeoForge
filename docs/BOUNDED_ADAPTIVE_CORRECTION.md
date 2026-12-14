@@ -24,7 +24,8 @@ first stage preserves the starting control basis and movement width. Compatible
 reviewed frozen-template gradient-ascent exports can seed a newly guarded
 action. New stages use the guarded native optimizer.
 
-The first stage continues the selected field for at most 100 updates. If a red
+The first stage continues the selected field for at most 100 updates.
+For actions prepared before dev262, if a red
 region stalls, three short, controlled residual tests compare the original
 basis, a nested basis with additional controls, and that same nested basis with
 a narrower movement kernel. The attachment objective stays fixed. All three
@@ -32,9 +33,9 @@ tests start from the same retained field; new residual coefficients start at
 zero. An improving feasible field can continue in bounded blocks. Stalling alone
 does not establish that control-point count caused a poor fit.
 
-### Local controls and progress in new actions
+### Local controls and progress in saved actions
 
-From dev259, new actions seal the `wide-local-v1` profile. The reference
+In dev259 and dev260, actions sealed the `wide-local-v1` profile. The reference
 comparison reuses the exact ordered control points. Automatic material
 coverage cannot add or reorder points in a declared comparison. The second
 test fills unoccupied grid cells at every unresolved mark on the source
@@ -61,7 +62,7 @@ These comparisons cannot establish a global optimum or anatomical adequacy.
 
 ### Matched surface comparisons from dev261
 
-New actions record `stable-local-v2`. A later check can refine the surface
+Actions prepared in dev261 record `stable-local-v2`. A later check can refine the surface
 used to measure an error. Previously that refinement could also change the
 mesh supplied to the next optimization. The starting comparison now defines
 the original grid, the retained and automatic positions, the marked patches
@@ -87,8 +88,47 @@ action and requires a separate Run decision. It does not import failed
 coefficients, spend the old reservation again or approve a fit. A failure
 under the new profile does not offer a repeat of that same correction.
 
+### Adaptive search from dev262
+
+New actions seal `local-search-v3`. If targets remain unmet after the initial
+block and the evidence permits a comparison, the pilot prepares up to six
+trials of at most 40 updates each. They all start from the same retained field
+with a zero residual. The search stops early on reaching all red targets or
+if a required input, numerical result or verification is unavailable.
+
+1. Compare the original basis, the denser local basis and the dense basis at
+   half the original movement width. The starting frame is common to all arms.
+2. Test an additional movement width on the best qualified grid. A winning
+   half-width trial prompts a quarter-width trial. A winning dense full-width
+   trial prompts a three-quarter-width trial. On the original grid, use 1.25
+   times the width if the qualified dense pair favours full width, otherwise
+   use three quarters.
+3. Keep the chosen grid and width. Double the weight on all red surface terms.
+   If this improves on both the equivalent unweighted fit and the common
+   starting field with all checks passed, test four times the original weight.
+   Otherwise test half the original weight. If no eligible setting improved
+   the start, the original grid and width remain the reference.
+
+The multiplier divides each red term's noise scale by its square root, after
+area normalization. The objective changes and is recorded with each child.
+Likelihoods across these trials cannot rank the fits. Compare the worst
+bidirectional repeated P95 distance per mark, normalized by that mark's
+original target. Minimize the maximum ratio, breaking ties by the sum.
+To replace the common start a trial must have an accepted update, pass all
+checks, improve at least one red area and worsen none relative to that start.
+The protection limits, unmarked surface checks and evaluation protocol stay
+unchanged. An eligible winner continues using the same weighted objective.
+Plateau reporting requires all six matched trials or two consecutive
+continuations with the evidence described above. No automatic approval follows.
+
 Every stage, including a discarded test, consumes the same action allowance.
-Preparation, fixed-field evaluation, fitting and checks share a two-hour deadline.
+With all blocks at their caps, 100 initial updates plus 240 comparison updates
+leave 260 of the 600 for continuation. **Limit correction time** is optional
+and off by default. If selected, 1 to 10,080 whole minutes cover preparation,
+fixed-field evaluation, fitting and checks from the start of preparation.
+Earlier actions retain their original two-hour deadline. An explicit +300
+continuation inherits the parent's duration choice. Cancellation and numerical
+stops always remain available.
 A hash-chained durable ledger reserves work before native dispatch. An unresolved
 failed stage retains its reservation. Reopening, cancellation or a process failure
 does not grant a fresh allowance or authorize a silent rerun. Line-search

@@ -43,6 +43,7 @@ from diffeoforge.desktop.calibration_comparison_widget import (
 from diffeoforge.desktop.full_review_policy import FullGeometryReviewMixin
 from diffeoforge.desktop.info_disclosure import InfoDisclosure
 from diffeoforge.desktop.notifications import notify
+from diffeoforge.desktop.pilot_adaptive_display import adaptive_phase
 from diffeoforge.desktop.pilot_view_preparation import prepare_pilot_view
 from diffeoforge.desktop.preview_mesh_loader import PreviewMeshLoader
 from diffeoforge.desktop.reference_calibration_presentation import (
@@ -3420,8 +3421,12 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
 
                     show_adjustments(self, identifier)
                 else:
-                    self._start_pilot(adaptive=False, guided_action=(
-                        action, identifier, getattr(self, "_guided_footer_goal", None)))
+                    goal = getattr(self, "_guided_footer_goal", None)
+                    if action in {"adaptive_bounded_fit", "adaptive_replace_failed_comparison"}:
+                        choice = getattr(self, "_guided_footer_time", None)
+                        if choice is not None:
+                            goal = choice.request(goal)
+                    self._start_pilot(adaptive=False, guided_action=(action, identifier, goal))
             return
         continuation = getattr(self, "_final_continuation_button", None)
         if continuation is not None:
@@ -4464,6 +4469,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             if guided_action and guided_action[0] == "adaptive_extend_bounded"
             else "Checking the retained fit and preparing a new correction with its saved areas…"
             if guided_action and guided_action[0] == "adaptive_replace_failed_comparison"
+            else "Preparing the marked-area search… Choose Run to start fitting."
+            if guided_action and guided_action[0] == "adaptive_bounded_fit"
             else "Saving your starting method…"
             if guided_action and guided_action[0] == "adaptive_prefer"
             else "Preparing Current and Varifold on the next specimen…"
@@ -4494,9 +4501,10 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             if event.get("snapshot") is not None:
                 self.study_directory = event["snapshot"].study_directory
                 self._render(event["snapshot"])
-            self.status.setText(str(event.get("message") or (
+            message = None if event.get("search") else event.get("message")
+            self.status.setText(str(message or (
                 f"Adaptive correction: {event['spent']} / {event['total']} iterations "
-                f"used · {str(event['purpose']).replace('_', ' ')}.")))
+                f"used · {adaptive_phase(event)}.")))
             self._thread_pool.indicator.label.setText(self.status.text())
             return
         if event["event"] == "adaptive_fit_finished":
@@ -4515,7 +4523,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 progress = self._bounded_adaptive_progress
                 self.status.setText(
                     f"Adaptive correction: {progress['spent']} / {progress['total']} "
-                    f"iterations used · {str(progress['purpose']).replace('_', ' ')}.")
+                    f"iterations used · {adaptive_phase(progress)}.")
             else:
                 self.status.setText(
                     "Comparing two matching methods · 3 settings each. Review follows.")
@@ -4712,7 +4720,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                     used = int(bounded["spent"]) + int(payload["iteration"])
                     self.status.setText(
                         f"Adaptive correction: {used} / {bounded['total']} total iterations "
-                        f"· {str(bounded['purpose']).replace('_', ' ')} "
+                        f"· {adaptive_phase(bounded)} "
                         f"({payload['iteration']} / {payload['maximum_iterations']}).")
             elif worker["kind"] == "phase":
                 self._progress_context.update(

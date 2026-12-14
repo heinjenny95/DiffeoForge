@@ -21,14 +21,14 @@ from diffeoforge import pilot_adaptive_fit as policy
 from diffeoforge.atomic_io import write_text_safely
 from diffeoforge.mesh import sha256_file
 
-WALL_SECONDS = 7200
+MAX_WALL_SECONDS = 7 * 24 * 3600
 _EXTENSION_DIRECTORY = "extension-300"
 _LATEST_SEARCH = "fit-search-latest.json"
 _POINTER_LIMIT = 4 * 1024 * 1024
 # Actions contain per-face regional evidence, including intersection flags.
 # Allow room for the indented representation used by older pilot studies.
 _ACTION_LIMIT = 16 * 1024 * 1024
-_PROBES = {"baseline_probe", "cp_probe", "motion_probe"}
+_PROBES = {"baseline_probe", "cp_probe", "motion_probe", *policy.EXTRA_PROBES}
 _RECIPE_MECHANISM = {
     "phase",
     "residual",
@@ -245,9 +245,14 @@ def has_bidirectional_baseline(regions, measurements):
     return True
 
 
-def prepare(arguments):
+def prepare(arguments, *, wall_seconds=None, probe_profile=policy.SEARCH_PROBES):
     """Prepare one NEW bounded action from freshly verified normal batch arguments."""
     action_started = time.time()
+    if wall_seconds is not None and (
+        type(wall_seconds) is not int or not 60 <= wall_seconds <= MAX_WALL_SECONDS
+        or wall_seconds % 60
+    ):
+        raise ValueError("Choose a whole number of minutes from 1 to 10080, or no time limit")
     from diffeoforge import pilot_adaptive_native as native
     from diffeoforge import reference_guided_pilot as guided
     from diffeoforge.guided_feedback import verify_reference
@@ -328,7 +333,7 @@ def prepare(arguments):
     args["strategy"] = strategy
     red_errors = _red_baseline(dict(args["feedback"], baseline=measurements)
                                if joint else args["feedback"])
-    if time.time() >= action_started + WALL_SECONDS:
+    if wall_seconds is not None and time.time() >= action_started + wall_seconds:
         raise ValueError("The adaptive preparation used its wall allowance; no child was prepared")
     parent = Path(args.get("destination_parent") or args["source"].study_directory.parent).resolve()
     action = parent / ("adaptive-fit-" + uuid4().hex[:12])
@@ -366,9 +371,9 @@ def prepare(arguments):
             f"G{i}": tolerance for i, row in enumerate(marks) if row.get("purpose") == "fixed"
         },
         outside_limit=tolerance,
-        wall_seconds=WALL_SECONDS,
+        wall_seconds=wall_seconds,
         residual_start=residual_start,
-        probe_profile=policy.STABLE_PROBES,
+        probe_profile=probe_profile,
         now=action_started,
     )
     baseline = native.baseline_receipt(
@@ -479,6 +484,8 @@ def _child_binding(snapshot, mark):
     decision, seed = mark["plan"], mark["plan"]["seed"]
     return dict(
         child_manifest_sha256=sha256_file(snapshot.study_directory / "study.json"),
+        **({"red_weight": decision["red_weight"]} if policy.search_enabled(mark["contract"])
+           else {}),
         seed_sha256=seed["field_sha256"],
         objective_sha256=mark["contract"]["objective_sha256"],
         marks_sha256=mark["contract"]["marks_sha256"],
@@ -510,7 +517,7 @@ def authorize_launch(root, manifest, candidate_id):
         return
     verify_declaration(root, manifest, record)
     ledger, state, context = _context(mark)
-    if state.now >= state.deadline:
+    if state.expired:
         raise ValueError("The adaptive action deadline ended; no native child can launch")
     if any(row["event"] == "adaptive_fit_finished" for row in study._load_events(Path(root))):
         raise ValueError("This adaptive action has finished; prepare a new reviewed action")
@@ -682,6 +689,7 @@ def _verify_extension_parent(ledger, state, context):
         or not offer["remaining_regions"]
         or offer["remaining_regions"] != _remaining_regions(parent, original)
         or state.baseline != _extension_baseline(parent, context)
+        or policy.search_enabled(parent.contract) != policy.search_enabled(state.contract)
         or any(state.contract[key] != parent.contract[key] for key in (
             "objective_sha256", "marks_sha256", "evaluation_sha256", "green_limits",
             "outside_limit", "red_tolerances", "minimum_improvement", "wall_seconds",
@@ -768,7 +776,7 @@ def _unlinked_extension(action, context):
         return None
     ledger, state, saved = _context(mark)
     if (ledger == action / "ledger" and saved == context and not state.stages
-            and state.now < state.deadline and len(prepared.candidates) == 1
+            and not state.expired and len(prepared.candidates) == 1
             and prepared.candidates[0].status == "pending"
             and prepared.candidates[0].attempts == 0):
         return prepared
@@ -790,7 +798,7 @@ def prepare_extension(snapshot, expected_offer):
                                     study._load_events(snapshot.study_directory))
     if verified is None or verified != expected_offer:
         raise ValueError("The continuation recommendation changed. Reopen the retained fit.")
-    if time.time() >= started + state.contract["wall_seconds"]:
+    if state.deadline is not None and time.time() >= started + state.contract["wall_seconds"]:
         raise ValueError("The continuation preparation used its wall allowance")
     action = ledger.parent / _EXTENSION_DIRECTORY
     context = dict(original, extension_offer=verified)
@@ -808,6 +816,7 @@ def prepare_extension(snapshot, expected_offer):
     contract = policy.create_contract(
         **{key: state.contract[key] for key in contract_fields},
         action_id=action.name, seed_sha256=state.best_feasible["field_sha256"],
+        probe_profile=policy.SEARCH_PROBES if policy.search_enabled(state.contract) else None,
         now=started, total_iterations=policy.EXTENSION_ITERATIONS,
         warm_iterations=policy.EXTENSION_ITERATIONS, extension_of=state.head,
     )
@@ -827,6 +836,9 @@ def _outcome_guidance(state, reason, retained):
         "cp_probe": "additional control points",
         "motion_probe": "narrower movement kernel",
     }
+    if policy.search_enabled(state.contract):
+        names.update(radius_probe="adjusted movement width", weight_probe="higher red weight",
+                     refine_probe="alternative red weight")
     if reason.startswith("The next controlled stage could not be prepared"):
         completed = {s["plan"]["purpose"] for s in state.stages if s["status"] == "completed"}
         missing = [v for k, v in names.items() if k not in completed]
@@ -842,7 +854,8 @@ def _outcome_guidance(state, reason, retained):
         rows = policy.stagnation_evidence(state)
         if rows:
             floor = 100 * state.contract["minimum_improvement"]
-            span = "three comparisons" if len(rows) == 3 else "two successive fit stages"
+            span = {6: "six comparisons", 3: "three comparisons"}.get(
+                len(rows), "two successive fit stages")
             note = (f"Little change over {span}. Worst P95 distance for each remaining area "
                     f"changed by at most {floor:g}% per stage. Review {retained}. "
                     "If the anatomy is suitable, keep it and move on to the next specimen.")
@@ -864,9 +877,11 @@ def presentation(snapshot):
     ending = _current_finish(events)
     recommendation, retained_label = (finished_reference(snapshot, with_label=True)
                                       if ending else (None, ""))
-    expired = state.now >= state.deadline
-    historical = bool(state.stages and mark["plan"]["stage_id"]
-                      != state.stages[-1]["stage_id"])
+    expired = state.expired
+    historical = bool(
+        state.stages and mark["plan"]["stage_id"] != state.stages[-1]["stage_id"]
+        and mark["plan"] != policy.next_decision(state)
+    )
     if not ending and (expired or historical):
         recommendation, retained_label = _verified_best_reference(state, context, with_label=True)
     resume_checks = _can_resume_checks(snapshot, mark, state, ending)
@@ -905,14 +920,25 @@ def presentation(snapshot):
             "baseline_probe": "Compare the starting control points",
             "cp_probe": "Test additional local control points",
             "motion_probe": "Test a narrower movement kernel",
+            "radius_probe": "Adjust movement width",
+            "weight_probe": "Increase weight on red areas",
+            "refine_probe": "Compare red-area weights",
         }[mark["plan"]["purpose"]]
         count = _record(snapshot)["controls"]["count"]
         width = snapshot.plan.effective_values["deformation_kernel_width"]
-        joint_status = (f"{phase} · {count} control points · movement kernel width {width:.3g}\n"
+        weight = (f" · red weight ×{mark['plan']['red_weight']:g}"
+                  if policy.search_enabled(state.contract) else "")
+        joint_status = (f"{phase} · {count} control points · movement kernel width {width:.3g}"
+                        f"{weight}\n"
                         "Retained surface error by mark · " + " · ".join(marks))
     return dict(
         stagnated=stagnated, guidance=guidance, retained_label=retained_label,
         joint_status=joint_status,
+        search=policy.search_enabled(state.contract),
+        red_weight=mark["plan"].get("red_weight", 1.0),
+        width_factor=mark["plan"].get("width_factor", 0.5 if mark["plan"]["purpose"]
+                                       == "motion_probe" and policy.wide_probes(state.contract)
+                                       else 1.0),
         spent=state.spent, held=state.held, total=state.contract["total_iterations"],
         stage_iterations=mark["plan"]["iterations"], purpose=mark["plan"]["purpose"],
         wall_seconds=state.contract["wall_seconds"], closed=bool(ending) or expired or historical,
@@ -987,6 +1013,16 @@ def _next_child(current, ledger, state, context, decision):
         strategy["regional_recipe"] = recipe
         if decision["purpose"] == "cp_probe":
             relation = "nested"
+        elif decision["purpose"] in policy.EXTRA_PROBES:
+            arm = next(s for s in state.stages if s["plan"]["purpose"] == decision["basis_arm"])
+            selected = _snapshot(arm["receipt"]["reference"])
+            controls = _record(selected)["controls"]
+            basis = _basis(selected.study_directory / controls["copy"], controls["spacing"])
+            if basis["basis_sha256"] != arm["binding"]["basis_sha256"]:
+                raise ValueError("The chosen control grid changed after the comparison")
+            args["values"]["deformation_kernel_width"] = (
+                decision["seed"]["movement_width"] * decision["width_factor"]
+            )
         elif decision["purpose"] == "motion_probe":
             cp_stage = next(row for row in state.stages if row["plan"]["purpose"] == "cp_probe")
             cp_snapshot = _snapshot(cp_stage["receipt"]["reference"])
@@ -1001,6 +1037,9 @@ def _next_child(current, ledger, state, context, decision):
         from diffeoforge.regional_continuation import VERSION
 
         frozen = field["bundle"]
+        if (policy.search_enabled(state.contract)
+                and field.get("red_weight", 1.0) != decision["red_weight"]):
+            raise ValueError("The red weight changed before continuation")
         candidate = next(
             row for row in seed_snapshot.candidates if row.candidate_id == seed["candidate_id"]
         )
@@ -1105,12 +1144,14 @@ def run(runner, event_callback=None, *, candidate_ids=None):
     runner._bounded_adaptive_dispatch = True
     # A separate, explicitly requested post-deadline review can qualify the
     # saved field. It can never extend the original optimizer allowance.
-    checks_only = bool(ending and state.now >= state.deadline)
-    seconds = (state.contract["wall_seconds"] if checks_only
-               else max(0, state.deadline - time.time()))
-    deadline = threading.Timer(seconds, runner.request_cancel)
-    deadline.daemon = True
-    deadline.start()
+    checks_only = bool(ending and state.expired)
+    deadline = None
+    if state.deadline is not None:
+        seconds = (state.contract["wall_seconds"] if checks_only
+                   else max(0, state.deadline - time.time()))
+        deadline = threading.Timer(seconds, runner.request_cancel)
+        deadline.daemon = True
+        deadline.start()
     try:
         if ending:
             current = _resume_saved_checks(runner, current, ending, event_callback)
@@ -1140,6 +1181,8 @@ def run(runner, event_callback=None, *, candidate_ids=None):
                         dict(
                             event="bounded_adaptive_progress",
                             snapshot=current,
+                            search=policy.search_enabled(state.contract),
+                            red_weight=mark["plan"].get("red_weight", 1.0),
                             purpose=mark["plan"]["purpose"],
                             spent=state.spent,
                             total=state.contract["total_iterations"],
@@ -1202,5 +1245,6 @@ def run(runner, event_callback=None, *, candidate_ids=None):
                     + str(error)[:1000], event_callback)
             runner.study_directory = current.study_directory
     finally:
-        deadline.cancel()
+        if deadline is not None:
+            deadline.cancel()
         runner._bounded_adaptive_dispatch = old_flag

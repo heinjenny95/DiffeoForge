@@ -59,11 +59,12 @@ def failed(panel, monkeypatch):
     panel.state = state
     panel.mark = mark
     panel.offer = replacement.preview(panel.snapshot, identifier)
-    assert panel.offer["profile"] == policy.STABLE_PROBES
+    assert panel.offer["profile"] == policy.SEARCH_PROBES
     return panel
 
 
-def test_new_action_uses_seed_and_marks_without_dispatching(failed, monkeypatch):
+@pytest.mark.parametrize("seconds", [None, 3600])
+def test_new_action_uses_seed_and_marks_without_dispatching(failed, monkeypatch, seconds):
     from diffeoforge import guided_feedback
 
     before = deepcopy(failed.original)
@@ -71,10 +72,15 @@ def test_new_action_uses_seed_and_marks_without_dispatching(failed, monkeypatch)
     root = failed.snapshot.study_directory
     monkeypatch.setattr(guided_feedback, "require_starting_fit_choice", lambda *_a, **_kw: None)
     monkeypatch.setattr(study, "_append_event", lambda *args: journal.append(args))
-    monkeypatch.setattr(adaptive, "prepare",
-                        lambda args: captured.append(args) or SimpleNamespace(study_directory=root))
+    def prepare(args, *, wall_seconds=None):
+        assert wall_seconds == seconds
+        captured.append(args)
+        return SimpleNamespace(study_directory=root)
+
+    monkeypatch.setattr(adaptive, "prepare", prepare)
     guided_strategy.transition(failed.snapshot, replacement.ACTION, failed.candidate_id,
-                               goal=failed.offer)
+                               goal=dict(failed.offer, **({"wall_seconds": seconds}
+                                                         if seconds else {})))
     assert len(captured) == len(journal) == 1
     plan = captured[0]
     assert plan["previous"] is failed.snapshot

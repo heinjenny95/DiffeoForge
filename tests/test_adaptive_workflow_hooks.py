@@ -275,9 +275,11 @@ def test_ordinary_regional_transition_keeps_legacy_allowance_and_no_adaptive_mar
     assert all(sha256_file(p) == digest for p, digest in before.items() if p.name != "events.jsonl")
 
 
+@pytest.mark.parametrize("seconds", [None, 18000])
 def test_bounded_transition_uses_verified_normal_plan_and_preserves_seed_identity(
     tmp_path,
     monkeypatch,
+    seconds,
 ):
     from test_guided_direction_flow import _marked_fit
 
@@ -288,7 +290,8 @@ def test_bounded_transition_uses_verified_normal_plan_and_preserves_seed_identit
     child_root.mkdir()
     (child_root / "study.json").write_text("{}")
 
-    def prepare(arguments):
+    def prepare(arguments, *, wall_seconds=None):
+        assert wall_seconds == seconds
         captured.append(arguments)
         return SimpleNamespace(study_directory=child_root)
 
@@ -297,7 +300,8 @@ def test_bounded_transition_uses_verified_normal_plan_and_preserves_seed_identit
         base.study_directory,
         "adaptive_bounded_fit",
         identifier,
-        goal=dict(bounded_action="adaptive_recover", goal="regional:detail"),
+        goal=dict(bounded_action="adaptive_recover", goal="regional:detail",
+                  **({"wall_seconds": seconds} if seconds else {})),
     )
     assert result.study_directory == child_root and len(captured) == 1
     assert captured[0]["strategy"]["baseline"] == source

@@ -22,6 +22,10 @@ from uuid import uuid4
 VERSION = "bounded-adaptive-fit-v1"
 WIDE_PROBES = "wide-local-v1"
 STABLE_PROBES = "stable-local-v2"
+SEARCH_PROBES = "local-search-v3"
+EXTRA_PROBES = ("radius_probe", "weight_probe", "refine_probe")
+SEARCH_WIDTHS = (0.25, 0.5, 0.75, 1.0, 1.25)
+SEARCH_WEIGHTS = (0.5, 1.0, 2.0, 4.0)
 STAGNATION = "Limited further improvement in the marked areas."
 MAX_ITERATIONS = 600
 EXTENSION_ITERATIONS = 300
@@ -42,8 +46,12 @@ HARD_QUALITY_FLAGS = (
 
 
 def wide_probes(contract):
-    """Both local profiles use the same wide basis and half-width contrast."""
-    return contract.get("probe_profile") in (WIDE_PROBES, STABLE_PROBES)
+    """Local profiles share the initial wide basis and half-width contrast."""
+    return contract.get("probe_profile") in (WIDE_PROBES, STABLE_PROBES, SEARCH_PROBES)
+
+
+def search_enabled(contract):
+    return contract.get("probe_profile") == SEARCH_PROBES
 
 
 class StaleLedger(ValueError):
@@ -122,19 +130,20 @@ def create_contract(
 ):
     """Declare a NEW action, not a replacement contract for a prepared/running fit.
 
-    Objective identity binds physical surface/ROI/protection terms. The only
-    permitted diagnostic changes (basis and movement width) are separately bound
-    in each child. Evaluation identity binds the scalar measurement protocol.
+    Objective identity binds the reference recipe. Each child also binds its
+    basis, movement width and (only for v3) explicit red objective multiplier.
+    Evaluation identity binds the unchanged scalar measurement protocol.
     The sample profile is a bounded experiment, not a fit-quality guarantee.
     """
     if not isinstance(action_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", action_id):
         raise ValueError("An adaptive action needs an explicit stable identity")
     created = _number(time.time() if now is None else now, "created_at")
-    wall = _number(wall_seconds, "wall_seconds", positive=True)
+    wall = (None if wall_seconds is None and probe_profile == SEARCH_PROBES
+            else _number(wall_seconds, "wall_seconds", positive=True))
     improvement = _number(minimum_improvement, "minimum_improvement")
     if improvement >= 1:
         raise ValueError("The declared improvement fraction must be smaller than one")
-    if not math.isfinite(created + wall):
+    if wall is not None and not math.isfinite(created + wall):
         raise ValueError("The adaptive deadline exceeds the finite clock range")
     contract = dict(
         version=VERSION,
@@ -153,12 +162,14 @@ def create_contract(
         minimum_improvement=improvement,
         created_at=created,
         wall_seconds=wall,
-        deadline=created + wall,
+        deadline=created + wall if wall is not None else None,
         anatomical_approval=False,
         automatic_user_preference=False,
     )
     if probe_profile is not None:
-        if probe_profile not in (WIDE_PROBES, STABLE_PROBES) or extension_of is not None:
+        if probe_profile not in (WIDE_PROBES, STABLE_PROBES, SEARCH_PROBES) or (
+            extension_of is not None and probe_profile != SEARCH_PROBES
+        ):
             raise ValueError("Unsupported adaptive probe profile")
         contract["probe_profile"] = probe_profile
     if residual_start:
@@ -252,8 +263,16 @@ def _receipt(value, contract, *, seed=False, stage=None):
     if seed:
         if row["field_sha256"] != contract["seed_sha256"] or row["stop"] != "seed":
             raise ValueError("The numerical baseline is not this action's declared seed")
+        if search_enabled(contract):
+            weight = _number(row.get("red_weight", 1.0), "seed weight", positive=True)
+            if weight not in SEARCH_WEIGHTS or (not contract.get("extension_of") and weight != 1):
+                raise ValueError("The adaptive baseline has an unexpected red weight")
     else:
         binding = stage["binding"]
+        if search_enabled(contract) and (
+            _number(row.get("red_weight"), "red weight", positive=True) != binding["red_weight"]
+        ):
+            raise ValueError("The measured fit used a different red weight")
         for key in (
             "child_manifest_sha256",
             "basis_sha256",
@@ -310,6 +329,45 @@ def _dominates(after, before):
     return all(a[key] <= b[key] for key in b) and any(a[key] < b[key] for key in b)
 
 
+def _qualified_trial(row, contract):
+    return (row.get("native_accepted") is True and row["iterations"] > 0
+            and not row.get("quality_warnings") and _feasible(row, contract))
+
+
+def _search_settings(probes, contract):
+    """Choose one setting using qualified distances on the common starting field."""
+    seed = probes[0]["plan"]["seed"]
+    # Keep order for ties. Never recommend a trade-off against the starting field.
+    choices = [p for p in probes[:4] if _qualified_trial(p["receipt"], contract)
+               and _dominates(p["receipt"], seed)]
+    winner = min(choices, key=lambda p: _score(p["receipt"], contract), default=None)
+    arm = winner["plan"]["purpose"] if winner else "baseline_probe"
+    basis = "baseline_probe" if arm == "baseline_probe" else "cp_probe"
+    width = 0.5 if arm == "motion_probe" else 1.0
+    if len(probes) == 3:
+        # Refine the width on the winning basis. If the original grid won,
+        # use the paired dense trials to choose which direction to explore.
+        width = 0.25 if arm == "motion_probe" else 0.75
+        if arm == "baseline_probe":
+            cp, narrow = (p["receipt"] for p in probes[1:3])
+            if (_qualified_trial(cp, contract) and _qualified_trial(narrow, contract)
+                    and _score(cp, contract) < _score(narrow, contract)):
+                width = 1.25
+        weight = 1.0
+    else:
+        if arm == "radius_probe":
+            basis, width = winner["plan"]["basis_arm"], winner["plan"]["width_factor"]
+        weight = 2.0
+        if len(probes) == 5:
+            double = probes[-1]["receipt"]
+            unweighted = winner["receipt"] if winner else probes[0]["receipt"]
+            weight = 4.0 if (
+                _qualified_trial(double, contract) and _qualified_trial(unweighted, contract)
+                and _dominates(double, seed) and _dominates(double, unweighted)
+            ) else 0.5
+    return dict(basis_arm=basis, width_factor=width, red_weight=weight)
+
+
 @dataclass(frozen=True)
 class LedgerState:
     contract: dict
@@ -331,6 +389,10 @@ class LedgerState:
     def deadline(self):
         return self.contract["deadline"]
 
+    @property
+    def expired(self):
+        return self.deadline is not None and self.now >= self.deadline
+
 
 def _state(contract, baseline, head, sequence, stages, now):
     best, spent, held = baseline, 0, 0
@@ -342,9 +404,15 @@ def _state(contract, baseline, head, sequence, stages, now):
         else:
             receipt = stage["receipt"]
             spent += receipt["iterations"]
+            comparison = (search_enabled(contract)
+                          and stage["plan"]["purpose"] in _PROBES + EXTRA_PROBES)
+            # Compare siblings against their common starting field. Rank by
+            # the worst target-relative error, then the sum, never likelihood.
+            reference = stage["plan"]["seed"] if comparison else best
             if (
-                _feasible(receipt, contract)
-                and _dominates(receipt, best)
+                (_qualified_trial(receipt, contract) if search_enabled(contract)
+                 else _feasible(receipt, contract))
+                and _dominates(receipt, reference)
                 and _score(receipt, contract) < _score(best, contract)
             ):
                 best = receipt
@@ -425,8 +493,9 @@ def stagnation_evidence(state):
             or any(s["status"] != "completed" for s in stages)):
         return ()
     purposes = tuple(stage["plan"]["purpose"] for stage in stages)
-    if purposes[-3:] == _PROBES:
-        recent = stages[-3:]
+    group = _PROBES + EXTRA_PROBES if search_enabled(contract) else _PROBES
+    if purposes[-len(group):] == group:
+        recent = stages[-len(group):]
         if any(s["plan"]["seed"] != recent[0]["plan"]["seed"] for s in recent):
             return ()
     elif purposes[-2:] == ("continue", "continue") and "motion_probe" in purposes:
@@ -460,7 +529,7 @@ def next_decision(state):
             result.update(quality_warnings=warnings, cp_bottleneck_proven=False)
         return result
 
-    if state.active and state.now >= state.deadline:
+    if state.active and state.expired:
         return dict(
             kind="cancel",
             stage_id=state.active["stage_id"],
@@ -474,7 +543,7 @@ def next_decision(state):
             state_head=state.head,
             reason="A reserved child must be reconciled; its full cap remains held.",
         )
-    if state.now >= state.deadline:
+    if state.expired:
         return stop("The declared wall-time allowance ended; retain the best feasible field.")
     wide = wide_probes(contract)
     if wide and stagnation_evidence(state):
@@ -493,16 +562,22 @@ def next_decision(state):
         return stop(
             "The declared red-ROI numerical targets were reached; anatomy still needs review."
         )
-    probes = [row for row in stages if row["plan"]["purpose"] in _PROBES]
+    if state.sequence + 2 > _MAX_EVENTS:
+        return stop("No space for another complete stage in this journal. Review the saved fit.")
+    search = search_enabled(contract)
+    group = _PROBES + EXTRA_PROBES if search else _PROBES
+    probes = [row for row in stages if row["plan"]["purpose"] in group]
     if contract.get("extension_of") is not None:
         purpose, seed, iterations = "continue", state.baseline, EXTENSION_ITERATIONS
-    elif probes and len(probes) < 3:
-        purpose = _PROBES[len(probes)]
+    elif probes and len(probes) < len(group):
+        purpose = group[len(probes)]
         seed = probes[0]["plan"]["seed"]
         iterations = contract["probe_iterations"]
-    elif probes and stages[-1]["plan"]["purpose"] == "motion_probe":
+    elif probes and stages[-1]["plan"]["purpose"] == group[-1]:
         group_seed = probes[0]["plan"]["seed"]
         if state.best_feasible["field_sha256"] == group_seed["field_sha256"]:
+            if search:
+                return stop("No tested setting improved the marked areas while passing all checks.")
             return stop(
                 "No qualified controlled capacity/movement contrast improved the retained red ROIs."
             )
@@ -530,7 +605,13 @@ def next_decision(state):
             and receipt["red_errors"][key] >= before[key] * (1 - contract["minimum_improvement"])
             for key in before
         )
-        if (stalled or qc_only) and not probes:
+        if search and not probes:
+            if state.remaining < len(group) * contract["probe_iterations"]:
+                return stop("Insufficient iterations for all six matched comparisons.")
+            purpose, iterations = group[0], contract["probe_iterations"]
+        elif search and (receipt != state.best_feasible or not receipt["iterations"]):
+            return stop("Continuation did not improve the retained result. Review the saved fit.")
+        elif (stalled or qc_only) and not probes:
             if state.remaining < 3 * contract["probe_iterations"]:
                 return stop(
                     "Too little declared budget remains for a matched three-arm comparison."
@@ -547,8 +628,14 @@ def next_decision(state):
             purpose, iterations = "continue", min(contract["warm_iterations"], state.remaining)
     if iterations > state.remaining:
         return stop("The next sealed stage would exceed the remaining action allowance.")
+    settings = {}
+    if search:
+        settings["red_weight"] = seed.get("red_weight", 1.0) if purpose == "continue" else 1.0
+        if purpose in EXTRA_PROBES:
+            settings.update(_search_settings(probes, contract))
     return dict(
         kind="stage",
+        **settings,
         stage_id=f"stage-{len(stages) + 1:04d}",
         purpose=purpose,
         iterations=iterations,
@@ -556,7 +643,7 @@ def next_decision(state):
         objective_sha256=contract["objective_sha256"],
         marks_sha256=contract["marks_sha256"],
         evaluation_sha256=contract["evaluation_sha256"],
-        initialization="zero_residual" if (purpose in _PROBES or
+        initialization="zero_residual" if (purpose in group or
             purpose == "warm" and contract.get("residual_start")) else "learned",
         optimizer_history="new",
         wall_deadline=state.deadline,
@@ -592,6 +679,10 @@ def _binding(binding, decision, state):
         )
     _integer(row.get("control_count"), "control_count", 1, 2_000)
     _number(row.get("movement_width"), "movement_width", positive=True)
+    if search_enabled(state.contract) and (
+        _number(row.get("red_weight"), "red weight", positive=True) != decision["red_weight"]
+    ):
+        raise ValueError("The prepared red weight is not the selected one")
     expected_prefix = (seed["field_sha256"] if decision["initialization"] == "zero_residual"
                        else seed.get("prefix_sha256"))
     if row.get("prefix_sha256") != expected_prefix:
@@ -606,6 +697,15 @@ def _binding(binding, decision, state):
             raise ValueError(
                 "The CP contrast must isolate added zero-field controls at the same width"
             )
+    elif purpose in EXTRA_PROBES:
+        arm = next(s["binding"] for s in state.stages
+                   if s["plan"]["purpose"] == decision["basis_arm"])
+        if (not search_enabled(state.contract) or row.get("basis_relation") != "unchanged"
+                or row["basis_sha256"] != arm["basis_sha256"]
+                or row["parent_basis_sha256"] != arm["basis_sha256"]
+                or row["control_count"] != arm["control_count"]
+                or row["movement_width"] != seed["movement_width"] * decision["width_factor"]):
+            raise ValueError("The search trial changed its selected basis or movement width")
     elif purpose == "motion_probe":
         cp = next(s["binding"] for s in state.stages if s["plan"]["purpose"] == "cp_probe")
         if (

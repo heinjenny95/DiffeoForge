@@ -2,6 +2,8 @@
 
 from PySide6.QtWidgets import QComboBox, QLabel, QPushButton
 
+from diffeoforge.desktop.pilot_adaptive_display import CorrectionTime
+
 
 def render(window, snapshot, candidate, layout, guidance, action):
     from diffeoforge.desktop.pilot_common_model import pin_action
@@ -44,11 +46,13 @@ def render(window, snapshot, candidate, layout, guidance, action):
 
     if replacement:
         plan = QLabel(f"Use {guidance['bounded_adaptive']['retained_label']} with areas {areas} "
-                      "and the updated numerical settings. A new correction allows up to "
-                      "600 iterations in 2 hours. Choose Run separately.")
+                      "for a new search across control points, movement widths and red-area "
+                      "weights. Up to 600 iterations. Choose Run separately.")
         plan.setObjectName("replacementPlan")
         plan.setWordWrap(True)
         layout.addWidget(plan)
+        window._guided_footer_time = CorrectionTime()
+        layout.addWidget(window._guided_footer_time)
         offer_replacement()
     proposals = guidance.get("failed_proposals", {}).get(identifier) or {}
     if not any(proposal.get("available") for proposal in proposals.values()):
@@ -150,6 +154,7 @@ def render(window, snapshot, candidate, layout, guidance, action):
             window.status.setText(target["explanation"])
         if replacement:
             plan.setVisible(request is None)
+            window._guided_footer_time.setVisible(request is None)
         _set_action_emphasis(window.review_next_button, not window._guided_footer_action)
 
     def selected_prepare():

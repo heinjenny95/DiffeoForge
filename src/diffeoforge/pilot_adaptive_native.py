@@ -17,14 +17,18 @@ import numpy as np
 
 from diffeoforge.mesh import sha256_file
 from diffeoforge.pilot_adaptive_fit import (
+    EXTRA_PROBES,
     HARD_QUALITY_FLAGS,
+    SEARCH_WEIGHTS,
+    SEARCH_WIDTHS,
     VERSION,
     _contract,
     digest,
+    search_enabled,
     wide_probes,
 )
 
-PROBES = {"baseline_probe", "cp_probe", "motion_probe"}
+PROBES = {"baseline_probe", "cp_probe", "motion_probe", *EXTRA_PROBES}
 
 
 def zero_residual(marker):
@@ -157,14 +161,43 @@ def _marker(info):
     if marker.get("version") != VERSION:
         raise ValueError("Unsupported adaptive native-stage declaration")
     _contract(marker["contract"])
-    if marker["plan"]["purpose"] not in {"warm", "continue", *PROBES}:
+    plan = marker["plan"]
+    search = search_enabled(marker["contract"])
+    if plan["purpose"] not in {"warm", "continue", *PROBES}:
         raise ValueError("Unsupported adaptive native-stage purpose")
+    if search and _number(plan.get("red_weight"), "red weight") not in SEARCH_WEIGHTS:
+        raise ValueError("Unsupported adaptive red weight")
+    if plan["purpose"] in EXTRA_PROBES and (
+        not search
+        or plan.get("basis_arm") not in ("baseline_probe", "cp_probe")
+        or _number(plan.get("width_factor"), "width factor") not in SEARCH_WIDTHS
+    ):
+        raise ValueError("Unsupported adaptive search arm or width factor")
     if (
         marker["plan"].get("optimizer_history") != "new"
         or marker["plan"].get("anatomical_approval") is not False
     ):
         raise ValueError("Adaptive stages require fresh optimizer history and separate review")
     return marker
+
+
+def _check_search_basis(marker, points, width):
+    """A search arm reuses its selected ordered grid, including the seed prefix."""
+    plan, row = marker["plan"], marker["basis_source"]
+    seed = plan["seed"]
+    count = seed["control_count"]
+    if (
+        marker.get("basis_relation") != "unchanged"
+        or marker.get("parent_basis_sha256") != row["sha256"]
+        or len(points) != row["count"]
+        or basis_sha256(points) != row["basis_sha256"]
+        or type(count) is not int or not 1 <= count <= len(points)
+        or (plan["basis_arm"] == "baseline_probe" and len(points) != count)
+        or (plan["basis_arm"] == "cp_probe" and len(points) <= count)
+        or basis_sha256(points[:count]) != seed["basis_sha256"]
+        or width != seed["movement_width"] * plan["width_factor"]
+    ):
+        raise ValueError("The search probe changed its selected control basis or movement width")
 
 
 def _staged_plan(run, config):
@@ -285,7 +318,22 @@ def inspect_field(snapshot, identifier):
     cp = frozen["inputs"].control_points
     if not 1 <= len(cp) <= 2000:
         raise ValueError("The adaptive control-point ceiling is 2,000")
+    search = {}
+    if marker and search_enabled(marker["contract"]):
+        from diffeoforge.pilot_probe_frame import verified_weight
+        from diffeoforge.reference_surface_gather import validate_candidate
+
+        record = snapshot.attachment_comparison
+        validate_candidate(frozen["config"], record)
+        weight = verified_weight(record, frozen["plan"])
+        if weight != marker["plan"]["red_weight"]:
+            raise ValueError("The saved native objective changed its declared red weight")
+        if marker["plan"]["purpose"] in EXTRA_PROBES:
+            width = frozen["config"]["model"]["deformation"]["kernel_width"]
+            _check_search_basis(marker, cp, width)
+        search["red_weight"] = weight
     return dict(
+        **search,
         reference=ref,
         field_sha256=full["field_sha256"],
         basis_sha256=basis_sha256(cp),
@@ -482,6 +530,7 @@ def stage_receipt(snapshot, identifier, contract):
     return dict(
         _base_receipt(field, contract),
         duration_seconds=duration,
+        **({"red_weight": field["red_weight"]} if search_enabled(contract) else {}),
         red_errors=red_errors,
         green_errors=green_errors,
         outside_error=outside,
@@ -536,7 +585,12 @@ def residual_basis(root, manifest, record, source, target, *, source_faces=None,
         positive=True,
     )
     spacing = _number(row.get("spacing"), "incoming nominal CP spacing", positive=True)
-    if purpose == "motion_probe":
+    arm = None
+    if purpose in EXTRA_PROBES:
+        _check_search_basis(marker, points, width)
+        arm = marker["plan"]["basis_arm"]
+    elif purpose == "motion_probe":
+        arm = "cp_probe"
         if (
             marker.get("basis_relation") != "unchanged"
             or len(points) <= seed["control_count"]
@@ -544,12 +598,13 @@ def residual_basis(root, manifest, record, source, target, *, source_faces=None,
             or (wide and width != seed["movement_width"] * .5)
         ):
             raise ValueError("A motion probe must reuse the exact larger CP-arm basis")
+    if arm:
         return (
             points,
             spacing,
             dict(
                 version=VERSION,
-                scope="declared_cp_probe_basis",
+                scope=f"declared_{arm}_basis",
                 controls=len(points),
                 basis_sha256=basis_sha256(points),
                 parent_basis_sha256=row["basis_sha256"],
