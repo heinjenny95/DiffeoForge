@@ -1,5 +1,12 @@
 # Development continuity
 
+## dev264 — leave the review loop after cancelling a correction
+
+After an interrupted adaptive fit, saving the inspected retained fit and
+marks now leads to a separate preparation. Reopening respects an existing
+selection. The old attempt stays closed with its original reservation.
+The new plan needs an explicit Run. See [interrupted corrections](BOUNDED_ADAPTIVE_CORRECTION.md#interrupted-corrections).
+
 ## dev263 — iterative pilot corrections
 
 New corrections can try different settings again when a continuation stalls

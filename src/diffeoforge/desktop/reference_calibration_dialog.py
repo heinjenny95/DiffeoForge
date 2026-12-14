@@ -3422,7 +3422,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                     show_adjustments(self, identifier)
                 else:
                     goal = getattr(self, "_guided_footer_goal", None)
-                    if action in {"adaptive_bounded_fit", "adaptive_replace_failed_comparison"}:
+                    if action in {"adaptive_bounded_fit", "adaptive_replace_failed_comparison",
+                                  "adaptive_restart_interrupted"}:
                         choice = getattr(self, "_guided_footer_time", None)
                         if choice is not None:
                             goal = choice.request(goal)
@@ -4470,7 +4471,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             else "Checking the retained fit and preparing a new correction with its saved areas…"
             if guided_action and guided_action[0] == "adaptive_replace_failed_comparison"
             else "Preparing the marked-area search… Choose Run to start fitting."
-            if guided_action and guided_action[0] == "adaptive_bounded_fit"
+            if guided_action and guided_action[0] in {"adaptive_bounded_fit",
+                                                       "adaptive_restart_interrupted"}
             else "Saving your starting method…"
             if guided_action and guided_action[0] == "adaptive_prefer"
             else "Preparing Current and Varifold on the next specimen…"

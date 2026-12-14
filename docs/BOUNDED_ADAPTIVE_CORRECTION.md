@@ -193,6 +193,20 @@ Running out of alternatives, budget or time alone does not establish a
 plateau. A separate +300 continuation, when available, retains the objective
 and weights of the selected fit. The user still reviews anatomy.
 
+### Interrupted corrections
+
+After cancellation, review the retained fit and save the desired marks.
+**Prepare new adaptive correction** uses the latest explicit selection, even
+after reopening the pilot. Editing remains available separately. The pilot
+checks the stopped attempt, reserved stage, retained field and saved selection
+again before creating a new study. Changed areas require new baseline
+measurements. Pending checks on a completed native fit keep their own recovery
+path. An existing successor or a stale selection blocks a duplicate action.
+
+The old ledger and its held iterations remain unchanged. The new correction
+gets its own 600-iteration budget and optional deadline. Preparation does not
+approve anatomy or start fitting. Choose **Run** after inspecting the plan.
+
 ## Preservation and review
 
 ### Recovering post-fit checks

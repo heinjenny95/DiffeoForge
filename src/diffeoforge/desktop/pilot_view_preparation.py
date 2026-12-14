@@ -135,6 +135,15 @@ def _guidance(snapshot, manifest, *, local_worker=False):
             identifier = snapshot.candidates[0].candidate_id
             if (context["guard_failures"].get(identifier) or {}).get("verified"):
                 result["replacement_comparison"] = preview(snapshot, identifier)
+        bounded = result["bounded_adaptive"]
+        if (bounded and bounded["closed"] and bounded.get("recommendation")
+                and len(snapshot.candidates) == 1 and snapshot.candidates[0].status == "interrupted"
+                and not (locked or qualification or context["guard_failures"]
+                         or bounded.get("resume_checks") or bounded.get("extension"))):
+            from diffeoforge.pilot_interrupted_correction import preview
+
+            identifier = snapshot.candidates[0].candidate_id
+            result["interrupted_correction"] = preview(snapshot, identifier)
         result['qualification_pending'] = context['qualification_pending']
         declaration = snapshot.attachment_comparison.get('regional_objective')
         if declaration:

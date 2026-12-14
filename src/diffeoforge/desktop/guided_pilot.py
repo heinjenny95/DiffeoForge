@@ -273,6 +273,7 @@ def render(window, prepared):
         _locked_view(window, snapshot, guidance, running)
         return
     bounded_action = guidance.get("bounded_adaptive")
+    restart = guidance.get("interrupted_correction")
     advice = bounded_action and bounded_action.get("closed") and bounded_action.get("guidance")
     regional_trial = bool(snapshot.attachment_comparison.get("regional_objective"))
     iterations = snapshot.attachment_comparison.get("iterations")
@@ -451,7 +452,11 @@ def render(window, prepared):
             f"{bounded_action['stage_iterations']} maximum in this stage. "
             f"{describe_limit(bounded_action['wall_seconds'])} "
             "Saved fits and approvals stay available.")
-        if stopped_probe:
+        if restart:
+            effort.setText(
+                f"Interrupted correction · {bounded_action['spent']} / {bounded_action['total']} "
+                f"iterations accounted for · {bounded_action['held']} reserved for the old test")
+        elif stopped_probe:
             effort.setText(
                 f"Stopped correction · {bounded_action['spent']} / {bounded_action['total']} "
                 f"iterations accounted for · {bounded_action['held']} reserved for this test")
@@ -525,7 +530,10 @@ def render(window, prepared):
         target_note.setWordWrap(True)
         window.content_layout.addWidget(target_note)
     if guidance.get('regional_scope'):
-        scope = QLabel(guidance['regional_scope']['text'])
+        scope_text = guidance['regional_scope']['text']
+        if restart:
+            scope_text = scope_text.replace('This trial:', 'Interrupted trial:', 1)
+        scope = QLabel(scope_text)
         scope.setWordWrap(True)
         scope.setObjectName('regionalTrialScope')
         effort_layout.addWidget(scope)
@@ -982,12 +990,31 @@ def render(window, prepared):
         identifier = snapshot.candidates[0].candidate_id
         # A numerical recommendation is viewable; it is not a saved human choice.
         window._guided_footer_action = None
-        if extension:
-            pin_action(window, snapshot, "Prepare +300 iterations",
-                       "adaptive_extend_bounded", identifier,
-                       "Continue from this exact saved fit with the same areas and settings. "
-                       "Fitting starts when you select Run.",
-                       goal=extension)
+        if extension or restart:
+            if restart:
+                # The inspected selection stays editable, even when a new preparation
+                # is blocked. Never send the primary action back to the same editor.
+                adaptive_note.hide()
+                label = bounded_action["retained_label"]
+                blocked = restart.get("blocked_reason")
+                if blocked:
+                    window.next_step_button.hide()
+                    window.status.setText(blocked)
+                else:
+                    pin_action(window, snapshot, f"Prepare new adaptive correction · {label}",
+                               "adaptive_restart_interrupted", identifier,
+                               "Use the selected fit and saved marks. Choose Run to start fitting.",
+                               goal=restart)
+                    window.status.setText(
+                        f"{label} selected. Prepare a new correction with the saved marks, "
+                        "then choose Run. The interrupted test stays stopped.")
+            else:
+                pin_action(window, snapshot, "Prepare +300 iterations",
+                           "adaptive_extend_bounded", identifier,
+                           "Continue from this exact saved fit with the same areas and settings. "
+                           "Fitting starts when you select Run.",
+                           goal=extension)
+                window.status.setText(_extension_reason(extension))
             if not pending_latest:
                 review = None
                 window._guided_review_target = dict(
@@ -998,7 +1025,6 @@ def render(window, prepared):
                 window.review_next_button.setToolTip("Inspect the saved fit and its areas.")
                 window.review_next_button.setEnabled(True)
                 window.review_next_button.show()
-            window.status.setText(_extension_reason(extension))
         else:
             review = None
             window._guided_review_target = None
@@ -1013,7 +1039,8 @@ def render(window, prepared):
             if advice:
                 adaptive_note.hide()
 
-    if window._guided_footer_action and window._guided_footer_action[1] == "adaptive_bounded_fit":
+    if window._guided_footer_action and window._guided_footer_action[1] in {
+            "adaptive_bounded_fit", "adaptive_restart_interrupted"}:
         window._guided_footer_time = CorrectionTime()
         window.content_layout.addWidget(window._guided_footer_time)
 

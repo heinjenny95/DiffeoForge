@@ -1292,7 +1292,8 @@ def transition(snapshot, action, identifier, *, goal=None):
     with study.calibration_verification_scope():
         verified = study.load_reference_calibration_study(snapshot.study_directory)
         wall_seconds = None
-        if action in {"bounded_fit", "replace_failed_comparison"} and isinstance(goal, dict):
+        bounded = action in {"bounded_fit", "replace_failed_comparison", "restart_interrupted"}
+        if bounded and isinstance(goal, dict):
             goal = dict(goal)
             wall_seconds = goal.pop("wall_seconds", None)
         actual_action, actual_goal = action, goal
@@ -1303,13 +1304,17 @@ def transition(snapshot, action, identifier, *, goal=None):
                 raise ValueError("Choose the current reviewed adaptive correction first")
             actual_action = goal["bounded_action"].removeprefix("adaptive_")
             actual_goal = goal["goal"]
-        if action == "replace_failed_comparison":
+        if action == "restart_interrupted":
+            from diffeoforge.pilot_interrupted_correction import plan as restart_plan
+
+            plan = restart_plan(verified, identifier, goal)
+        elif action == "replace_failed_comparison":
             from diffeoforge.pilot_failed_comparison import plan as replacement_plan
 
             plan = replacement_plan(verified, identifier, goal)
         else:
             plan = _plan_transition(verified, actual_action, identifier, goal=actual_goal)
-    if action in {"bounded_fit", "replace_failed_comparison"}:
+    if bounded:
         from diffeoforge.pilot_adaptive_run import prepare
 
         result = prepare(plan) if wall_seconds is None else prepare(plan, wall_seconds=wall_seconds)
