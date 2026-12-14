@@ -86,6 +86,22 @@ def eligible(proposal):
     return proposal.get("method", ref["method"]) == ref["method"]
 
 
+def supports_material_terms(recipe, marks):
+    """Split eligible reconstruction targets without changing the saved measurement protocol."""
+    if (not isinstance(recipe, dict) or recipe.get("guide_noise") is not None
+            or recipe.get("symptom") in {"gap", "position"}
+            or recipe.get("joint_widths") is not None
+            or recipe.get("guides") or recipe.get("protected_capture")
+            or recipe.get("previous_focus_regions") or recipe.get("joint_surface")
+            or not isinstance(marks, (list, tuple))
+            or any(not isinstance(mark, dict)
+                   or mark.get("purpose", "problem") not in {"problem", "fixed"}
+                   or mark.get("symptom") in {"gap", "position"} for mark in marks)):
+        return False
+    red = [mark for mark in marks if mark.get("purpose", "problem") == "problem"]
+    return len(red) >= 2 and any(mark.get("reconstruction") for mark in red)
+
+
 def _read(path):
     path = Path(path)
     limit = _ACTION_LIMIT if path.name == "action.json" else _POINTER_LIMIT
@@ -374,7 +390,8 @@ def prepare(arguments, *, wall_seconds=None, probe_profile=policy.ITERATIVE_PROB
         wall_seconds=wall_seconds,
         residual_start=residual_start,
         probe_profile=probe_profile,
-        **({"separate_weights": joint} if probe_profile == policy.ITERATIVE_PROBES else {}),
+        **({"separate_weights": joint or supports_material_terms(recipe, marks)}
+           if probe_profile == policy.ITERATIVE_PROBES else {}),
         now=action_started,
     )
     baseline = native.baseline_receipt(
@@ -444,7 +461,9 @@ def verify_declaration(root, manifest, record):
     if policy.iterative_search(state.contract):
         from diffeoforge.regional_joint_surface import VERSION as JOINT_SURFACE
 
-        if (state.contract["separate_weights"] != (recipe.get("joint_surface") == JOINT_SURFACE)
+        separate = (recipe.get("joint_surface") == JOINT_SURFACE
+                    or supports_material_terms(recipe, record["guided"]["feedback"]["regions"]))
+        if (state.contract["separate_weights"] != separate
                 or type(decision.get("round_index")) is not int):
             raise ValueError("The adaptive search round or marked-area weighting changed")
         policy.validate_weights(decision.get("red_weights"), state.contract)

@@ -44,8 +44,20 @@ def _per_mark_terms(record, plan, weights):
         raise ValueError("The red weights must identify the original marked areas")
     values = [_weight(weights[key]) for key in red]
     terms = [term for term in plan["objects"] if term["kind"] == "SurfaceMesh"]
-    nominal = info["strategy"]["regional_recipe"]["focus_noise"]
+    recipe = info["strategy"]["regional_recipe"]
+    nominal = recipe["focus_noise"]
     joint = plan.get("joint_surface")
+    if "material_terms" in plan:
+        from diffeoforge.pilot_adaptive_run import supports_material_terms
+        from diffeoforge.regional_fit import MATERIAL_TERMS
+
+        expected = dict(version=MATERIAL_TERMS,
+                        nominal_noise=nominal, nominal_width=recipe["focus_width"])
+        if (joint or plan["material_terms"] != expected
+                or not supports_material_terms(recipe, marks)
+                or any(t["kernel_width"] != expected["nominal_width"] for t in terms)):
+            raise ValueError("The paired reconstruction surface terms changed")
+        joint = expected
     if joint:
         sizes = [term["target_area"] for term in terms]
         if (len(terms) != len(red) or plan["focus_regions"] != list(red.values())
@@ -76,7 +88,8 @@ def _iterative_weights(record, plan):
     if not mark or not policy.iterative_search(mark["contract"]):
         return None
     contract = mark["contract"]
-    if (contract["separate_weights"] != bool(plan.get("joint_surface"))
+    separate = bool(plan.get("joint_surface") or plan.get("material_terms"))
+    if (contract["separate_weights"] != separate
             or contract["marks_sha256"] != policy.digest(record["guided"]["feedback"]["regions"])
             or _declared_weight(record) != 1.0):
         raise ValueError("The declared adaptive surface terms or weights changed")
@@ -126,6 +139,8 @@ def verified_weight(record, plan):
 
     actual = _weight(plan.get("red_weight", 1.0))
     weights = _iterative_weights(record, plan)
+    if "material_terms" in plan and "red_weights" not in plan:
+        raise ValueError("Missing weights on the paired reconstruction surfaces")
     if weights is not None or "red_weights" in plan:
         # A regular same-objective continuation can copy a v4 plan as-is.
         # The continuation verifies its parent's complete objective digest.

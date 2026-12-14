@@ -5,7 +5,8 @@
 New corrections can try different settings again when a continuation stalls
 or a checked result loses a protected area. Each comparison round starts
 from the best verified field so far. The pilot can change the weight of an
-individual red area when it has its own surface term. It reports the round,
+individual red area when it has its own surface term, including eligible
+reconstruction marks with verified material coverage. It reports the round,
 the purpose of the trial and the active or retained weights. The 600 updates
 include discarded trials. The time limit remains optional.
 

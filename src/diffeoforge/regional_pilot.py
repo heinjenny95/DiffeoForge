@@ -878,6 +878,8 @@ def bind(root, manifest, record):
         guides if recipe["guide_noise"] is not None else problem,
         focus_regions=problem,
         joint_surface=bool(recipe.get("joint_surface")),
+        material_terms=bool(bounded and bounded["contract"].get("separate_weights")
+                            and not recipe.get("joint_surface")),
         joint_widths=recipe.get("joint_widths"),
         material_evaluation=material_evidence,
         fixed_regions=fixed,

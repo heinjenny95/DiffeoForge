@@ -98,6 +98,11 @@ def prepare_new(config, directory, *, same_objective=False):
     if plan.get('fixed_protection'):
         fixed = next(o for o in plan['objects'] if o['id'] == 'fixed')
         focus = next(o for o in plan['objects'] if o['id'] == 'focus')
+        if 'red_weights' in plan:
+            # Independent terms can have very different physical areas and
+            # weights. Use the tightest scale regardless of mark order.
+            focus = min((o for o in plan['objects'] if o['kind'] == 'SurfaceMesh'),
+                        key=lambda o: o['noise_std'])
         root = Path(provenance['regional_fit']['manifest']).parent
         positions = np.asarray(read_vtk_points(root / fixed['source']['copy']), float)
         A = np.exp(-np.sum((positions[:, None]-controls[None])**2, axis=2)/width**2)

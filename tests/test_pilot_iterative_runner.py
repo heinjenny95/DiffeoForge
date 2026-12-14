@@ -12,11 +12,10 @@ from diffeoforge import pilot_recovery, regional_joint_surface
 from diffeoforge import reference_guided_pilot as guided
 
 
-def _joint(action, monkeypatch, *, wall_seconds=None, stall=False):
+def _two_surfaces(action, monkeypatch, *, wall_seconds=None, stall=False, material=False):
     """A is near its target, B is protected and C still needs improvement."""
     action.marks.append(dict(action.marks[0], center=[8, 0, 0]))
     recipe = action.arguments["strategy"]["regional_recipe"]
-    recipe["joint_surface"] = regional_joint_surface.VERSION
     feedback = action.arguments["feedback"]
     measurements = [
         dict(region=action.marks[i], repeats=[
@@ -28,7 +27,17 @@ def _joint(action, monkeypatch, *, wall_seconds=None, stall=False):
         assert joint_surface and regions == action.marks
         return dict(feedback, joint_measurements=measurements)
 
-    monkeypatch.setattr(pilot_recovery, "capture", capture)
+    if material:
+        for i in (0, 2):
+            action.marks[i]["reconstruction"] = dict(material_index=i)
+        feedback["baseline"] = measurements
+        monkeypatch.setattr(
+            pilot_recovery, "capture",
+            lambda *a, **kwargs: pytest.fail("Changed a bound reconstruction measurement"),
+        )
+    else:
+        recipe["joint_surface"] = regional_joint_surface.VERSION
+        monkeypatch.setattr(pilot_recovery, "capture", capture)
     action.errors[:] = [9., 8., 7.5, 7., 6., 5.5, 5., 4.5, 4., 3.5, 3., 2.5, 2., 1.5, 1.]
     scalar = native.stage_receipt
 
@@ -44,8 +53,11 @@ def _joint(action, monkeypatch, *, wall_seconds=None, stall=False):
     return action.prepare_iterative(action.arguments, wall_seconds=wall_seconds)
 
 
-def test_stalled_continuation_reopens_new_round_on_the_winning_weighted_field(action, monkeypatch):
-    first = _joint(action, monkeypatch, stall=True)
+@pytest.mark.parametrize("material", [False, True])
+def test_stalled_continuation_reopens_new_round_on_the_winning_weighted_field(
+    action, monkeypatch, material
+):
+    first = _two_surfaces(action, monkeypatch, stall=True, material=material)
     events = []
     pending = []
     prepare = runner._next_child
@@ -71,6 +83,13 @@ def test_stalled_continuation_reopens_new_round_on_the_winning_weighted_field(ac
     result = runner.run(action.Runner(pending[0].study_directory), events.append)
     state = policy.load_ledger(runner.marker(result.attachment_comparison)["ledger"])
     stages = state.stages
+    if material:
+        assert state.contract["evaluation_sha256"] == policy.digest(dict(
+            version="adaptive-original-roi-p95-v1", directions="maximum",
+            repeats="maximum", units="native_coordinates"))
+        for args in action.args_seen:
+            assert args["feedback"] == action.arguments["feedback"]
+            assert not args["strategy"]["regional_recipe"].get("joint_surface")
     stall = next(s for s in stages if s["plan"]["purpose"] == "continue")
     second = [s for s in stages if s["plan"]["round_index"] == 2]
     reference = second[0]["plan"]["seed"]
@@ -95,10 +114,11 @@ def test_stalled_continuation_reopens_new_round_on_the_winning_weighted_field(ac
     assert not result.visual_reviews
 
 
+@pytest.mark.parametrize("material", [False, True])
 def test_iterative_extension_preserves_exact_individual_weights_and_deadline_choice(
-    action, monkeypatch
+    action, monkeypatch, material
 ):
-    first = _joint(action, monkeypatch, wall_seconds=3600)
+    first = _two_surfaces(action, monkeypatch, wall_seconds=3600, material=material)
     result = runner.run(action.Runner(first.study_directory))
     view = runner.presentation(result)
     assert view["spent"] == 600 and view["retained_settings"]
@@ -109,6 +129,8 @@ def test_iterative_extension_preserves_exact_individual_weights_and_deadline_cho
     assert sum(action.launches) == 600
     child = runner.marker(extra.attachment_comparison)
     assert child["contract"]["wall_seconds"] == 3600 and child["contract"]["separate_weights"]
+    assert child["contract"]["evaluation_sha256"] == runner.marker(
+        result.attachment_comparison)["contract"]["evaluation_sha256"]
     assert child["plan"]["red_weights"] == view["red_weights"]
     final = runner.run(action.Runner(extra.study_directory))
     assert sum(action.launches) == 900 and action.launches[-1] == 300
@@ -116,7 +138,7 @@ def test_iterative_extension_preserves_exact_individual_weights_and_deadline_cho
 
 
 def test_iterative_cancel_keeps_earlier_recommendation_and_its_own_settings(action, monkeypatch):
-    first = _joint(action, monkeypatch)
+    first = _two_surfaces(action, monkeypatch)
     session = action.Runner(first.study_directory)
     prepare = runner._next_child
 
@@ -135,3 +157,20 @@ def test_iterative_cancel_keeps_earlier_recommendation_and_its_own_settings(acti
     assert runner.marker(result.attachment_comparison)["plan"]["red_weights"]["R2"] == 4.
     assert view["recommendation"]["directory"] != str(result.study_directory)
     assert not result.visual_reviews
+
+
+def test_only_independent_reconstruction_requests_enable_separate_material_terms():
+    red = dict(purpose="problem", symptom="detail")
+    material = dict(red, reconstruction=dict(material_index=0))
+    fixed = dict(material, purpose="fixed")
+    eligible = runner.supports_material_terms
+    assert eligible({}, [red, fixed, material])
+    assert not eligible({}, [red, fixed, red])
+    assert not eligible({}, [material, fixed])
+    for edit in (dict(symptom="gap"), dict(symptom="position"), dict(purpose="guide")):
+        assert not eligible({}, [red, material, dict(red, **edit)])
+    for change in (dict(guide_noise=.1), dict(previous_focus_regions=[red]),
+                   dict(symptom="gap"), dict(joint_widths=[1., 1.]),
+                   dict(joint_surface=regional_joint_surface.VERSION),
+                   dict(protected_capture=True)):
+        assert not eligible(change, [red, fixed, material])

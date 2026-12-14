@@ -151,6 +151,17 @@ Each multiplier (½, 1, 2 or 4) applies to that term's original area-normalized
 weight. A combined surface with a single term uses a common multiplier.
 Green, surrounding and whole-shape checks keep their original definitions.
 
+For eligible marks on a reconstruction, preparation uses each mark's
+original material selection and corresponding target support. The unions
+must reproduce the original coverage. Target areas normalize the separate
+terms and the tightest focus noise scale sets the protected optimizer
+coordinates regardless of mark order. All terms still drive one deformation.
+Overlapping patches may contribute to more than one term. Splitting a
+combined varifold changes its cross terms even at unit weights. Compare
+surface distances across settings, never raw objective values. The checks
+still use the saved reconstruction material and the original evaluation
+protocol. Guided moves and earlier prepared actions keep their own rules.
+
 After up to 100 initial updates, each round measures a reference fit and
 compares alternatives from that same field. Each comparison allows up to 40
 updates. The first round tests extra controls and a narrower movement kernel

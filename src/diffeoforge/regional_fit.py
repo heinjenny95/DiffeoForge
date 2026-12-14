@@ -15,6 +15,7 @@ from pathlib import Path
 from diffeoforge.mesh import sha256_file
 
 VERSION = "regional-fit-v1"
+MATERIAL_TERMS = "independent-material-surfaces-v1"
 
 
 def declaration(config):
@@ -301,6 +302,47 @@ def _components(v, f):
     return rows
 
 
+def _material_objects(root, sv, sf, selection, tv, tf, regions, fixed_ids, width, noise,
+                      source_selected, target_selected, lineage, extend_partial):
+    """Split the existing reconstruction objective without reassigning inspected material."""
+    import numpy as np
+
+    from diffeoforge.reconstruction_feedback import target_support
+    from diffeoforge.regional_material_patch import select
+
+    parts = []
+    sizes = []
+    for region in regions:
+        src, _ = select(selection, sf, tv, tf, [region], fixed_ids,
+                        extend_partial=extend_partial, material_lineage=lineage)
+        dst, _ = target_support(selection, sf, tv, tf, [region], material_lineage=lineage)
+        if not src.any() or not dst.any():
+            raise ValueError("Each marked material term needs source and target faces")
+        triangles = tv[tf[dst]]
+        cross = np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0])
+        size = float((np.linalg.norm(cross, axis=1) * .5).sum())
+        if not math.isfinite(size) or size <= 0:
+            raise ValueError("Each marked material term needs a positive target area")
+        sizes.append(size)
+        parts.append((src, dst))
+    if (not np.array_equal(np.logical_or.reduce([s for s, _ in parts]), source_selected)
+            or not np.array_equal(np.logical_or.reduce([t for _, t in parts]), target_selected)):
+        raise ValueError("The separate marked terms changed the selected material coverage")
+
+    scale = sum(sizes) / math.sqrt(len(parts))
+    objects = []
+    for i, ((src, dst), size) in enumerate(zip(parts, sizes, strict=True)):
+        name = "focus" if i == 0 else f"focus{i + 1}"
+        obj = dict(id=name, kind="SurfaceMesh", region_index=i, target_area=size,
+                   kernel_width=width, noise_std=noise * size / scale)
+        for role, vertices, faces, selected in (("source", sv, sf, src), ("target", tv, tf, dst)):
+            path = root / f"{name}-{role}.vtk"
+            _patch(path, vertices, faces, selected)
+            obj[role] = dict(copy=path.name, bytes=path.stat().st_size, sha256=sha256_file(path))
+        objects.append(obj)
+    return objects
+
+
 def prepare(
     directory,
     template_path,
@@ -322,6 +364,7 @@ def prepare(
     capture_profile=False,
     joint_surface=False,
     joint_widths=None,
+    material_terms=False,
     fixed_noise_divisor=4,
     material_evaluation=None,
 ):
@@ -360,6 +403,13 @@ def prepare(
                              'for automatic outside protection')
         selection = np.asarray(automatic.vertices, float)
     focus_regions = focus_regions or regions
+    if material_terms and (
+        joint_surface or joint_widths is not None or guide_noise is not None
+        or len(focus_regions) < 2 or not any(r.get("reconstruction") for r in focus_regions)
+        or any(r.get("purpose", "problem") != "problem" for r in focus_regions)
+    ):
+        raise ValueError("Independent material terms require multiple unguided red marks "
+                         "including inspected reconstruction material")
     halo = diagonal * 0.065 if protection_halo is None else protection_halo
     if (
         any(not math.isfinite(x) or x <= 0 for x in [focus_width, focus_noise, protection_noise])
@@ -422,7 +472,6 @@ def prepare(
             focus_width, capture_measurement = patch_capture_width(
                 selection, sf, tv, tf, source_selected, focus_regions)
         target_centres = tv[tf].mean(1)
-        _patch(root / "focus-source.vtk", sv, sf, source_selected)
         if any(r.get("reconstruction") for r in focus_regions):
             from diffeoforge.reconstruction_feedback import target_support as select_target_support
 
@@ -430,22 +479,29 @@ def prepare(
                 selection, sf, tv, tf, focus_regions, material_lineage=lineage)
         else:
             target_selected = mask(target_centres, focus_regions)
-        _patch(root / "focus-target.vtk", tv, tf, target_selected)
+        if material_terms:
+            objects = _material_objects(
+                root, sv, sf, selection, tv, tf, focus_regions, fixed_ids,
+                focus_width, focus_noise, source_selected, target_selected, lineage,
+                capture_profile)
+        else:
+            _patch(root / "focus-source.vtk", sv, sf, source_selected)
+            _patch(root / "focus-target.vtk", tv, tf, target_selected)
 
-        def row(name):
-            p = root / name
-            return dict(copy=name, sha256=sha256_file(p), bytes=p.stat().st_size)
+            def row(name):
+                p = root / name
+                return dict(copy=name, sha256=sha256_file(p), bytes=p.stat().st_size)
 
-        objects.append(
-            dict(
-                id="focus",
-                kind="SurfaceMesh",
-                noise_std=focus_noise,
-                kernel_width=focus_width,
-                source=row("focus-source.vtk"),
-                target=row("focus-target.vtk"),
+            objects.append(
+                dict(
+                    id="focus",
+                    kind="SurfaceMesh",
+                    noise_std=focus_noise,
+                    kernel_width=focus_width,
+                    source=row("focus-source.vtk"),
+                    target=row("focus-target.vtk"),
+                )
             )
-        )
     t = selection[sf]
     area = np.linalg.norm(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]), axis=1)
     ids = np.unique(
@@ -571,6 +627,9 @@ def prepare(
 
         data["joint_surface"] = dict(version=JOINT, nominal_noise=focus_noise,
                                      nominal_width=focus_width)
+    if material_terms:
+        data["material_terms"] = dict(version=MATERIAL_TERMS, nominal_noise=focus_noise,
+                                      nominal_width=focus_width)
     if fixed_protection:
         data["fixed_protection"] = fixed_protection
     if lineage is not None:

@@ -68,3 +68,22 @@ def test_stable_physical_scale_is_bound_to_matrix_with_or_without_green_marks(tm
     del config["project"]["parameter_provenance"]["regional_conditioning"]
     with pytest.raises(ConfigurationError, match="optimizer coordinates"):
         prepare_new(config, tmp_path, same_objective=True)
+
+
+def test_new_independent_terms_use_same_coordinate_scale_in_either_order(tmp_path, monkeypatch):
+    from diffeoforge import regional_fit
+
+    config = config_fixture(tmp_path)
+    plan = regional_fit.read_plan(config)
+    focus = next(o for o in plan["objects"] if o["id"] == "focus")
+    second = dict(focus, id="focus2", noise_std=focus["noise_std"] / 2)
+    plan["objects"].append(second)
+    plan["red_weights"] = {"R0": 1., "R1": 4.}
+    monkeypatch.setattr(regional_fit, "read_plan", lambda _: plan)
+    results = []
+    for order in ("first", "reversed"):
+        (tmp_path / order).mkdir()
+        prepare_new(config, tmp_path / order)
+        results.append(validate(config))
+        focus["noise_std"], second["noise_std"] = second["noise_std"], focus["noise_std"]
+    assert np.array_equal(*results)
