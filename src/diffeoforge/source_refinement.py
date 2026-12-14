@@ -9,23 +9,34 @@ from diffeoforge.mesh import sha256_file
 
 def subdivide(vertices, faces, selected, *, maximum_vertices=500_000):
     """Split selected faces and conform their neighbours, retaining every old vertex."""
+    return _subdivide_with_edges(vertices, faces, selected, maximum_vertices=maximum_vertices)[:3]
+
+
+def _split_edges(chosen, vertex_count):
+    # Each endpoint is in [0, vertex_count), so sorted scalar keys have exactly the
+    # prior lexicographic (lo, hi) order used by children and saved ancestry.
+    if vertex_count**2 > np.iinfo(np.int64).max:
+        raise ValueError("Original-source edge indices exceed the integer range")
+    ends = np.roll(chosen, -1, axis=1)
+    keys = np.unique(np.minimum(chosen, ends) * vertex_count + np.maximum(chosen, ends))
+    return np.column_stack(np.divmod(keys, vertex_count))
+
+
+def _subdivide_with_edges(vertices, faces, selected, *, maximum_vertices=500_000):
+    """Keep the exact midpoint order available for the material lineage record."""
     v, f = np.asarray(vertices, float), np.asarray(faces, np.int64)
     selected = np.asarray(selected, bool)
     if selected.shape != (len(f),) or not np.isfinite(v).all() or f.min() < 0 or f.max() >= len(v):
         raise ValueError("Invalid original-source subdivision inputs")
-    chosen = f[selected]
-    edges = np.unique(
-        np.sort(np.concatenate((chosen[:, [0, 1]], chosen[:, [1, 2]], chosen[:, [2, 0]])), axis=1),
-        axis=0,
-    )
+    edges = _split_edges(f[selected], len(v))
     if len(v) + len(edges) > maximum_vertices:
         raise ValueError("Original-source refinement exceeds the declared vertex limit")
     if not len(edges):
-        return v.copy(), f.copy(), np.arange(len(f), dtype=np.int64)
+        return v.copy(), f.copy(), np.arange(len(f), dtype=np.int64), edges
     from diffeoforge._conforming_children import children
 
     output, parents = children(f, edges, len(v))
-    return np.vstack((v, v[edges].mean(1))), output, parents
+    return np.vstack((v, v[edges].mean(1))), output, parents, edges
 
 
 def selection(vertices, faces, regions, width, *, source_vertices=None, whole_surface=False):
@@ -192,7 +203,7 @@ def refine_evaluation(run, receipt, destination, plan, *, cancelled, event_callb
                 )
             )
         try:
-            refined, faces, parents = subdivide(v, f, selected)
+            refined, faces, parents, split_edges = _subdivide_with_edges(v, f, selected)
         except ValueError as error:
             if "vertex limit" not in str(error):
                 raise
@@ -203,9 +214,6 @@ def refine_evaluation(run, receipt, destination, plan, *, cancelled, event_callb
         grid = folder / "original-source-grid.vtk"
         _save(grid, refined, faces)
         np.save(folder / "parent-faces.npy", parents)
-        chosen = f[selected]
-        split_edges = np.unique(np.sort(np.concatenate(
-            (chosen[:, [0, 1]], chosen[:, [1, 2]], chosen[:, [2, 0]])), axis=1), axis=0)
         np.save(folder / "split-edges.npy", split_edges)
         before = receipt
         added = evaluate_points(

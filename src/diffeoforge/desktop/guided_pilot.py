@@ -257,6 +257,7 @@ def render(window, prepared):
     from diffeoforge.desktop.pilot_routing import present
 
     window._pilot_route = None
+    window._pilot_adjustment = None
     preferred_retry = _render(window, prepared)
     present(window, prepared, preferred_retry=bool(preferred_retry))
 
@@ -1601,6 +1602,7 @@ def _recovery(window, snapshot, candidate, layout, guidance, *, optional=False,
     from diffeoforge.desktop.guided_diagnosis import render as render_diagnosis
 
     diagnostics = render_diagnosis(window, snapshot, identifier, layout, guidance)
+    recover = "adaptive_recover_start" if working else "adaptive_recover"
 
     def update(*_):
         selected = alternatives.currentData()
@@ -1662,11 +1664,14 @@ def _recovery(window, snapshot, candidate, layout, guidance, *, optional=False,
                 "This prevents another change from building blindly on a worse attempt.")
         if diagnostics and not proposed["available"]:
             diagnostics.toggle_button.setChecked(True)
+        follow = getattr(window, "_pilot_adjustment", None)
+        if follow:
+            follow(alternatives, prepare, recover, request, proposed.get("reason", ""))
 
     symptoms.currentIndexChanged.connect(update)
     alternatives.currentIndexChanged.connect(update)
     def prepare_selected():
-        action = "adaptive_recover_start" if working else "adaptive_recover"
+        action = recover
         payload = state["request"]
         if state.get("bounded"):
             payload = time_choice.request(dict(bounded_action=action, goal=payload))

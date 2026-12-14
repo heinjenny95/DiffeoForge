@@ -22,6 +22,24 @@
    no retained gain. Inspecting the starting fit must leave the prepared
    trial untouched. Run remains a deliberate choice. Neither the warning
    nor the inspection may approve anatomy or add an iteration.
+6. After confirming alignment or saving the same marks twice, choose an
+   adjustment, switch to another and clear the choice. The footer and chat
+   must follow each choice together. Clearing it restores the prior action
+   and any optional time limit. Preparing the selection twice in quick
+   succession must produce only one new plan and no fit.
+7. Cancel immediately after the final check, including on a checks-only
+   retry. Verified iterations count once, including an early numerical stop.
+   No further child should appear. Incomplete evidence must keep its
+   reservation. After preparing a successor, reopen its parent before
+   starting the successor and check that the parent cannot launch again.
+
+## Reopening saved pilots
+
+Verify a shared metadata file referenced by two paths, a changed ancestor
+and a circular reference separately. The shared file should be visited once
+per traversal. The latter two must fail explicitly. Retrying a failed load
+in the same read action must still report the original error. Check that
+editing an in-memory copy cannot affect a subsequent read.
 
 These are workflow checks with synthetic outcomes. They do not establish
 anatomical accuracy or the optimality of any parameter search.

@@ -3,7 +3,7 @@
 from PySide6.QtWidgets import QComboBox, QPushButton
 
 from diffeoforge.desktop.info_disclosure import InfoDisclosure
-from diffeoforge.pilot_next_step import decide
+from diffeoforge.pilot_next_step import Decision, decide
 
 
 def _history(window, evidence):
@@ -28,6 +28,60 @@ def _adjustment(window, identifier, guidance):
     data = guidance.get("feedback", {}).get(identifier) or {}
     return (selector is not None and selector.isEnabled() and not data.get("needs_direction")
             and any(selector.model().item(i).isEnabled() for i in range(1, selector.count())))
+
+
+def _follow_adjustment(window, identifier):
+    """Temporarily use the selected card's preparation in the footer and chat."""
+    from diffeoforge.desktop.reference_calibration_dialog import _set_action_emphasis
+
+    original = active = window._pilot_route
+    snapshot, footer, _, primary = original
+    selector = window.content.findChild(QComboBox, "pilotAdjustment-" + identifier)
+    button = window.next_step_button
+    goal = window._guided_footer_goal
+    label, tip = button.text(), button.toolTip()
+    status, hidden = window.status.text(), window.status.isHidden()
+    timer = window._guided_footer_time
+    show_timer = timer is not None and not timer.isHidden()
+
+    def update(source, prepare, action, request, reason):
+        nonlocal active
+        if (source is not selector or window._pilot_route is not active
+                or window._guided_footer_action != active[1]
+                or window.study_directory != snapshot.study_directory
+                or window._worker is not None or window._restoring_search
+                or window._view_loading or window._review_saving):
+            return
+        if source.currentData() is not None and prepare.isEnabled():
+            # The card already resolved eligibility and the chosen starting field.
+            # Keep exactly one preparation action. Run stays a separate decision.
+            prepare.hide()
+            _set_action_emphasis(prepare, False)
+            _set_action_emphasis(primary, False)
+            button.setText(prepare.text())
+            button.setToolTip("Prepare this adjustment. Choose Run separately.")
+            _set_action_emphasis(button, True)
+            if timer is not None:
+                timer.hide()
+            window.status.setText(reason)
+            window.status.show()
+            window._guided_footer_action = snapshot.study_directory, action, identifier
+            window._guided_footer_goal = request
+            active = (snapshot, window._guided_footer_action, Decision("next", reason), button)
+        elif active is not original:
+            window._guided_footer_action, window._guided_footer_goal = footer, goal
+            button.setText(label)
+            button.setToolTip(tip)
+            _set_action_emphasis(button, button is primary)
+            _set_action_emphasis(primary, True)
+            if timer is not None:
+                timer.setVisible(show_timer)
+            window.status.setText(status)
+            window.status.setHidden(hidden)
+            active = original
+        window._pilot_route = active
+
+    return update
 
 
 def present(window, view, *, preferred_retry):
@@ -99,3 +153,11 @@ def present(window, view, *, preferred_retry):
     for button in buttons.values():
         _set_action_emphasis(button, button is primary)
     window._pilot_route = (view.snapshot, footer, route, primary)
+    if "adjust" in available and (route.role == "adjust" or (
+        route.role == "next" and action in {
+            "show_adjustments", "fit_direction_working", "fit_direction_compare",
+            "fit_direction_inputs", "adaptive_recover", "adaptive_recover_start",
+            "adaptive_bounded_fit", "adaptive_density_comparison",
+        }
+    )):
+        window._pilot_adjustment = _follow_adjustment(window, identifier)

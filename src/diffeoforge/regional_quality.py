@@ -66,6 +66,40 @@ def _distances(target, target_faces, fitted, fitted_faces, areas, *, target_face
     return rows
 
 
+def _preservation_rows(tv, tf, ov, of, fv, ff, plan, position_limit):
+    """Share each surface index across seeds, keeping each repeat's gate separate."""
+    from diffeoforge.mesh_filter_worker import current_cancellation
+    from diffeoforge.reference_fit_search import grouped_surface_distances, surface_samples
+
+    cancelled = current_cancellation()
+    groups = []
+    for seed in (2026102903, 2026102904):
+        if cancelled is not None and cancelled():
+            raise InterruptedError("Surface checks cancelled; saved fit retained")
+        points = surface_samples(tv, tf, 8192, seed=seed)
+        outside = points[~mask(points, plan["focus_regions"], halo=plan["protection_halo"])]
+        if not len(outside):
+            # The native worker rejects empty queries. A different seed with
+            # valid points must not silently turn an unmeasurable check into a pass.
+            raise RuntimeError("No surface samples outside the protected halo; saved fit retained")
+        groups.append(outside)
+
+    old = grouped_surface_distances(groups, ov, of)
+    keep = [values <= plan["protection_close_distance"] for values in old]
+    queries = [points[ok] for points, ok in zip(groups, keep, strict=True)]
+    new = grouped_surface_distances(queries, fv, ff)
+    rows = []
+    for distances, ok, after in zip(old, keep, new, strict=True):
+        if not ok.any():
+            continue
+        before_p95 = float(np.quantile(distances[ok], .95))
+        after_p95 = float(np.quantile(after, .95))
+        bound = before_p95 + position_limit
+        rows.append(dict(points=int(ok.sum()), before_p95=before_p95,
+                         after_p95=after_p95, bound=bound, passed=after_p95 <= bound))
+    return rows
+
+
 def measure(config, fitted_path, *, source_path=None, baseline_path=None,
             automatic_baseline_path=None, material_lineage=None):
     from diffeoforge.surface_io import load_surface_mesh
@@ -146,25 +180,12 @@ def measure(config, fitted_path, *, source_path=None, baseline_path=None,
     fixed_preserved = fixed_check["passed"]
     preserved_surface = []
     if plan.get('protection_close_distance') and retained:
-        from diffeoforge.reference_fit_search import distances_to_surface, surface_samples
-
         automatic = original
         if plan.get('automatic_reference'):
             automatic = load_surface_mesh(automatic_baseline_path or
                 root / plan['automatic_reference']['copy']).geometry
         ov, of = np.asarray(automatic.vertices, float), np.asarray(automatic.triangles, int)
-        for seed in (2026102903, 2026102904):
-            points = surface_samples(tv, tf, 8192, seed=seed)
-            points = points[~mask(points, plan['focus_regions'], halo=plan['protection_halo'])]
-            old = distances_to_surface(points, ov, of)
-            keep = old <= plan['protection_close_distance']
-            if not keep.any():
-                continue
-            new = distances_to_surface(points[keep], fv, ff)
-            before_p95, after_p95 = float(np.quantile(old[keep], .95)), float(np.quantile(new, .95))
-            preserved_surface.append(dict(points=int(keep.sum()), before_p95=before_p95,
-                after_p95=after_p95, bound=before_p95+position_limit,
-                passed=after_p95 <= before_p95+position_limit))
+        preserved_surface = _preservation_rows(tv, tf, ov, of, fv, ff, plan, position_limit)
         # Automatic confidence anchors are soft regularization of a surface,
         # not anatomical/material correspondences. Tangential remapping can
         # preserve the exact surface while moving its parameterization. Only

@@ -1,4 +1,5 @@
 """Bound ancestor verification is reused only inside an immutable read action."""
+import hashlib
 import json
 import os
 
@@ -19,12 +20,88 @@ def test_manifest_is_verified_once_and_cached_values_are_independent(tmp_path, m
     with study.calibration_verification_scope():
         first = study._verify_manifest(snapshot.study_directory)
         first["scientific_boundary"] = "caller mutation"
+        original_copy = first["inputs"]["template"]["copy"]
+        first["inputs"]["template"].clear()
         second = study._verify_manifest(snapshot.study_directory)
         assert second["scientific_boundary"] != "caller mutation"
+        assert second["inputs"]["template"]["copy"] == original_copy
+        second["inputs"]["template"].clear()
+        assert study._verify_manifest(snapshot.study_directory)["inputs"]["template"][
+            "copy"
+        ] == original_copy
         assert calls.count(snapshot.study_directory) == 1
         assert len(calls) == len(set(calls))
     study._verify_manifest(snapshot.study_directory)
     assert calls.count(snapshot.study_directory) == 2
+
+
+def test_manifest_and_digest_replacement_during_verification_cannot_seed_cache(
+    tmp_path, monkeypatch,
+):
+    root = initial(tmp_path).study_directory
+    data, digest = root / study.STUDY_MANIFEST, root / study.STUDY_DIGEST
+    original, expected = data.read_bytes(), digest.read_bytes()
+    observe = study._manifest_bound_identities
+
+    def replace(checked, manifest):
+        identities = observe(checked, manifest)
+        if checked == root:
+            changed = original + b" "
+            data.write_bytes(changed)
+            digest.write_text(hashlib.sha256(changed).hexdigest())
+        return identities
+
+    with study.calibration_verification_scope():
+        with monkeypatch.context() as patch:
+            patch.setattr(study, "_manifest_bound_identities", replace)
+            with pytest.raises(study.ReferenceCalibrationStudyError, match="changed during"):
+                study._verify_manifest(root)
+        data.write_bytes(original)
+        digest.write_bytes(expected)
+        assert study._verify_manifest(root) == json.loads(original)
+
+
+def test_bound_manifests_share_work_and_keep_mixed_array_bindings(tmp_path, monkeypatch):
+    root = tmp_path.resolve()
+    sub = root / "assets"
+    sub.mkdir()
+    shared, asset = sub / "common.json", sub / "surface"
+    asset.write_bytes(b"synthetic")
+    shared.write_text(json.dumps({"mixed": [1] * 10000 + [
+        {"copy": asset.name, "sha256": study.sha256_file(asset)}
+    ]}))
+    parents = [root / "left.json", root / "right.json"]
+    for path in parents:
+        path.write_text(json.dumps({"manifest": str(shared), "sha256": study.sha256_file(shared)}))
+    tree = {"parents": [{"manifest": str(p), "sha256": study.sha256_file(p)} for p in parents]}
+    read = study._read_json
+    reads = []
+
+    def observe(path, label):
+        reads.append(path)
+        return read(path, label)
+
+    monkeypatch.setattr(study, "_read_json", observe)
+    identities = study._manifest_bound_identities(root, tree)
+    assert set(identities) == {shared, asset, *parents}
+    assert reads.count(shared) == 1
+
+
+def test_bound_manifest_cycle_is_reported_without_recursing(tmp_path):
+    root = tmp_path.resolve()
+    a, b = root / "a.json", root / "b.json"
+    link = {"manifest": str(a), "sha256": "a" * 64}
+    a.write_text(json.dumps({"manifest": str(b), "sha256": "b" * 64}))
+    b.write_text(json.dumps(link))
+    with pytest.raises(study.ReferenceCalibrationStudyError, match="Cyclic bound"):
+        study._manifest_bound_identities(root, link)
+
+
+def test_failed_study_load_does_not_report_spurious_cycle_on_retry(tmp_path):
+    with study.calibration_verification_scope():
+        for _ in range(2):
+            with pytest.raises(study.ReferenceCalibrationStudyError, match="does not exist"):
+                study.load_reference_calibration_study(tmp_path / "missing")
 
 
 def test_input_changes_inside_action_and_between_actions_fail(tmp_path):

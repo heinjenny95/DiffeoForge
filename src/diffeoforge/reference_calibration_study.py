@@ -1268,23 +1268,34 @@ def _verify_manifest(root: Path) -> dict[str, Any]:
             record = cache[root]
             if record is None:
                 raise ReferenceCalibrationStudyError("Cyclic calibration manifest lineage")
-            manifest, identities, digest = record
-            if (sha256_file(root / STUDY_MANIFEST) != digest
-                    or (root / STUDY_DIGEST).read_text(encoding="utf-8").strip() != digest
+            # Reuse the bytes already needed for the live digest check. Decoding
+            # them gives each caller a private tree without retaining and deep
+            # copying millions of immutable face indices from earlier studies.
+            raw = (root / STUDY_MANIFEST).read_bytes()
+            if (hashlib.sha256(raw).hexdigest() != record
+                    or (root / STUDY_DIGEST).read_text(encoding="utf-8").strip() != record
                     or any(_manifest_file_identity(p) != identity
                            for p, identity in _LOAD_CONTEXT.manifest_witnesses.items())):
                 raise ReferenceCalibrationStudyError(
                     "Calibration evidence changed during this action")
-            return copy.deepcopy(manifest)
+            return json.loads(raw.decode("utf-8"))
         cache[root] = None
         try:
-            manifest = _verify_manifest_uncached(root)
+            manifest, digest = _verify_manifest_uncached(root)
             identities = _manifest_bound_identities(root, manifest)
             identities.update({p: _manifest_file_identity(p)
                                for p in (root / STUDY_MANIFEST, root / STUDY_DIGEST)})
-            _LOAD_CONTEXT.manifest_witnesses.update(identities)
-            digest = sha256_file(root / STUDY_MANIFEST)
-            cache[root] = copy.deepcopy(manifest), identities, digest
+            if (sha256_file(root / STUDY_MANIFEST) != digest
+                    or (root / STUDY_DIGEST).read_text(encoding="utf-8").strip() != digest):
+                raise ReferenceCalibrationStudyError(
+                    "Calibration evidence changed during this action")
+            witnesses = _LOAD_CONTEXT.manifest_witnesses
+            if any(path in witnesses and witnesses[path] != identity
+                   for path, identity in identities.items()):
+                raise ReferenceCalibrationStudyError(
+                    "Calibration evidence changed during this action")
+            witnesses.update(identities)
+            cache[root] = digest
             return manifest
         except BaseException:
             cache.pop(root, None)
@@ -1297,38 +1308,68 @@ def _manifest_file_identity(path):
 
 
 def _manifest_bound_identities(root, manifest):
+    """Track all local dependencies once, rejecting cycles in linked metadata."""
     files = set()
-    def collect(value, base):
-        if isinstance(value, dict):
-            if isinstance(value.get("copy"), str) and value.get("sha256"):
-                path = (base / value["copy"]).resolve()
-                if path.is_relative_to(root) and path.is_file():
-                    files.add(path)
-            if isinstance(value.get("manifest"), str) and value.get("sha256"):
-                path = Path(value["manifest"]).resolve()
-                if path.is_relative_to(root) and path.is_file():
-                    files.add(path)
-                    collect(_read_json(path, "bound manifest"), path.parent)
-            for child in value.values():
-                collect(child, base)
-        elif isinstance(value, (tuple, list)):
-            for child in value:
-                collect(child, base)
-    collect(manifest, root)
+
+    def links(document, base):
+        containers = (dict, list, tuple)
+        pending = [document]
+        while pending:
+            value = pending.pop()
+            if isinstance(value, dict):
+                if isinstance(value.get("copy"), str) and value.get("sha256"):
+                    path = (base / value["copy"]).resolve()
+                    if path.is_relative_to(root) and path.is_file():
+                        files.add(path)
+                if isinstance(value.get("manifest"), str) and value.get("sha256"):
+                    path = Path(value["manifest"]).resolve()
+                    if path.is_relative_to(root) and path.is_file():
+                        files.add(path)
+                        yield path
+                value = value.values()
+            # JSON loads only plain lists, dictionaries and scalar leaves.
+            # Mixed arrays may contain a binding after a long run of integers.
+            pending.extend(child for child in value if type(child) in containers)
+
+    start = root / STUDY_MANIFEST
+    active = {start}
+    visited = set()
+    stack = [(start, links(manifest, root))]
+    while stack:
+        current, children = stack[-1]
+        path = next(children, None)
+        if path is None:
+            stack.pop()
+            active.remove(current)
+            visited.add(current)
+        elif path in active:
+            raise ReferenceCalibrationStudyError("Cyclic bound calibration manifest")
+        elif path not in visited:
+            active.add(path)
+            stack.append((path, links(_read_json(path, "bound manifest"), path.parent)))
     return {p: _manifest_file_identity(p) for p in files}
 
 
-def _verify_manifest_uncached(root: Path) -> dict[str, Any]:
+def _verify_manifest_uncached(root: Path) -> tuple[dict[str, Any], str]:
     manifest_path = root / STUDY_MANIFEST
-    manifest = _read_json(manifest_path, "calibration study manifest")
     try:
+        raw = manifest_path.read_bytes()
         expected = (root / STUDY_DIGEST).read_text(encoding="utf-8").strip()
-    except OSError as error:
+    except (OSError, UnicodeError) as error:
         raise ReferenceCalibrationStudyError(
-            f"Could not read calibration study digest: {error}"
+            f"Could not read calibration study manifest or digest: {error}"
         ) from error
-    if sha256_file(manifest_path) != expected:
+    if hashlib.sha256(raw).hexdigest() != expected:
         raise ReferenceCalibrationStudyError("Calibration study manifest SHA-256 does not match")
+    try:
+        manifest = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError) as error:
+        raise ReferenceCalibrationStudyError(
+            f"Could not read calibration study manifest: {manifest_path}: {error}"
+        ) from error
+    del raw
+    if not isinstance(manifest, dict):
+        raise ReferenceCalibrationStudyError("calibration study manifest must be a JSON object")
     if manifest.get("study_version") != STUDY_VERSION:
         raise ReferenceCalibrationStudyError(
             f"Unsupported calibration study version: {manifest.get('study_version')}"
@@ -1468,7 +1509,7 @@ def _verify_manifest_uncached(root: Path) -> dict[str, Any]:
         from diffeoforge.reference_attachment_comparison import verify as verify_comparison
 
         verify_comparison(root, manifest)
-    return manifest
+    return manifest, expected
 
 
 def _prepared_candidates(
@@ -1861,7 +1902,12 @@ def load_reference_calibration_study(
                 raise ReferenceCalibrationStudyError("Cyclic calibration study lineage")
             return cache[key]
         cache[key] = None
-        snapshot = _load_verified_calibration_study(root, _restore_reviews=_restore_reviews)
+        try:
+            snapshot = _load_verified_calibration_study(root, _restore_reviews=_restore_reviews)
+        except BaseException:
+            # A failed load is not an active ancestor on a later fallback path.
+            cache.pop(key, None)
+            raise
         cache[key] = snapshot
         return snapshot
 

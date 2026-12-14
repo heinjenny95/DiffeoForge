@@ -1,5 +1,19 @@
 # Development continuity
 
+## dev267 — pilot recovery and verification
+
+Choosing a different recovery test updates the pilot footer and chat together.
+Preparation remains separate from Run. A prepared successor makes its parent
+historical before the next reservation. Cancellation after verified checks
+records the work once and stops the search. Unverified work stays reserved.
+See [recovery checks](PILOT_DEAD_END_CHECKS.md).
+
+Pilot reads decode verified manifest bytes for each caller and visit shared
+metadata once per traversal. Cyclic bindings fail explicitly. Regional checks
+share a surface index across repeats while retaining separate thresholds and
+measurements. Refinement reuses the ordered split edges for saved ancestry.
+No fit settings, sampling seeds, tolerances or iteration limits changed.
+
 ## dev266 — CUDA performance for adaptive Varifold fits
 
 New adaptive CUDA/KeOps Varifold searches record a Float64 execution profile.

@@ -543,6 +543,18 @@ def _child_binding(snapshot, mark):
     )
 
 
+def _has_successor(root):
+    # Preparing the next child publishes this pointer before its reservation
+    # appears in the shared ledger. Never overwrite or follow a stale link.
+    pointer = Path(root) / _LATEST_SEARCH
+    return pointer.is_symlink() or pointer.exists()
+
+
+def _require_latest(root):
+    if _has_successor(root):
+        raise ValueError("Reopen the latest adaptive child; this stage is historical")
+
+
 def authorize_launch(root, manifest, candidate_id):
     """Reserve the complete declared cap before exactly one fresh native child."""
     from diffeoforge import reference_calibration_study as study
@@ -558,6 +570,7 @@ def authorize_launch(root, manifest, candidate_id):
         raise ValueError("The adaptive action deadline ended; no native child can launch")
     if any(row["event"] == "adaptive_fit_finished" for row in study._load_events(Path(root))):
         raise ValueError("This adaptive action has finished; prepare a new reviewed action")
+    _require_latest(root)
     snapshot = study.load_reference_calibration_study(root)
     if len(snapshot.candidates) != 1 or snapshot.candidates[0].candidate_id != candidate_id:
         raise ValueError("An adaptive stage launches exactly its one declared candidate")
@@ -641,7 +654,7 @@ def _can_resume_checks(snapshot, mark, state, finish):
     active = state.active
     if (not finish or not active or not state.held or len(snapshot.candidates) != 1
             or active["plan"] != mark["plan"]
-            or (snapshot.study_directory / _LATEST_SEARCH).exists()
+            or _has_successor(snapshot.study_directory)
             or snapshot.candidates[0].status not in {"failed", "interrupted"}):
         return False
     return (active["binding"] == _child_binding(snapshot, mark)
@@ -742,7 +755,7 @@ def _extension_offer(snapshot, ledger, state, context, events, *, linked=False):
     from diffeoforge import guided_feedback as feedback
     from diffeoforge import pilot_adaptive_native as native
 
-    if not linked and (snapshot.study_directory / _LATEST_SEARCH).exists():
+    if not linked and _has_successor(snapshot.study_directory):
         return None
     remaining = _remaining_regions(state, context)
     if not remaining:
@@ -939,7 +952,7 @@ def presentation(snapshot):
     recommendation, retained_label = (finished_reference(snapshot, with_label=True)
                                       if ending else (None, ""))
     expired = state.expired
-    historical = bool(
+    historical = (not ending and _has_successor(snapshot.study_directory)) or bool(
         state.stages and mark["plan"]["stage_id"] != state.stages[-1]["stage_id"]
         and mark["plan"] != policy.next_decision(state)
     )
@@ -1219,6 +1232,7 @@ def run(runner, event_callback=None, *, candidate_ids=None):
         finished_reference(current)
         verify_declaration(current.study_directory, study._verify_manifest(current.study_directory),
                            _record(current))
+    _require_latest(current.study_directory)
     if state.stages and mark["plan"]["stage_id"] != state.stages[-1]["stage_id"]:
         if mark["plan"] != policy.next_decision(state):
             raise ValueError("Reopen the latest adaptive child; this stage is historical")
@@ -1242,18 +1256,11 @@ def run(runner, event_callback=None, *, candidate_ids=None):
         while True:
             state = policy.load_ledger(ledger)
             mark = marker(_record(current))
-            if runner._cancel_requested:
-                return _finish(
-                    current,
-                    state,
-                    ledger,
-                    "Stopped by cancellation or the deadline; retained field needs review.",
-                    event_callback,
-                )
             if state.active and state.active["stage_id"] != mark["plan"]["stage_id"]:
                 raise ValueError("Another unresolved adaptive child still holds the action budget")
             candidate = current.candidates[0]
-            if candidate.status == "pending" and candidate.attempts == 0:
+            if (not runner._cancel_requested and candidate.status == "pending"
+                    and candidate.attempts == 0):
                 authorize_launch(
                     current.study_directory,
                     study._verify_manifest(current.study_directory),
@@ -1274,22 +1281,16 @@ def run(runner, event_callback=None, *, candidate_ids=None):
                             message="Running a sealed regional stage within the shared allowance.",
                         )
                     )
-                current = runner.run_current_stage(
-                    event_callback=event_callback, candidate_ids={candidate.candidate_id}
-                )
-                candidate = current.candidates[0]
+                if not runner._cancel_requested:
+                    current = runner.run_current_stage(
+                        event_callback=event_callback, candidate_ids={candidate.candidate_id}
+                    )
+                    candidate = current.candidates[0]
             state = policy.load_ledger(ledger)
             active = state.active
-            if active:
-                if candidate.status != "completed":
-                    return _finish(
-                        current,
-                        state,
-                        ledger,
-                        "Native or QC evidence is incomplete; the reservation remains held. "
-                        "Review the retained field.",
-                        event_callback,
-                    )
+            # A late cancellation may arrive after the final check event, including
+            # on a check-only retry. Account for completed work before stopping.
+            if active and candidate.status == "completed":
                 try:
                     receipt = native.stage_receipt(current, candidate.candidate_id, state.contract)
                 except (OSError, ValueError) as error:
@@ -1309,6 +1310,23 @@ def run(runner, event_callback=None, *, candidate_ids=None):
                     request_id="complete-" + active["stage_id"],
                     expected_head=state.head,
                 )
+            if runner._cancel_requested:
+                return _finish(
+                    current,
+                    state,
+                    ledger,
+                    "Stopped by cancellation or the deadline; retained field needs review.",
+                    event_callback,
+                )
+            if state.active:
+                return _finish(
+                    current,
+                    state,
+                    ledger,
+                    "Native or QC evidence is incomplete; the reservation remains held. "
+                    "Review the retained field.",
+                    event_callback,
+                )
             if checks_only:
                 return _finish(
                     current, state, ledger,
@@ -1318,6 +1336,7 @@ def run(runner, event_callback=None, *, candidate_ids=None):
             decision = policy.next_decision(state)
             if decision["kind"] != "stage":
                 return _finish(current, state, ledger, decision["reason"], event_callback)
+            _require_latest(current.study_directory)
             try:
                 current = _next_child(current, ledger, state, context, decision)
             except (OSError, ValueError, InterruptedError) as error:
