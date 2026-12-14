@@ -245,7 +245,7 @@ def has_bidirectional_baseline(regions, measurements):
     return True
 
 
-def prepare(arguments, *, wall_seconds=None, probe_profile=policy.SEARCH_PROBES):
+def prepare(arguments, *, wall_seconds=None, probe_profile=policy.ITERATIVE_PROBES):
     """Prepare one NEW bounded action from freshly verified normal batch arguments."""
     action_started = time.time()
     if wall_seconds is not None and (
@@ -374,6 +374,7 @@ def prepare(arguments, *, wall_seconds=None, probe_profile=policy.SEARCH_PROBES)
         wall_seconds=wall_seconds,
         residual_start=residual_start,
         probe_profile=probe_profile,
+        **({"separate_weights": joint} if probe_profile == policy.ITERATIVE_PROBES else {}),
         now=action_started,
     )
     baseline = native.baseline_receipt(
@@ -440,6 +441,13 @@ def verify_declaration(root, manifest, record):
         raise ValueError("Adaptive child plan is stale or is not the ledger's next decision")
     strategy = record["guided"]["strategy"]
     recipe = strategy.get("regional_recipe") or {}
+    if policy.iterative_search(state.contract):
+        from diffeoforge.regional_joint_surface import VERSION as JOINT_SURFACE
+
+        if (state.contract["separate_weights"] != (recipe.get("joint_surface") == JOINT_SURFACE)
+                or type(decision.get("round_index")) is not int):
+            raise ValueError("The adaptive search round or marked-area weighting changed")
+        policy.validate_weights(decision.get("red_weights"), state.contract)
     if (
         policy.digest(record["guided"]["feedback"]["regions"]) != state.contract["marks_sha256"]
         or _recipe_identity(recipe) != _recipe_identity(context["strategy"]["regional_recipe"])
@@ -486,6 +494,8 @@ def _child_binding(snapshot, mark):
         child_manifest_sha256=sha256_file(snapshot.study_directory / "study.json"),
         **({"red_weight": decision["red_weight"]} if policy.search_enabled(mark["contract"])
            else {}),
+        **({"red_weights": policy.validate_weights(decision["red_weights"], mark["contract"])}
+           if policy.iterative_search(mark["contract"]) else {}),
         seed_sha256=seed["field_sha256"],
         objective_sha256=mark["contract"]["objective_sha256"],
         marks_sha256=mark["contract"]["marks_sha256"],
@@ -690,6 +700,8 @@ def _verify_extension_parent(ledger, state, context):
         or offer["remaining_regions"] != _remaining_regions(parent, original)
         or state.baseline != _extension_baseline(parent, context)
         or policy.search_enabled(parent.contract) != policy.search_enabled(state.contract)
+        or policy.iterative_search(parent.contract) != policy.iterative_search(state.contract)
+        or parent.contract.get("separate_weights") != state.contract.get("separate_weights")
         or any(state.contract[key] != parent.contract[key] for key in (
             "objective_sha256", "marks_sha256", "evaluation_sha256", "green_limits",
             "outside_limit", "red_tolerances", "minimum_improvement", "wall_seconds",
@@ -813,10 +825,13 @@ def prepare_extension(snapshot, expected_offer):
         "green_limits", "outside_limit", "minimum_improvement", "wall_seconds",
         "probe_iterations",
     )
+    if policy.iterative_search(state.contract):
+        contract_fields += ("separate_weights",)
     contract = policy.create_contract(
         **{key: state.contract[key] for key in contract_fields},
         action_id=action.name, seed_sha256=state.best_feasible["field_sha256"],
-        probe_profile=policy.SEARCH_PROBES if policy.search_enabled(state.contract) else None,
+        probe_profile=(state.contract["probe_profile"] if policy.search_enabled(state.contract)
+                       else None),
         now=started, total_iterations=policy.EXTENSION_ITERATIONS,
         warm_iterations=policy.EXTENSION_ITERATIONS, extension_of=state.head,
     )
@@ -840,6 +855,9 @@ def _outcome_guidance(state, reason, retained):
         names.update(radius_probe="adjusted movement width", weight_probe="higher red weight",
                      refine_probe="alternative red weight")
     if reason.startswith("The next controlled stage could not be prepared"):
+        if policy.iterative_search(state.contract):
+            return False, ("The next comparison could not be prepared. "
+                           f"Review {retained} before starting a new correction.")
         completed = {s["plan"]["purpose"] for s in state.stages if s["status"] == "completed"}
         missing = [v for k, v in names.items() if k not in completed]
         cause = ("The control points changed during preparation."
@@ -854,8 +872,9 @@ def _outcome_guidance(state, reason, retained):
         rows = policy.stagnation_evidence(state)
         if rows:
             floor = 100 * state.contract["minimum_improvement"]
-            span = {6: "six comparisons", 3: "three comparisons"}.get(
-                len(rows), "two successive fit stages")
+            span = (f"{len(rows)} recent stages" if policy.iterative_search(state.contract)
+                    else {6: "six comparisons", 3: "three comparisons"}.get(
+                        len(rows), "two successive fit stages"))
             note = (f"Little change over {span}. Worst P95 distance for each remaining area "
                     f"changed by at most {floor:g}% per stage. Review {retained}. "
                     "If the anatomy is suitable, keep it and move on to the next specimen.")
@@ -863,6 +882,18 @@ def _outcome_guidance(state, reason, retained):
                 note += " The retained fit still has numerical warnings."
             return True, note
     return False, ""
+
+
+def _search_status(mark, retained=None):
+    """Keep live and reopened settings in sync without relabeling a rejected trial."""
+    if not policy.iterative_search(mark["contract"]):
+        return {}
+    plan = mark["plan"]
+    source = retained if retained is not None else plan
+    return dict(iterative=True, round_index=plan["round_index"],
+                red_weights=copy.deepcopy(source.get("red_weights", {})),
+                retained_settings=retained is not None,
+                strategy_note=plan["reason"] if retained is None else "")
 
 
 def presentation(snapshot):
@@ -908,6 +939,7 @@ def presentation(snapshot):
     if extension_incomplete:
         reason += " The earlier +300 preparation cannot be safely reopened."
     stagnated, guidance = _outcome_guidance(state, reason, retained_label)
+    status = _search_status(mark, state.best_feasible if recommendation else None)
     joint_status = ""
     if _record(snapshot).get("controls"):
         from diffeoforge.pilot_region_scope import label
@@ -928,10 +960,18 @@ def presentation(snapshot):
         width = snapshot.plan.effective_values["deformation_kernel_width"]
         weight = (f" · red weight ×{mark['plan']['red_weight']:g}"
                   if policy.search_enabled(state.contract) else "")
-        joint_status = (f"{phase} · {count} control points · movement kernel width {width:.3g}"
+        if status:
+            if status["retained_settings"]:
+                count = state.best_feasible["control_count"]
+                width = state.best_feasible["movement_width"]
+            prefix, weight = "", ""
+        else:
+            prefix = f"{phase} · "
+        joint_status = (f"{prefix}{count} control points · movement kernel width {width:.3g}"
                         f"{weight}\n"
                         "Retained surface error by mark · " + " · ".join(marks))
     return dict(
+        **status,
         stagnated=stagnated, guidance=guidance, retained_label=retained_label,
         joint_status=joint_status,
         search=policy.search_enabled(state.contract),
@@ -949,6 +989,24 @@ def presentation(snapshot):
         extension=extension,
         extension_from=policy.MAX_ITERATIONS if state.contract.get("extension_of") else None,
     )
+
+
+def _comparison_basis(state, decision, arm):
+    """Reuse the verified ordered controls of a sibling in this comparison only."""
+    peers = [
+        row for row in state.stages
+        if row["plan"]["purpose"] == arm
+        and row["plan"].get("round_index") == decision.get("round_index")
+        and row["plan"]["seed"] == decision["seed"]
+    ]
+    if len(peers) != 1 or peers[0]["status"] != "completed":
+        raise ValueError("The chosen control grid needs a completed comparison from this round")
+    selected = _snapshot(peers[0]["receipt"]["reference"])
+    controls = _record(selected)["controls"]
+    basis = _basis(selected.study_directory / controls["copy"], controls["spacing"])
+    if basis["basis_sha256"] != peers[0]["binding"]["basis_sha256"]:
+        raise ValueError("The chosen control grid changed after the comparison")
+    return basis
 
 
 def _next_child(current, ledger, state, context, decision):
@@ -1014,20 +1072,12 @@ def _next_child(current, ledger, state, context, decision):
         if decision["purpose"] == "cp_probe":
             relation = "nested"
         elif decision["purpose"] in policy.EXTRA_PROBES:
-            arm = next(s for s in state.stages if s["plan"]["purpose"] == decision["basis_arm"])
-            selected = _snapshot(arm["receipt"]["reference"])
-            controls = _record(selected)["controls"]
-            basis = _basis(selected.study_directory / controls["copy"], controls["spacing"])
-            if basis["basis_sha256"] != arm["binding"]["basis_sha256"]:
-                raise ValueError("The chosen control grid changed after the comparison")
+            basis = _comparison_basis(state, decision, decision["basis_arm"])
             args["values"]["deformation_kernel_width"] = (
                 decision["seed"]["movement_width"] * decision["width_factor"]
             )
         elif decision["purpose"] == "motion_probe":
-            cp_stage = next(row for row in state.stages if row["plan"]["purpose"] == "cp_probe")
-            cp_snapshot = _snapshot(cp_stage["receipt"]["reference"])
-            cp_info = _record(cp_snapshot)["controls"]
-            basis = _basis(cp_snapshot.study_directory / cp_info["copy"], cp_info["spacing"])
+            basis = _comparison_basis(state, decision, "cp_probe")
             wide = policy.wide_probes(state.contract)
             args["values"]["deformation_kernel_width"] *= 0.5 if wide else 0.7
         args["values"]["initial_control_point_spacing"] = basis["spacing"]
@@ -1040,6 +1090,10 @@ def _next_child(current, ledger, state, context, decision):
         if (policy.search_enabled(state.contract)
                 and field.get("red_weight", 1.0) != decision["red_weight"]):
             raise ValueError("The red weight changed before continuation")
+        if (policy.iterative_search(state.contract)
+                and policy.validate_weights(field.get("red_weights"), state.contract)
+                != decision["red_weights"]):
+            raise ValueError("The marked-area weights changed before continuation")
         candidate = next(
             row for row in seed_snapshot.candidates if row.candidate_id == seed["candidate_id"]
         )
@@ -1181,6 +1235,7 @@ def run(runner, event_callback=None, *, candidate_ids=None):
                         dict(
                             event="bounded_adaptive_progress",
                             snapshot=current,
+                            **_search_status(mark),
                             search=policy.search_enabled(state.contract),
                             red_weight=mark["plan"].get("red_weight", 1.0),
                             purpose=mark["plan"]["purpose"],

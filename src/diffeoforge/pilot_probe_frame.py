@@ -34,8 +34,74 @@ def _scaled(noise, weight):
     return value
 
 
+def _per_mark_terms(record, plan, weights):
+    """Map original brush indices to the *red-only* native object order."""
+    info = record["guided"]
+    marks = info["feedback"]["regions"]
+    red = {f"R{i}": r for i, r in enumerate(marks) if r.get("purpose", "problem") == "problem"}
+    if (not red or not isinstance(weights, dict) or set(red) != set(weights)
+            or plan.get("instruction_regions") != marks):
+        raise ValueError("The red weights must identify the original marked areas")
+    values = [_weight(weights[key]) for key in red]
+    terms = [term for term in plan["objects"] if term["kind"] == "SurfaceMesh"]
+    nominal = info["strategy"]["regional_recipe"]["focus_noise"]
+    joint = plan.get("joint_surface")
+    if joint:
+        sizes = [term["target_area"] for term in terms]
+        if (len(terms) != len(red) or plan["focus_regions"] != list(red.values())
+                or joint["nominal_noise"] != nominal
+                or [term["region_index"] for term in terms] != list(range(len(red)))
+                or any(not math.isfinite(s) or s <= 0 for s in sizes)):
+            raise ValueError("The marked surface terms or their target areas changed")
+        # Reconstruct the original normalization. A later round can already
+        # start with weighted terms. Never multiply a previous weight twice.
+        scale = sum(sizes) / math.sqrt(len(sizes))
+        noises = [nominal * size / scale for size in sizes]
+    else:
+        if len(terms) != 1 or len(set(values)) != 1:
+            raise ValueError("One combined red surface requires a common weight")
+        noises, values = [nominal], values[:1]
+    result = {}
+    for i, (term, noise, weight) in enumerate(zip(terms, noises, values, strict=True)):
+        if term["id"] != ("focus" if i == 0 else f"focus{i + 1}"):
+            raise ValueError("The order of the marked surface terms changed")
+        result[term["id"]] = _scaled(noise, weight)
+    return result
+
+
+def _iterative_weights(record, plan):
+    from diffeoforge.pilot_adaptive_run import marker
+
+    mark = marker(record)
+    if not mark or not policy.iterative_search(mark["contract"]):
+        return None
+    contract = mark["contract"]
+    if (contract["separate_weights"] != bool(plan.get("joint_surface"))
+            or contract["marks_sha256"] != policy.digest(record["guided"]["feedback"]["regions"])
+            or _declared_weight(record) != 1.0):
+        raise ValueError("The declared adaptive surface terms or weights changed")
+    return policy.validate_weights(mark["plan"].get("red_weights"), contract)
+
+
+def _verify_terms(record, plan, weights):
+    expected = _per_mark_terms(record, plan, weights)
+    if any(term["noise_std"] != expected[term["id"]]
+           for term in plan["objects"] if term["kind"] == "SurfaceMesh"):
+        raise ValueError("The applied red surface noise differs from the declared weights")
+
+
 def weighted_plan(record, plan):
     """Scale only the marked surface terms after their original area normalization."""
+    weights = _iterative_weights(record, plan)
+    if weights is not None:
+        incoming = plan.get("red_weights", dict.fromkeys(weights, 1.0))
+        _verify_terms(record, plan, incoming)
+        noises = _per_mark_terms(record, plan, weights)
+        objects = [
+            dict(obj, noise_std=noises[obj["id"]]) if obj["kind"] == "SurfaceMesh" else obj
+            for obj in plan["objects"]
+        ]
+        return dict(plan, objects=objects, red_weights=weights)
     weight = _declared_weight(record)
     if weight == 1:
         return plan
@@ -59,6 +125,16 @@ def verified_weight(record, plan):
     from diffeoforge.regional_continuation import marker as continuation
 
     actual = _weight(plan.get("red_weight", 1.0))
+    weights = _iterative_weights(record, plan)
+    if weights is not None or "red_weights" in plan:
+        # A regular same-objective continuation can copy a v4 plan as-is.
+        # The continuation verifies its parent's complete objective digest.
+        if not marker(record) and continuation(record):
+            weights = plan["red_weights"]
+        if actual != 1.0 or weights is None or weights != plan.get("red_weights"):
+            raise ValueError("The regional plan changed the declared red weights")
+        _verify_terms(record, plan, plan["red_weights"])
+        return actual
     expected = _declared_weight(record)
     # Outside the search, only an exact sealed same-objective successor
     # can inherit this weight. Its plan digest is checked by continuation.verify.
@@ -117,7 +193,7 @@ def baseline(record):
         return None
     profile = mark["contract"].get("probe_profile")
     purposes = {"cp_probe", "motion_probe"}
-    if profile == policy.SEARCH_PROBES:
+    if policy.search_enabled(mark["contract"]):
         purposes.update(policy.EXTRA_PROBES)
     elif profile != policy.STABLE_PROBES:
         return None
@@ -125,6 +201,9 @@ def baseline(record):
         return None
     ledger, state, _ = adaptive._context(mark)
     arms = [s for s in state.stages if s["plan"]["purpose"] == "baseline_probe"]
+    if policy.iterative_search(mark["contract"]):
+        index = mark["plan"]["round_index"]
+        arms = [s for s in arms if s["plan"]["round_index"] == index]
     if (len(arms) != 1 or arms[0]["status"] != "completed"
             or arms[0]["plan"]["seed"] != mark["plan"]["seed"]):
         raise ValueError("A controlled comparison requires the same completed baseline")
@@ -144,6 +223,8 @@ def baseline(record):
         raise ValueError("The controlled baseline field, marks or action changed")
     declaration = original["regional_objective"]
     plan = read_plan(dict(project=dict(parameter_provenance=dict(regional_fit=declaration))))
+    if policy.iterative_search(mark["contract"]):
+        verified_weight(original, plan)
     automatic = original["refinement"]["parent_evaluation"]
     retained = plan["numerical_protocol"]["retained_comparison"]
     grid = plan["residual"]["original_source_grid"]["sha256"]

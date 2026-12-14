@@ -1,6 +1,14 @@
 """Time choices for new corrections and read-only adaptive progress."""
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QSpinBox, QWidget
+
+from diffeoforge.pilot_region_scope import label as area_label
+
+SEARCH_DESCRIPTION = (
+    "The pilot tests control points, movement widths and red-area weights. "
+    "If progress slows, it can start another round within the same 600 iterations."
+)
 
 COMPARISONS = {
     "baseline_probe": "Starting control points",
@@ -12,7 +20,38 @@ COMPARISONS = {
 }
 
 
+def _iterative_phase(progress):
+    """Keep mark names in editor order, even when protected marks are interleaved."""
+    purpose = progress["purpose"]
+    phase = {
+        "warm": "Initial fit",
+        "continue": "Continue retained fit",
+        "baseline_probe": "Reference fit",
+        "cp_probe": "Additional control points",
+        "motion_probe": "Test movement width",
+        "radius_probe": "Adjust movement width",
+        "weight_probe": "Adjust red-area weights",
+        "refine_probe": "Refine red-area weights",
+    }[purpose]
+    parts = []
+    if progress["round_index"]:
+        parts.append(f"Round {progress['round_index']}")
+    parts.append(phase)
+    weights = progress["red_weights"]
+    title = " · ".join(parts)
+    areas = sorted((int(key[1:]), value) for key, value in weights.items())
+    text = ", ".join(f"{area_label(index)} ×{value:g}" for index, value in areas)
+    if progress.get("retained_settings"):
+        retained = f"Retained fit · {progress['retained_label']}"
+        return f"{title}\n{retained}" + (f" · weights {text}" if text else "")
+    if any(value != 1 for value in weights.values()) or purpose in ("weight_probe", "refine_probe"):
+        return f"{title} · {text}"
+    return title
+
+
 def adaptive_phase(progress):
+    if progress.get("iterative"):
+        return _iterative_phase(progress)
     purpose = progress["purpose"]
     label = str(purpose).replace("_", " ")
     if not progress.get("search"):
@@ -24,6 +63,18 @@ def adaptive_phase(progress):
     if weight != 1.0:
         phase += f" · red weight ×{weight:g}"
     return phase
+
+
+def show_search_step(layout, action):
+    if not action.get("iterative"):
+        return
+    phase = adaptive_phase(action)
+    note = action.get("strategy_note")
+    text = QLabel(phase + ("\n" + note if note else ""))
+    text.setObjectName("adaptiveSearchStep")
+    text.setTextFormat(Qt.TextFormat.PlainText)
+    text.setWordWrap(True)
+    layout.addWidget(text)
 
 
 class CorrectionTime(QWidget):

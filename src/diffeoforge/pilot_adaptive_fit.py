@@ -23,8 +23,10 @@ VERSION = "bounded-adaptive-fit-v1"
 WIDE_PROBES = "wide-local-v1"
 STABLE_PROBES = "stable-local-v2"
 SEARCH_PROBES = "local-search-v3"
+ITERATIVE_PROBES = "iterative-local-v4"
 EXTRA_PROBES = ("radius_probe", "weight_probe", "refine_probe")
 SEARCH_WIDTHS = (0.25, 0.5, 0.75, 1.0, 1.25)
+ITERATIVE_WIDTHS = tuple(i / 8 for i in range(2, 11))
 SEARCH_WEIGHTS = (0.5, 1.0, 2.0, 4.0)
 STAGNATION = "Limited further improvement in the marked areas."
 MAX_ITERATIONS = 600
@@ -47,11 +49,25 @@ HARD_QUALITY_FLAGS = (
 
 def wide_probes(contract):
     """Local profiles share the initial wide basis and half-width contrast."""
-    return contract.get("probe_profile") in (WIDE_PROBES, STABLE_PROBES, SEARCH_PROBES)
+    return contract.get("probe_profile") in (WIDE_PROBES, STABLE_PROBES) or search_enabled(contract)
 
 
 def search_enabled(contract):
-    return contract.get("probe_profile") == SEARCH_PROBES
+    return contract.get("probe_profile") in (SEARCH_PROBES, ITERATIVE_PROBES)
+
+
+def iterative_search(contract):
+    return contract.get("probe_profile") == ITERATIVE_PROBES
+
+
+def validate_weights(weights, contract):
+    """Absolute per-mark multipliers. Combined objectives cannot separate their terms."""
+    checked = _rois(weights, "red weights", positive=True)
+    if (set(checked) != set(contract["red_tolerances"])
+            or any(w not in SEARCH_WEIGHTS for w in checked.values())
+            or (not contract["separate_weights"] and len(set(checked.values())) != 1)):
+        raise ValueError("Invalid red weights for the selected adaptive objective")
+    return checked
 
 
 class StaleLedger(ValueError):
@@ -127,18 +143,19 @@ def create_contract(
     extension_of=None,
     residual_start=False,
     probe_profile=None,
+    separate_weights=False,
 ):
     """Declare a NEW action, not a replacement contract for a prepared/running fit.
 
     Objective identity binds the reference recipe. Each child also binds its
-    basis, movement width and (only for v3) explicit red objective multiplier.
+    basis, movement width and any explicit red objective multipliers.
     Evaluation identity binds the unchanged scalar measurement protocol.
     The sample profile is a bounded experiment, not a fit-quality guarantee.
     """
     if not isinstance(action_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", action_id):
         raise ValueError("An adaptive action needs an explicit stable identity")
     created = _number(time.time() if now is None else now, "created_at")
-    wall = (None if wall_seconds is None and probe_profile == SEARCH_PROBES
+    wall = (None if wall_seconds is None and probe_profile in (SEARCH_PROBES, ITERATIVE_PROBES)
             else _number(wall_seconds, "wall_seconds", positive=True))
     improvement = _number(minimum_improvement, "minimum_improvement")
     if improvement >= 1:
@@ -167,11 +184,15 @@ def create_contract(
         automatic_user_preference=False,
     )
     if probe_profile is not None:
-        if probe_profile not in (WIDE_PROBES, STABLE_PROBES, SEARCH_PROBES) or (
-            extension_of is not None and probe_profile != SEARCH_PROBES
+        if probe_profile not in (WIDE_PROBES, STABLE_PROBES, SEARCH_PROBES, ITERATIVE_PROBES) or (
+            extension_of is not None and probe_profile not in (SEARCH_PROBES, ITERATIVE_PROBES)
         ):
             raise ValueError("Unsupported adaptive probe profile")
         contract["probe_profile"] = probe_profile
+    if type(separate_weights) is not bool or (separate_weights and not iterative_search(contract)):
+        raise ValueError("Independent red weights require an iterative search")
+    if iterative_search(contract):
+        contract["separate_weights"] = separate_weights
     if residual_start:
         if residual_start is not True or extension_of is not None:
             raise ValueError("Only a new adaptive action can start with a fixed prefix")
@@ -204,6 +225,7 @@ def _contract(value):
     }
     rebuilt = create_contract(**fields, now=value["created_at"],
                               probe_profile=value.get("probe_profile"),
+                              separate_weights=value.get("separate_weights", False),
                               residual_start=value.get("residual_start", False),
                               extension_of=value.get("extension_of"))
     if value != rebuilt or value["minimum_improvement"] >= 1:
@@ -260,6 +282,13 @@ def _receipt(value, contract, *, seed=False, stage=None):
     _number(row.get("movement_width"), "movement_width", positive=True)
     if row.get("prefix_sha256") is not None:
         _hash(row["prefix_sha256"], "prefix")
+    if iterative_search(contract):
+        unit = {key: 1.0 for key in contract["red_tolerances"]}
+        weights = validate_weights(row.get("red_weights", unit if seed else None), contract)
+        if (_number(row.get("red_weight", 1.0), "red weight") != 1.0
+                or (seed and not contract.get("extension_of") and weights != unit)
+                or (not seed and weights != stage["binding"]["red_weights"])):
+            raise ValueError("The measured fit used different red weights")
     if seed:
         if row["field_sha256"] != contract["seed_sha256"] or row["stop"] != "seed":
             raise ValueError("The numerical baseline is not this action's declared seed")
@@ -492,6 +521,10 @@ def stagnation_evidence(state):
     if (state.held or contract.get("extension_of") or len(stages) < 3
             or any(s["status"] != "completed" for s in stages)):
         return ()
+    if iterative_search(contract):
+        from diffeoforge.pilot_iterative_search import exhausted_plateau
+
+        return exhausted_plateau(state)
     purposes = tuple(stage["plan"]["purpose"] for stage in stages)
     group = _PROBES + EXTRA_PROBES if search_enabled(contract) else _PROBES
     if purposes[-len(group):] == group:
@@ -548,7 +581,11 @@ def next_decision(state):
     wide = wide_probes(contract)
     if wide and stagnation_evidence(state):
         return stop(STAGNATION)
+    reached = "The declared red-ROI numerical targets were reached; anatomy still needs review."
     if state.remaining == 0:
+        if (iterative_search(contract) and all(s["status"] == "completed" for s in stages)
+                and _score(state.best_feasible, contract)[0] <= 1):
+            return stop(reached)
         if contract.get("extension_of") is not None:
             return stop("The additional 300-iteration allowance ended.")
         return stop(BUDGET_EXHAUSTED)
@@ -559,15 +596,21 @@ def next_decision(state):
     if contract.get("extension_of") is not None and stages:
         return stop("The additional same-objective continuation ended.")
     if _score(state.best_feasible, contract)[0] <= 1:
-        return stop(
-            "The declared red-ROI numerical targets were reached; anatomy still needs review."
-        )
+        return stop(reached)
     if state.sequence + 2 > _MAX_EVENTS:
         return stop("No space for another complete stage in this journal. Review the saved fit.")
     search = search_enabled(contract)
     group = _PROBES + EXTRA_PROBES if search else _PROBES
     probes = [row for row in stages if row["plan"]["purpose"] in group]
-    if contract.get("extension_of") is not None:
+    settings = {}
+    if iterative_search(contract):
+        from diffeoforge.pilot_iterative_search import propose
+
+        proposal = propose(state)
+        if isinstance(proposal, str):
+            return stop(proposal)
+        purpose, seed, iterations, settings = proposal
+    elif contract.get("extension_of") is not None:
         purpose, seed, iterations = "continue", state.baseline, EXTENSION_ITERATIONS
     elif probes and len(probes) < len(group):
         purpose = group[len(probes)]
@@ -628,8 +671,7 @@ def next_decision(state):
             purpose, iterations = "continue", min(contract["warm_iterations"], state.remaining)
     if iterations > state.remaining:
         return stop("The next sealed stage would exceed the remaining action allowance.")
-    settings = {}
-    if search:
+    if search and not iterative_search(contract):
         settings["red_weight"] = seed.get("red_weight", 1.0) if purpose == "continue" else 1.0
         if purpose in EXTRA_PROBES:
             settings.update(_search_settings(probes, contract))
@@ -683,6 +725,10 @@ def _binding(binding, decision, state):
         _number(row.get("red_weight"), "red weight", positive=True) != decision["red_weight"]
     ):
         raise ValueError("The prepared red weight is not the selected one")
+    if iterative_search(state.contract) and (
+        validate_weights(row.get("red_weights"), state.contract) != decision["red_weights"]
+    ):
+        raise ValueError("The prepared red weights differ from the selected settings")
     expected_prefix = (seed["field_sha256"] if decision["initialization"] == "zero_residual"
                        else seed.get("prefix_sha256"))
     if row.get("prefix_sha256") != expected_prefix:
@@ -699,7 +745,8 @@ def _binding(binding, decision, state):
             )
     elif purpose in EXTRA_PROBES:
         arm = next(s["binding"] for s in state.stages
-                   if s["plan"]["purpose"] == decision["basis_arm"])
+                   if s["plan"]["purpose"] == decision["basis_arm"]
+                   and s["plan"].get("round_index") == decision.get("round_index"))
         if (not search_enabled(state.contract) or row.get("basis_relation") != "unchanged"
                 or row["basis_sha256"] != arm["basis_sha256"]
                 or row["parent_basis_sha256"] != arm["basis_sha256"]
@@ -785,6 +832,14 @@ def create_ledger(path, contract, *, baseline, now=None):
     return load_ledger(root, now=now)
 
 
+def _matching_plan(plan, state):
+    expected = next_decision(state)
+    if iterative_search(state.contract):
+        # Numeric equality would also accept True in place of a weight of 1.
+        return digest(plan) == digest(expected)
+    return plan == expected
+
+
 def load_ledger(path, *, now=None):
     root = Path(path).absolute()
     if root.resolve() != root or root.is_symlink():
@@ -823,7 +878,7 @@ def load_ledger(path, *, now=None):
         if event["event"] == "stage_reserved":
             row = event["payload"]
             if (
-                row["plan"] != next_decision(state)
+                not _matching_plan(row["plan"], state)
                 or row["plan"]["kind"] != "stage"
                 or row["stage_id"] != row["plan"]["stage_id"]
             ):
@@ -891,7 +946,7 @@ def _append(root, kind, payload, request_id, expected_head, now):
     event["event_hash"] = digest(event)
     # Fully validate the proposed operation before any journal file is published.
     if kind == "stage_reserved":
-        if payload["plan"] != next_decision(state) or payload["plan"]["kind"] != "stage":
+        if not _matching_plan(payload["plan"], state) or payload["plan"]["kind"] != "stage":
             raise ValueError("Adaptive stage plan is stale or changes the declared budget")
         _binding(payload["binding"], payload["plan"], state)
     elif not state.active or payload["stage_id"] != state.active["stage_id"]:

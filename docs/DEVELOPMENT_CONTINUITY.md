@@ -1,5 +1,18 @@
 # Development continuity
 
+## dev263 — iterative pilot corrections
+
+New corrections can try different settings again when a continuation stalls
+or a checked result loses a protected area. Each comparison round starts
+from the best verified field so far. The pilot can change the weight of an
+individual red area when it has its own surface term. It reports the round,
+the purpose of the trial and the active or retained weights. The 600 updates
+include discarded trials. The time limit remains optional.
+
+Prepared actions retain their original search rules. The bounded search
+cannot prove optimality or anatomical accuracy. See
+[iterative search](BOUNDED_ADAPTIVE_CORRECTION.md#iterative-search-from-dev263).
+
 ## dev262 — adaptive search for marked areas
 
 New adaptive corrections share a 600-iteration budget. **Limit correction

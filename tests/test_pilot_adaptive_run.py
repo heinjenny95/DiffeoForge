@@ -24,11 +24,11 @@ def h(value):
 
 @pytest.fixture
 def action(tmp_path, monkeypatch):
-    # Preserve the v261 replay fixtures, including their two-hour expiry tests.
-    # New-policy integration tests call prepare_search with the current defaults.
-    prepare_search = orchestration.prepare
+    # Keep both earlier search profiles replayable alongside new actions.
+    prepare_iterative = orchestration.prepare
+    prepare_search = partial(prepare_iterative, probe_profile=policy.SEARCH_PROBES)
     monkeypatch.setattr(orchestration, "prepare", partial(
-        prepare_search, probe_profile=policy.STABLE_PROBES, wall_seconds=7200))
+        prepare_iterative, probe_profile=policy.STABLE_PROBES, wall_seconds=7200))
     states, fields, args_seen, launches = {}, {}, [], []
     marks = [
         dict(purpose="problem", symptom="detail", center=[0, 0, 0], radius=1),
@@ -71,6 +71,8 @@ def action(tmp_path, monkeypatch):
         result = dict(
             **({"red_weight": mark["plan"]["red_weight"]}
                if mark and policy.search_enabled(mark["contract"]) else {}),
+            **({"red_weights": copy.deepcopy(mark["plan"]["red_weights"])}
+               if mark and policy.iterative_search(mark["contract"]) else {}),
             reference=ref(snapshot, identifier),
             field_sha256=h(snapshot.study_directory),
             basis_sha256=basis["basis_sha256"],
@@ -132,7 +134,8 @@ def action(tmp_path, monkeypatch):
                 freeze_control_points=True,
             )
         )
-        if mark["contract"].get("probe_profile") in (policy.STABLE_PROBES, policy.SEARCH_PROBES):
+        if (mark["contract"].get("probe_profile") == policy.STABLE_PROBES
+                or policy.search_enabled(mark["contract"])):
             from diffeoforge.reference_python_child_isolation import DECLARATION as ISOLATION
             from diffeoforge.reference_surface_gather import DOUBLE_GATHER
 
@@ -226,7 +229,7 @@ def action(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "load_config", lambda path: json.loads(Path(path).read_text()))
     monkeypatch.setattr(pilot_iteration_accounting, "branch_total", lambda *_: 100)
 
-    def baseline(snapshot, identifier, contract, *, red_errors, regions):
+    def baseline(snapshot, identifier, contract, *, red_errors, regions, recipe=None):
         assert regions == marks
         f = field(snapshot, identifier)
         return dict(
@@ -277,6 +280,7 @@ def action(tmp_path, monkeypatch):
                 )
             },
             **({"red_weight": f["red_weight"]} if policy.search_enabled(contract) else {}),
+            **({"red_weights": f["red_weights"]} if policy.iterative_search(contract) else {}),
             **{k: contract[k] for k in ("objective_sha256", "marks_sha256", "evaluation_sha256")},
             finite=True,
             accepted=True,
@@ -315,6 +319,7 @@ def action(tmp_path, monkeypatch):
             return current
 
     return SimpleNamespace(
+        prepare_iterative=prepare_iterative,
         prepare_search=prepare_search,
         errors=red_by_stage,
         arguments=arguments,
@@ -815,6 +820,8 @@ def test_real_batch_prepares_declared100_without_dispatch_or_source_rewrites(tmp
     result = orchestration.prepare(arguments)
     reopened = study.load_reference_calibration_study(result.study_directory)
     assert reopened.attachment_comparison["iterations"] == 100
+    mark = orchestration.marker(reopened.attachment_comparison)
+    assert policy.iterative_search(mark["contract"]) and mark["plan"]["round_index"] == 0
     assert load_config(reopened.candidates[0].config_path)["optimization"]["max_iterations"] == 100
     assert reopened.candidates[0].attempts == 0 and not reopened.visual_reviews
     assert all(sha256_file(p) == v for p, v in preserved.items())

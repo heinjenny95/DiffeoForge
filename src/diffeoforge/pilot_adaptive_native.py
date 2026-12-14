@@ -19,12 +19,15 @@ from diffeoforge.mesh import sha256_file
 from diffeoforge.pilot_adaptive_fit import (
     EXTRA_PROBES,
     HARD_QUALITY_FLAGS,
+    ITERATIVE_WIDTHS,
     SEARCH_WEIGHTS,
     SEARCH_WIDTHS,
     VERSION,
     _contract,
     digest,
+    iterative_search,
     search_enabled,
+    validate_weights,
     wide_probes,
 )
 
@@ -167,10 +170,16 @@ def _marker(info):
         raise ValueError("Unsupported adaptive native-stage purpose")
     if search and _number(plan.get("red_weight"), "red weight") not in SEARCH_WEIGHTS:
         raise ValueError("Unsupported adaptive red weight")
+    iterative = iterative_search(marker["contract"])
+    if iterative:
+        if plan["red_weight"] != 1.0:
+            raise ValueError("Iterative comparisons require absolute per-mark weights")
+        validate_weights(plan.get("red_weights"), marker["contract"])
     if plan["purpose"] in EXTRA_PROBES and (
         not search
         or plan.get("basis_arm") not in ("baseline_probe", "cp_probe")
-        or _number(plan.get("width_factor"), "width factor") not in SEARCH_WIDTHS
+        or _number(plan.get("width_factor"), "width factor") not in (
+            ITERATIVE_WIDTHS if iterative else SEARCH_WIDTHS)
     ):
         raise ValueError("Unsupported adaptive search arm or width factor")
     if (
@@ -332,6 +341,9 @@ def inspect_field(snapshot, identifier):
             width = frozen["config"]["model"]["deformation"]["kernel_width"]
             _check_search_basis(marker, cp, width)
         search["red_weight"] = weight
+        if iterative_search(marker["contract"]):
+            search["red_weights"] = validate_weights(
+                frozen["plan"].get("red_weights"), marker["contract"])
     return dict(
         **search,
         reference=ref,
@@ -531,6 +543,7 @@ def stage_receipt(snapshot, identifier, contract):
         _base_receipt(field, contract),
         duration_seconds=duration,
         **({"red_weight": field["red_weight"]} if search_enabled(contract) else {}),
+        **({"red_weights": field["red_weights"]} if iterative_search(contract) else {}),
         red_errors=red_errors,
         green_errors=green_errors,
         outside_error=outside,

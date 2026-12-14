@@ -43,7 +43,7 @@ def _verified(snapshot, identifier):
         return None
     # Bind the user-visible offer to the old terminal evidence, not to the
     # failed coefficients. A second failure under the new protocol is ineligible.
-    offer = dict(profile=policy.SEARCH_PROBES, previous_head=state.head,
+    offer = dict(profile=policy.ITERATIVE_PROBES, previous_head=state.head,
                  evidence_sha256=policy.digest(evidence),
                  preparation_sha256=state.baseline["preparation_sha256"])
     return offer, context

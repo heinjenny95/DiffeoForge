@@ -90,7 +90,7 @@ under the new profile does not offer a repeat of that same correction.
 
 ### Adaptive search from dev262
 
-New actions seal `local-search-v3`. If targets remain unmet after the initial
+Actions prepared in dev262 seal `local-search-v3`. If targets remain unmet after the initial
 block and the evidence permits a comparison, the pilot prepares up to six
 trials of at most 40 updates each. They all start from the same retained field
 with a zero residual. The search stops early on reaching all red targets or
@@ -141,6 +141,46 @@ loaded, while a later compiler query cannot initialize that active run again.
 The declaration has an exact schema value. Unknown or mis-scoped declarations
 fail closed. Without it, legacy startup assets render byte for byte as before.
 Derived fixed-field evaluations clear the declaration on a configuration copy.
+
+### Iterative search from dev263
+
+New corrections record `iterative-local-v4`. Preparation records whether the
+red areas have individual surface terms. On a joint surface, each weight uses
+the original mark index, even when protected marks occur between red marks.
+Each multiplier (½, 1, 2 or 4) applies to that term's original area-normalized
+weight. A combined surface with a single term uses a common multiplier.
+Green, surrounding and whole-shape checks keep their original definitions.
+
+After up to 100 initial updates, each round measures a reference fit and
+compares alternatives from that same field. Each comparison allows up to 40
+updates. The first round tests extra controls and a narrower movement kernel
+when the initial basis has fewer than 1,900 controls. At or above that threshold
+the search uses the existing grid to avoid exhausting the 2,000-control
+allowance. A winning width can lead to a narrower test. If that overshoots,
+the pilot can test an intermediate width. The width stays between one
+quarter and 1.25 times the original width.
+
+The pilot gives priority to areas that still miss their target and have
+improved by at most 2%. It can raise or lower the weight for one such
+area, compare the same weighting on another grid, or recenter the search
+on a partially improved fit. Each new comparison must pass the same checks
+and improve at least one red area without worsening any relative to the
+round's reference field. The worst target-relative bidirectional P95 decides
+between qualified alternatives, followed by the sum of those ratios.
+A new round uses the verified winner as its reference, preserving its
+deformation, control basis and weight for each mark.
+
+The pilot can continue the winner in blocks of up to 60 updates. If progress
+slows on even one unresolved mark or a completed comparison fails protection
+checks, the last qualified field remains available. A stalled continuation
+can trigger another search round. Missing evidence and invalid numerical
+results stop the action for review. Each round permits up to ten distinct
+comparisons. Up to four rounds share the same 600 updates. These additional
+bounds also cover unusually short native stops. Ten qualified comparisons
+with changes within 2% at every unresolved mark support a plateau message.
+Running out of alternatives, budget or time alone does not establish a
+plateau. A separate +300 continuation, when available, retains the objective
+and weights of the selected fit. The user still reviews anatomy.
 
 ## Preservation and review
 

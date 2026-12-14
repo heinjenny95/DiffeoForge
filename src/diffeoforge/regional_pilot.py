@@ -63,7 +63,9 @@ def verify(root, manifest, record):
                     [o["kernel_width"] for o in terms] != recipe["joint_widths"])):
             raise ValueError("The prepared terms must match every improvement mark")
     if (
-        joint.get("nominal_noise", focus["noise_std"]) != recipe["focus_noise"] / math.sqrt(weight)
+        ("red_weights" not in plan
+         and joint.get("nominal_noise", focus["noise_std"])
+         != recipe["focus_noise"] / math.sqrt(weight))
         or joint.get("nominal_width", focus["kernel_width"]) != recipe["focus_width"]
         or protect["noise_std"] != recipe["protection_noise"]
         or plan["protection_halo"] != recipe["protection_halo"]
@@ -931,8 +933,10 @@ def bind(root, manifest, record):
             from diffeoforge.regional_material_support import bind as bind_material_support
 
             record = bind_material_support(root, manifest, record, data, path.parent)
-    if frame:
+    if bounded:
+        # A new comparison round starts from the retained mark weights.
         data = weighted_plan(record, data)
+    if frame:
         frame.verify(record, data)
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     declaration["sha256"] = sha256_file(path)

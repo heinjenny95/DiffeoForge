@@ -7,6 +7,8 @@ from pathlib import Path
 
 from diffeoforge.mesh import sha256_file
 
+MAX_FIELD_CHAIN = 12
+
 
 def _cancellation(cancelled):
     from diffeoforge.mesh_filter_worker import current_cancellation
@@ -234,7 +236,7 @@ def evaluate_points(
     from diffeoforge.regional_fit import _save, read_plan
 
     run, destination = Path(run), Path(destination)
-    if run.resolve() in _seen or len(_seen) >= 12:
+    if run.resolve() in _seen or len(_seen) >= MAX_FIELD_CHAIN:
         raise ValueError("Cyclic or excessive residual field chain")
     inputs = field_inputs(run, _cache)
     config = inputs.run_report.manifest["effective_config"]
@@ -305,7 +307,7 @@ def evaluate(
 ):
     cancelled = _cancellation(cancelled)
     run, destination = Path(run), Path(destination)
-    if run.resolve() in _seen or len(_seen) >= 12:
+    if run.resolve() in _seen or len(_seen) >= MAX_FIELD_CHAIN:
         raise ValueError("Cyclic or excessive residual field chain")
     inputs = field_inputs(run, _cache)
     report = inputs.run_report

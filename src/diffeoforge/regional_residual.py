@@ -47,6 +47,22 @@ def matching_retained_evaluation(evaluations, run):
     return None
 
 
+def _check_residual_depth(evaluation):
+    """Include the proposed residual in the same bound used during replay."""
+    from diffeoforge.regional_evaluation import MAX_FIELD_CHAIN
+
+    field = evaluation
+    for _ in range(MAX_FIELD_CHAIN - 1):
+        if field is None:
+            return
+        field = field.get("prefix")
+    if field is not None:
+        raise ValueError(
+            f"The saved fit already uses {MAX_FIELD_CHAIN} deformation fields. "
+            "Inspect it or choose an earlier fit before adding a correction."
+        )
+
+
 def bind(root, manifest, record, recipe, *, source_grid=None, comparison=None):
     """Preserve the parent deformation and fit only a new residual field."""
     import numpy as np
@@ -133,6 +149,11 @@ def bind(root, manifest, record, recipe, *, source_grid=None, comparison=None):
         if ancestry:
             evaluation = on_staged_grid(evaluation, ancestry["material_lineage"])
     verify_source(evaluation)
+    if bounded:
+        from diffeoforge.pilot_adaptive_fit import iterative_search
+
+        if iterative_search(bounded["contract"]):
+            _check_residual_depth(evaluation)
     if source_grid and Path(evaluation['source_run']).resolve() != run.resolve():
         raise ValueError('Requested material frame belongs to a different retained field')
     if source_grid and evaluation['reference_source']['sha256'] != source_grid['sha256']:

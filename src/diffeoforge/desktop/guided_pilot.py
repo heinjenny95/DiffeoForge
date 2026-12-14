@@ -20,9 +20,11 @@ from PySide6.QtWidgets import (
 from diffeoforge.desktop.info_disclosure import InfoDisclosure
 from diffeoforge.desktop.pilot_adaptive_display import (
     COMPARISONS,
+    SEARCH_DESCRIPTION,
     CorrectionTime,
     adaptive_phase,
     describe_limit,
+    show_search_step,
 )
 from diffeoforge.guided_strategy import remaining_forms
 from diffeoforge.reference_guided_pilot import ATLAS_FIRST, record
@@ -229,6 +231,7 @@ def _adaptive_checks_view(window, info, action, running):
     effort.setObjectName("adaptiveEffort")
     effort.setWordWrap(True)
     window.content_layout.addWidget(effort)
+    show_search_step(window.content_layout, action)
     window.start_button.setText(label)
     window.start_button.setToolTip(message)
     window.start_button.setVisible(not running)
@@ -455,6 +458,7 @@ def render(window, prepared):
         effort.setObjectName("adaptiveEffort")
         effort.setWordWrap(True)
         effort_layout.addWidget(effort)
+        show_search_step(effort_layout, bounded_action)
         if bounded_action.get("joint_status"):
             detail = QLabel(bounded_action["joint_status"])
             detail.setWordWrap(True)
@@ -853,8 +857,7 @@ def render(window, prepared):
                     title + " · " + direction['start_label'],
                     "adaptive_bounded_fit" if bounded else direction.get(
                         "action", "adaptive_recover_start"), direction["identifier"],
-                    ("Prepare a search across control points, movement widths and red-area "
-                     "weights. All tests share 600 iterations. Choose Run separately."
+                    (SEARCH_DESCRIPTION + " Choose Run separately."
                      if bounded
                      else "Prepare this one test. Fitting starts only when you choose Run."),
                     goal=(dict(bounded_action=direction.get(
@@ -1089,7 +1092,8 @@ def render(window, prepared):
         if stopped_probe or (bounded_action and bounded_action.get("search")):
             method = snapshot.attachment_comparison["methods"][candidate.candidate_id]
             phase = (COMPARISONS[bounded_action["purpose"]] if not bounded_action.get("search")
-                     else "Marked-area search" if bounded_action.get("joint_status")
+                     else "Marked-area search" if (bounded_action.get("joint_status")
+                                                   or bounded_action.get("iterative"))
                      else adaptive_phase(bounded_action))
             candidate_label = method.title() + " · " + phase
         method_title = QLabel(("Latest attempt · saved for comparison: " if separate_start else "")
@@ -1624,9 +1628,7 @@ def _recovery(window, snapshot, candidate, layout, guidance, *, optional=False,
                         if state["bounded"] else
                         proposed["title"] + " · prepare 1 trial on 1 specimen")
         if state["bounded"]:
-            explanation.setText(
-                "Compare control points, movement widths and red-area weights within "
-                "600 iterations. Check the red and green areas after Run.")
+            explanation.setText(SEARCH_DESCRIPTION + " Check the red and green areas after Run.")
         duplicates_footer = request == pinned_request
         explanation.setVisible(not duplicates_footer)
         prepare.setEnabled(proposed["available"] and not duplicates_footer)

@@ -2,7 +2,7 @@
 
 from PySide6.QtWidgets import QComboBox, QLabel, QPushButton
 
-from diffeoforge.desktop.pilot_adaptive_display import CorrectionTime
+from diffeoforge.desktop.pilot_adaptive_display import SEARCH_DESCRIPTION, CorrectionTime
 
 
 def render(window, snapshot, candidate, layout, guidance, action):
@@ -45,9 +45,8 @@ def render(window, snapshot, candidate, layout, guidance, action):
         window.status.setText(guidance["guard_failures"][identifier]["message"])
 
     if replacement:
-        plan = QLabel(f"Use {guidance['bounded_adaptive']['retained_label']} with areas {areas} "
-                      "for a new search across control points, movement widths and red-area "
-                      "weights. Up to 600 iterations. Choose Run separately.")
+        plan = QLabel(f"Use {guidance['bounded_adaptive']['retained_label']} with areas {areas}. "
+                      f"{SEARCH_DESCRIPTION} Choose Run separately.")
         plan.setObjectName("replacementPlan")
         plan.setWordWrap(True)
         layout.addWidget(plan)
