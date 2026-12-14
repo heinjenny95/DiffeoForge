@@ -16,6 +16,45 @@ does not remove the underlying pair interactions.
 
 ## Offline measurements
 
+### Adaptive CUDA Varifold
+
+The `fused-varifold-f64-v1` worker targets guarded, first-order L-BFGS
+with fixed template and controls. It keeps all triangles, the physical
+objective, native RK2 integration, optimizer tolerances and QC. It does
+not change the installed reference engine. CPU, Current, ordinary atlas
+and previously prepared runs keep their existing code paths.
+
+For centre x, unit normal u and area a on the moving surface, each target
+triangle contributes a weight w = b exp(−g‖x−y‖²) and a dot product d = u·v.
+One KeOps reduction returns the sums of w d², w d² (x−y) and w d v.
+The first is the scalar contribution before multiplying by a. The three
+sums give the derivatives with respect to a, x and u with factors 1, −2ga
+and 2a. Both sides of the symmetric self term move, so its derivatives
+count twice. Only the moving side of the cross term varies. The target norm
+stays cached. Torch differentiates through triangle geometry and normalization.
+This reduces nine full pair traversals to two per evaluation after warmup.
+
+For large point sets and small control grids the Gaussian flow uses
+KeOps GPU_2D. This spreads the reverse sums across blocks even when there
+are few controls. The selector bounds temporary storage and excludes
+large square attachments. Both paths use Float64 throughout. The result
+is a separately identified evaluation order. Floating-point rounding can
+change gradients and later optimizer choices. Never substitute a field
+from one profile into the other's continuation or result cache.
+
+Run `tools/probe_reference_varifold.py --large` in the qualified CUDA
+environment. It checks which reductions executed, repeated values and
+gradients, and paired wall times on synthetic inputs. On the tested GPU
+the 32,768-face comparison took about 0.35 s versus 1.17 s, with identical
+distances and a relative gradient difference below 2 × 10⁻¹⁴. Gaussian
+outputs and gradients agreed byte for byte on both tested grids.
+These are component measurements. A line search can evaluate several
+fields per accepted update. Setup, first compilation, export and surface
+checks add wall time. This test does not establish identical trajectories
+or anatomical quality.
+
+### Fixed target preparation
+
 `tools/probe_reference_target_preparation.py` uses generated public octahedra,
 one CPU thread and the actual native RK2 flow, varifold attachment and backward
 pass. It compares four identical bounded gradient steps and hashes their fields,

@@ -97,9 +97,8 @@ def configure_source(config, declaration):
     from diffeoforge.reference_ordinary_guard import DECLARATION
 
     provenance = config["project"]["parameter_provenance"]
-    for key in ("regional_fit", "regional_conditioning", "pilot_review", "surface_gather"):
-        provenance.pop(key, None)
     clear_runtime_markers(config)
+    provenance.pop("regional_fit", None)
     provenance["finite_accepted_guard"] = dict(DECLARATION)
     spec = declaration["specification"]
     config["optimization"].update(

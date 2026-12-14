@@ -169,6 +169,12 @@ def bind_original_control_points(data):
     if sha256_file(data.momenta_path) != data.momenta_record["sha256"]:
         raise ValueError("Exported momenta changed after completed-run verification")
     hashes = dict(data.source_hashes)
+    if "execution_profile" in config["project"]["parameter_provenance"]:
+        from diffeoforge.reference_varifold import RECEIPT, verify_receipt
+
+        # Keep the worker receipt bound through cached field and prefix reuse.
+        verify_receipt(root, config)
+        _, hashes["output/" + RECEIPT] = _output_json_or_events(data, RECEIPT)
     hashes.update(
         {
             key: record["sha256"],

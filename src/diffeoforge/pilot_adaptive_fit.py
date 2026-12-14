@@ -144,6 +144,7 @@ def create_contract(
     residual_start=False,
     probe_profile=None,
     separate_weights=False,
+    execution_profile=None,
 ):
     """Declare a NEW action, not a replacement contract for a prepared/running fit.
 
@@ -193,6 +194,12 @@ def create_contract(
         raise ValueError("Independent red weights require an iterative search")
     if iterative_search(contract):
         contract["separate_weights"] = separate_weights
+    if execution_profile is not None:
+        from diffeoforge.reference_varifold import PROFILE
+
+        if not iterative_search(contract) or execution_profile != PROFILE:
+            raise ValueError("Unsupported adaptive execution profile")
+        contract["execution_profile"] = execution_profile
     if residual_start:
         if residual_start is not True or extension_of is not None:
             raise ValueError("Only a new adaptive action can start with a fixed prefix")
@@ -226,6 +233,7 @@ def _contract(value):
     rebuilt = create_contract(**fields, now=value["created_at"],
                               probe_profile=value.get("probe_profile"),
                               separate_weights=value.get("separate_weights", False),
+                              execution_profile=value.get("execution_profile"),
                               residual_start=value.get("residual_start", False),
                               extension_of=value.get("extension_of"))
     if value != rebuilt or value["minimum_improvement"] >= 1:

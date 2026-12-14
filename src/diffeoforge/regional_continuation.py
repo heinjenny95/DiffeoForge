@@ -47,7 +47,11 @@ def physics(config):
         model["deformation"].pop(name, None)
     optimization = copy.deepcopy(config["optimization"])
     optimization.pop("max_iterations", None)
-    return dict(model=model, optimization=optimization, runtime=config["runtime"])
+    result = dict(model=model, optimization=optimization, runtime=config["runtime"])
+    provenance = config.get("project", {}).get("parameter_provenance", {})
+    if "execution_profile" in provenance:
+        result["execution_profile"] = provenance["execution_profile"]
+    return result
 
 
 def bundle(run, *, require_cap=True):
@@ -142,6 +146,10 @@ def _verified_bundle(run, *, require_cap, expected_scope, regional):
         declaration = provenance.get("regional_fit")
         if not declaration:
             raise ValueError("Same-objective continuation needs a bound regional objective")
+        if "execution_profile" in provenance:
+            from diffeoforge.reference_varifold import verify_receipt
+
+            verify_receipt(run, config)
         staged = run / "input/regional/plan.json"
         if sha256_file(staged) != declaration["sha256"]:
             raise ValueError("The actual staged regional plan differs from its declaration")
@@ -334,6 +342,11 @@ def _verified_bundle(run, *, require_cap, expected_scope, regional):
     ]
     files += [folder / name for name in receipt["files"]]
     files += [source for source, _, _ in verified_assets]
+    if "execution_profile" in provenance:
+        from diffeoforge.reference_varifold import RECEIPT
+
+        files += [run / "output" / RECEIPT, run / "engine/fused_varifold.py",
+                  run / "engine/guard-policy.json"]
     seals = {str(path): sha256_file(path) for path in files}
     if any(seals[str(source)] != expected for source, _, expected in verified_assets):
         raise ValueError("A staged objective or protected asset changed during field verification")
@@ -742,6 +755,10 @@ def configure(config, record):
         from diffeoforge.regional_coordinates import validate
 
         matrix = Path(seeds["initial_control_points"]).with_name("continuation-conditioning.npy")
+        if "execution_profile" in previous:
+            config["project"]["parameter_provenance"]["execution_profile"] = previous[
+                "execution_profile"
+            ]
         config["project"]["parameter_provenance"].update(
             surface_gather=dict(DOUBLE_GATHER),
             python_child_isolation=dict(previous["python_child_isolation"]),

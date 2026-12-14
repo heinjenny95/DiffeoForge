@@ -1,5 +1,16 @@
 # Bounded adaptive correction
 
+## CUDA execution
+
+New iterative Varifold corrections on CUDA with KeOps seal the
+`fused-varifold-f64-v1` execution profile at preparation. The search ledger,
+candidate configuration and worker policy must agree. Each prepared attempt
+includes the run-local implementation. Its receipt is checked before field
+reuse. Continuations and extensions retain the exact parent profile, including
+its absence in historical actions. After cancelling an older search, inspect
+the retained fit and prepare a new correction to use the new path.
+See [performance checks](REFERENCE_FIT_PERFORMANCE.md#adaptive-cuda-varifold).
+
 ## Agreed behavior
 
 An eligible single-form correction can prepare one adaptive action with a shared

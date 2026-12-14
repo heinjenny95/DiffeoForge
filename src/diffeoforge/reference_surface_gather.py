@@ -4,11 +4,15 @@ DECLARATION = {"version": "deterministic-cpu-surface-gather-v1"}
 DOUBLE_GATHER = {"version": "bounded-float64-surface-gather-v2"}
 
 
+def _contract(record):
+    marker = ((record.get("guided") or {}).get("strategy") or {}).get("adaptive_fit") or {}
+    return marker.get("contract", {})
+
+
 def stable_profile(record):
     from diffeoforge.pilot_adaptive_fit import STABLE_PROBES, search_enabled
 
-    marker = ((record.get("guided") or {}).get("strategy") or {}).get("adaptive_fit") or {}
-    contract = marker.get("contract", {})
+    contract = _contract(record)
     return contract.get("probe_profile") == STABLE_PROBES or search_enabled(contract)
 
 
@@ -17,6 +21,31 @@ def double_surface(config):
     return config.get("project", {}).get("parameter_provenance", {}).get(
         "surface_gather"
     ) == DOUBLE_GATHER
+
+
+def validate_execution_profile(config):
+    """Only explicit guarded CUDA Varifold candidates may install fused reductions."""
+    from diffeoforge.config import ConfigurationError
+    from diffeoforge.reference_finite_accepted_guard import DECLARATION as GUARD
+    from diffeoforge.reference_python_child_isolation import declaration as isolation
+    from diffeoforge.reference_varifold import PROFILE
+
+    provenance = config.get("project", {}).get("parameter_provenance", {})
+    if "execution_profile" not in provenance:
+        return None
+    runtime = config.get("runtime", {})
+    optimization = config.get("optimization", {})
+    if (provenance["execution_profile"] != PROFILE
+            or provenance.get("finite_accepted_guard") != GUARD
+            or not provenance.get("regional_fit") or not isolation(config)
+            or not double_surface(config) or runtime.get("precision") != "float64"
+            or runtime.get("device") != "cuda" or runtime.get("kernel_backend") != "keops"
+            or config.get("model", {}).get("attachment", {}).get("type") != "varifold"
+            or optimization.get("method") != "lbfgs"
+            or optimization.get("freeze_template") is not True
+            or optimization.get("freeze_control_points") is not True):
+        raise ConfigurationError("Invalid guarded Float64 CUDA Varifold execution profile")
+    return PROFILE
 
 
 def prepare_candidate(config, record):
@@ -30,12 +59,18 @@ def prepare_candidate(config, record):
     mark_new_configuration(config)
     if not inherited:
         isolate_children(config, record)
+        provenance.pop("execution_profile", None)
+        contract = _contract(record)
+        if "execution_profile" in contract:
+            provenance["execution_profile"] = contract["execution_profile"]
     mark_bounded(config, record, inherited=inherited)
 
 
 def mark_bounded(config, record, *, inherited=False):
     """Only newly prepared stable comparisons opt in, including their successors."""
     if not (stable_profile(record) or inherited):
+        if "execution_profile" in _contract(record):
+            validate_candidate(config, record)
         return
     from diffeoforge.config import ConfigurationError
     from diffeoforge.regional_continuation import marker as continuation
@@ -53,8 +88,19 @@ def mark_bounded(config, record, *, inherited=False):
 def validate_candidate(config, record):
     """Recheck the sealed numerical profile before reserving native work."""
     from diffeoforge.config import ConfigurationError
+    from diffeoforge.pilot_adaptive_fit import iterative_search
     from diffeoforge.reference_python_child_isolation import declaration as isolation
+    from diffeoforge.regional_continuation import marker as continuation
 
+    contract = _contract(record)
+    actual = validate_execution_profile(config)
+    # A standalone same-objective continuation has no adaptive ledger. Its
+    # profile is copied and checked against the exact saved numerical identity.
+    if contract or not continuation(record):
+        if (actual != contract.get("execution_profile") or (
+            "execution_profile" in contract and (not actual or not iterative_search(contract))
+        )):
+            raise ConfigurationError("The adaptive execution profile changed")
     gather = config.get("project", {}).get("parameter_provenance", {}).get("surface_gather")
     if (stable_profile(record) or gather == DOUBLE_GATHER) and (
         gather != DOUBLE_GATHER

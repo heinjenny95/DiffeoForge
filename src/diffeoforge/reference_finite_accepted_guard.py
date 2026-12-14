@@ -33,6 +33,7 @@ def clear_runtime_markers(config):
     for name in (
         "finite_accepted_guard", "pilot_review", "pilot_live_preview",
         "surface_gather", "regional_conditioning", "python_child_isolation",
+        "execution_profile",
     ):
         provenance.pop(name, None)
 
@@ -77,8 +78,10 @@ def mark_new_configuration(config):
 
 def extend_engine_files(config, subject_count, rendered):
     from diffeoforge.reference_python_child_isolation import validate as validate_children
+    from diffeoforge.reference_surface_gather import validate_execution_profile
 
     validate_children(config)
+    profile = validate_execution_profile(config)
     entry = declaration(config)
     from diffeoforge.reference_ordinary_guard import DECLARATION as ORDINARY
 
@@ -150,6 +153,13 @@ def extend_engine_files(config, subject_count, rendered):
         policy["surface_gather"] = dict(
             declaration=dict(gather), sha256=hashlib.sha256(source).hexdigest()
         )
+    if profile:
+        from diffeoforge.reference_varifold import SOURCE as FUSED_SOURCE
+
+        result["fused_varifold.py"] = FUSED_SOURCE
+        policy["fused_varifold"] = dict(
+            profile=profile, sha256=hashlib.sha256(FUSED_SOURCE).hexdigest()
+        )
     coordinates = config['project'].get('parameter_provenance', {}).get('regional_conditioning')
     if coordinates:
         policy['coordinates'] = dict(coordinates,
@@ -195,6 +205,9 @@ def extend_engine_files(config, subject_count, rendered):
     if gather is not None:
         body += "from cpu_surface_gather import install as _df_gather_install\n"
         body += "_df_gather_install(_df_guard_context)\n"
+    if profile:
+        body += "from fused_varifold import install as _df_varifold_install\n"
+        body += "_df_varifold_install(_df_guard_context)\n"
     review = config["project"].get("parameter_provenance", {}).get("pilot_review")
     if review is not None:
         from diffeoforge.pilot_review_assets import DECLARATION as REVIEW

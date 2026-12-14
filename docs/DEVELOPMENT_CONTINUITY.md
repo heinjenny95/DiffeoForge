@@ -1,5 +1,13 @@
 # Development continuity
 
+## dev266 — CUDA performance for adaptive Varifold fits
+
+New adaptive CUDA/KeOps Varifold searches record a Float64 execution profile.
+The worker combines surface reductions and splits long reverse convolutions
+across GPU blocks. Existing searches and their extensions keep their original
+execution path. No meshes, effort limits, tolerances or QC rules changed.
+See [qualification and scope](REFERENCE_FIT_PERFORMANCE.md#adaptive-cuda-varifold).
+
 ## dev265 — pilot guidance across decisions
 
 Pilot chat and the highlighted control now share a decision for each prepared

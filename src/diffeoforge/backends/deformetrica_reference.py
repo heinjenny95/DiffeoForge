@@ -326,7 +326,7 @@ def generate_engine_files(
 
     for name in ("finite_accepted_guard.py", "regional_guard_runtime.py", LIVE_PREVIEW_ASSET,
                  "ordinary_guard_runtime.py", "ordinary-scope.json", "cpu_surface_gather.py",
-                 "guard-policy.json",
+                 "guard-policy.json", "fused_varifold.py",
                  "pilot_review_runtime.py", "linear_conditioning.py", "conditioning.npy"):
         if name in rendered:
             asset = engine_directory / name

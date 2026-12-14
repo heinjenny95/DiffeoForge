@@ -24,6 +24,20 @@ def action(profile=policy.STABLE_PROBES):
     return dict(guided=dict(strategy=dict(adaptive_fit=marker)))
 
 
+def seal_runtime(run):
+    """Create the synthetic worker binding used by the field/continuation fixtures."""
+    from diffeoforge import reference_varifold as fused
+
+    module = run / "engine/fused_varifold.py"
+    module.write_bytes(fused.SOURCE)
+    policy = dict(profile=fused.PROFILE, sha256=sha256_file(module))
+    (run / "engine/guard-policy.json").write_text(json.dumps(dict(fused_varifold=policy)))
+    receipt = run / "output" / fused.RECEIPT
+    receipt.write_text(json.dumps(dict(policy, attachment_sha256=fused.ATTACHMENT,
+                                       kernel_sha256=fused.KERNEL, genred_sha256=fused.REDUCTION)))
+    return receipt
+
+
 def test_guarded_double_precision_survives_real_preparation(tmp_path, monkeypatch):
     from diffeoforge import reference_fixed_shooting as shooting
     from diffeoforge.runs import prepare_run, verify_prepared_run
@@ -150,26 +164,46 @@ def test_static_and_moving_normals_retain_thin_faces_and_derivatives():
 
 
 @pytest.mark.parametrize("extension", [True, False])
-def test_same_objective_copies_verified_precision_and_matrix(case, extension):  # noqa: F811
+@pytest.mark.parametrize("fused", [False, True])
+def test_same_objective_copies_verified_precision_and_matrix(case, extension, fused):  # noqa: F811
     from diffeoforge import regional_continuation as continuation
     from diffeoforge import regional_coordinates as coordinates
     from diffeoforge import regional_pilot
+    from diffeoforge.reference_varifold import PROFILE
 
     source = case.config
     cp = case.inputs.control_points_path
     source["model"]["deformation"]["initial_control_points"] = str(cp)
-    surface.prepare_candidate(source, action())
+    record = action(policy.ITERATIVE_PROBES if fused else policy.STABLE_PROBES)
+    if fused:
+        source["runtime"].update(device="cuda", kernel_backend="keops",
+                                 launcher=dict(type="wsl", distribution="Ubuntu",
+                                               executable="/bin/deformetrica"))
+        record["guided"]["strategy"]["adaptive_fit"]["contract"]["execution_profile"] = PROFILE
+    surface.prepare_candidate(source, record)
     matrix = case.run / "engine/conditioning.npy"
     np.save(matrix, np.eye(2) * 0.002)
     source["project"]["parameter_provenance"]["regional_conditioning"] = dict(
         matrix=str(matrix), version=coordinates.VERSION, sha256=sha256_file(matrix),
         control_points_sha256=sha256_file(cp), controls=2,
     )
-    root, _, record, _ = prepared(
+    if fused:
+        with pytest.raises(ValueError, match="execution evidence"):
+            continuation.bundle(case.run)
+        receipt = seal_runtime(case.run)
+    root, _, record, seals = prepared(
         case, iterations=300 if extension else 8, additional_allowance=extension,
     )
+    if fused:
+        assert seals[str(receipt)] == sha256_file(receipt)
+    if fused and extension:
+        contract = record["guided"]["strategy"]["adaptive_fit"]["contract"]
+        contract.update(probe_profile=policy.ITERATIVE_PROBES, separate_weights=False,
+                        execution_profile=PROFILE)
+        policy._contract(contract)
     new = copy.deepcopy(source)
     clear_runtime_markers(new)
+    assert "execution_profile" not in new["project"]["parameter_provenance"]
     new["model"]["deformation"].update(
         initial_control_points=str(root / record["controls"]["copy"]),
         initial_momenta=str(root / record["refinement"]["momenta"]["copy"]),
@@ -180,6 +214,7 @@ def test_same_objective_copies_verified_precision_and_matrix(case, extension):  
     coordinates.prepare_new(new, root, same_objective=True)
     assert continuation.physics(new) == continuation.physics(source)
     assert surface.double_surface(new)
+    assert surface.validate_execution_profile(new) == (PROFILE if fused else None)
     assert render(new)["conditioning.npy"] == matrix.read_bytes()
     (root / "continuation-conditioning.npy").write_bytes(b"changed")
     with pytest.raises(ConfigurationError, match="identity changed"):

@@ -365,6 +365,13 @@ def prepare(arguments, *, wall_seconds=None, probe_profile=policy.ITERATIVE_PROB
         seed_reference=copy.deepcopy(ref),
     )
     marks = args["feedback"]["regions"]
+    # Select the execution path only when opening a new search. Replays and
+    # continuations always use the declaration sealed in their parent ledger.
+    from diffeoforge.reference_varifold import PROFILE
+
+    runtime = field.get("config", {}).get("runtime", {})
+    fused = (probe_profile == policy.ITERATIVE_PROBES and ref["method"] == "varifold"
+             and runtime.get("device") == "cuda" and runtime.get("kernel_backend") == "keops")
     contract = policy.create_contract(
         action_id=action.name,
         seed_sha256=field["field_sha256"],
@@ -390,6 +397,7 @@ def prepare(arguments, *, wall_seconds=None, probe_profile=policy.ITERATIVE_PROB
         wall_seconds=wall_seconds,
         residual_start=residual_start,
         probe_profile=probe_profile,
+        execution_profile=PROFILE if fused else None,
         **({"separate_weights": joint or supports_material_terms(recipe, marks)}
            if probe_profile == policy.ITERATIVE_PROBES else {}),
         now=action_started,
@@ -721,6 +729,7 @@ def _verify_extension_parent(ledger, state, context):
         or policy.search_enabled(parent.contract) != policy.search_enabled(state.contract)
         or policy.iterative_search(parent.contract) != policy.iterative_search(state.contract)
         or parent.contract.get("separate_weights") != state.contract.get("separate_weights")
+        or parent.contract.get("execution_profile") != state.contract.get("execution_profile")
         or any(state.contract[key] != parent.contract[key] for key in (
             "objective_sha256", "marks_sha256", "evaluation_sha256", "green_limits",
             "outside_limit", "red_tolerances", "minimum_improvement", "wall_seconds",
@@ -846,6 +855,8 @@ def prepare_extension(snapshot, expected_offer):
     )
     if policy.iterative_search(state.contract):
         contract_fields += ("separate_weights",)
+    if "execution_profile" in state.contract:
+        contract_fields += ("execution_profile",)
     contract = policy.create_contract(
         **{key: state.contract[key] for key in contract_fields},
         action_id=action.name, seed_sha256=state.best_feasible["field_sha256"],

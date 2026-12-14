@@ -64,6 +64,24 @@
       "project": {"properties": {"parameter_provenance": {"required": ["python_child_isolation"]}}}
     }},
     "else": {"properties": {"runtime": {"properties": {"precision": {"const": "float32"}}}}}
+  }, {
+    "if": {"properties": {"project": {"required": ["parameter_provenance"], "properties": {
+      "parameter_provenance": {"required": ["execution_profile"]}
+    }}}},
+    "then": {"properties": {
+      "project": {"properties": {"parameter_provenance": {
+        "required": ["surface_gather"], "properties": {
+          "surface_gather": {"const": {"version": "bounded-float64-surface-gather-v2"}},
+          "finite_accepted_guard": {"properties": {"version": {"const": "new-regional-c5-v1"}}}
+        }
+      }}},
+      "runtime": {"properties": {"device": {"const": "cuda"}, "kernel_backend": {"const": "keops"}}},
+      "model": {"properties": {"attachment": {"properties": {"type": {"const": "varifold"}}}}},
+      "optimization": {"properties": {
+        "method": {"const": "lbfgs"}, "freeze_template": {"const": true},
+        "freeze_control_points": {"const": true}
+      }}
+    }}
   }],
   "properties": {
     "schema_version": {
@@ -135,6 +153,7 @@
           "additionalProperties": false,
           "required": ["profile", "scale_reference", "ratios", "sources"],
           "properties": {
+            "execution_profile": {"const": "fused-varifold-f64-v1"},
             "python_child_isolation": {"enum": [
               {"version": "bounded-child-pythonpath-isolation-v1"}
             ]},
