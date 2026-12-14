@@ -83,7 +83,8 @@ def context_for_view(window, view):
             name = "adjustments" if decision.role == "adjust" else "retained"
             offer(name, button.text(), button.click)
             facts.update(next_label=button.text(), next_action=name)
-    if enabled(window.next_step_button) and selected(window.next_step_button):
+    next_selected = enabled(window.next_step_button) and selected(window.next_step_button)
+    if next_selected:
         facts["next_label"] = window.next_step_button.text()
         # A chat action may open a view. Trial preparation stays in the regular pilot.
         mode = {"choose_method": "choose_method",
@@ -115,13 +116,12 @@ def context_for_view(window, view):
                          and common.get("mode") == "inspect_alignment")
     if failure and not running:
         facts["next_reason"] = failure["message"]
-    elif not facts.get("next_reason") and selected(window.next_step_button) and (
-            common.get("reason") and (inspecting_common
-            or footer_action in {"adaptive_common_continue", "common_retained"})):
+    elif (next_selected and not facts.get("next_reason") and common.get("reason")
+          and (inspecting_common or footer_action in {"adaptive_common_continue",
+                                                       "common_retained"})):
         facts["next_reason"] = common["reason"]
         facts["expected_result"] = common.get("expected")
-    elif (direction and not facts.get("next_reason")
-          and selected(window.next_step_button) and footer_action in {
+    elif (next_selected and direction and not facts.get("next_reason") and footer_action in {
         "fit_direction_compare", "fit_direction_inputs", "fit_direction_working",
         "adaptive_recover", "adaptive_recover_start", "adaptive_density_comparison",
     }):

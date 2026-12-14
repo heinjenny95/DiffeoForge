@@ -76,15 +76,17 @@ def present(window, view, *, preferred_retry):
     if route.role == "none":
         return
     if route.role == "adjust":
-        alternative = QPushButton("Choose another adjustment")
+        alternative = QPushButton("Other adjustments")
         alternative.clicked.connect(lambda: show_adjustments(window, identifier))
         window.content_layout.insertWidget(0, alternative)
+        alternative.show()
         buttons["adjust"] = alternative
     elif route.role == "repeat":
         window.start_button.setText("Repeat this search · " + window.start_button.text())
         inspect = QPushButton("Inspect starting fit")
         inspect.clicked.connect(lambda: window._open_guided_saved_fit(evidence["starting_fit"]))
         window.content_layout.insertWidget(0, inspect)
+        inspect.show()
         buttons["repeat"] = inspect
     if route.reason:
         window.status.setText(route.reason)
