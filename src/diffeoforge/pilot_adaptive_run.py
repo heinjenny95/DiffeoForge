@@ -572,6 +572,35 @@ def trusted_reference(snapshot, reference):
     )
 
 
+def _current_finish(events):
+    """Keep earlier stops as history when their exact saved checks are resumed."""
+    finish = None
+    for row in events:
+        if row["event"] == "adaptive_fit_finished":
+            finish = row
+        elif row["event"] == "candidate_started" and "adaptive_checks_resume" in row:
+            if (not finish or not finish.get("held_iterations")
+                    or row.get("qualification_only") is not True
+                    or row["adaptive_checks_resume"] != finish["event_hash"]):
+                raise ValueError("Saved adaptive checks no longer match their recorded stop")
+            finish = None
+    return finish
+
+
+def _can_resume_checks(snapshot, mark, state, finish):
+    """Only the still-reserved exact child may finish qualifying its saved fit."""
+    from diffeoforge.reference_qualification_resume import adaptive_check_failure
+
+    active = state.active
+    if (not finish or not active or not state.held or len(snapshot.candidates) != 1
+            or active["plan"] != mark["plan"]
+            or (snapshot.study_directory / _LATEST_SEARCH).exists()
+            or snapshot.candidates[0].status not in {"failed", "interrupted"}):
+        return False
+    return (active["binding"] == _child_binding(snapshot, mark)
+            and adaptive_check_failure(snapshot, finish) is not None)
+
+
 def finished_reference(snapshot, *, with_label=False):
     from diffeoforge import reference_calibration_study as study
 
@@ -579,14 +608,10 @@ def finished_reference(snapshot, *, with_label=False):
     if not mark:
         return None
     ledger, state, context = _context(mark)
-    rows = [
-        row
-        for row in study._load_events(snapshot.study_directory)
-        if row["event"] == "adaptive_fit_finished"
-    ]
-    if not rows:
+    event = _current_finish(study._load_events(snapshot.study_directory))
+    if not event:
         return None
-    event, ref = rows[-1], state.best_feasible.get("reference")
+    ref = state.best_feasible.get("reference")
     if (
         event.get("best_reference") != ref
         or event.get("ledger") != str(ledger)
@@ -671,13 +696,13 @@ def _extension_offer(snapshot, ledger, state, context, events, *, linked=False):
     remaining = _remaining_regions(state, context)
     if not remaining:
         return None
-    endings = [event for event in events if event["event"] == "adaptive_fit_finished"]
+    ending = _current_finish(events)
     reference = state.best_feasible["reference"]
-    if (len(endings) != 1 or endings[0]["reason"] != policy.BUDGET_EXHAUSTED
-            or endings[0].get("ledger") != str(ledger)
-            or endings[0].get("best_reference") != reference
-            or endings[0].get("contract_sha256") != policy.digest(state.contract)
-            or endings[0].get("spent") != state.spent or endings[0].get("held_iterations") != 0
+    if (not ending or ending["reason"] != policy.BUDGET_EXHAUSTED
+            or ending.get("ledger") != str(ledger)
+            or ending.get("best_reference") != reference
+            or ending.get("contract_sha256") != policy.digest(state.contract)
+            or ending.get("spent") != state.spent or ending.get("held_iterations") != 0
             or Path(reference["directory"]) != snapshot.study_directory):
         return None
     identifier, target = reference["candidate_id"], reference["target"]
@@ -690,7 +715,7 @@ def _extension_offer(snapshot, ledger, state, context, events, *, linked=False):
         return None
     decision_events = {"guided_starting_fit_selected", "guided_fit_feedback",
                        "guided_method_preference", "guided_joint_starting_fit_selected"}
-    if any(event["event"] in decision_events for event in events[endings[0]["sequence"] + 1:]):
+    if any(event["event"] in decision_events for event in events[ending["sequence"] + 1:]):
         if feedback.selection(snapshot, identifier) != reference:
             return None
     # Recompute the bound scalars from production native/QC evidence for both
@@ -833,17 +858,18 @@ def presentation(snapshot):
         return None
     ledger, state, context = _context(mark)
     events = study._load_events(snapshot.study_directory)
-    endings = [row for row in events if row["event"] == "adaptive_fit_finished"]
+    ending = _current_finish(events)
     recommendation, retained_label = (finished_reference(snapshot, with_label=True)
-                                      if endings else (None, ""))
+                                      if ending else (None, ""))
     expired = state.now >= state.deadline
     historical = bool(state.stages and mark["plan"]["stage_id"]
                       != state.stages[-1]["stage_id"])
-    if not endings and (expired or historical):
+    if not ending and (expired or historical):
         recommendation, retained_label = _verified_best_reference(state, context, with_label=True)
+    resume_checks = _can_resume_checks(snapshot, mark, state, ending)
     extension = None
     extension_incomplete = False
-    if endings and not historical:
+    if ending and not historical and not resume_checks:
         try:
             extension = _extension_offer(snapshot, ledger, state, context, events)
         except (OSError, ValueError, KeyError, TypeError):
@@ -857,7 +883,7 @@ def presentation(snapshot):
                 recoverable = None
             if recoverable is None:
                 extension, extension_incomplete = None, True
-    reason = (endings[-1]["reason"] if endings else
+    reason = (ending["reason"] if ending else
               "The action deadline has expired. Earlier fits remain saved." if expired else
               "This is a historical adaptive stage. Open the latest saved stage." if historical
               else "")
@@ -886,7 +912,9 @@ def presentation(snapshot):
         joint_status=joint_status,
         spent=state.spent, held=state.held, total=state.contract["total_iterations"],
         stage_iterations=mark["plan"]["iterations"], purpose=mark["plan"]["purpose"],
-        wall_seconds=state.contract["wall_seconds"], closed=bool(endings) or expired or historical,
+        wall_seconds=state.contract["wall_seconds"], closed=bool(ending) or expired or historical,
+        resume_checks=resume_checks, checks_only=resume_checks and expired,
+        deadline_unix=state.deadline,
         reason=reason,
         recommendation=recommendation, requires_review=bool(recommendation),
         extension=extension,
@@ -1014,16 +1042,40 @@ def _finish(snapshot, state, ledger, reason, callback):
         contract_sha256=policy.digest(state.contract),
         held_iterations=state.held,
     )
-    existing = [
-        row
-        for row in study._load_events(snapshot.study_directory)
-        if row["event"] == "adaptive_fit_finished"
-    ]
+    existing = _current_finish(study._load_events(snapshot.study_directory))
     if not existing:
         study._append_event(snapshot.study_directory, "adaptive_fit_finished", payload)
     if callback:
         callback(dict(event="adaptive_fit_finished", snapshot=snapshot, **payload))
     return study.load_reference_calibration_study(snapshot.study_directory)
+
+
+def _resume_saved_checks(runner, snapshot, ending, event_callback):
+    """Re-enter the normal writer and qualification path with native launch forbidden."""
+    from diffeoforge import reference_calibration_study as study
+
+    candidate = snapshot.candidates[0]
+    original = candidate.run_directory
+    old_checks = getattr(runner, "_recovered_checks_only", False)
+    old_resume = getattr(runner, "_adaptive_checks_resume", None)
+    runner._recovered_checks_only = True
+    runner._adaptive_checks_resume = ending["event_hash"]
+    try:
+        result = runner.run_current_stage(
+            event_callback=event_callback, candidate_ids={candidate.candidate_id}
+        )
+    finally:
+        runner._recovered_checks_only = old_checks
+        runner._adaptive_checks_resume = old_resume
+    if (result.study_directory != snapshot.study_directory or len(result.candidates) != 1
+            or result.candidates[0].candidate_id != candidate.candidate_id
+            or result.candidates[0].run_directory != original):
+        raise ValueError("Saved adaptive checks must use the original completed run")
+    if result.candidates[0].status == "completed" and _current_finish(
+        study._load_events(result.study_directory)
+    ):
+        raise ValueError("The completed check is missing its adaptive recovery record")
+    return result
 
 
 def run(runner, event_callback=None, *, candidate_ids=None):
@@ -1034,11 +1086,13 @@ def run(runner, event_callback=None, *, candidate_ids=None):
     current = study.load_reference_calibration_study(runner.study_directory)
     mark = marker(_record(current))
     ledger, state, context = _context(mark)
-    if any(
-        row["event"] == "adaptive_fit_finished"
-        for row in study._load_events(current.study_directory)
-    ):
-        return current
+    ending = _current_finish(study._load_events(current.study_directory))
+    if ending:
+        if runner._cancel_requested or not _can_resume_checks(current, mark, state, ending):
+            return current
+        finished_reference(current)
+        verify_declaration(current.study_directory, study._verify_manifest(current.study_directory),
+                           _record(current))
     if state.stages and mark["plan"]["stage_id"] != state.stages[-1]["stage_id"]:
         if mark["plan"] != policy.next_decision(state):
             raise ValueError("Reopen the latest adaptive child; this stage is historical")
@@ -1046,10 +1100,17 @@ def run(runner, event_callback=None, *, candidate_ids=None):
         raise ValueError("A bounded action cannot dispatch a different candidate subset")
     old_flag = getattr(runner, "_bounded_adaptive_dispatch", False)
     runner._bounded_adaptive_dispatch = True
-    deadline = threading.Timer(max(0, state.deadline - time.time()), runner.request_cancel)
+    # A separate, explicitly requested post-deadline review can qualify the
+    # saved field. It can never extend the original optimizer allowance.
+    checks_only = bool(ending and state.now >= state.deadline)
+    seconds = (state.contract["wall_seconds"] if checks_only
+               else max(0, state.deadline - time.time()))
+    deadline = threading.Timer(seconds, runner.request_cancel)
     deadline.daemon = True
     deadline.start()
     try:
+        if ending:
+            current = _resume_saved_checks(runner, current, ending, event_callback)
         while True:
             state = policy.load_ledger(ledger)
             mark = marker(_record(current))
@@ -1116,6 +1177,12 @@ def run(runner, event_callback=None, *, candidate_ids=None):
                     receipt,
                     request_id="complete-" + active["stage_id"],
                     expected_head=state.head,
+                )
+            if checks_only:
+                return _finish(
+                    current, state, ledger,
+                    "Saved fit checks finished after the action deadline. No further fitting ran.",
+                    event_callback,
                 )
             decision = policy.next_decision(state)
             if decision["kind"] != "stage":

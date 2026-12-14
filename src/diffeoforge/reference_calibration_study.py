@@ -360,6 +360,10 @@ def _load_events_unlocked(root: Path) -> tuple[dict[str, Any], ...]:
             raise ReferenceCalibrationStudyError(
                 f"Calibration event hash differs at line {index + 1}"
             )
+        if "adaptive_checks_resume" in event:
+            from diffeoforge.reference_qualification_resume import validate_adaptive_start
+
+            validate_adaptive_start(events, event)
         previous_hash = str(recorded_hash)
         events.append(event)
     if not events or events[0].get("event") != "study_created":
@@ -384,6 +388,10 @@ def _append_event_unlocked(root: Path, event: str, payload: Mapping[str, object]
         **dict(payload),
     }
     record["event_hash"] = _canonical_hash(record)
+    if "adaptive_checks_resume" in record:
+        from diffeoforge.reference_qualification_resume import validate_adaptive_start
+
+        validate_adaptive_start(events, record)
     path = root / STUDY_EVENTS
     try:
         with path.open("a", encoding="utf-8", newline="\n") as handle:
@@ -2285,6 +2293,22 @@ class ReferenceCalibrationStudyRunner:
             )
         ):
             return run_comparison(self, event_callback, candidate_ids=candidate_ids)
+        checks_resume = getattr(self, "_adaptive_checks_resume", None)
+        if checks_resume is not None:
+            from diffeoforge.pilot_adaptive_run import _can_resume_checks, _context
+
+            # Recheck under the method-comparison writer. Never let a stale
+            # recovery request fall through to a fresh native launch.
+            mark = adaptive_marker(snapshot.attachment_comparison or {})
+            finish = _load_events(self.study_directory)[-1]
+            if (not mark or not getattr(self, "_bounded_adaptive_dispatch", False)
+                    or not getattr(self, "_method_comparison_dispatch", False)
+                    or not getattr(self, "_recovered_checks_only", False)
+                    or checks_resume != finish["event_hash"]
+                    or len(snapshot.candidates) != 1
+                    or candidate_ids != {snapshot.candidates[0].candidate_id}
+                    or not _can_resume_checks(snapshot, mark, _context(mark)[1], finish)):
+                raise ReferenceCalibrationStudyError("The saved adaptive check request is stale")
         if snapshot.status == "completed":
             raise ReferenceCalibrationStudyError("Calibration study is already complete")
         if snapshot.status == "awaiting_review" and all(
@@ -2319,7 +2343,9 @@ class ReferenceCalibrationStudyRunner:
             from diffeoforge.reference_qualification_resume import verified_run
 
             checks_run = verified_run(snapshot, candidate)
-            if checks_run is None and getattr(self, "_recovered_checks_only", False):
+            if checks_run is None and (
+                checks_resume is not None or getattr(self, "_recovered_checks_only", False)
+            ):
                 raise ReferenceCalibrationStudyError(
                     "The selected native fit is no longer verified")
             if multiscale:
@@ -2375,6 +2401,8 @@ class ReferenceCalibrationStudyRunner:
                     phase="qualification",
                     completed_native_fit=binding(checks_run, candidate.config_path),
                 )
+                if checks_resume is not None:
+                    qualification_context["adaptive_checks_resume"] = checks_resume
             started = _append_event(
                 self.study_directory,
                 "candidate_started",
@@ -2484,6 +2512,9 @@ class ReferenceCalibrationStudyRunner:
                         raise InterruptedError(
                             'Post-fit checks cancelled; saved native fit retained')
                     if checks_run is not None:
+                        if (checks_resume is not None and binding(checks_run, candidate.config_path)
+                                != qualification_context["completed_native_fit"]):
+                            raise ValueError("The saved adaptive fit changed during qualification")
                         measured['qualification_resumed_without_fitting'] = True
                         measured['qualification_resume_wall_seconds'] = (
                             time.monotonic() - pipeline_started)
@@ -2535,7 +2566,14 @@ class ReferenceCalibrationStudyRunner:
                         failure=dict(code="template_preflight_cancelled"),
                     )
                 interrupted = {}
-                if native_completed:
+                if checks_resume is not None:
+                    # Preserve the original seal even if the files have changed
+                    # while the failed checks were running.
+                    interrupted = dict(
+                        phase="qualification",
+                        completed_native_fit=qualification_context["completed_native_fit"],
+                    )
+                elif native_completed:
                     from diffeoforge.reference_qualification_resume import binding
 
                     try:

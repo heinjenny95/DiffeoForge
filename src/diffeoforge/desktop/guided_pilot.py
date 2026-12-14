@@ -1,6 +1,7 @@
 """Compact guided actions, separate method cards and visible recovery after rejection."""
 
 import math
+from datetime import datetime
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
@@ -180,6 +181,53 @@ def _locked_view(window, snapshot, guidance, running):
         window.content_layout.addWidget(button)
 
 
+def _adaptive_checks_view(window, info, action, running):
+    """Keep the original Start dispatch, but never offer the retained fit as this test."""
+    from diffeoforge.desktop.reference_calibration_dialog import _set_action_emphasis
+
+    window._guided_review_target = None
+    window._mark_error_action = None
+    window.review_next_button.hide()
+    window.progress.setVisible(running)
+    window.progress.setRange(0, 0)
+    window.cancel_button.setVisible(running)
+    window.cancel_button.setEnabled(running)
+    window.status.setText("Verifying the saved fit and resuming surface checks." if running else
+                          "The fit is saved. Its surface checks did not finish.")
+    title = QLabel("Finish checks on the saved fit")
+    title.setObjectName("sectionTitle")
+    window.content_layout.addWidget(title)
+    scope = QLabel(f"{info['target']}\nTest {info['screen_trials_spent']}")
+    scope.setTextFormat(Qt.TextFormat.PlainText)
+    scope.setObjectName("pilotScope")
+    scope.setWordWrap(True)
+    window.content_layout.addWidget(scope)
+    deadline = datetime.fromtimestamp(action["deadline_unix"]).strftime("%d %b %Y, %H:%M:%S")
+    if action["checks_only"]:
+        label = "Check saved fit only"
+        message = (f"The original deadline passed ({deadline} local time). "
+                   "Only surface checks will run. No further fitting or comparisons.")
+    else:
+        label = "Resume checks on saved fit"
+        message = ("This fit will not run again. After its checks, planned comparisons may "
+                   f"start automatically within the original {action['total']}-iteration limit "
+                   f"and deadline ({deadline} local time).")
+    note = QLabel(message)
+    note.setObjectName("adaptiveCheckPlan")
+    note.setWordWrap(True)
+    window.content_layout.addWidget(note)
+    effort = QLabel(f"{action['spent']} / {action['total']} iterations accounted for "
+                    f"· {action['held']} reserved pending checks")
+    effort.setObjectName("adaptiveEffort")
+    effort.setWordWrap(True)
+    window.content_layout.addWidget(effort)
+    window.start_button.setText(label)
+    window.start_button.setToolTip(message)
+    window.start_button.setVisible(not running)
+    window.start_button.setEnabled(not running)
+    _set_action_emphasis(window.start_button, not running)
+
+
 def show_adjustments(window, identifier):
     panel = window.content.findChild(InfoDisclosure, "adjustments-" + identifier)
     if panel is not None:
@@ -280,6 +328,14 @@ def render(window, prepared):
         control.hide()
     window._visually_reviewed_candidates = set(snapshot.visual_reviews)
     window._visually_approved_candidates = {k for k, v in snapshot.visual_reviews.items() if v}
+    # Generic qualification evidence alone cannot reopen a closed multistage action.
+    # The worker must also verify this stage and its remaining reservation.
+    if (bounded_action and bounded_action["closed"] and bounded_action.get("resume_checks")
+            and len(snapshot.candidates) == 1 and not guard_failures and not common_failure
+            and snapshot.candidates[0].status in {"failed", "interrupted"}
+            and snapshot.candidates[0].candidate_id in checks_pending):
+        _adaptive_checks_view(window, info, bounded_action, running)
+        return
     approved_common_revision = bool(
         not running and len(snapshot.candidates) == 1
         and snapshot.visual_reviews.get(snapshot.candidates[0].candidate_id) is True
@@ -300,7 +356,8 @@ def render(window, prepared):
         else "Check the approved fit with the common model" if accepted_to_common
         else "Suitable fit saved" if optional_choice
         else "Choose a starting fit" if starting_choice and not running
-        else "Review the stopped test" if guard_failures
+        else "Review the stopped test" if guard_failures or (
+            bounded_action and bounded_action["closed"] and checks_pending)
         else "Finish checks on the saved fit" if checks_pending
         else "Compare control-point density"
         if density_pair
@@ -550,7 +607,8 @@ def render(window, prepared):
     ]
     failed = [c for c in snapshot.candidates if c.status == "failed"]
     interrupted = [c for c in snapshot.candidates if c.status == "interrupted"]
-    resume_checks = bool(pending) and all(c.candidate_id in checks_pending for c in pending)
+    resume_checks = (not bounded_action and bool(pending)
+                     and all(c.candidate_id in checks_pending for c in pending))
     retry_blocked = any(c.candidate_id in guard_failures for c in pending)
     window.progress.setVisible(running or bool(completed))
     window.progress.setRange(0, len(snapshot.candidates))
@@ -584,7 +642,7 @@ def render(window, prepared):
         window.start_button.setText(f"{window.start_button.text()} · {info['target']}")
     can_run = bool(pending) and not failure_inspection
     if bounded_action:
-        can_run = can_run and not bounded_action["closed"]
+        can_run = can_run and not bounded_action["closed"] and not checks_pending
         window.start_button.setText(
             "Run +300 continuation" if bounded_action.get("extension_from") else
             f"Run adaptive correction · ≤{bounded_action['total']} total iterations")
@@ -630,6 +688,8 @@ def render(window, prepared):
         if retry_blocked
         else "Fit saved; checks incomplete. Resume checks without fitting again."
         if resume_checks
+        else "This adaptive test stopped. The saved fit cannot resume its checks here."
+        if bounded_action and checks_pending
         else f"Test {info['screen_trials_spent']} is saved as suitable. {common_step}"
         if common_step
         else valid_next.get("transfer_note") or "Suitable fit saved. Prepare the next check."
@@ -1164,8 +1224,11 @@ def render(window, prepared):
                 note.setObjectName("statusWarning")
                 layout.addWidget(note)
             if candidate.candidate_id in checks_pending:
-                note = QLabel('The native fit finished. Choose Resume checks on saved fit '
-                              'to complete its checks without fitting again.')
+                note = QLabel(
+                    "This adaptive test cannot resume surface checks here."
+                    if bounded_action else
+                    "The native fit finished. Choose Resume checks on saved fit "
+                    "to complete its checks without fitting again.")
                 note.setWordWrap(True)
                 layout.addWidget(note)
             else:

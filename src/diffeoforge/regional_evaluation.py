@@ -141,6 +141,10 @@ def _shoot(config, inputs, seed, destination, count, prefix, *, point_cloud, cac
                    cancelled=cancelled, event_callback=event_callback)
     if point_cloud:
         options["point_cloud"] = True
+    else:
+        # A residual prefix is another complete ordered grid, checked in its
+        # own current positions before passing the result to the next field.
+        options["material_grid"] = True
     paths, protected = shoot(config, Path("/"), seed, destination, count, **options)
     if key is not None:
         if identity() != key:

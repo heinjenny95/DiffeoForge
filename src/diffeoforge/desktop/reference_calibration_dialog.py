@@ -4466,6 +4466,10 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             if guided_action and guided_action[0] == "adaptive_prefer"
             else "Preparing Current and Varifold on the next specimen…"
             if guided_action and guided_action[0] == "adaptive_compare_unresolved"
+            else "Verifying the saved fit for surface checks…"
+            if not guided_action and self._prepared_view
+            and ((self._prepared_view.guidance or {}).get("bounded_adaptive") or {}).get(
+                "resume_checks")
             else "Preparing the next attempt…"
         )
         self._notification_keys.clear()
@@ -4673,11 +4677,13 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                         self._live_fit_preview.set_run(
                             review_run, request, iteration_offset=event.get("iteration_offset", 0)
                         )
+            phase = ("Checking saved fit" if event.get("qualification_only")
+                     else "Preparing reference fit")
             self._progress_context = dict(
-                candidate=candidate_id, phase="Preparing reference fit", iteration=None, cap=None,
+                candidate=candidate_id, phase=phase, iteration=None, cap=None,
                 iteration_offset=event.get("iteration_offset", 0),
             )
-            self.status.setText(f"{self._progress_label(candidate_id)}: preparing reference fit.")
+            self.status.setText(f"{self._progress_label(candidate_id)}: {phase.lower()}.")
             label = self._candidate_state_labels.get(candidate_id)
             if label is not None:
                 label.setText("Running — see live progress above.")

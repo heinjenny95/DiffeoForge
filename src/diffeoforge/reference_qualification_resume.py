@@ -114,6 +114,77 @@ def _matches(run, config, expected):
     return current == expected, current
 
 
+def _adaptive_failure(events):
+    """Only a stopped, still-reserved stage with an explicitly sealed fit qualifies."""
+    finish = events[-1]
+    if (finish.get('event') != 'adaptive_fit_finished'
+            or type(finish.get('held_iterations')) is not int or finish['held_iterations'] <= 0):
+        return None
+    lifecycle = (e for e in reversed(events) if e['event'] in {
+        'candidate_started', 'candidate_completed', 'candidate_failed', 'candidate_interrupted'})
+    failed, start = next(lifecycle, {}), next(lifecycle, {})
+    seal = failed.get('completed_native_fit')
+    if (failed.get('event') not in {'candidate_failed', 'candidate_interrupted'}
+            or failed.get('phase') != 'qualification'
+            or not isinstance(seal, dict) or seal.get('version') != VERSION
+            or start.get('event') != 'candidate_started'
+            or type(start.get('attempt')) is not int
+            or type(start.get('iteration_offset')) is not int or start['iteration_offset'] != 0
+            or any(start.get(k) != failed.get(k) or not failed.get(k)
+                   for k in ('stage_id', 'candidate_id', 'run_directory', 'attempt'))):
+        return None
+    if start.get('qualification_only') is True:
+        if (not start.get('adaptive_checks_resume') or start.get('phase') != 'qualification'
+                or start.get('completed_native_fit') != seal):
+            return None
+    elif start.get('qualification_only') is not False:
+        return None
+    return failed
+
+
+def validate_adaptive_start(events, start):
+    """The check-only start is itself the handoff from the immediately preceding stop."""
+    failed = _adaptive_failure(events) if events else None
+    if (not failed or start.get('event') != 'candidate_started'
+            or start.get('adaptive_checks_resume') != events[-1]['event_hash']
+            or start.get('qualification_only') is not True
+            or type(start.get('iteration_offset')) is not int or start['iteration_offset'] != 0
+            or type(start.get('attempt')) is not int or start['attempt'] != failed['attempt'] + 1
+            or any(start.get(k) != failed[k] for k in (
+                'candidate_id', 'stage_id', 'run_directory', 'phase', 'completed_native_fit'))):
+        raise ValueError('Saved adaptive checks do not match the previous failed qualification')
+
+
+def adaptive_check_failure(snapshot, finish):
+    """Verify a specific closed adaptive stage without loading any scientific geometry."""
+    from diffeoforge.pilot_adaptive_fit import digest
+    from diffeoforge.pilot_adaptive_run import marker
+    from diffeoforge.reference_calibration_study import _load_events
+
+    mark = marker(snapshot.attachment_comparison or {})
+    if (not finish or not mark or not snapshot.current_stage or len(snapshot.candidates) != 1
+            or finish.get('ledger') != mark['ledger']
+            or finish.get('contract_sha256') != digest(mark['contract'])
+            or finish.get('held_iterations') != mark['plan']['iterations']):
+        return None
+    candidate = snapshot.candidates[0]
+    _bytes(snapshot.study_directory / 'events.jsonl')
+    events = _load_events(snapshot.study_directory)
+    failed = _adaptive_failure(events)
+    if (not failed or events[-1] != finish or failed['event'] != 'candidate_' + candidate.status
+            or failed['stage_id'] != snapshot.current_stage.stage_id
+            or failed['candidate_id'] != candidate.candidate_id
+            or failed['attempt'] != candidate.attempts):
+        return None
+    try:
+        run = _run(snapshot, candidate, failed)
+        if binding(run, candidate.config_path) == failed['completed_native_fit']:
+            return failed
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    return None
+
+
 def pending(snapshot):
     """Metadata-only eligibility, including historical post-fit qualification failures."""
     latest, result = _latest(snapshot), {}

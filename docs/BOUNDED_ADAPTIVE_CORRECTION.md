@@ -76,6 +76,36 @@ Derived fixed-field evaluations clear the declaration on a configuration copy.
 
 ## Preservation and review
 
+### Recovering post-fit checks
+
+If qualification failed or was interrupted after normal native completion,
+the pilot offers a check-only retry for the latest reserved stage. The
+study, action, original attempt, saved control basis and native evidence
+must match. The writer verifies the binding again at dispatch. The new
+qualification event links to the previous stop in the append-only journal.
+This operation cannot launch a replacement fit. A repeated failure keeps
+the reservation and the original evidence. Successful checks reconcile the
+recorded iteration count once, including when numerical quality is poor.
+
+Subsequent comparisons may run only within the original time and iteration
+limits. After the deadline a separate explicit review can still finish
+the saved checks under its own timer, limited to the original wall allowance.
+This review cannot run an optimizer, extend the action or approve anatomy.
+
+### Ordered material grids
+
+Some refined triangles have positive area in double precision but zero
+area when their normals are computed in single precision. The native
+surface reader can remove these faces before fixed-field evaluation. For
+affected grids the pilot uses ordered coordinate transport in the native
+shooting step, with the original polygons, fields, time grid and RK2
+integration. This does not add landmarks to the fitting objective. The
+pilot verifies the ordered native start and end coordinates and the exact
+face sequence. A real double-precision collapse, changed connectivity or
+failed correspondence blocks the check. No faces are filled in afterward.
+
+### Fit qualification
+
 The incoming deformation is verified against finite accepted native state and
 normal terminal/export/checkpoint evidence. Ordinary and regional objectives
 have separate supported proof scopes. Legacy regional digests keep their exact

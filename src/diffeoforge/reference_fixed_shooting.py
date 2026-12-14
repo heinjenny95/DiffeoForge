@@ -6,6 +6,7 @@ never the installed runtime, learned fields or integration equations.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -33,6 +34,7 @@ try:
     module = importlib.import_module("deformetrica.launch.compute_shooting")
     Base = module.Geodesic
     count = int(os.environ["DF_PILOT_TIMEPOINTS"])
+    ordered_grid = False
     class EndpointGeodesic(Base):
         def __init__(self, *args, **kwargs):
             kwargs["concentration_of_time_points"] = count - 1
@@ -44,19 +46,60 @@ try:
                 raise RuntimeError("Fixed-model Shooting grid differs from declaration")
             if len(objects_name) != 1:
                 raise RuntimeError("Pilot qualification requires one surface")
-            data = template.get_deformed_data(self.get_template_points(1), template_data)
+            final = self.get_template_points(1)
+            data = template.get_deformed_data(final, template_data)
+            grid = dict(root=root_name, timepoints=len(times), tmin=times[0], tmax=times[-1])
+            if ordered_grid:
+                import hashlib, numpy as np
+                def digest(points):
+                    array = points["landmark_points"].detach().cpu().numpy()
+                    if array.dtype != np.float64 or array.ndim != 2 or array.shape[1] != 3:
+                        raise RuntimeError("Fixed material flow must use Float64 xyz rows")
+                    return hashlib.sha256(array.astype("<f8", copy=False).tobytes()).hexdigest()
+                grid["initial_xyz"] = digest(self.get_template_points_t0())
+                grid["final_xyz"] = digest(final)
             names = [root_name + "__endpoint" + objects_extension[0]]
             template.write(output_dir, names,
                 {key: value.detach().cpu().numpy() for key, value in data.items()})
             with open(os.path.join(output_dir, root_name + "__grid.json"), "w") as out:
-                json.dump({"root": root_name, "timepoints": len(times),
-                           "tmin": times[0], "tmax": times[-1]}, out)
+                json.dump(grid, out)
     module.Geodesic = EndpointGeodesic
 except BaseException:
     import traceback
     traceback.print_exc()
     os._exit(1)
 """
+
+
+def _material_geometry(mesh, *, cancelled):
+    """Distinguish a real collapse from Float32-only normal loss, in bounded batches."""
+    points = np.asarray(mesh.vertices, dtype="<f8")
+    faces = np.asarray(mesh.triangles, dtype="<i8")
+    collapsed = 0
+    for start in range(0, len(faces), 65536):
+        if cancelled():
+            raise InterruptedError("Fixed material grid check cancelled")
+        triangles = points[faces[start:start + 65536]]
+        for dtype in (np.float64, np.float32):
+            with np.errstate(over="ignore", invalid="ignore", under="ignore"):
+                a, b, c = triangles.astype(dtype, copy=False).transpose(1, 0, 2)
+                normals = np.cross(b - a, c - a) * 0.5
+                lengths = np.linalg.norm(normals, axis=1)
+            invalid = np.count_nonzero(~np.isfinite(lengths) | (lengths == 0))
+            if dtype is np.float64 and invalid:
+                raise ValueError("Invalid or zero-area Float64 triangle in fixed material grid")
+            collapsed += int(invalid)
+    return dict(vertices=len(points), triangles=len(faces),
+                faces_sha256=hashlib.sha256(faces).hexdigest(),
+                xyz_sha256=hashlib.sha256(points).hexdigest(),
+                float32_invalid_normals=collapsed)
+
+
+def _verify_material_endpoint(original, endpoint, proof):
+    if any(original[k] != endpoint[k] for k in ("vertices", "triangles", "faces_sha256")):
+        raise ValueError("Fixed material endpoint topology/order changed")
+    if proof is not None and proof != (original["xyz_sha256"], endpoint["xyz_sha256"]):
+        raise ValueError("Fixed material coordinates differ from the ordered Float64 flow")
 
 
 def movement(left: Path, right: Path, scale: float) -> dict[str, float]:
@@ -108,6 +151,7 @@ def shoot(
     surface_only=None,
     precision=None,
     point_cloud=False,
+    material_grid=False,
     use_rk2=None,
 ):
     if type(count) is not int or count < 2:
@@ -138,6 +182,22 @@ def shoot(
         shutil.copyfile(path, source / name)
     run = Path(seed["source_run_directory"])
     model_bytes = (run / "engine/model.xml").read_bytes()
+    transport = None
+    ordered = False
+    if material_grid:
+        if precision != "float64" or surface_only is None or point_cloud:
+            raise ValueError("Fixed material transport requires one Float64 surface")
+        original = read_vtk_polydata(source / names["template"])
+        transport = _material_geometry(original, cancelled=cancelled)
+        ordered = bool(transport["float32_invalid_normals"])
+        if ordered:
+            # Deformetrica 4.3 SurfaceMesh discards faces using Float32 normals
+            # even for a Double flow. Landmark transports the same ordered xyz
+            # with their original POLYGONS intact, without computing normals.
+            from diffeoforge.regional_fit import _save
+
+            _save(source / "ordered-grid.vtk", original.vertices, original.triangles)
+        del original
     if surface_only is not None or precision is not None:
         import xml.etree.ElementTree as ET
 
@@ -150,7 +210,7 @@ def shoot(
             for obj in list(template):
                 if obj not in matches:
                     template.remove(obj)
-            if point_cloud:
+            if point_cloud or ordered:
                 matches[0].find("deformable-object-type").text = "Landmark"
                 matches[0].find("attachment-type").text = "landmark"
         if precision is not None:
@@ -158,7 +218,12 @@ def shoot(
                 raise ValueError("Unknown fixed-field evaluation precision")
             model.find("dtype").text = precision
         model_bytes = ET.tostring(model, encoding="utf-8")
-    (engine / "model.xml").write_bytes(_render_shooting_model(model_bytes))
+    shooting = _render_shooting_model(model_bytes)
+    if ordered:
+        model = ET.fromstring(shooting)
+        model.find("./template/object/filename").text = "../source/ordered-grid.vtk"
+        shooting = ET.tostring(model, encoding="utf-8", xml_declaration=True)
+    (engine / "model.xml").write_bytes(shooting)
     shutil.copyfile(
         run / "engine/optimization_parameters.xml", engine / "optimization_parameters.xml"
     )
@@ -173,7 +238,8 @@ def shoot(
                 parameters.getroot().remove(old)
         ET.SubElement(parameters.getroot(), "use-rk2").text = "on" if use_rk2 else "off"
         parameters.write(engine / "optimization_parameters.xml", encoding="utf-8")
-    (engine / "sitecustomize.py").write_text(ADAPTER, encoding="utf-8")
+    adapter = ADAPTER + ("\nordered_grid = True\n" if ordered else "")
+    (engine / "sitecustomize.py").write_text(adapter, encoding="utf-8")
     artifacts = {
         str(p.relative_to(destination)): sha256_file(p)
         for p in destination.rglob("*")
@@ -263,7 +329,9 @@ def shoot(
 
     for index, label in enumerate(labels):
         prefix = "Shooting" if len(labels) == 1 else f"Shooting_{index}"
-        grid = json.loads((destination / "output" / (prefix + "__grid.json")).read_text())
+        grid_file = destination / "output" / (prefix + "__grid.json")
+        grid = json.loads(grid_file.read_text())
+        proof = (grid.pop("initial_xyz", None), grid.pop("final_xyz", None)) if ordered else None
         if grid != dict(root=prefix, timepoints=count, tmin=0, tmax=1):
             raise ValueError("Runtime grid receipt differs from declaration")
         endpoint = destination / "output" / (prefix + "__endpoint.vtk")
@@ -272,6 +340,11 @@ def shoot(
         else:
             mesh = read_vtk_polydata(endpoint)
             vertices, faces = mesh.vertices, mesh.triangles
+            if transport:
+                final = _material_geometry(mesh, cancelled=cancelled)
+                _verify_material_endpoint(transport, final, proof)
+                if ordered:
+                    artifacts[str(grid_file.relative_to(destination))] = sha256_file(grid_file)
         # Stock Landmark.write labels even Float64 text as VTK "float". Reuse
         # exact text values with a Double declaration before another field reads
         # them; otherwise VTK silently rounds the next field's input to Float32.

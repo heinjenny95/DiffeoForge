@@ -1,5 +1,20 @@
 # Development continuity
 
+## dev260 — finishing checks on a saved adaptive fit
+
+An adaptive stage whose optimizer finished but whose surface checks failed
+can now resume those checks from the same verified output. Open the latest
+pilot and choose **Resume checks on saved fit**. Within the original deadline,
+the controller can then run the remaining planned comparisons. After expiry
+**Check saved fit only** runs a separate, bounded evaluation without further
+optimization. No earlier stage is rerun and no visual approval is implied.
+
+The fixed-field check detects triangles lost solely to single-precision
+normal calculations. It transports the ordered double-precision coordinates
+through the same fields, verifies the original face sequence and checks both
+endpoints. Invalid geometry and missing evidence still block qualification.
+See [bounded adaptive correction](BOUNDED_ADAPTIVE_CORRECTION.md).
+
 ## dev259 — adaptive comparisons and local progress
 
 New bounded corrections preserve the exact control points of the reference
