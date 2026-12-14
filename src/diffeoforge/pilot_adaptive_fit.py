@@ -20,6 +20,8 @@ from pathlib import Path
 from uuid import uuid4
 
 VERSION = "bounded-adaptive-fit-v1"
+WIDE_PROBES = "wide-local-v1"
+STAGNATION = "Limited further improvement in the marked areas."
 MAX_ITERATIONS = 600
 EXTENSION_ITERATIONS = 300
 BUDGET_EXHAUSTED = "The cumulative iteration allowance ended, including discarded comparisons."
@@ -110,6 +112,7 @@ def create_contract(
     minimum_improvement=0.02,
     extension_of=None,
     residual_start=False,
+    probe_profile=None,
 ):
     """Declare a NEW action, not a replacement contract for a prepared/running fit.
 
@@ -148,6 +151,10 @@ def create_contract(
         anatomical_approval=False,
         automatic_user_preference=False,
     )
+    if probe_profile is not None:
+        if probe_profile != WIDE_PROBES or extension_of is not None:
+            raise ValueError("Unsupported adaptive probe profile")
+        contract["probe_profile"] = probe_profile
     if residual_start:
         if residual_start is not True or extension_of is not None:
             raise ValueError("Only a new adaptive action can start with a fixed prefix")
@@ -179,6 +186,7 @@ def _contract(value):
         )
     }
     rebuilt = create_contract(**fields, now=value["created_at"],
+                              probe_profile=value.get("probe_profile"),
                               residual_start=value.get("residual_start", False),
                               extension_of=value.get("extension_of"))
     if value != rebuilt or value["minimum_improvement"] >= 1:
@@ -382,6 +390,48 @@ def extension_progress(state):
     return unresolved
 
 
+def _small_change(stage, contract):
+    """Only count measured, qualified work. A trade-off is not a plateau."""
+    if stage["status"] != "completed":
+        return False
+    result = stage["receipt"]
+    if (result.get("native_accepted") is not True or not result["iterations"]
+            or result.get("quality_warnings") or not _feasible(result, contract)):
+        return False
+    before = stage["plan"]["seed"]["red_errors"]
+    after = result["red_errors"]
+    floor = contract["minimum_improvement"]
+    unresolved = False
+    for key, target in contract["red_tolerances"].items():
+        if before[key] <= target and after[key] <= target:
+            continue
+        if (min(before[key], after[key]) <= target
+                or not before[key] * (1 - floor) <= after[key] <= before[key] * (1 + floor)):
+            return False
+        unresolved = True
+    return unresolved
+
+
+def stagnation_evidence(state):
+    """Return only the matched stages supporting a local, empirical plateau."""
+    stages, contract = state.stages, state.contract
+    if (state.held or contract.get("extension_of") or len(stages) < 3
+            or any(s["status"] != "completed" for s in stages)):
+        return ()
+    purposes = tuple(stage["plan"]["purpose"] for stage in stages)
+    if purposes[-3:] == _PROBES:
+        recent = stages[-3:]
+        if any(s["plan"]["seed"] != recent[0]["plan"]["seed"] for s in recent):
+            return ()
+    elif purposes[-2:] == ("continue", "continue") and "motion_probe" in purposes:
+        recent = stages[-2:]
+        if recent[0].get("receipt") != recent[1]["plan"]["seed"]:
+            return ()
+    else:
+        return ()
+    return recent if all(_small_change(s, contract) for s in recent) else ()
+
+
 def next_decision(state):
     """One numerical experiment or a conservative stop; never an anatomical decision."""
     contract, stages = state.contract, state.stages
@@ -420,6 +470,9 @@ def next_decision(state):
         )
     if state.now >= state.deadline:
         return stop("The declared wall-time allowance ended; retain the best feasible field.")
+    wide = contract.get("probe_profile") == WIDE_PROBES
+    if wide and stagnation_evidence(state):
+        return stop(STAGNATION)
     if state.remaining == 0:
         if contract.get("extension_of") is not None:
             return stop("The additional 300-iteration allowance ended.")
@@ -477,7 +530,10 @@ def next_decision(state):
                     "Too little declared budget remains for a matched three-arm comparison."
                 )
             purpose, iterations = _PROBES[0], contract["probe_iterations"]
-        elif stalled:
+        elif stalled and not (
+            wide and last["plan"]["purpose"] == "continue"
+            and receipt == state.best_feasible and receipt["iterations"] > 0
+        ):
             return stop(
                 "The selected contrast stalled; further adaptation requires researcher review."
             )
@@ -552,6 +608,8 @@ def _binding(binding, decision, state):
             or row["parent_basis_sha256"] != cp["basis_sha256"]
             or row["control_count"] != cp["control_count"]
             or row["movement_width"] >= cp["movement_width"]
+            or (state.contract.get("probe_profile") == WIDE_PROBES
+                and row["movement_width"] != cp["movement_width"] * 0.5)
         ):
             raise ValueError(
                 "The motion contrast must retain the CP arm's basis and narrow only its width"

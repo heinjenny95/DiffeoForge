@@ -164,6 +164,78 @@ def test_opt_in_contract_rejects_more_than_600_and_requires_wall_allowance():
     assert c["deadline"] == 1100
 
 
+def test_new_profile_is_explicit_and_sealed():
+    assert "probe_profile" not in adaptive._contract(contract())
+    with pytest.raises(ValueError, match="probe profile"):
+        contract(probe_profile="unrecognized")
+    assert adaptive._contract(contract(probe_profile=adaptive.WIDE_PROBES))["probe_profile"]
+
+
+@pytest.mark.parametrize("exception", [
+    None, "legacy", "bad_checks", "protection", "no_work", "tradeoff", "gain", "target"
+])
+def test_plateau_needs_three_qualified_matched_probes(tmp_path, exception):
+    profile = None if exception == "legacy" else adaptive.WIDE_PROBES
+    root, state = create(tmp_path, probe_profile=profile)
+    for purpose in ("warm", *adaptive._PROBES):
+        assert adaptive.next_decision(state)["kind"] == "stage"
+        stage, state = reserve(root, state)
+        assert stage["plan"]["purpose"] == purpose
+        scores = dict(A=10, B=8, C=6)
+        options = dict(native_accepted=True)
+        if purpose == "cp_probe":
+            scores["B"] = 7.92
+            if exception == "bad_checks":
+                options.update(accepted=False, quality_warnings=["spatial_resolution_sufficient"])
+            elif exception == "protection":
+                options.update(green=.02)
+            elif exception == "no_work":
+                options.update(iterations=0)
+            elif exception == "tradeoff":
+                scores.update(A=11, C=3)
+            elif exception == "gain":
+                scores.update(A=7)
+            elif exception == "target":
+                scores.update(C=.9)
+        state = finish(root, state, stage, scores, **options)
+    decision = adaptive.next_decision(adaptive.load_ledger(root, now=state.now))
+    if exception is None:
+        assert decision["reason"] == adaptive.STAGNATION
+        assert decision["reference"]["stage_id"] == "stage-0003"
+        assert state.spent == 220 and not decision["anatomical_approval"]
+        assert adaptive.next_decision(adaptive.load_ledger(
+            root, now=state.deadline + 1))["reason"] != adaptive.STAGNATION
+    else:
+        assert decision.get("reason") != adaptive.STAGNATION
+        if exception == "legacy":
+            assert decision["purpose"] == "continue"
+
+
+def test_progress_in_one_area_is_not_a_global_plateau(tmp_path):
+    root, state = create(tmp_path, probe_profile=adaptive.WIDE_PROBES)
+    for red in [
+        (10, 8, 6), (10, 8, 6), (9, 7, 5), (9.5, 7.2, 5),
+        (8, 7, 5), (7.99, 7, 5), (7.98, 7, 5),
+    ]:
+        stage, state = reserve(root, state)
+        state = finish(root, state, stage, dict(zip("ABC", red, strict=True)), native_accepted=True)
+    assert state.spent == 520 and len(adaptive.stagnation_evidence(state)) == 2
+    assert adaptive.next_decision(state)["reason"] == adaptive.STAGNATION
+
+
+def test_wide_motion_requires_exact_half_width_before_reservation(tmp_path):
+    root, state = create(tmp_path, probe_profile=adaptive.WIDE_PROBES)
+    for _ in range(3):
+        stage, state = reserve(root, state)
+        state = finish(root, state, stage, native_accepted=True)
+    plan = adaptive.next_decision(state)
+    changed = dict(binding(state, plan), movement_width=.7)
+    with pytest.raises(ValueError, match="motion contrast"):
+        adaptive.reserve_stage(root, plan, changed, request_id="other-width",
+                               expected_head=state.head, now=state.now)
+    assert adaptive.load_ledger(root, now=state.now).held == 0
+
+
 @pytest.mark.parametrize("residual_start", [False, True])
 def test_all_completed_and_discarded_arms_share_one_budget_and_one_probe_seed(
     tmp_path, residual_start,

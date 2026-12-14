@@ -148,9 +148,13 @@ def prepare_context(snapshot, identifier, *, common_origin=None):
         data["recorded_suitability"] = snapshot.visual_reviews.get(identifier)
         return data
     if data and data["comparison"]:
+        from diffeoforge.desktop.pilot_area_progress import review_summary
+
         ref = data["comparison"]
         parent = verify_reference(ref)
         candidate = next(c for c in parent.candidates if c.candidate_id == ref["candidate_id"])
+        data["area_summary"] = review_summary(
+            snapshot, identifier, ref, trial_label(parent, candidate).split(" · ", 1)[0])
         pair = next(p for p in collect_calibration_qc_pairs(parent.study_directory, candidate)
                     if p.original_path.name == ref["target"] and p.required)
         data["comparison_pair_id"] = pair.pair_id

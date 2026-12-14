@@ -368,6 +368,7 @@ def prepare(arguments):
         outside_limit=tolerance,
         wall_seconds=WALL_SECONDS,
         residual_start=residual_start,
+        probe_profile=policy.WIDE_PROBES,
         now=action_started,
     )
     baseline = native.baseline_receipt(
@@ -571,7 +572,7 @@ def trusted_reference(snapshot, reference):
     )
 
 
-def finished_reference(snapshot):
+def finished_reference(snapshot, *, with_label=False):
     from diffeoforge import reference_calibration_study as study
 
     mark = marker(_record(snapshot))
@@ -594,10 +595,10 @@ def finished_reference(snapshot):
         or event.get("held_iterations") != state.held
     ):
         raise ValueError("Adaptive final recommendation no longer matches its ledger")
-    return _verified_best_reference(state, context)
+    return _verified_best_reference(state, context, with_label=with_label)
 
 
-def _verified_best_reference(state, context):
+def _verified_best_reference(state, context, *, with_label=False):
     from diffeoforge import pilot_adaptive_native as native
 
     ref = state.best_feasible["reference"]
@@ -609,6 +610,9 @@ def _verified_best_reference(state, context):
             raise ValueError("Adaptive original retained field changed")
     elif not trusted_reference(source, ref):
         raise ValueError("Adaptive numerical recommendation lost its completed binding")
+    if with_label:
+        number = (_record(source).get("guided") or {}).get("screen_trials_spent")
+        return copy.deepcopy(ref), f"Test {number}" if number else "the retained fit"
     return copy.deepcopy(ref)
 
 
@@ -788,6 +792,38 @@ def prepare_extension(snapshot, expected_offer):
     return _next_child(snapshot, action / "ledger", extension, context, decision)
 
 
+def _outcome_guidance(state, reason, retained):
+    """Derive advice from the verified journal, including older interrupted actions."""
+    names = {
+        "baseline_probe": "original control points",
+        "cp_probe": "additional control points",
+        "motion_probe": "narrower movement kernel",
+    }
+    if reason.startswith("The next controlled stage could not be prepared"):
+        completed = {s["plan"]["purpose"] for s in state.stages if s["status"] == "completed"}
+        missing = [v for k, v in names.items() if k not in completed]
+        cause = ("The control points changed during preparation."
+                 if "changed its declared exact control basis" in reason
+                 else "The next fit could not be prepared.")
+        skipped = " Not tested: " + ", ".join(missing) + "." if missing else ""
+        return False, f"{cause}{skipped} Review {retained} before preparing another correction."
+    if reason.startswith("No qualified controlled capacity/movement contrast"):
+        return False, (f"No comparison improved on {retained} while meeting all checks. "
+                       "Review the marked areas and the numerical warnings before retrying.")
+    if reason == policy.STAGNATION:
+        rows = policy.stagnation_evidence(state)
+        if rows:
+            floor = 100 * state.contract["minimum_improvement"]
+            span = "three comparisons" if len(rows) == 3 else "two successive fit stages"
+            note = (f"Little change over {span}. Worst P95 distance for each remaining area "
+                    f"changed by at most {floor:g}% per stage. Review {retained}. "
+                    "If the anatomy is suitable, keep it and move on to the next specimen.")
+            if state.best_feasible.get("quality_warnings"):
+                note += " The retained fit still has numerical warnings."
+            return True, note
+    return False, ""
+
+
 def presentation(snapshot):
     """Read-only, background-verified effort and retained-result presentation."""
     from diffeoforge import reference_calibration_study as study
@@ -798,12 +834,13 @@ def presentation(snapshot):
     ledger, state, context = _context(mark)
     events = study._load_events(snapshot.study_directory)
     endings = [row for row in events if row["event"] == "adaptive_fit_finished"]
-    recommendation = finished_reference(snapshot) if endings else None
+    recommendation, retained_label = (finished_reference(snapshot, with_label=True)
+                                      if endings else (None, ""))
     expired = state.now >= state.deadline
     historical = bool(state.stages and mark["plan"]["stage_id"]
                       != state.stages[-1]["stage_id"])
     if not endings and (expired or historical):
-        recommendation = _verified_best_reference(state, context)
+        recommendation, retained_label = _verified_best_reference(state, context, with_label=True)
     extension = None
     extension_incomplete = False
     if endings and not historical:
@@ -826,15 +863,16 @@ def presentation(snapshot):
               else "")
     if extension_incomplete:
         reason += " The earlier +300 preparation cannot be safely reopened."
+    stagnated, guidance = _outcome_guidance(state, reason, retained_label)
     joint_status = ""
-    if context["strategy"]["regional_recipe"].get("joint_surface"):
+    if _record(snapshot).get("controls"):
         from diffeoforge.pilot_region_scope import label
 
         errors = state.best_feasible["red_errors"]
         marks = [f"{label(int(key[1:]))} {errors[key]:.3g} (goal ≤{limit:.3g})"
                  for key, limit in state.contract["red_tolerances"].items()]
         phase = {
-            "warm": "Initial joint fit", "continue": "Continue the retained fit",
+            "warm": "Initial marked-area fit", "continue": "Continue the retained fit",
             "baseline_probe": "Compare the starting control points",
             "cp_probe": "Test additional local control points",
             "motion_probe": "Test a narrower movement kernel",
@@ -844,6 +882,7 @@ def presentation(snapshot):
         joint_status = (f"{phase} · {count} control points · movement kernel width {width:.3g}\n"
                         "Retained surface error by mark · " + " · ".join(marks))
     return dict(
+        stagnated=stagnated, guidance=guidance, retained_label=retained_label,
         joint_status=joint_status,
         spent=state.spent, held=state.held, total=state.contract["total_iterations"],
         stage_iterations=mark["plan"]["iterations"], purpose=mark["plan"]["purpose"],
@@ -922,7 +961,8 @@ def _next_child(current, ledger, state, context, decision):
             cp_snapshot = _snapshot(cp_stage["receipt"]["reference"])
             cp_info = _record(cp_snapshot)["controls"]
             basis = _basis(cp_snapshot.study_directory / cp_info["copy"], cp_info["spacing"])
-            args["values"]["deformation_kernel_width"] *= 0.7
+            wide = state.contract.get("probe_profile") == policy.WIDE_PROBES
+            args["values"]["deformation_kernel_width"] *= 0.5 if wide else 0.7
         args["values"]["initial_control_point_spacing"] = basis["spacing"]
     else:
         from diffeoforge.pilot_common_model import EFFORT_VERSION

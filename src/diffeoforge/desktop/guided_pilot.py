@@ -124,36 +124,6 @@ def _regional_check_note(quality, *, capped, approved, starting_choice):
     )
 
 
-def _marked_area_changes(feedback, subjects, target):
-    """Report directional P95 changes on the exact areas of this trial."""
-    from diffeoforge.pilot_region_scope import label
-
-    before = (feedback or {}).get("baseline", [])
-    after = subjects.get(target, {}).get("marked_regions", {}).get("measurements", [])
-    if len(before) != len(after):
-        return []
-    changes = []
-    for index, (left, right) in enumerate(zip(before, after, strict=True)):
-        area = left.get("region") or {}
-        diagonal = left.get("diagonal")
-        if (area != right.get("region") or area.get("purpose", "problem") != "problem"
-                or type(diagonal) not in (int, float) or not math.isfinite(diagonal)
-                or diagonal <= 0):
-            continue
-        directional = []
-        for key in ("original_to_fit_p95", "fit_to_original_p95"):
-            values = [[row.get(key) for row in area.get("repeats", [])]
-                      for area in (left, right)]
-            if all(len(v) == 2 and all(type(x) in (int, float) and math.isfinite(x)
-                                       for x in v) for v in values):
-                baseline, outcome = (max(v) for v in values)
-                directional.append(f"{100 * (outcome - baseline) / diagonal:+.2f} pp")
-            else:
-                directional.append("unavailable")
-        changes.append(f"{label(index)} · " + " / ".join(directional))
-    return changes
-
-
 def _locked_view(window, snapshot, guidance, running):
     from diffeoforge.desktop.pilot_common_model import pin_action
 
@@ -243,6 +213,7 @@ def render(window, prepared):
         _locked_view(window, snapshot, guidance, running)
         return
     bounded_action = guidance.get("bounded_adaptive")
+    advice = bounded_action and bounded_action.get("closed") and bounded_action.get("guidance")
     regional_trial = bool(snapshot.attachment_comparison.get("regional_objective"))
     iterations = snapshot.attachment_comparison.get("iterations")
     strategy = info.get("strategy") or {}
@@ -416,11 +387,14 @@ def render(window, prepared):
             detail.setWordWrap(True)
             effort_layout.addWidget(detail)
         if bounded_action["closed"]:
-            note = QLabel(bounded_action["reason"] + (
-                "" if regional_accepted else " Anatomical review is still required."))
-            note.setObjectName("adaptiveResult")
-            note.setWordWrap(True)
-            effort_layout.addWidget(note)
+            outcome = bounded_action["reason"]
+            if not regional_accepted:
+                outcome = advice or outcome + " Anatomical review is still required."
+            adaptive_note = QLabel(outcome)
+            adaptive_note.setObjectName("adaptiveResult")
+            adaptive_note.setToolTip(bounded_action["reason"])
+            adaptive_note.setWordWrap(True)
+            effort_layout.addWidget(adaptive_note)
     elif regional_trial and not guard_failures and type(iterations) is int and iterations > 0:
         if checkpoint:
             total = checkpoint["total_iterations"]
@@ -716,6 +690,11 @@ def render(window, prepared):
 
     direction_pinned = False
     direction = None if starting_choice else guidance.get("fit_direction")
+    retry_selected = bool(
+        advice and direction and direction.get("explicit_start")
+        and direction["mode"] == "trial" and not regional_accepted
+        and direction["request"].get("bounded_fit_available")
+    )
     deferred = guidance.get("defer_common") or {}
     defer_label = "Review next specimen · " + (deferred.get("target") or "")
     defer_reason = ("This shared-settings check stays open. Prepare the individual fit for "
@@ -742,7 +721,7 @@ def render(window, prepared):
             window, snapshot, guidance.get("common_recovery"), current_target=info.get("target"),
         )
         pin_revision(window, snapshot, guidance, info.get("target"))
-        if direction and not common_flow and not (review and review["pending"]):
+        if direction and not common_flow and (retry_selected or not (review and review["pending"])):
             mode = direction["mode"]
             if mode == "compare":
                 direction_pinned = pin_action(
@@ -863,7 +842,7 @@ def render(window, prepared):
                 or (review and review["pending"])):
             return
         primary = (
-            window.next_step_button if starting_choice else
+            window.next_step_button if starting_choice or (retry_selected and direction_pinned) else
             window.review_next_button if review and review["pending"]
             and not window.review_next_button.isHidden()
             else window.next_step_button if window._guided_footer_action
@@ -890,6 +869,19 @@ def render(window, prepared):
     reviewed_next = valid_next or regional_accepted or (
         direction_pinned and direction.get("explicit_start") and not extension)
     pending_latest = review and review["pending"] and review["kind"] == "current"
+    if retry_selected and direction_pinned:
+        adaptive_note.hide()  # The user has already inspected and chosen the next starting fit.
+    if (advice and pending_latest and not (running or starting_choice or reviewed_next
+            or common_failure or retry_blocked or unresolved or extension)):
+        retained = bounded_action.get("recommendation")
+        if retained and retained["directory"] != str(snapshot.study_directory):
+            # Keep the latest attempt available for its own decision. A retained
+            # fit is a separate, inspectable starting point, never a new approval.
+            pin_action(window, snapshot, "Review saved fit · " + bounded_action["retained_label"],
+                       "bounded_retained", (snapshot.candidates[0].candidate_id, retained),
+                       "Inspect this saved fit and its marks. No fit starts.")
+        window.status.setText(advice)
+        adaptive_note.hide()
     if (bounded_action and bounded_action.get("recommendation") and not running
             and not starting_choice and not reviewed_next
             and not (pending_latest and not extension)
@@ -919,11 +911,15 @@ def render(window, prepared):
             review = None
             window._guided_review_target = None
             window.review_next_button.hide()
-            pin_action(window, snapshot, "Review retained adaptive fit · mark / edit areas",
+            title = ("Review saved fit · " + bounded_action["retained_label"] if advice else
+                     "Review retained adaptive fit · mark / edit areas")
+            pin_action(window, snapshot, title,
                        "bounded_retained", (identifier, retained),
                        "Inspect the verified retained field. Save a starting fit and its marks "
                        "explicitly before preparing another action.")
-            window.status.setText(bounded_action["reason"] + " Review the retained fit.")
+            window.status.setText(advice or bounded_action["reason"] + " Review the retained fit.")
+            if advice:
+                adaptive_note.hide()
 
     # Once a starting method is chosen, its own recovery or continuation takes over.
     screen_methods = snapshot.attachment_comparison.get("methods", {})
@@ -1101,15 +1097,24 @@ def render(window, prepared):
             note.setObjectName("regionalCheckOutcome")
             note.setWordWrap(True)
             layout.addWidget(note)
-            changes = _marked_area_changes(info.get("feedback"), subjects, info["target"])
-            if changes:
+            from diffeoforge.desktop.pilot_area_progress import area_changes
+
+            changes, protected = area_changes(
+                info.get("feedback"), subjects.get(info["target"], {}))
+            if changes or protected:
                 areas = QLabel(
-                    "Marked-area P95 changes (negative means closer). "
-                    "Original to fit / fit to original.\n" + "   |   ".join(changes)
+                    "P95 change in percentage points of the original diagonal · "
+                    "Original → fit / fit → original · Negative means closer"
+                    + ("\nImprove   " + "   |   ".join(changes) if changes else "")
                 )
                 areas.setObjectName("markedAreaP95Changes")
                 areas.setWordWrap(True)
                 layout.addWidget(areas)
+                if protected:
+                    fixed = QLabel("Retain   " + "   |   ".join(protected))
+                    fixed.setObjectName("retainedAreaP95Changes")
+                    fixed.setWordWrap(True)
+                    layout.addWidget(fixed)
         from diffeoforge.guided_density import refinement_for
 
         initialization = refinement_for(snapshot.attachment_comparison, candidate.candidate_id)

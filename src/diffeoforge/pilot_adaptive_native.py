@@ -16,7 +16,13 @@ from pathlib import Path
 import numpy as np
 
 from diffeoforge.mesh import sha256_file
-from diffeoforge.pilot_adaptive_fit import HARD_QUALITY_FLAGS, VERSION, _contract, digest
+from diffeoforge.pilot_adaptive_fit import (
+    HARD_QUALITY_FLAGS,
+    VERSION,
+    WIDE_PROBES,
+    _contract,
+    digest,
+)
 
 PROBES = {"baseline_probe", "cp_probe", "motion_probe"}
 
@@ -494,7 +500,7 @@ def stage_receipt(snapshot, identifier, contract):
 
 
 def residual_basis(root, manifest, record, source, target, *, source_faces=None, target_faces=None,
-                   material=None):
+                   material=None, material_evaluation=None):
     """Construct a declared zero residual probe; never truncate a scientific basis."""
     info = record.get("guided") or {}
     marker = _marker(info)
@@ -503,6 +509,7 @@ def residual_basis(root, manifest, record, source, target, *, source_faces=None,
     from diffeoforge.regional_search import controls
 
     purpose, row = marker["plan"]["purpose"], marker["basis_source"]
+    wide = marker["contract"].get("probe_profile") == WIDE_PROBES
     path = Path(row["path"])
     if (
         not path.is_absolute()
@@ -534,6 +541,7 @@ def residual_basis(root, manifest, record, source, target, *, source_faces=None,
             marker.get("basis_relation") != "unchanged"
             or len(points) <= seed["control_count"]
             or not width < seed["movement_width"]
+            or (wide and width != seed["movement_width"] * .5)
         ):
             raise ValueError("A motion probe must reuse the exact larger CP-arm basis")
         return (
@@ -561,8 +569,17 @@ def residual_basis(root, manifest, record, source, target, *, source_faces=None,
         return points, spacing, None
     if marker.get("basis_relation") != "nested":
         raise ValueError("The control-point probe must declare a nested basis")
-    marks, red, _ = _regions(info, marker["contract"])
-    if info["strategy"].get("regional_recipe", {}).get("joint_surface"):
+    marks, red, fixed = _regions(info, marker["contract"])
+    joint = info["strategy"].get("regional_recipe", {}).get("joint_surface")
+    if wide:
+        from diffeoforge import pilot_probe_sites
+
+        unresolved = [key for key in red
+                      if seed["red_errors"][key] > marker["contract"]["red_tolerances"][key]]
+        additions, fine_spacing, coverage = pilot_probe_sites.additions(
+            source, source_faces, target, target_faces, red, fixed, unresolved, points, width,
+            joint=joint, material=material, evaluation=material_evaluation)
+    elif joint:
         from diffeoforge.regional_joint_surface import control_additions
 
         unresolved = [r for key, r in red.items()

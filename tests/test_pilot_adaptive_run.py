@@ -469,7 +469,8 @@ def test_full_policy_run_reserves_every_arm_and_stays_within600(action):
     assert all(p["strategy"]["anchor"] == action.seed for p in action.args_seen)
     assert probes[1]["strategy"]["adaptive_fit"]["basis_relation"] == "nested"
     assert probes[2]["strategy"]["adaptive_fit"]["basis_relation"] == "unchanged"
-    assert probes[2]["values"]["deformation_kernel_width"] == 0.7
+    assert state.contract["probe_profile"] == policy.WIDE_PROBES
+    assert probes[2]["values"]["deformation_kernel_width"] == 0.5
     assert probes[2]["strategy"]["adaptive_fit"]["basis_source"]["count"] == 3
     finish = [e for e in events if e["event"] == "adaptive_fit_finished"][-1]
     assert (
@@ -478,6 +479,46 @@ def test_full_policy_run_reserves_every_arm_and_stays_within600(action):
     assert orchestration.finished_reference(result) == state.best_feasible["reference"]
     assert [args["spent"] for args in action.args_seen] == list(range(2, 10))
     assert [len(args["history"]) for args in action.args_seen] == list(range(8))
+
+
+def test_quiet_comparisons_recommend_review_without_automatic_approval(action, monkeypatch):
+    original = native.stage_receipt
+
+    def quiet(*args, **kwargs):
+        return dict(original(*args, **kwargs), red_errors={"R0": 9.99})
+
+    monkeypatch.setattr(native, "stage_receipt", quiet)
+    first = orchestration.prepare(action.arguments)
+    result = orchestration.run(action.Runner(first.study_directory))
+    view = orchestration.presentation(result)
+    assert action.launches == [100, 40, 40, 40]
+    assert view["stagnated"] and "2% per stage" in view["guidance"]
+    assert "next specimen" in view["guidance"] and view["retained_label"] in view["guidance"]
+    assert not result.visual_reviews
+
+
+def test_interrupted_comparison_explains_missing_probes_and_preserves_choice(action, monkeypatch):
+    from diffeoforge.guided_working_fit import _interrupted_comparison
+
+    original = native.stage_receipt
+
+    def worse(*args, **kwargs):
+        return dict(original(*args, **kwargs), red_errors={"R0": 10.1})
+
+    def refuse(*args, **kwargs):
+        raise ValueError("Adaptive child changed its declared exact control basis")
+
+    monkeypatch.setattr(native, "stage_receipt", worse)
+    first = orchestration.prepare(action.arguments)
+    monkeypatch.setattr(orchestration, "_next_child", refuse)
+    result = orchestration.run(action.Runner(first.study_directory))
+    view = orchestration.presentation(result)
+    assert action.launches == [100] and not view["stagnated"]
+    assert "control points changed" in view["guidance"] and "narrower" in view["guidance"]
+    assert _interrupted_comparison(result, action.seed, action.marks)
+    assert not _interrupted_comparison(result, action.seed, action.marks[:1])
+    assert not _interrupted_comparison(result, {}, action.marks)
+    assert not result.visual_reviews
 
 
 def test_finished_adaptive_can_prepare_exact_single300_with_normal_saved_pointer(action):

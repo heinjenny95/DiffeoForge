@@ -300,6 +300,10 @@ def proposal(snapshot, identifier, data, *, symptom=None):
                        for r in data['context']['cases'])
     contrast = bool(evidence and len(cases) >= 2 and not tested_other
                     and any(r.get('outcome') in {'same', 'worse', 'rejected'} for r in cases))
+    # Keep a freshly reselected starting fit eligible for the missing control
+    # comparison. Switching method here would only offer a single trial.
+    if data.get("retry_comparison"):
+        coarse_other = contrast = False
     current_surface = retained_surface or (
         (data['current'].metrics or {}).get('attachment_comparison', {})
         .get('subjects', {}).get(reference['target'], {}))
@@ -630,6 +634,7 @@ def proposal(snapshot, identifier, data, *, symptom=None):
     return dict(
         goal="regional",
         bounded_fit_available=bounded_available,
+        retry_comparison=bool(bounded_available and data.get("retry_comparison")),
         bounded_fit_note=bounded_note,
         title=("Improve marked areas on the shared starting basis" if shared_first else
                "Improve remaining areas while retaining local detail" if recovery else
@@ -907,9 +912,11 @@ def bind(root, manifest, record):
         ]:
             shutil.copyfile(root / row["copy"], path.parent / row["copy"])
         data["residual"] = residual
-        from diffeoforge.regional_material_support import bind as bind_material_support
+        # The adaptive residual already has its exact ordered basis. Material
+        # coverage would add and sort rows even on the unchanged comparison.
+        if not bounded:
+            from diffeoforge.regional_material_support import bind as bind_material_support
 
-        if not (bounded and recipe.get("joint_surface")):
             record = bind_material_support(root, manifest, record, data, path.parent)
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     declaration["sha256"] = sha256_file(path)

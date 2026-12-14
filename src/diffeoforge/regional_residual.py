@@ -53,12 +53,16 @@ def bind(root, manifest, record, recipe, *, source_grid=None):
 
     from diffeoforge import reference_calibration_study as study
     from diffeoforge.guided_feedback import verify_reference
+    from diffeoforge.pilot_adaptive_run import marker as adaptive_marker
     from diffeoforge.reference_fit_search import control_grid
     from diffeoforge.regional_evaluation import endpoint
     from diffeoforge.regional_fit import _save
     from diffeoforge.result_report import collect_run_report
     from diffeoforge.surface_io import load_surface_mesh
 
+    bounded = adaptive_marker(record)
+    if bounded and bounded["plan"]["initialization"] != "zero_residual":
+        raise ValueError("An adaptive warm field cannot switch to a new residual basis")
     ref = record["refinement"]["reference"]
     parent = verify_reference(ref)
     candidate = next(c for c in parent.candidates if c.candidate_id == ref["candidate_id"])
@@ -130,9 +134,8 @@ def bind(root, manifest, record, recipe, *, source_grid=None):
     source = load_surface_mesh(path)
     copied = root / "residual-source.vtk"
     _save(copied, source.geometry.vertices, source.geometry.triangles)
-    controls, spacing = control_grid(source.metadata.bounds, target=1000)
     coverage = None
-    if recipe.get('control_support') == 'source-target-coverage-v1':
+    if not bounded and recipe.get('control_support') == 'source-target-coverage-v1':
         from diffeoforge.regional_search import controls as supported_controls
 
         target = next(r for r in manifest['inputs']['subjects'] if r['filename'] == ref['target'])
@@ -147,16 +150,18 @@ def bind(root, manifest, record, recipe, *, source_grid=None):
         controls, spacing, coverage = supported_controls(
             source.geometry.vertices, original.geometry.vertices,
             regions, width, **options)
-    from diffeoforge.pilot_adaptive_run import marker as adaptive_marker
-
-    bounded = adaptive_marker(record)
-    if bounded and bounded["plan"]["initialization"] == "zero_residual":
+    elif not bounded:
+        controls, spacing = control_grid(source.metadata.bounds, target=1000)
+    else:
+        from diffeoforge.pilot_adaptive_fit import WIDE_PROBES
         from diffeoforge.pilot_adaptive_native import residual_basis
 
         target = next(r for r in manifest['inputs']['subjects'] if r['filename'] == ref['target'])
         original = load_surface_mesh(root / target['copy'])
         material = None
-        if (bounded["plan"]["purpose"] == "cp_probe" and recipe.get("joint_surface")
+        wide = bounded["contract"].get("probe_profile") == WIDE_PROBES
+        needs_anchor = recipe.get("joint_surface") or (wide and bounded["contract"]["green_limits"])
+        if (bounded["plan"]["purpose"] == "cp_probe" and needs_anchor
                 and bounded["seed_reference"] != ref):
             anchor = bounded["seed_reference"]
             human = verify_reference(anchor)
@@ -175,7 +180,7 @@ def bind(root, manifest, record, recipe, *, source_grid=None):
         controls, spacing, coverage = residual_basis(
             root, manifest, record, source.geometry.vertices, original.geometry.vertices,
             source_faces=source.geometry.triangles, target_faces=original.geometry.triangles,
-            material=material)
+            material=material, material_evaluation=evaluation)
     control_path = root / "residual-controls.txt"
     np.savetxt(control_path, controls, fmt="%.17g")
     residual = dict(

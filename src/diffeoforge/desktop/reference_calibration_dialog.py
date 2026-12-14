@@ -815,6 +815,11 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
             toggles.insertWidget(2, self.saved_comparison.toggle)
             layout.addWidget(self.saved_comparison, 1)
             self.finished.connect(self.saved_comparison.loader.cancel)
+        if compact_review and not self._common_review and guided_feedback_context:
+            from diffeoforge.desktop.pilot_area_progress import add_review_progress
+
+            add_review_progress(
+                layout, guided_feedback_context, getattr(self, "saved_comparison", None))
         canvas_help = QLabel(
             "Controls: drag to rotate; right-drag to pan; use the mouse wheel to "
             "zoom; double-click to reset the view."
@@ -1027,6 +1032,9 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
             quality = QLabel(
                 "Check the overall shape and relevant local details. Missing or distorted "
                 "features mean Needs improvement; the method can still be a starting point.")
+            if (guided_feedback_context or {}).get("adaptive_guidance"):
+                quality.setText(guided_feedback_context["adaptive_guidance"])
+                quality.setObjectName("adaptiveReviewGuidance")
             if self._common_review:
                 label = self._common_review["current_label"]
                 self.setWindowTitle("Review common-model fit")
@@ -5194,6 +5202,9 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         root = self.study_directory
         self.status.show()
         self.status.setText("Preparing comparison in background… The pilot can continue.")
+        view = getattr(self, "_prepared_view", None)
+        bounded = ((view.guidance or {}).get("bounded_adaptive") or {}
+                   if view and view.snapshot.study_directory == root else {})
 
         def prepare():
             from diffeoforge.desktop.guided_feedback import prepare_context
@@ -5207,6 +5218,9 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 if current != candidate:
                     raise ValueError("Saved comparison identity changed; reopen the option")
                 context = prepare_context(snapshot, current.candidate_id)
+                if (context and bounded.get("closed") and bounded.get("guidance")
+                        and not snapshot.visual_reviews.get(current.candidate_id)):
+                    context["adaptive_guidance"] = bounded["guidance"]
                 return (
                     snapshot, collect_calibration_qc_pairs(root, current),
                     normalized_candidate_subject_fit(snapshot, current),

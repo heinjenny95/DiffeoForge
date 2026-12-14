@@ -66,6 +66,22 @@ def edits(snapshot, identifier, target):
         yield event["region_edit"]["recorded_at"], rows.get(target, []), target in cleared
 
 
+def _interrupted_comparison(snapshot, reference, marks):
+    """A failed comparison did not test a different attachment method."""
+    from diffeoforge.pilot_adaptive_run import marker
+
+    record = getattr(snapshot, "attachment_comparison", None) or {}
+    bounded = marker(record)
+    if not bounded or bounded["seed_reference"] != reference:
+        return False
+    if (record["guided"].get("feedback") or {}).get("regions") != marks:
+        return False
+    end = next((e for e in reversed(study._load_events(snapshot.study_directory))
+                if e["event"] == "adaptive_fit_finished"), None)
+    return bool(end and end["best_reference"] == reference and not end["held_iterations"]
+                and end["reason"].startswith("The next controlled stage could not be prepared"))
+
+
 def inputs(snapshot, identifier, context, *, verified=None):
     from diffeoforge.guided_search import inputs as search_inputs
 
@@ -78,6 +94,7 @@ def inputs(snapshot, identifier, context, *, verified=None):
     if not ref:
         raise ValueError("Choose a saved starting fit first")
     parent = feedback.verify_reference(ref)
+    data["retry_comparison"] = _interrupted_comparison(snapshot, ref, data["regions"])
     candidate = next(c for c in parent.candidates if c.candidate_id == ref["candidate_id"])
     # Keep the full search history/marks, but measure and plan from the selected
     # geometry. A newer failed result is neither the current seed nor its quality.

@@ -537,9 +537,24 @@ def _selected_start_direction(snapshot, context, chosen):
         return None
     identifier, reference = chosen["editing_candidate_id"], chosen["reference"]
     data = context["feedback"].get(identifier) or {}
-    if not context["allowed"].get(identifier) or reference["target"] != info["target"]:
+    if reference["target"] != info["target"]:
         return None
+    if not context["allowed"].get(identifier):
+        # The latest attempted fit can remain unreviewed. Only the earlier
+        # independently inspected, explicitly reselected fit may seed a retry.
+        proposals = context["working_proposals"].get(identifier) or {}
+        if (chosen.get("event") != "guided_starting_fit_selected"
+                or chosen.get("inspected_subjects") != [info["target"]]
+                or not chosen.get("display_scopes", {}).get(info["target"])
+                or reference["directory"] == str(snapshot.study_directory)
+                or not any(p.get("retry_comparison") and p["initialization_reference"] == reference
+                           for p in proposals.values())):
+            return None
     parent = verify_reference(reference)
+    if not context["allowed"].get(identifier):
+        # A retained adaptive fit can be inspected on the later study. The
+        # verified reference and this explicit inspection bind the same field.
+        _candidate(parent, reference["candidate_id"], allow_unreviewed=True)
     choice = next(row for row in data["choices"] if row["reference"] == reference)
     if chosen.get("confirm_retention"):
         return dict(mode="return", identifier=identifier, current=reference,

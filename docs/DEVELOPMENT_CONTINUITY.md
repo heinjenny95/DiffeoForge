@@ -1,5 +1,20 @@
 # Development continuity
 
+## dev259 — adaptive comparisons and local progress
+
+New bounded corrections preserve the exact control points of the reference
+comparison. The next comparison adds local controls on both surfaces at
+unresolved marks. The last uses those same controls at half the original
+movement width. The 600-iteration allowance, two-hour deadline, protection
+checks and user review remain in force. Existing actions keep their policies.
+
+The pilot shows both P95 directions per mark and separates protected areas.
+It distinguishes little measured change from a failed preparation. When the
+comparison could not be prepared, review and reselect the saved starting fit
+with its marks to prepare a new correction. The failed attempt stays available.
+No scientific run or anatomical approval follows automatically.
+See [bounded adaptive correction](BOUNDED_ADAPTIVE_CORRECTION.md).
+
 ## dev258 — pilot corrections and comparisons
 
 Adaptive preparation writes compact UTF-8 action metadata and checks the byte

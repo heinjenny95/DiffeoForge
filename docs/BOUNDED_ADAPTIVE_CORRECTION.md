@@ -32,6 +32,33 @@ tests start from the same retained field; new residual coefficients start at
 zero. An improving feasible field can continue in bounded blocks. Stalling alone
 does not establish that control-point count caused a poor fit.
 
+### Local controls and progress in new actions
+
+From dev259, new actions seal the `wide-local-v1` profile. The reference
+comparison reuses the exact ordered control points. Automatic material
+coverage cannot add or reorder points in a declared comparison. The second
+test fills unoccupied grid cells at every unresolved mark on the source
+and target surfaces. Initial spacing is one fifth of the movement width.
+The grid can be finer for occupied patches or coarser to stay within 2,000
+total controls. If no complete grid fits, preparation stops. The third test
+reuses the second grid and halves the incoming movement width. Older actions
+without this profile keep their original decision and kernel rules.
+
+A plateau requires either all three tests from the same field or two
+successive continuation blocks after the comparison, with the first result
+used to start the second. Each counted stage must have accepted updates,
+pass numerical and preservation checks and have no quality warnings. For
+each unresolved mark the worst repeated bidirectional P95 must stay within
+2% of its own starting value per stage. Crossing a target or a larger change
+in either direction rules out that diagnosis. The percentage is relative
+to the starting distance. It is separate from atlas stopping criteria.
+
+The pilot recommends inspecting the retained fit and moving on if its anatomy
+is suitable. Failed preparation, exhausted effort and checks that rule out a
+fit have their own reasons. The display reports missing comparisons and lets
+the researcher choose a retained fit without approving a later failed attempt.
+These comparisons cannot establish a global optimum or anatomical adequacy.
+
 Every stage, including a discarded test, consumes the same action allowance.
 Preparation, fixed-field evaluation, fitting and checks share a two-hour deadline.
 A hash-chained durable ledger reserves work before native dispatch. An unresolved
