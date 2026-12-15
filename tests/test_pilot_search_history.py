@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import pytest
 from test_iterative_search_policy import _binding, _initial, _run
-from test_pilot_adaptive_fit import create, h
+from test_pilot_adaptive_fit import baseline, contract, create, h
 
 from diffeoforge import pilot_adaptive_fit as policy
 from diffeoforge.pilot_search_history import follow_history
@@ -41,6 +41,24 @@ def test_reverses_detrimental_weight_but_preserves_the_original_profile(tmp_path
     assert new["purpose"] == "refine_probe" and new["width_factor"] == .5
     assert new["red_weights"] == dict(A=1., B=1., C=.5)
     assert "worsened C" in new["reason"]
+
+
+def test_weight_reversal_leaves_room_for_first_width_on_dense_basis(tmp_path):
+    c = contract(probe_profile=policy.HISTORY_PROBES, wall_seconds=None, separate_weights=False)
+    path = tmp_path / "action"
+    seed = dict(baseline(c), control_count=1950)
+    state = policy.create_ledger(path, c, baseline=seed, now=100.)
+    for errors in [(8.4, 7.7, 4.5), (7.9, 7.6, 4.1), (8.1, 7.7, 4.3)]:
+        state = _run(path, state, errors)
+    assert [s["plan"]["purpose"] for s in state.stages] == [
+        "warm", "baseline_probe", "weight_probe"]
+    plan = policy.next_decision(state)
+    assert plan["purpose"] == "radius_probe" and plan["width_factor"] < 1.
+    assert plan["red_weights"] == dict(A=1., B=1., C=1.)
+    assert plan["seed"] == state.stages[1]["plan"]["seed"]
+    assert policy.next_decision(policy.load_ledger(path, now=state.now)) == plan
+    after = _run(path, state, (7.2, 7.55, 3.8))
+    assert after.best_feasible == after.stages[-1]["receipt"]
 
 
 def test_no_reverse_on_tradeoff_or_unequal_effort(tmp_path):

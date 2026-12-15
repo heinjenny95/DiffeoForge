@@ -212,7 +212,9 @@ Older actions and their extensions use the policy recorded at preparation.
 
 A weight probe that worsens an unresolved area beyond the improvement
 threshold without helping another area can prompt a probe in the opposite
-direction. After a new baseline, history can redirect a proposed repeat of
+direction. This shortcut only applies after a movement width probe. It leaves
+room for the first width comparison on an already dense control grid.
+After a new baseline, history can redirect a proposed repeat of
 a measured loss. The evidence must come from qualified pairs in this action
 with identical starting fields within each pair, equal iteration allowances
 and equal accepted effort. The physical grid and all settings except one

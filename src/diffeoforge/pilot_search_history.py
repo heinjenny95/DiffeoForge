@@ -91,6 +91,11 @@ def reverse_weight(state, rows, last, center, keys):
     """Test the other side of a weight that worsened an isolated comparison."""
     if last is center or last not in rows or last["plan"]["purpose"] != "weight_probe":
         return None
+    # Without a denser grid, reversing the first weight immediately can
+    # trigger re-centering before the pilot ever compares movement widths.
+    if not any(s["plan"]["purpose"] in ("motion_probe", "radius_probe")
+               for s in state.stages):
+        return None
     current = center["receipt"]
     settings = _settings(current)
     for axis, (_, sign, _, _) in _observations([center, last], state.contract, settings,
