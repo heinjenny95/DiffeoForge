@@ -204,6 +204,17 @@ Running out of alternatives, budget or time alone does not establish a
 plateau. A separate +300 continuation, when available, retains the objective
 and weights of the selected fit. The user still reviews anatomy.
 
+### Reading marked patch distances
+
+For joint surface corrections, **Retained fit by area** reports Patch P95.
+It compares the same material faces at each endpoint with the marked target
+faces. If a tip was missing at the start, the pilot can infer a source patch
+by growing it across adjacent faces. After deformation that patch can extend
+past the target mark even when the complete surfaces coincide. The reverse
+distance can then remain above target. Inspect the patch boundary and the
+whole fit before interpreting the residual as a protrusion. This distinction
+does not change the measured distances, selection rules or review requirement.
+
 ### Matched trial history in dev269
 
 New actions record `history-local-v6`. The v5 budget, stopping rules,

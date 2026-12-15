@@ -177,5 +177,11 @@ def test_direction_advice_uses_retained_evidence_and_no_report_while_unresolved(
     a, b, c = report(state)
     assert "missed projection" in a["text"] and "extends beyond" in b["text"]
     assert "Original to fit" not in c["text"]
+    before = deepcopy(policy.next_decision(state))
+    left, right, _ = report(state, joint=True)
+    assert "Patch P95" in left["text"] and "part of the mark" in left["text"]
+    assert "full surfaces match" in right["text"] and "patch boundary" in right["text"]
+    assert "Patch P95" not in a["text"] and "Patch P95" not in b["text"]
+    assert policy.next_decision(state) == before
     assert report(replace(state, held=40)) == []
     assert report(replace(state, stages=(*state.stages, {"status": "aborted"}))) == []

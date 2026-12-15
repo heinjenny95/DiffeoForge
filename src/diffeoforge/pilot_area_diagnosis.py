@@ -75,7 +75,7 @@ def _within(before, after, key, floor):
     return start * (1 - floor) <= after["red_errors"][key] <= start * (1 + floor)
 
 
-def report(state):
+def report(state, *, joint=False):
     if (not state.stages or state.held
             or any(p["status"] != "completed" for p in state.stages)):
         return []
@@ -120,7 +120,8 @@ def report(state):
         else:
             status = "Above target"
             advice = "No clear improvement yet."
-        parts = [f"{area_name(key)} · {status} · P95 {initial:.3g} → {value:.3g} "
+        metric = "Patch P95" if joint else "P95"
+        parts = [f"{area_name(key)} · {status} · {metric} {initial:.3g} → {value:.3g} "
                  f"(target ≤{target:.3g}).", advice]
         if conflict and value > target:
             parts.append(f"A trial reduced the error here, but {conflict}.")
@@ -128,7 +129,13 @@ def report(state):
         if pair:
             forward, reverse = pair["original_to_fit_p95"], pair["fit_to_original_p95"]
             parts.append(f"Original to fit {forward:.3g} · fit to original {reverse:.3g}.")
-            if forward > target >= reverse:
+            if joint and reverse > target >= forward:
+                parts.append("Check the fitted patch boundary. It can extend past the mark "
+                             "even when the full surfaces match.")
+            elif joint and forward > target >= reverse:
+                parts.append("Check the original tip and the fitted patch boundary. "
+                             "The patch may cover only part of the mark.")
+            elif forward > target >= reverse:
                 parts.append("Look for a missed projection on the original.")
             elif reverse > target >= forward:
                 parts.append("Check where the reconstruction extends beyond the original.")

@@ -993,8 +993,10 @@ def presentation(snapshot):
     status = _search_status(mark, state.best_feasible if recommendation else None)
     if status and not historical and not resume_checks:
         from .pilot_area_diagnosis import report
+        from .regional_joint_surface import VERSION as JOINT_SURFACE
 
-        status["area_diagnosis"] = report(state)
+        recipe = context.get("strategy", {}).get("regional_recipe") or {}
+        status["area_diagnosis"] = report(state, joint=recipe.get("joint_surface") == JOINT_SURFACE)
     joint_status = ""
     if _record(snapshot).get("controls"):
         from diffeoforge.pilot_region_scope import label

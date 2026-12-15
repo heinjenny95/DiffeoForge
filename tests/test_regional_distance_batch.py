@@ -154,3 +154,30 @@ def test_bad_second_result_never_returns_partial_measurements(monkeypatch, bad):
     v, f = _plane(0).vertices, _plane(0).triangles
     with pytest.raises((ValueError, RuntimeError), match="Incomplete|Nonfinite"):
         search.independent_surface_distances([([v[:1]], v, f)] * 2)
+
+
+def test_exact_surface_can_still_have_a_reverse_patch_residual():
+    """A missing projection can start with more inferred faces than the marked tip."""
+    from diffeoforge import pilot_regions
+
+    n = 49
+    y, x = np.indices((n, n))
+    x, y = x.ravel() / (n - 1), y.ravel() / (n - 1)
+    a = np.arange(n * n).reshape(n, n)[:-1, :-1].ravel()[:, None]
+    faces = np.vstack((a + [0, 1, n], a + [1, n + 1, n]))
+    tips = sum(np.maximum(0, 1 - np.hypot(x - t, y - .5) / .12) for t in (.25, .75))
+
+    def shape(height):
+        return SimpleNamespace(vertices=np.column_stack([x, y, height * tips]), triangles=faces)
+
+    original, short = shape(.30), shape(.075)
+    marks = [dict(center=[t, .5, .30], radius=.16) for t in (.25, .75)]
+    patches, = joint.measure_fields(original, short, marks, original)
+    whole = pilot_regions.measure(original, original, marks)
+    for patch, surface in zip(patches, whole, strict=True):
+        assert patch["reverse_selected_faces"] > patch["selected_faces"]
+        for pair in patch["repeats"]:
+            assert pair["original_to_fit_p95"] < 1e-8
+            assert pair["fit_to_original_p95"] > .01
+        for pair in surface["repeats"]:
+            assert max(pair["original_to_fit_p95"], pair["fit_to_original_p95"]) < 1e-8
