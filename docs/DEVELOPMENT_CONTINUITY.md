@@ -1,5 +1,22 @@
 # Development continuity
 
+## dev268 — pilot decisions and matched comparisons
+
+New corrections use [response-local-v5](BOUNDED_ADAPTIVE_CORRECTION.md#response-to-local-errors-from-dev268).
+The pilot tests combinations of settings that helped different areas, reports
+per-area progress and can stop a flat search earlier. Prepared actions retain
+their recorded search policy. Review remains explicit.
+
+**Compare settings across forms** summarizes comparable ordinary fits using
+verified history. Missing, provisional and conflicting evidence remains visible.
+Chat follows the active recommendation after a setback. Repeated selections
+and stale callbacks have [dedicated checks](PILOT_DEAD_END_CHECKS.md).
+
+The [offline strategy comparison](PILOT_STRATEGY_COMPARISON.md) evaluates
+three sets of final reconstructions and supports a separate held-out cohort.
+Synthetic regression checks cover routing, search and measurement. Native
+performance and anatomical benefit on independent data remain to be tested.
+
 ## dev267 — pilot recovery and verification
 
 Choosing a different recovery test updates the pilot footer and chat together.

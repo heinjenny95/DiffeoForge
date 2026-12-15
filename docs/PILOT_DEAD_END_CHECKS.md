@@ -1,5 +1,26 @@
 # Pilot workflow and recovery checks
 
+## Pilot transitions in dev268
+
+- Save an unchanged fit and its unchanged marks twice. When an adjustment
+  exists, expose it. When no adjustment remains, explain the pause and
+  leave editing and earlier results available.
+- Ask about a worse fit, then ask for an explicit comparison. Verify the
+  first request follows current guidance and the second opens comparison.
+  Change the selected adjustment while chat or a saved-fit chooser is open.
+  A stale click must leave the new action untouched.
+- Open **Compare settings across forms** after ordinary checks on at least
+  two specimens. Check the same settings on matched forms, a missing form,
+  a reversal in the worst area and an unreviewed result. The table shows
+  repeated P95 distances, high P99 and regional error in percent of the
+  original diagonal. Learned starts stay descriptive. Only comparable
+  reviewed, qualified fresh starts support a preference. No selection
+  updates a common-model approval or starts a fit.
+- Exercise a flat area alongside an improving one and a trial that improves
+  both at the expense of protected material. Inspect the retained fit and
+  its per-area summary after reopening. Missing evidence cannot establish
+  a plateau. Verify the recorded decision again before the next dispatch.
+
 ## Repeated decisions and corrections
 
 1. Reject a result. Compare the highlighted working-fit action and the chat

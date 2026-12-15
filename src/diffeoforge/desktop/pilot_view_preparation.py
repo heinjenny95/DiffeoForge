@@ -100,7 +100,12 @@ def _guidance(snapshot, manifest, *, local_worker=False):
             checks = pilot_execution_recovery.check_offer(snapshot, qualification)
             if checks:
                 return {"recovered_checks": checks}
-        context = state(snapshot)
+        verified_batches = []
+        if (locked or local_worker or qualification or not info.get("history")
+                or getattr(snapshot, "status", None) == "running"):
+            context = state(snapshot)
+        else:
+            context = state(snapshot, _verified_batches=verified_batches)
         context['qualification_pending'] = qualification
         context["guard_failures"] = {
             c.candidate_id: failure for c in snapshot.candidates
@@ -153,9 +158,12 @@ def _guidance(snapshot, manifest, *, local_worker=False):
             result['regional_scope'] = summary(read_plan(dict(project=dict(
                 parameter_provenance=dict(regional_fit=declaration)))))
         if not (locked or local_worker or qualification or context["guard_failures"]):
+            from diffeoforge.pilot_cohort_comparison import prepare as compare_cohort
             from diffeoforge.pilot_next_step import prepare
 
             prepare(snapshot, result)
+            if verified_batches and (comparison := compare_cohort(snapshot, verified_batches)):
+                result["cohort_comparison"] = comparison
         return result
     return None
 

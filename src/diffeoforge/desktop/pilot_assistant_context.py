@@ -12,21 +12,27 @@ def open_chat(window):
     view = window._prepared_view
     if not view or window._view_loading or window._view_closed:
         return
-    context, callbacks = context_for_view(window, view)
+    # Choosing an adjustment can repurpose the same footer button without
+    # replacing the view. A previous inspection must never prepare that trial.
+    route = getattr(window, "_pilot_route", None)
+    footer = window._guided_footer_action
 
     def invoke(action):
         if (window._prepared_view is not view
+                or getattr(window, "_pilot_route", None) is not route
+                or window._guided_footer_action is not footer
                 or window.study_directory != view.snapshot.study_directory
                 or window._view_loading or window._view_closed or window._review_saving
-                or window._worker or window._restoring_search):
+                or window._worker is not None or window._restoring_search):
             window.status.setText("Pilot state changed. Reopen Pilot chat for the current actions.")
         elif action in callbacks:
             callbacks[action]()
 
+    context, callbacks = context_for_view(window, view, invoke=invoke)
     return show(window, context, reply=reply, invoke=invoke)
 
 
-def context_for_view(window, view):
+def context_for_view(window, view, *, invoke=None):
     snapshot, guidance = view.snapshot, view.guidance
     running = window._worker is not None or window._restoring_search
     record = snapshot.attachment_comparison
@@ -155,8 +161,14 @@ def context_for_view(window, view):
             options = [labels[key] for key in history]
             selected, ok = QInputDialog.getItem(
                 window, "Saved fits", "Choose a starting fit", options, editable=False)
-            if ok:
-                callbacks[history[options.index(selected)]]()
+            if ok and selected in options:
+                # The modal chooser runs a nested event loop. Recheck the
+                # pilot after it returns, just like an ordinary chat click.
+                action = history[options.index(selected)]
+                if invoke is not None:
+                    invoke(action)
+                else:
+                    callbacks[action]()
 
         if history:
             offer("history", "Saved fits", choose_saved)

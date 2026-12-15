@@ -212,7 +212,7 @@ class UnmeasuredRedBaseline(ValueError):
     """A red area's saved field has no surface samples in one direction."""
 
 
-def _red_baseline(feedback):
+def _red_baseline(feedback, pairs=None):
     rows, baseline = feedback["regions"], feedback.get("baseline") or []
     errors = {}
     missing_surface = False
@@ -244,6 +244,9 @@ def _red_baseline(feedback):
                 values.append(value)
         if values:
             errors[f"R{index}"] = max(values)
+            if pairs is not None and not missing_surface:
+                pairs[f"R{index}"] = {key: max(row[key] for row in repeats)
+                                      for key, _, _ in directions}
     if missing_surface:
         raise UnmeasuredRedBaseline(
             "A red area has no surface samples in one direction. Reopen the pilot guidance "
@@ -261,7 +264,7 @@ def has_bidirectional_baseline(regions, measurements):
     return True
 
 
-def prepare(arguments, *, wall_seconds=None, probe_profile=policy.ITERATIVE_PROBES):
+def prepare(arguments, *, wall_seconds=None, probe_profile=policy.RESPONSE_PROBES):
     """Prepare one NEW bounded action from freshly verified normal batch arguments."""
     action_started = time.time()
     if wall_seconds is not None and (
@@ -347,8 +350,9 @@ def prepare(arguments, *, wall_seconds=None, probe_profile=policy.ITERATIVE_PROB
         preference=None,
     )
     args["strategy"] = strategy
+    pairs = {} if probe_profile == policy.RESPONSE_PROBES else None
     red_errors = _red_baseline(dict(args["feedback"], baseline=measurements)
-                               if joint else args["feedback"])
+                               if joint else args["feedback"], pairs)
     if wall_seconds is not None and time.time() >= action_started + wall_seconds:
         raise ValueError("The adaptive preparation used its wall allowance; no child was prepared")
     parent = Path(args.get("destination_parent") or args["source"].study_directory.parent).resolve()
@@ -370,7 +374,7 @@ def prepare(arguments, *, wall_seconds=None, probe_profile=policy.ITERATIVE_PROB
     from diffeoforge.reference_varifold import PROFILE
 
     runtime = field.get("config", {}).get("runtime", {})
-    fused = (probe_profile == policy.ITERATIVE_PROBES and ref["method"] == "varifold"
+    fused = (probe_profile in policy.ITERATIVE_PROFILES and ref["method"] == "varifold"
              and runtime.get("device") == "cuda" and runtime.get("kernel_backend") == "keops")
     contract = policy.create_contract(
         action_id=action.name,
@@ -399,7 +403,7 @@ def prepare(arguments, *, wall_seconds=None, probe_profile=policy.ITERATIVE_PROB
         probe_profile=probe_profile,
         execution_profile=PROFILE if fused else None,
         **({"separate_weights": joint or supports_material_terms(recipe, marks)}
-           if probe_profile == policy.ITERATIVE_PROBES else {}),
+           if probe_profile in policy.ITERATIVE_PROFILES else {}),
         now=action_started,
     )
     baseline = native.baseline_receipt(
@@ -410,6 +414,8 @@ def prepare(arguments, *, wall_seconds=None, probe_profile=policy.ITERATIVE_PROB
         regions=marks,
         **({"recipe": recipe} if joint else {}),
     )
+    if pairs is not None:
+        baseline["red_directions"] = pairs
     baseline.update(reference=copy.deepcopy(ref), preparation_sha256=policy.digest(template))
     _create_action(action, template)
     state = policy.create_ledger(action / "ledger", contract, baseline=baseline)
@@ -741,6 +747,8 @@ def _verify_extension_parent(ledger, state, context):
         or state.baseline != _extension_baseline(parent, context)
         or policy.search_enabled(parent.contract) != policy.search_enabled(state.contract)
         or policy.iterative_search(parent.contract) != policy.iterative_search(state.contract)
+        or (policy.iterative_search(parent.contract)
+            and parent.contract["probe_profile"] != state.contract["probe_profile"])
         or parent.contract.get("separate_weights") != state.contract.get("separate_weights")
         or parent.contract.get("execution_profile") != state.contract.get("execution_profile")
         or any(state.contract[key] != parent.contract[key] for key in (
@@ -983,6 +991,10 @@ def presentation(snapshot):
         reason += " The earlier +300 preparation cannot be safely reopened."
     stagnated, guidance = _outcome_guidance(state, reason, retained_label)
     status = _search_status(mark, state.best_feasible if recommendation else None)
+    if status and not historical and not resume_checks:
+        from .pilot_area_diagnosis import report
+
+        status["area_diagnosis"] = report(state)
     joint_status = ""
     if _record(snapshot).get("controls"):
         from diffeoforge.pilot_region_scope import label
@@ -1010,9 +1022,9 @@ def presentation(snapshot):
             prefix, weight = "", ""
         else:
             prefix = f"{phase} · "
-        joint_status = (f"{prefix}{count} control points · movement kernel width {width:.3g}"
-                        f"{weight}\n"
-                        "Retained surface error by mark · " + " · ".join(marks))
+        joint_status = f"{prefix}{count} control points · movement kernel width {width:.3g}{weight}"
+        if not status.get("area_diagnosis"):
+            joint_status += "\nRetained surface error by mark · " + " · ".join(marks)
     return dict(
         **status,
         stagnated=stagnated, guidance=guidance, retained_label=retained_label,

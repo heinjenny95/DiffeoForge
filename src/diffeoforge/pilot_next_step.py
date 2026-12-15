@@ -75,12 +75,15 @@ def decide(*, available, action, running=False, pending=False, preferred_retry=F
                                 "revise the saved areas. No change was made to the fit.")
             return Decision("pause", "Alignment checked. No other adjustment is available "
                             "for this selection. Review the saved results before continuing.")
-        if "adjust" in available and (action == "common_retained" or (
-                repeated and action in {"fit_direction_compare", "fit_direction_working",
-                                        "fit_direction_inputs"})):
-            if action == "common_retained":
-                # Keep the exact test number and the evidence against another common trial.
-                return Decision("adjust", common_reason)
+        if action == "common_retained" and "adjust" in available:
+            # Keep the exact test number and the evidence against another common trial.
+            return Decision("adjust", common_reason)
+        if repeated and action in {"fit_direction_compare", "fit_direction_working",
+                                   "fit_direction_inputs"}:
+            if "adjust" not in available:
+                return Decision("pause", "The same fit and areas were saved twice. No other "
+                                "adjustment is available for this selection. You can still "
+                                "review the saved fit or edit the areas.")
             return Decision("adjust", "The same fit and areas were saved twice. "
                             "Try a different adjustment.")
         return Decision("next")

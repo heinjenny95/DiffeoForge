@@ -43,7 +43,7 @@ from diffeoforge.desktop.calibration_comparison_widget import (
 from diffeoforge.desktop.full_review_policy import FullGeometryReviewMixin
 from diffeoforge.desktop.info_disclosure import InfoDisclosure
 from diffeoforge.desktop.notifications import notify
-from diffeoforge.desktop.pilot_adaptive_display import adaptive_phase
+from diffeoforge.desktop.pilot_adaptive_display import adaptive_phase, progress_description
 from diffeoforge.desktop.pilot_view_preparation import prepare_pilot_view
 from diffeoforge.desktop.preview_mesh_loader import PreviewMeshLoader
 from diffeoforge.desktop.reference_calibration_presentation import (
@@ -4506,7 +4506,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             message = None if event.get("search") else event.get("message")
             self.status.setText(str(message or (
                 f"Adaptive correction: {event['spent']} / {event['total']} iterations "
-                f"used · {adaptive_phase(event)}.")))
+                f"used · {progress_description(event)}")))
             self._thread_pool.indicator.label.setText(self.status.text())
             return
         if event["event"] == "adaptive_fit_finished":
@@ -4525,7 +4525,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 progress = self._bounded_adaptive_progress
                 self.status.setText(
                     f"Adaptive correction: {progress['spent']} / {progress['total']} "
-                    f"iterations used · {adaptive_phase(progress)}.")
+                    f"iterations used · {progress_description(progress)}")
             else:
                 self.status.setText(
                     "Comparing two matching methods · 3 settings each. Review follows.")

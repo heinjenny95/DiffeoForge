@@ -22,7 +22,16 @@ def _topic(message):
     if re.search(r"\b(?:test|trial)\s*#?\s*\d+\b", message) and re.search(
             r"öffn|open|wähl|choose|work|arbeiten|verwenden|\buse\b", message):
         return "keep"
-    return next((topic for topic, pattern in _WORDS.items() if re.search(pattern, message)), None)
+    topic = next((name for name, pattern in _WORDS.items() if re.search(pattern, message)), None)
+    # "It got worse, what next?" reports a setback. An explicit request to
+    # compare the saved fits should still open the comparison.
+    if (topic == "compare"
+            and re.search(r"\bworse\b|\bschlechter\b|\bnicht (?:mehr )?besser\b|"
+                          r"(?:\bnot?|n['’]t) (?:getting )?(?:any )?better\b", message)
+            and not re.search(r"vergleich|compar|unterschied|difference|\bwhich\b|\bwelch\w*\b|"
+                              r"(?:worse|better) than|(?:schlechter|besser) als", message)):
+        return "setback"
+    return topic
 
 
 def reply(context, message, history=()):
@@ -57,6 +66,8 @@ def reply(context, message, history=()):
 
 def _pilot_reply(context, question, topic):
     facts = context["facts"]
+    if topic == "setback":
+        topic = "next" if facts.get("next_reason") else "compare"
 
     def answer(body, *actions):
         offered = context["assistant_actions"]

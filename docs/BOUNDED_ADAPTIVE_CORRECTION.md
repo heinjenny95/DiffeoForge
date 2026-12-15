@@ -155,7 +155,7 @@ Derived fixed-field evaluations clear the declaration on a configuration copy.
 
 ### Iterative search from dev263
 
-New corrections record `iterative-local-v4`. Preparation records whether the
+Corrections from dev263 through dev267 record `iterative-local-v4`. Preparation records whether the
 red areas have individual surface terms. On a joint surface, each weight uses
 the original mark index, even when protected marks occur between red marks.
 Each multiplier (½, 1, 2 or 4) applies to that term's original area-normalized
@@ -203,6 +203,45 @@ with changes within 2% at every unresolved mark support a plateau message.
 Running out of alternatives, budget or time alone does not establish a
 plateau. A separate +300 continuation, when available, retains the objective
 and weights of the selected fit. The user still reviews anatomy.
+
+### Response to local errors from dev268
+
+New actions record `response-local-v5`. The control limit, 600-update budget,
+optional deadline, protection checks, target distances, ranking and explicit
+review are unchanged. Existing actions, including their separate extensions,
+retain their original profile. Decisions use the original measurement units.
+
+Within a round, the pilot compares distinct settings using the same starting
+field, objective family, surface checks and iteration cap. Actual accepted
+iteration counts can differ. The pilot tracks unresolved marks and gives
+priority to those with little improvement, including weights still untested
+at that starting point. For a single combined attachment, all weights change
+together. The search can extend a useful change in movement width or try an
+intermediate width. At tied error scores a smaller grid can guide the next
+test. Duration and likelihood never determine the retained fit.
+
+If two checked siblings improved different marks relative to another checked
+setting, the pilot can test their compatible parameter changes together.
+The new residual starts at zero on the common field. Every combination
+gets its own measurements. A rejected or previously tried setting cannot
+be proposed again in that round. A useful setting for one area can still
+worsen a different area or fail protection when combined.
+
+**Retained fit by area** reports the initial and retained P95, target,
+measured trade-offs and isolated contrasts when available. New receipts
+also store the maximum of the repeats for each direction. The larger value
+must equal the error used for ranking. Earlier iterative actions can show
+their recorded per-area distances without inferring missing directions.
+
+Three distinct, qualified comparisons within 2% of the round start can flag
+little change at one unresolved mark. This observation alone never ends the
+search. The early plateau stop requires at least six distinct comparisons,
+all qualified and locally flat at every unresolved mark. Movement width
+must vary and every unresolved weight must have been varied. A target
+crossing, larger change or failed check prevents that stop. Stopping for
+lack of a qualified alternative is separate from measuring a plateau.
+The search cannot establish a global optimum or identify a unique cause
+for an anatomical discrepancy.
 
 ### Interrupted corrections
 

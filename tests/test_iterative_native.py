@@ -128,9 +128,10 @@ def test_intermediate_widths_use_exact_ordered_controls_and_require_v4(tmp_path,
         _prepare(tmp_path, manifest, mark)
 
 
-def test_native_continuation_rechecks_weights(finite, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("profile", policy.ITERATIVE_PROFILES)
+def test_native_continuation_rechecks_weights(finite, monkeypatch, profile):  # noqa: F811
     seed = native.inspect_field(finite.snapshot, finite.identifier)
-    contract = dict(contract_for(seed, finite.marks), probe_profile=policy.ITERATIVE_PROBES,
+    contract = dict(contract_for(seed, finite.marks), probe_profile=profile,
                     separate_weights=False)
     marker = declare(finite, contract, seed, "continue")
     marker["plan"].update(red_weight=1., red_weights={"R0": 4.}, round_index=2)
@@ -154,6 +155,10 @@ def test_native_continuation_rechecks_weights(finite, monkeypatch):  # noqa: F81
     receipt = native.stage_receipt(finite.snapshot, finite.identifier, contract)
     assert receipt["red_weights"] == {"R0": 4.}
     assert receipt["red_errors"] == {"R0": 0.06}
+    if profile == policy.RESPONSE_PROBES:
+        assert receipt["red_directions"] == {"R0": repeat}
+    else:
+        assert "red_directions" not in receipt
     frozen["plan"]["objects"][0]["noise_std"] *= 2
     with pytest.raises(ValueError, match="applied red"):
         native.inspect_field(finite.snapshot, finite.identifier)

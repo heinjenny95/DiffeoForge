@@ -65,6 +65,12 @@ def adaptive_phase(progress):
     return phase
 
 
+def progress_description(progress):
+    phase = adaptive_phase(progress)
+    note = progress.get("strategy_note")
+    return f"{phase}. {note}" if note else phase + "."
+
+
 def show_search_step(layout, action):
     if not action.get("iterative"):
         return
@@ -75,6 +81,21 @@ def show_search_step(layout, action):
     text.setTextFormat(Qt.TextFormat.PlainText)
     text.setWordWrap(True)
     layout.addWidget(text)
+    rows = action.get("area_diagnosis")
+    if rows:
+        from diffeoforge.desktop.info_disclosure import InfoDisclosure
+
+        summary = QLabel(" · ".join(f"{r['area']} {r['status'].lower()}" for r in rows))
+        summary.setObjectName("adaptiveAreaSummary")
+        summary.setTextFormat(Qt.TextFormat.PlainText)
+        summary.setWordWrap(True)
+        layout.addWidget(summary)
+        detail = QLabel("\n\n".join(row["text"] for row in rows))
+        detail.setTextFormat(Qt.TextFormat.PlainText)
+        detail.setObjectName("adaptiveAreaDetails")
+        detail.setWordWrap(True)
+        detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(InfoDisclosure("Retained fit by area", detail))
 
 
 class CorrectionTime(QWidget):

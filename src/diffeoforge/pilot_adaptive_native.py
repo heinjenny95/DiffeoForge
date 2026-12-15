@@ -20,6 +20,7 @@ from diffeoforge.pilot_adaptive_fit import (
     EXTRA_PROBES,
     HARD_QUALITY_FLAGS,
     ITERATIVE_WIDTHS,
+    RESPONSE_PROBES,
     SEARCH_WEIGHTS,
     SEARCH_WIDTHS,
     VERSION,
@@ -388,18 +389,21 @@ def _regions(info, contract):
     return marks, red, green
 
 
-def _red_errors(measurements, red):
+def _red_errors(measurements, red, directions=None):
     errors = {}
     for key, region in red.items():
         matches = [area for area in measurements if area.get("region") == region]
         if len(matches) != 1 or not matches[0].get("repeats"):
             raise ValueError("Missing unique full-resolution ROI measurement: " + key)
-        values = []
-        for repeat in matches[0]["repeats"]:
-            # Absent reverse samples are unknown, not a zero error or successful fit.
-            for direction in ("original_to_fit_p95", "fit_to_original_p95"):
-                values.append(_number(repeat.get(direction), key + ":" + direction))
-        errors[key] = max(values)
+        # Absent reverse samples are unknown, not a zero error or successful fit.
+        pair = {
+            direction: max(_number(repeat.get(direction), key + ":" + direction)
+                           for repeat in matches[0]["repeats"])
+            for direction in ("original_to_fit_p95", "fit_to_original_p95")
+        }
+        errors[key] = max(pair.values())
+        if directions is not None:
+            directions[key] = pair
     return errors
 
 
@@ -505,7 +509,8 @@ def stage_receipt(snapshot, identifier, contract):
     measurements = (subject.get("marked_regions") or {}).get("measurements", [])
     if field["bundle"]["plan"].get("joint_surface"):
         measurements = quality["joint_measurements"]
-    red_errors = _red_errors(measurements, red)
+    directions = {} if contract.get("probe_profile") == RESPONSE_PROBES else None
+    red_errors = _red_errors(measurements, red, directions)
     green_errors = {}
     fixed = quality.get("fixed_protection") or {}
     if green and fixed.get("active") is not True:
@@ -545,6 +550,7 @@ def stage_receipt(snapshot, identifier, contract):
         **({"red_weight": field["red_weight"]} if search_enabled(contract) else {}),
         **({"red_weights": field["red_weights"]} if iterative_search(contract) else {}),
         red_errors=red_errors,
+        **({"red_directions": directions} if directions is not None else {}),
         green_errors=green_errors,
         outside_error=outside,
         quality_warnings=warnings,

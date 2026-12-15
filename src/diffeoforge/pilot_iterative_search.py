@@ -1,4 +1,4 @@
-"""Deterministic local search for v4. Every proposal is replayable from measured stages."""
+"""Deterministic local search for v4 and v5. Every proposal is replayable from measured stages."""
 
 from __future__ import annotations
 
@@ -154,6 +154,10 @@ def _group(state):
 def exhausted_plateau(state):
     """Two slow blocks alone must not suppress a new direction."""
     probes = _group(state)
+    if state.contract["probe_profile"] == policy.RESPONSE_PROBES:
+        from .pilot_response_search import flat_round
+
+        return tuple(probes) if flat_round(probes, state.contract) else ()
     if (len(probes) >= _MAX_COMPARISONS
             and all(policy._small_change(s, state.contract) for s in probes)):
         return tuple(probes)
@@ -218,6 +222,19 @@ def propose(state):
             return stage("motion_probe", anchor, "Halve movement width on the denser grid.")
 
     weighted = [s for s in probes if s["plan"]["purpose"] in ("weight_probe", "refine_probe")]
+    response = contract["probe_profile"] == policy.RESPONSE_PROBES
+    option = None
+    if response and len(probes) < _MAX_COMPARISONS:
+        from .pilot_response_search import alternative
+
+        proposal = alternative(state, probes, winner)
+        if proposal is None and not winner:
+            return ("No further safe comparison is available. Review the saved fit "
+                    "and the surface checks.")
+        if proposal:
+            option, combined = proposal
+            if combined:
+                return stage(option[0], anchor, **option[1])
     if winner and _progress(winner, contract) and weighted:
         # Keep exploring when the next higher weight could improve a winning
         # first adjustment. Otherwise spend the next block on the winner.
@@ -234,7 +251,8 @@ def propose(state):
             return stage("baseline_probe", best,
                          "Some areas still lag. Compare from the improved fit.")
     if len(probes) < _MAX_COMPARISONS:
-        option = _alternatives(state, probes, winner)
+        if not response:
+            option = _alternatives(state, probes, winner)
         if option:
             name, settings = option
             return stage(name, anchor, **settings)

@@ -59,7 +59,7 @@ def failed(panel, monkeypatch):
     panel.state = state
     panel.mark = mark
     panel.offer = replacement.preview(panel.snapshot, identifier)
-    assert panel.offer["profile"] == policy.ITERATIVE_PROBES
+    assert panel.offer["profile"] == policy.RESPONSE_PROBES
     return panel
 
 

@@ -254,12 +254,14 @@ def show_adjustments(window, identifier):
 
 
 def render(window, prepared):
+    from diffeoforge.desktop.pilot_cohort_comparison import present as show_cohort
     from diffeoforge.desktop.pilot_routing import present
 
     window._pilot_route = None
     window._pilot_adjustment = None
     preferred_retry = _render(window, prepared)
     present(window, prepared, preferred_retry=bool(preferred_retry))
+    show_cohort(window, prepared.guidance)
 
 
 def _render(window, prepared):

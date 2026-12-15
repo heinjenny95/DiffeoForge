@@ -24,6 +24,8 @@ WIDE_PROBES = "wide-local-v1"
 STABLE_PROBES = "stable-local-v2"
 SEARCH_PROBES = "local-search-v3"
 ITERATIVE_PROBES = "iterative-local-v4"
+RESPONSE_PROBES = "response-local-v5"
+ITERATIVE_PROFILES = (ITERATIVE_PROBES, RESPONSE_PROBES)
 EXTRA_PROBES = ("radius_probe", "weight_probe", "refine_probe")
 SEARCH_WIDTHS = (0.25, 0.5, 0.75, 1.0, 1.25)
 ITERATIVE_WIDTHS = tuple(i / 8 for i in range(2, 11))
@@ -53,11 +55,11 @@ def wide_probes(contract):
 
 
 def search_enabled(contract):
-    return contract.get("probe_profile") in (SEARCH_PROBES, ITERATIVE_PROBES)
+    return contract.get("probe_profile") in (SEARCH_PROBES, *ITERATIVE_PROFILES)
 
 
 def iterative_search(contract):
-    return contract.get("probe_profile") == ITERATIVE_PROBES
+    return contract.get("probe_profile") in ITERATIVE_PROFILES
 
 
 def validate_weights(weights, contract):
@@ -156,7 +158,7 @@ def create_contract(
     if not isinstance(action_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", action_id):
         raise ValueError("An adaptive action needs an explicit stable identity")
     created = _number(time.time() if now is None else now, "created_at")
-    wall = (None if wall_seconds is None and probe_profile in (SEARCH_PROBES, ITERATIVE_PROBES)
+    wall = (None if wall_seconds is None and probe_profile in (SEARCH_PROBES, *ITERATIVE_PROFILES)
             else _number(wall_seconds, "wall_seconds", positive=True))
     improvement = _number(minimum_improvement, "minimum_improvement")
     if improvement >= 1:
@@ -185,8 +187,9 @@ def create_contract(
         automatic_user_preference=False,
     )
     if probe_profile is not None:
-        if probe_profile not in (WIDE_PROBES, STABLE_PROBES, SEARCH_PROBES, ITERATIVE_PROBES) or (
-            extension_of is not None and probe_profile not in (SEARCH_PROBES, ITERATIVE_PROBES)
+        supported = (WIDE_PROBES, STABLE_PROBES, SEARCH_PROBES, *ITERATIVE_PROFILES)
+        if probe_profile not in supported or (
+            extension_of is not None and probe_profile not in (SEARCH_PROBES, *ITERATIVE_PROFILES)
         ):
             raise ValueError("Unsupported adaptive probe profile")
         contract["probe_profile"] = probe_profile
@@ -285,6 +288,15 @@ def _receipt(value, contract, *, seed=False, stage=None):
         contract["green_limits"]
     ):
         raise ValueError("Every declared red and green ROI must be measured separately")
+    if "red_directions" in row:
+        pairs = row["red_directions"]
+        if not isinstance(pairs, dict) or set(pairs) != set(row["red_errors"]):
+            raise ValueError("Missing per-area directional P95 values")
+        for key, pair in pairs.items():
+            raw = _rois(pair, "directional P95")
+            if (set(raw) != {"original_to_fit_p95", "fit_to_original_p95"}
+                    or max(raw.values()) != row["red_errors"][key]):
+                raise ValueError("Directional P95 does not match the recorded area error")
     _number(row.get("outside_error"), "outside_error")
     _integer(row.get("control_count"), "control_count", 1, 2_000)
     _number(row.get("movement_width"), "movement_width", positive=True)

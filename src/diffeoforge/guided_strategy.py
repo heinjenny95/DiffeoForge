@@ -112,13 +112,13 @@ def _compatible(snapshot, method, values, cases=()):
                  and common_objective(r)}.values())
 
 
-def _context(snapshot):
+def _context(snapshot, *, _verified_batches=None):
     """Read historical cases in background; avoid repeating unchanged finished trials."""
     with study.calibration_verification_scope():
-        return _read_context(snapshot)
+        return _read_context(snapshot, _verified_batches=_verified_batches)
 
 
-def _read_context(snapshot):
+def _read_context(snapshot, *, _verified_batches=None):
     from diffeoforge.guided_density import controls_for
     from diffeoforge.pilot_common_review import progress_feedback
     from diffeoforge.pilot_form_progress import is_common_check
@@ -136,6 +136,10 @@ def _read_context(snapshot):
             continue
         if info["origin"] != guided.record(snapshot)["origin"]:
             raise ValueError("Saved pilot history belongs to another source cohort")
+        if _verified_batches is not None:
+            # One transient list for the background view. Never serialize
+            # historical snapshots or reload their evidence for the comparison.
+            _verified_batches.append(other)
         if info.get("goal") in set(DESCRIPTIONS) - {"other_method"}:
             goals.append(info["goal"])
         individual = other.plan.pilot_subject_count == 1 and not is_common_check(info)
@@ -180,20 +184,23 @@ def _read_context(snapshot):
     return cases, goals[-1] if goals else None
 
 
-def state(snapshot):
+def state(snapshot, *, _verified_batches=None):
     """Prepared in the background together with the evidence presentation."""
     # Context, approvals and next-form previews traverse many of the same
     # ancestors. One read action must share verification across the WHOLE view,
     # not close its scope after _context and rebuild each lineage for every row.
     with study.calibration_verification_scope():
-        return _read_state(snapshot)
+        return _read_state(snapshot, _verified_batches=_verified_batches)
 
 
-def _read_state(snapshot):
+def _read_state(snapshot, *, _verified_batches=None):
     info = guided.record(snapshot)
     preference = _preference(snapshot)
     preferred = preference["method"] if preference else info.get("selected_method")
-    cases, last = _context(snapshot)
+    if _verified_batches is None:
+        cases, last = _context(snapshot)
+    else:
+        cases, last = _context(snapshot, _verified_batches=_verified_batches)
     values = snapshot.plan.effective_values
     approved = _compatible(snapshot, preferred, values, cases) if preferred else []
     covered = {r["filename"] for r in approved}
