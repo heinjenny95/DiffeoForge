@@ -3,6 +3,7 @@
 import pytest
 from test_pilot_adaptive_run import action as action
 
+from diffeoforge import pilot_adaptive_fit as policy
 from diffeoforge import pilot_adaptive_run as runner
 from diffeoforge import pilot_correction_history as history
 from diffeoforge.mesh import sha256_file
@@ -90,15 +91,30 @@ def test_missing_evidence_is_never_a_plateau(action, monkeypatch, mode):
     assert not action.launches
 
 
-@pytest.mark.parametrize("error, expected", [(0.8, "target_met"), (9., "exhausted")])
-def test_retained_distances_are_read_only(action, error, expected):
-    action.errors[:] = [error - .1 * i if error > 1 else error for i in range(24)]
-    last = _run(action, action.prepare_iterative(action.arguments))
+@pytest.mark.parametrize("profile, error, step, expected, spent", [
+    (policy.RESPONSE_PROBES, .8, 0, "target_met", 100),
+    (policy.ITERATIVE_PROBES, 9., .1, "exhausted", 600),
+    (policy.RESPONSE_PROBES, 9., .1, "progress", 580),
+    (policy.RESPONSE_PROBES, 9., .3, "exhausted", 600),
+])
+def test_retained_distances_are_read_only(action, profile, error, step, expected, spent):
+    action.errors[:] = [error - step * i for i in range(24)]
+    last = _run(action, action.prepare_iterative(action.arguments, probe_profile=profile))
     root = action.base.study_directory.parent
     files = [p for p in root.rglob("*") if p.is_file()]
     before = {p: sha256_file(p) for p in files}
     result = history.summary(last)
     assert result["status"] == expected
+    _, state, _, finish, _ = history._read_action(last.study_directory)
+    assert state.spent == spent == sum(action.launches)
+    assert state.remaining == 600 - spent
+    assert result["exhausted"] is (spent == 600)
+    assert finish["reason"] == policy.next_decision(state)["reason"]
+    if expected == "progress":
+        # A slow continuation left too little for a matched pair of new tests.
+        assert finish["reason"].startswith("Too few iterations remain for a matched comparison")
+    elif expected == "exhausted":
+        assert finish["reason"] == policy.BUDGET_EXHAUSTED
     assert "controls" in result["areas"][0]
     assert before == {p: sha256_file(p) for p in root.rglob("*") if p.is_file()}
     assert not last.visual_reviews
