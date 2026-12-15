@@ -819,6 +819,7 @@ def _render(window, prepared):
     marked_direction = bool(direction and direction["mode"] == "trial" and not common_flow
                             and direction["request"]["goal"] == "regional")
     offers = guidance.get("density_comparisons", {})
+    optional_density = None
     if method_choice and not running:
         comparison = guidance["provisional_comparison"]
         reason = ("Both fits need improvement. Which method better preserved the overall shape "
@@ -901,12 +902,17 @@ def _render(window, prepared):
                               next(iter(offers), None))
         if (identifier is not None and not common_flow
                 and not (direction_pinned and direction["mode"] == "density")):
-            density = QPushButton(_density_label(offers[identifier]))
-            density.setToolTip("Prepare two short trials from the same saved fit. Run starts both.")
-            density.clicked.connect(lambda _checked=False, selected=identifier:
-                window._start_pilot(adaptive=False, guided_action=(
-                    "adaptive_density_comparison", selected, None)))
-            window.content_layout.addWidget(InfoDisclosure("Optional control-point test", density))
+            optional_density = identifier
+
+    def add_density_offer(dispatch):
+        # The paired view clears the previous layout. Attach the optional
+        # comparison only after the active view has built its own controls.
+        if optional_density is None:
+            return
+        density = QPushButton(_density_label(offers[optional_density]))
+        density.setToolTip("Prepare two short trials from the same saved fit. Run starts both.")
+        density.clicked.connect(lambda: dispatch(optional_density))
+        window.content_layout.addWidget(InfoDisclosure("Optional control-point test", density))
 
     def recovery_tools(candidate, layout):
         if starting_choice or method_choice:
@@ -1062,6 +1068,7 @@ def _render(window, prepared):
                 window._open_candidate(candidate)
 
         compare_methods(window, prepared, info, choose=choose, inspect=inspect)
+        add_density_offer(lambda selected: choose("density_comparison", selected))
         window.next_step_button.hide()
         window.review_next_button.hide()
         window.progress.hide()
@@ -1071,6 +1078,9 @@ def _render(window, prepared):
                               else "Inspect and rate the fits.")
         window.status.hide()
         return
+
+    add_density_offer(lambda selected: window._start_pilot(
+        adaptive=False, guided_action=("adaptive_density_comparison", selected, None)))
 
     # Candidate identity is captured by each card's callbacks, never a shared selector.
     for candidate in snapshot.candidates:

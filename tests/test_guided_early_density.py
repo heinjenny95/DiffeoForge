@@ -194,14 +194,32 @@ def test_density_offer_stays_accessible_during_pending_review(tmp_path, monkeypa
     dialog.show()
     try:
         wait_pilot_view(dialog)
-        assert dialog.review_next_button.isVisible() and dialog.review_next_button.isEnabled()
-        assert dialog.review_next_button.objectName() == "primary"
+        assert dialog.pilot_title.text() == "Method comparison"
+        assert not dialog.review_next_button.isVisible()
         assert not dialog.next_step_button.isVisible()
+        inspect = {b.accessibleName(): b for b in dialog.content.findChildren(QPushButton)
+                   if b.text() == "Inspect" and b.isVisible() and b.isEnabled()}
+        assert set(inspect) == {"Inspect Current fit", "Inspect Varifold fit"}
+        opened = []
+        monkeypatch.setattr(dialog, "_open_candidate", opened.append)
+        inspect["Inspect Current fit"].click()
+        assert [c.candidate_id for c in opened] == ["guided-current"]
+        assert "guided-current" not in dialog.snapshot.visual_reviews
         optional = next(w for w in dialog.content.findChildren(InfoDisclosure)
                         if w.title == "Optional control-point test")
         optional.toggle_button.setChecked(True)
-        assert any(b.isVisible() and b.isEnabled() and b.text() == label
-                   for b in optional.findChildren(QPushButton))
+        (button,) = [b for b in optional.findChildren(QPushButton) if b.text() == label]
+        assert button.isVisible() and button.isEnabled()
+        actions = []
+        monkeypatch.setattr(dialog, "_start_pilot", lambda **kw: actions.append(kw))
+        button.click()
+        assert actions == [dict(adaptive=False,
+                                guided_action=("adaptive_density_comparison", METHOD, None))]
+        assert dialog.snapshot.visual_reviews == snapshot.visual_reviews
+        with monkeypatch.context() as stale:
+            stale.setattr(dialog, "_prepared_view", None)
+            button.click()
+            assert len(actions) == 1
     finally:
         dialog.close()
         app.processEvents()
