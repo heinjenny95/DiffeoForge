@@ -180,19 +180,20 @@ def patch_capture_width(vertices, faces, target_vertices, target_faces, chosen, 
     """Measure the actual free patch on the numerical output, without point pairs."""
     import numpy as np
 
-    from diffeoforge.reference_fit_search import grouped_surface_distances, surface_samples
+    from diffeoforge.reference_fit_search import independent_surface_distances, surface_samples
     from diffeoforge.regional_fit import mask
 
     selected = target_faces[mask(target_vertices[target_faces].mean(1), regions)]
     if not len(selected) or not np.any(chosen):
         raise ValueError('Protected capture needs nonempty free source and original target patches')
     seeds = (2026103001, 2026103002)
-    a = grouped_surface_distances([
-        surface_samples(target_vertices, selected, 2048, seed=s) for s in seeds],
-        vertices, faces[chosen])
-    b = grouped_surface_distances([
-        surface_samples(vertices, faces[chosen], 2048, seed=s) for s in seeds],
-        target_vertices, selected)
+    source = faces[chosen]
+    a, b = independent_surface_distances([
+        ([surface_samples(target_vertices, selected, 2048, seed=s) for s in seeds],
+         vertices, source),
+        ([surface_samples(vertices, source, 2048, seed=s) for s in seeds],
+         target_vertices, selected),
+    ])
     tail = max(float(np.quantile(d, .95)) for d in [*a, *b])
     if not np.isfinite(tail) or tail <= 0:
         raise ValueError('Protected capture needs a positive finite measured patch distance')

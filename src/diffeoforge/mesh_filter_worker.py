@@ -15,6 +15,9 @@ from pathlib import Path
 import numpy as np
 
 _CANCELLATION = ContextVar("mesh_filter_cancellation", default=None)
+_MAX_FILTERS = 8
+_BATCH_BYTES = 64 * 1024 * 1024
+_MEASUREMENT_KEYS = {"distances": "distances", "intersections": "faces"}
 
 
 def current_cancellation():
@@ -123,6 +126,81 @@ def run_mesh_filter(operation: str, *, timeout: float = 300, cancelled=None, **a
                         time.sleep(0.05)
 
 
+def independent_measurements(operation, requests):
+    """Amortize native plugin startup without combining surfaces or query bounds.
+
+    Limit both the number of filters and the serialized input per dispatch.
+    Oversize requests retain the ordinary single-filter path. The parent still
+    supervises each child and cancels the entire operation on a failed filter.
+    """
+    key = _MEASUREMENT_KEYS[operation]
+    pending = []
+    size = 0
+    results = []
+    cancelled = current_cancellation()
+
+    def flush():
+        if len(pending) == 1:
+            results.append(run_mesh_filter(operation, **pending[0])[key])
+        elif pending:
+            arrays = {f"{name}_{i}": value for i, request in enumerate(pending)
+                      for name, value in request.items()}
+            output = run_mesh_filter(operation, batch_size=len(pending), **arrays)
+            keys = [f"{key}_{i}" for i in range(len(pending))]
+            if set(output) != set(keys):
+                raise RuntimeError("Incomplete mesh measurement batch")
+            results.extend(output[k] for k in keys)
+        pending.clear()
+
+    for request in requests:
+        if cancelled is not None and cancelled():
+            raise InterruptedError("Surface checks cancelled; saved fit retained")
+        nbytes = sum(value.nbytes for value in request.values())
+        if pending and size + nbytes > _BATCH_BYTES:
+            flush()
+            size = 0
+        pending.append(request)
+        size += nbytes
+        # Release a full batch or one oversized surface before requesting
+        # another potentially large query from the caller.
+        if len(pending) == _MAX_FILTERS or size >= _BATCH_BYTES:
+            flush()
+            size = 0
+    flush()
+    return results
+
+
+def _apply_filter(pm, operation, data, suffix=""):
+    # Each call owns a fresh MeshSet and its spatial index. Always copy results
+    # out of native memory before releasing the corresponding set.
+    vertices, faces = data["vertices" + suffix], data["faces" + suffix]
+    ms = pm.MeshSet()
+    ms.add_mesh(pm.Mesh(vertex_matrix=vertices, face_matrix=faces))
+    if operation == "decimate":
+        budget = int(data["budget"])
+        if ms.current_mesh().face_number() > budget:
+            ms.apply_filter(
+                "meshing_decimation_quadric_edge_collapse",
+                targetfacenum=budget, preservetopology=True,
+                preservenormal=True, preserveboundary=True,
+            )
+        mesh = ms.current_mesh()
+        return dict(vertices=mesh.vertex_matrix().copy(), faces=mesh.face_matrix().copy())
+    if operation == "intersections":
+        ms.apply_filter("compute_selection_by_self_intersections_per_face")
+        return dict(faces=np.flatnonzero(ms.current_mesh().face_selection_array()))
+    points = data["points" + suffix]
+    ms.add_mesh(pm.Mesh(vertex_matrix=points))
+    combined = np.concatenate((points, vertices))
+    limit = float(np.linalg.norm(np.ptp(combined, axis=0))) * 2 + 1e-12
+    ms.apply_filter(
+        "compute_scalar_by_distance_from_another_mesh_per_vertex",
+        measuremesh=1, refmesh=0, signeddist=False,
+        maxdist=pm.PureValue(limit),
+    )
+    return dict(distances=ms.mesh(1).vertex_scalar_array().copy())
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("operation", choices=("decimate", "distances", "intersections"))
@@ -142,33 +220,15 @@ def main(argv=None) -> int:
         import pymeshlab as pm
 
         with np.load(args.source, allow_pickle=False) as data:
-            vertices, faces = data["vertices"], data["faces"]
-            ms = pm.MeshSet()
-            ms.add_mesh(pm.Mesh(vertex_matrix=vertices, face_matrix=faces))
-            if args.operation == "decimate":
-                budget = int(data["budget"])
-                if ms.current_mesh().face_number() > budget:
-                    ms.apply_filter(
-                        "meshing_decimation_quadric_edge_collapse",
-                        targetfacenum=budget, preservetopology=True,
-                        preservenormal=True, preserveboundary=True,
-                    )
-                mesh = ms.current_mesh()
-                result = dict(vertices=mesh.vertex_matrix(), faces=mesh.face_matrix())
-            elif args.operation == "intersections":
-                ms.apply_filter("compute_selection_by_self_intersections_per_face")
-                result = dict(faces=np.flatnonzero(ms.current_mesh().face_selection_array()))
+            if "batch_size" in data:
+                count = int(data["batch_size"])
+                if args.operation not in _MEASUREMENT_KEYS or not 2 <= count <= _MAX_FILTERS:
+                    raise ValueError("Invalid mesh measurement batch")
+                key = _MEASUREMENT_KEYS[args.operation]
+                result = {f"{key}_{i}": _apply_filter(pm, args.operation, data, f"_{i}")[key]
+                          for i in range(count)}
             else:
-                points = data["points"]
-                ms.add_mesh(pm.Mesh(vertex_matrix=points))
-                combined = np.concatenate((points, vertices))
-                limit = float(np.linalg.norm(np.ptp(combined, axis=0))) * 2 + 1e-12
-                ms.apply_filter(
-                    "compute_scalar_by_distance_from_another_mesh_per_vertex",
-                    measuremesh=1, refmesh=0, signeddist=False,
-                    maxdist=pm.PureValue(limit),
-                )
-                result = dict(distances=ms.mesh(1).vertex_scalar_array().copy())
+                result = _apply_filter(pm, args.operation, data)
             np.savez(args.output, **result)
     except Exception as error:
         print(f"{type(error).__name__}: {error}", file=sys.stderr)

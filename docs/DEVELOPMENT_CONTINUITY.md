@@ -1,8 +1,21 @@
 # Development continuity
 
+## dev269 — pilot search, inspection and surface checks
+
+New adaptive corrections use [history-local-v6](BOUNDED_ADAPTIVE_CORRECTION.md#matched-trial-history-in-dev269).
+They can try the opposite weight direction after a setback and use matching
+earlier trials to avoid repeating a loss. Prepared actions and extensions keep
+their existing policy. Replay verifies the stored history on every load.
+
+Independent surface measurements can share one supervised worker process.
+Each comparison still has its own sampling protocol and mesh set. Adjacent
+faces in material patches retain their original ordering. Across forms, the
+comparison names the affected forms and measures when preferences reverse.
+See [inspection and navigation checks](PILOT_DEAD_END_CHECKS.md).
+
 ## dev268 — pilot decisions and matched comparisons
 
-New corrections use [response-local-v5](BOUNDED_ADAPTIVE_CORRECTION.md#response-to-local-errors-from-dev268).
+Corrections prepared in dev268 use [response-local-v5](BOUNDED_ADAPTIVE_CORRECTION.md#response-to-local-errors-from-dev268).
 The pilot tests combinations of settings that helped different areas, reports
 per-area progress and can stop a flat search earlier. Prepared actions retain
 their recorded search policy. Review remains explicit.

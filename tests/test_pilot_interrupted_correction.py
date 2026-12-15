@@ -105,7 +105,7 @@ def test_interrupted_save_prepare_reopens_new_action(action, interrupted, monkey
     mark = adaptive.marker(prepared.attachment_comparison)
     ledger, state, context = adaptive._context(mark)
     assert ledger != old_ledger and prepared.study_directory != old_root
-    assert state.contract["probe_profile"] == policy.RESPONSE_PROBES
+    assert state.contract["probe_profile"] == policy.HISTORY_PROBES
     assert state.contract["wall_seconds"] == seconds
     assert state.spent == state.held == 0 and state.remaining == 600
     assert context["seed_reference"] == action.seed

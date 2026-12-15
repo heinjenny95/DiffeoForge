@@ -155,7 +155,7 @@ def test_native_continuation_rechecks_weights(finite, monkeypatch, profile):  # 
     receipt = native.stage_receipt(finite.snapshot, finite.identifier, contract)
     assert receipt["red_weights"] == {"R0": 4.}
     assert receipt["red_errors"] == {"R0": 0.06}
-    if profile == policy.RESPONSE_PROBES:
+    if profile in policy.RESPONSE_PROFILES:
         assert receipt["red_directions"] == {"R0": repeat}
     else:
         assert "red_directions" not in receipt

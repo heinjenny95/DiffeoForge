@@ -64,13 +64,25 @@ def control_additions(v, f, tv, tf, marks, unresolved, points, width, limit, *, 
 
 def distances(v, f, tv, tf):
     """Measure both directions on the two actual patches, including a distant source."""
-    from diffeoforge.reference_fit_search import grouped_surface_distances, surface_samples
+    return _patch_distances([(v, f, tv, tf)])[0]
+
+
+def _patch_distances(pairs):
+    """Keep independent forwards and reverses in field and mark order."""
+    from diffeoforge.reference_fit_search import independent_surface_distances, surface_samples
 
     seeds = (2026103001, 2026103002)
-    forward = grouped_surface_distances(
-        [surface_samples(tv, tf, 2048, seed=s) for s in seeds], v, f)
-    reverse = grouped_surface_distances(
-        [surface_samples(v, f, 2048, seed=s) for s in seeds], tv, tf)
+
+    def queries():
+        for v, f, tv, tf in pairs:
+            yield [surface_samples(tv, tf, 2048, seed=s) for s in seeds], v, f
+            yield [surface_samples(v, f, 2048, seed=s) for s in seeds], tv, tf
+
+    directions = iter(independent_surface_distances(queries()))
+    return [_repeats(a, b) for a, b in zip(directions, directions, strict=True)]
+
+
+def _repeats(forward, reverse):
     repeats = [dict(original_to_fit_p95=float(np.quantile(a, .95)),
                     fit_to_original_p95=float(np.quantile(b, .95)))
                for a, b in zip(forward, reverse, strict=True)]
@@ -94,15 +106,21 @@ def measure_fields(original, material_frame, marks, *fields):
     fixed = [r for r in marks if r.get("purpose") == "fixed"]
     regions = [r for r in marks if r.get("purpose", "problem") == "problem"]
     parts = patches(v, f, tv, tf, regions, vertex_ids(v, f, fixed) if fixed else [])
-    results = []
+    endpoints = []
     for field in fields:
         endpoint = np.asarray(field.vertices)
         if endpoint.shape != v.shape or not np.array_equal(field.triangles, f):
             raise ValueError("Joint surface comparison requires the same material connectivity")
+        endpoints.append(endpoint)
+    measurements = iter(_patch_distances(
+        (endpoint, f[src], tv, tf[dst]) for endpoint in endpoints for src, dst, _ in parts
+    ))
+    results = []
+    for _endpoint in endpoints:
         results.append([
             dict(region=region, measurement_version=VERSION,
                  selected_faces=int(dst.sum()), reverse_selected_faces=int(src.sum()),
-                 repeats=distances(endpoint, f[src], tv, tf[dst]))
+                 repeats=next(measurements))
             for region, (src, dst, _) in zip(regions, parts, strict=True)
         ])
     return results
@@ -127,8 +145,9 @@ def prepare_objects(root, sv, sf, selection, tv, tf, regions, fixed_ids, width, 
     if min(sizes) <= 0 or not all(map(math.isfinite, sizes)):
         raise ValueError("Each marked surface needs positive physical area")
     if sealed_widths is None:
-        measurements = [dict(region=r, repeats=distances(selection, sf[src], tv, tf[dst]))
-                        for r, (src, dst, _) in zip(regions, parts, strict=True)]
+        repeats = _patch_distances((selection, sf[src], tv, tf[dst]) for src, dst, _ in parts)
+        measurements = [dict(region=r, repeats=row)
+                        for r, row in zip(regions, repeats, strict=True)]
         sealed_widths = widths(measurements, width)
     # Varifold squared norms scale with squared surface area. Normalize each term
     # against its own target area while retaining the overall nominal weight.

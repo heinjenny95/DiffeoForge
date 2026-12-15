@@ -6,14 +6,6 @@ from PySide6.QtWidgets import QComboBox, QGridLayout, QLabel, QWidget
 from diffeoforge.desktop.info_disclosure import InfoDisclosure
 from diffeoforge.pilot_cohort_comparison import contrast
 
-_ADVICE = {
-    "insufficient": "Check both settings on the same two or more forms before comparing.",
-    "unmatched": "Compare fresh starts on the same template, solver and iteration budget.",
-    "review": "Inspect provisional results, numerical checks and outstanding reviews first.",
-    "tradeoff": "The advantage reverses across forms or measurements. Inspect both worst fits.",
-    "mixed": "No consistent advantage across the two samples and all regions.",
-}
-
 
 def _label(text=""):
     widget = QLabel(text)
@@ -42,12 +34,15 @@ def _distance(row, name):
     observation = row["results"].get(name)
     if not observation:
         return "No matching trial"
+    count = row["attempts"][name]
+    attempt = f"Latest of {count} trials · " if count > 1 else ""
     if not observation.intervals:
-        return "No complete measurement"
+        reason = observation.issues[0] if observation.issues else "no complete measurement"
+        return attempt + reason.capitalize()
     low, high = observation.intervals["p95"]
     p99 = observation.intervals["p99"][1]
     regional = observation.intervals["regional_tail"][1]
-    result = (f"{100*low:.3g}–{100*high:.3g}% · P99 {100*p99:.3g}%"
+    result = (f"{attempt}P95 {100*low:.3g}–{100*high:.3g}% · P99 {100*p99:.3g}%"
               f" · regional {100*regional:.3g}%")
     notes = list(observation.issues)
     if row["worst"] == name:
@@ -55,39 +50,84 @@ def _distance(row, name):
     return result + ("\n" + " · ".join(notes) if notes else "")
 
 
+def _pending(order, rows, indices):
+    """Keep the unresolved specimen and its setting together in the guidance."""
+    for name in order:
+        for i in indices:
+            observation = rows[i]["results"].get(name)
+            if observation and not observation.intervals:
+                return f"Check the incomplete trial for {name} with setting {i + 1}."
+            if observation and "duplicate source surface" in observation.issues:
+                return f"Check {name}. Another form uses the same source surface."
+    for name in order:
+        for i in indices:
+            observation = rows[i]["results"].get(name)
+            if observation and observation.issues:
+                return f"Review {name} with setting {i + 1} · {observation.issues[0]}."
+    for name in order:
+        missing = [i for i in indices if name in rows[i]["missing"]]
+        if missing:
+            what = "both settings" if len(missing) > 1 else f"setting {missing[0] + 1}"
+            return f"Check {name} with {what}."
+    return ""
+
+
+def _difference(index, detail):
+    metric = {"p95": "P95", "p99": "P99", "regional_tail": "worst regional distance"}.get(
+        detail["metric"], "distance in one original region"
+    )
+    return (f"Setting {index + 1} has a lower {metric} on {detail['specimen']} "
+            f"(sample gap ≈ {100 * detail['gap']:.3g} percentage points).")
+
+
 def _advice(order, rows, indices):
     selected = [rows[i] for i in indices]
-    if len(indices) == 1:
-        return "Check the form with the highest P95 before adopting these settings."
-    if indices[0] == indices[1]:
+    if len(indices) == 2 and indices[0] == indices[1]:
         return "Select two different settings."
+    pending = _pending(order, rows, indices)
+    if len(indices) == 1:
+        return pending or f"Inspect {selected[0]['worst']} first. It has the highest P95."
     pair = contrast(order, *selected)
-    if pair["status"] in _ADVICE:
-        return _ADVICE[pair["status"]]
+    status = pair["status"]
+    if status == "unmatched":
+        if pair.get("specimen"):
+            return f"Check {pair['specimen']}. The original samples differ between settings."
+        if pair["reason"] == "saved starts":
+            return "A saved start affects this comparison. Compare two fresh starts."
+        return f"These trials differ in {pair['reason']}. Compare matched trials."
+    if status == "insufficient":
+        return f"{pending} Check both settings on the same two or more forms."
+    if status == "review":
+        return pending
+    if status == "tradeoff":
+        return "Trade-off. " + " ".join(
+            _difference(i, diff) for i, diff in zip(indices, pair["differences"], strict=True)
+        )
+    if status == "mixed":
+        return "No consistent advantage. " + (pending or "Inspect the highest P95 in each column.")
+    if status == "partial":
+        return f"Only {pair['paired']} of {len(order)} forms are paired. {pending}"
     index = next(i for i in indices if rows[i]["setting"] == pair["setting"])
-    if pair["status"] == "partial":
-        return (f"Setting {index + 1} has an advantage on {pair['paired']} paired forms. "
-                "Check the missing forms for both settings.")
-    return (f"Of this pair, inspect setting {index + 1} first. "
-            "It improved at least one measure without a detected regression on any form.")
+    return (f"Setting {index + 1} improved at least one measure with no detected regression "
+            f"in this pair. Inspect {rows[index]['worst']} first for its highest P95.")
 
 
-def _panel(summary):
+def _populate(panel, summary):
     order, rows = summary["order"], summary["rows"]
-    panel = QWidget()
     layout = QGridLayout(panel)
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setHorizontalSpacing(14)
     layout.setVerticalSpacing(9)
     advice = _label()
     layout.addWidget(advice, 0, 0, 1, -1)
-    layout.addWidget(_label("Latest trial per setting"), 1, 0)
+    title = f"{len(rows)} settings · latest trial per form" if len(rows) > 2 else (
+        "Latest trial per form"
+    )
+    layout.addWidget(_label(title), 1, 0)
     layout.addWidget(_label("Measured forms"), 2, 0)
     for line, name in enumerate(order, 3):
         layout.addWidget(_label(name), line, 0)
-    indices = sorted(range(len(rows)), key=lambda i: (
-        rows[i]["setting"] != summary["winner"], len(rows[i]["missing"])
-    ))[:2]
+    indices = list(summary["initial_indices"])
     columns = []
     selectors = []
 
@@ -132,7 +172,6 @@ def _panel(summary):
         "all as % of the original diagonal. Lower is closer. "
         "Single-form measurements only. Common-model approvals are separate."
     ), len(order) + 3, 0, 1, -1)
-    return panel
 
 
 def present(window, guidance):
@@ -140,6 +179,12 @@ def present(window, guidance):
     if (not summary or getattr(window, "_worker", None) is not None
             or getattr(window, "_restoring_search", False)):
         return
-    window.content_layout.addWidget(
-        InfoDisclosure("Compare settings across forms", _panel(summary))
-    )
+    panel = QWidget()
+    disclosure = InfoDisclosure("Compare settings across forms", panel)
+
+    def populate(expanded):
+        if expanded and panel.layout() is None:
+            _populate(panel, summary)
+
+    disclosure.toggle_button.toggled.connect(populate)
+    window.content_layout.addWidget(disclosure)

@@ -124,7 +124,7 @@ def _widths(rows, arm, width, weights, key, floor):
         yield factor, f"Compare a different movement width for {name}."
 
 
-def alternative(state, probes, winner):
+def _alternative(state, probes, winner):
     contract = state.contract
     seed = probes[0]["plan"]["seed"]
     rows = matched(probes, contract)
@@ -166,6 +166,18 @@ def alternative(state, probes, winner):
     failed = last not in rows
     prefix = "Last test failed checks. " if failed else ""
     original = state.baseline["movement_width"]
+
+    if contract["probe_profile"] == policy.HISTORY_PROBES:
+        from .pilot_search_history import reverse_weight
+
+        reverse = reverse_weight(state, rows, last, center, keys)
+        if reverse:
+            trial, group, target = reverse
+            coord = arm, width, trial
+            if coord not in observed:
+                subject = "joint weight" if len(group) > 1 else "weight"
+                return proposal(coord, f"The last {subject} change worsened {area_name(target)}. "
+                                "Test the opposite direction on the same grid.")
 
     def movement():
         for factor, note in _widths(rows, arm, width, values, key, floor):
@@ -209,3 +221,33 @@ def alternative(state, probes, winner):
             or (last is winner and last in weighted) or (failed and last in weighted)):
         return weight() or movement()
     return movement() or weight()
+
+
+def alternative(state, probes, winner):
+    choice = _alternative(state, probes, winner)
+    if (not choice or len(probes) != 1 or probes[0]["plan"]["round_index"] < 2
+            or state.contract["probe_profile"] != policy.HISTORY_PROBES):
+        return choice
+    from .pilot_search_history import follow_history
+
+    # A new round begins with a fresh measurement of the starting settings.
+    # This first proposal is on that exact grid, with a zero residual.
+    (_, settings), _ = choice
+    center = probes[0]
+    receipt = center["receipt"]
+    candidate = (receipt["basis_sha256"],
+                 receipt["movement_width"] * settings["width_factor"],
+                 tuple(sorted(settings["red_weights"].items())))
+    keys = _unresolved(receipt, state.contract)
+    previous = follow_history(state, center, keys, candidate)
+    if not previous:
+        return choice
+    (factor, trial), number, name, group, target, sign = previous
+    subject = ("movement width" if name == "width" else
+               "joint weight" if len(group) > 1 else f"weight on {area_name(target)}")
+    direction = "Increase" if sign > 0 else "Reduce"
+    return (("radius_probe" if name == "width" else "weight_probe"),
+            dict(basis_arm="baseline_probe", width_factor=factor, red_weights=dict(trial),
+                 reason=f"{direction} the {subject}. The opposite change worsened "
+                        f"{area_name(target)} in round {number}. "
+                        "Check this direction here.")), False

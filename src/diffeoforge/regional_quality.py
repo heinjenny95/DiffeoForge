@@ -29,7 +29,7 @@ def _local_improved(current, before):
 
 def _distances(target, target_faces, fitted, fitted_faces, areas, *, target_face_ids=None,
                material_lineage=None):
-    from diffeoforge.reference_fit_search import grouped_surface_distances, surface_samples
+    from diffeoforge.reference_fit_search import independent_surface_distances, surface_samples
 
     rows = []
     a = (target_faces[mask(target[target_faces].mean(1), areas)] if target_face_ids is None
@@ -50,10 +50,10 @@ def _distances(target, target_faces, fitted, fitted_faces, areas, *, target_face
         nearest = np.argmin(np.linalg.norm(fitted[fitted_faces].mean(1) - centre, axis=1))
         b = fitted_faces[[nearest]]
     seeds = (2026102901, 2026102902)
-    forward = grouped_surface_distances(
-        [surface_samples(target, a, 2048, seed=seed) for seed in seeds], fitted, fitted_faces)
-    reverse = grouped_surface_distances(
-        [surface_samples(fitted, b, 2048, seed=seed) for seed in seeds], target, target_faces)
+    forward, reverse = independent_surface_distances([
+        ([surface_samples(target, a, 2048, seed=seed) for seed in seeds], fitted, fitted_faces),
+        ([surface_samples(fitted, b, 2048, seed=seed) for seed in seeds], target, target_faces),
+    ])
     for x, y in zip(forward, reverse, strict=True):
         rows.append(
             dict(
@@ -215,10 +215,11 @@ def measure(config, fitted_path, *, source_path=None, baseline_path=None,
                 )
             )
     preserved = all(r["area_change"] <= 0.01 and r["rigid_rms"] <= 0.005 for r in shape_rows)
-    from diffeoforge.mesh_filter_worker import run_mesh_filter
+    from diffeoforge.mesh_filter_worker import independent_measurements
 
-    before_flags = run_mesh_filter("intersections", vertices=sv, faces=sf)["faces"]
-    after_flags = run_mesh_filter("intersections", vertices=fv, faces=ff)["faces"]
+    before_flags, after_flags = independent_measurements("intersections", [
+        dict(vertices=sv, faces=sf), dict(vertices=fv, faces=ff),
+    ])
     new_flags = np.setdiff1d(after_flags, before_flags)
     local_improved = _local_improved(current, before)
     joint = {}

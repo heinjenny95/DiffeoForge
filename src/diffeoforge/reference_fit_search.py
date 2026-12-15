@@ -47,7 +47,11 @@ def distances_to_surface(points, vertices, faces):
         "distances", vertices=np.asarray(vertices, float),
         faces=np.asarray(faces, np.int32), points=np.asarray(points, float),
     )["distances"]
-    if values.shape != (len(points),) or not np.isfinite(values).all() or (values < 0).any():
+    return _checked_distances(values, len(points))
+
+
+def _checked_distances(values, count):
+    if values.shape != (count,) or not np.isfinite(values).all() or (values < 0).any():
         raise ValueError("Nonfinite surface distances")
     return values
 
@@ -67,13 +71,40 @@ def grouped_surface_distances(groups, vertices, faces):
     return list(np.split(values, np.cumsum(counts)[:-1]))
 
 
+def independent_surface_distances(queries):
+    """Run grouped queries on distinct surfaces under one bounded worker at a time."""
+    from diffeoforge.mesh_filter_worker import independent_measurements
+
+    sizes = []
+
+    def requests():
+        for groups, vertices, faces in queries:
+            arrays = [np.asarray(group, float).reshape(-1, 3) for group in groups]
+            counts = [len(group) for group in arrays]
+            sizes.append(counts)
+            if sum(counts):
+                yield dict(vertices=np.asarray(vertices, float), faces=np.asarray(faces, np.int32),
+                           points=np.concatenate(arrays))
+
+    measured = iter(independent_measurements("distances", requests()))
+    results = []
+    for counts in sizes:
+        if sum(counts):
+            values = _checked_distances(next(measured), sum(counts))
+            results.append(list(np.split(values, np.cumsum(counts)[:-1])))
+        else:
+            results.append([np.empty(0, float) for _ in counts])
+    return results
+
+
 def surface_fit(first, second):
     av, af = first.vertices, first.triangles
     bv, bf = second.vertices, second.triangles
-    directions = [
-        distances_to_surface(surface_samples(av, af), bv, bf),
-        distances_to_surface(surface_samples(bv, bf), av, af),
-    ]
+    (forward,), (reverse,) = independent_surface_distances([
+        ([surface_samples(av, af)], bv, bf),
+        ([surface_samples(bv, bf)], av, af),
+    ])
+    directions = (forward, reverse)
     diagonal = float(np.linalg.norm(np.ptp(np.asarray(av), axis=0)))
     if not diagonal > 0:
         raise ValueError("Original surface has no spatial extent")

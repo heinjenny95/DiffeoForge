@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from diffeoforge.desktop.calibration_comparison_widget import CalibrationComparisonCanvas3D
+from diffeoforge.desktop.pilot_inspection import InspectionScope
 from diffeoforge.desktop.preview_mesh_loader import PreviewMeshLoader
 from diffeoforge.desktop.reference_calibration_dialog import (
     _FullscreenPilotDialog,
@@ -32,11 +33,13 @@ class _ComparisonRequest:
     origin: Path
     direction: dict
     previous_status: str
+    scope: InspectionScope
     loader_token: int | None = None
 
 
 def _request_current(window, request, *, check_generation=True):
     return (getattr(window, "_guided_comparison_request", None) is request
+            and request.scope.matches(window)
             and not window._view_closed and not window._review_saving
             and window.study_directory == request.origin and not window._worker
             and (not check_generation or request.loader_token is None
@@ -147,7 +150,8 @@ def open_comparison(window, direction):
                        else window.status.text())
     if previous_status in {_PREPARING, _OPEN}:
         previous_status = "Saved-fit comparison closed. Return to the next pilot step."
-    request = _ComparisonRequest(origin, deepcopy(direction), previous_status)
+    request = _ComparisonRequest(origin, deepcopy(direction), previous_status,
+                                 InspectionScope.capture(window))
     window._guided_comparison_request = request
     window.status.setText(_PREPARING)
     key = ("guided-fit-direction", origin, request.direction, request)

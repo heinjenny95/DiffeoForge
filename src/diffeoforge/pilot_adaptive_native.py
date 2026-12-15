@@ -20,7 +20,7 @@ from diffeoforge.pilot_adaptive_fit import (
     EXTRA_PROBES,
     HARD_QUALITY_FLAGS,
     ITERATIVE_WIDTHS,
-    RESPONSE_PROBES,
+    RESPONSE_PROFILES,
     SEARCH_WEIGHTS,
     SEARCH_WIDTHS,
     VERSION,
@@ -509,7 +509,7 @@ def stage_receipt(snapshot, identifier, contract):
     measurements = (subject.get("marked_regions") or {}).get("measurements", [])
     if field["bundle"]["plan"].get("joint_surface"):
         measurements = quality["joint_measurements"]
-    directions = {} if contract.get("probe_profile") == RESPONSE_PROBES else None
+    directions = {} if contract.get("probe_profile") in RESPONSE_PROFILES else None
     red_errors = _red_errors(measurements, red, directions)
     green_errors = {}
     fixed = quality.get("fixed_protection") or {}

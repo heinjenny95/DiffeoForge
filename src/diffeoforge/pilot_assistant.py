@@ -77,7 +77,10 @@ def _pilot_reply(context, question, topic):
 
     next_label = facts.get("next_label")
     next_text = f"Choose “{next_label}” next." if next_label else ""
-    if facts.get("next_action") == "choose_method" and topic in {
+    if facts.get("running") and topic in {None, "next", "compare", "review", "keep"}:
+        return dict(answer("A pilot task is in progress. Review the results when it finishes."),
+                    verified=True)
+    if (facts.get("next_action") == "choose_method" or facts.get("screening_pair")) and topic in {
             None, "next", "compare", "keep", "review", "controls", "iterations"}:
         return dict(answer(facts["next_reason"] + " " + next_text, "next"), verified=True)
     if facts.get("guard_stop") and topic == "keep":
@@ -156,9 +159,15 @@ def _pilot_reply(context, question, topic):
                       "shared settings, the joint fit and time resolution.", "review")
 
     if topic == "compare":
-        return answer("Compare the saved fits in the same view. Check the remaining gap and the "
-                      "areas that already looked good.", "compare", working_action,
-                      "history" if not working_action else None)
+        if "compare" in context["assistant_actions"]:
+            return dict(answer("Open both saved fits at the same scale. Check the remaining "
+                               "gap and the areas that already looked good.", "compare"),
+                        verified=True)
+        if working_action or "history" in context["assistant_actions"]:
+            return answer("Inspect a saved fit against the original. Check the remaining gap "
+                          "and the areas that already looked good.", working_action or "history")
+        return answer("Open the result to inspect it against the original. "
+                      "Use Show comparison if another fit is available.", "review")
 
     if facts.get("running"):
         return answer("The pilot is computing. You can review the marked areas once it is ready.")

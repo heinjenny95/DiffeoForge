@@ -216,6 +216,55 @@ def test_stalled_feedback_follows_current_route_but_comparisons_stay_available(p
     assert not panel.invoked and not panel.inspected
 
 
+def test_chat_comparison_opens_the_verified_pair_even_after_an_adjustment(panel, monkeypatch):
+    from diffeoforge import pilot_assistant, pilot_assistant_model
+    from diffeoforge.desktop import guided_fit_direction
+
+    def forbid_model(*_a, **_kw):
+        pytest.fail("A known comparison has its own verified action")
+
+    monkeypatch.setattr(pilot_assistant_model, "generate", forbid_model)
+    window = panel.window
+    selector = _choices(panel, "worse", "compare", True)
+    direction = panel.guidance["fit_direction"]
+    direction.update(alternative=dict(directory="earlier"), target="specimen.vtk",
+                     current_cp=50, alternative_cp=40)
+    opened = []
+    monkeypatch.setattr(guided_fit_direction, "open_comparison",
+                        lambda _w, pair: opened.append(pair))
+    for goal in (None, "motion", "smooth", None):
+        selector.setCurrentIndex(selector.findData(goal))
+        before = window._guided_footer_action, window._guided_footer_goal
+        context, _ = pilot_assistant_context.context_for_view(window, window._prepared_view)
+        answer = pilot_assistant.reply(context, "Compare both saved fits")
+        assert answer["verified"] and answer["actions"] == ("compare",)
+        _capture_chat(window, monkeypatch)("compare")
+        assert opened.pop() is direction
+        assert before == (window._guided_footer_action, window._guided_footer_goal)
+    stale = _capture_chat(window, monkeypatch)
+    selector.setCurrentIndex(selector.findData("motion"))
+    stale("compare")
+    assert not panel.invoked and not panel.inspected and not opened
+
+
+def test_chat_keeps_comparison_and_progress_in_the_current_pilot_phase(panel, monkeypatch):
+    from diffeoforge import pilot_assistant, pilot_assistant_model
+
+    monkeypatch.setattr(pilot_assistant_model, "generate", lambda *_a, **_kw: None)
+    window = panel.window
+    _choices(panel, "same", "compare", True)
+    window._method_comparison_view = window._prepared_view
+    panel.guidance["screen_references"] = {"current": {}, "varifold": {}}
+    context, _ = pilot_assistant_context.context_for_view(window, window._prepared_view)
+    answer = pilot_assistant.reply(context, "Which fit is better?")
+    assert "Use Current or Use Varifold" in answer["message"] and not answer["actions"]
+    window._worker = object()
+    context, _ = pilot_assistant_context.context_for_view(window, window._prepared_view)
+    for question in ("Compare both", "What next?", "How do I review?"):
+        answer = pilot_assistant.reply(context, question)
+        assert "in progress" in answer["message"] and not answer["actions"]
+
+
 @pytest.mark.parametrize("prior", [False, True])
 @pytest.mark.parametrize("mode", ["review", "feedback"])
 def test_saved_common_review_outranks_repeated_repair_and_opens_exact_fit(panel, prior, mode):

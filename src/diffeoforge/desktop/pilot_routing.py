@@ -90,6 +90,7 @@ def present(window, view, *, preferred_retry):
 
     guidance = view.guidance
     running = window._worker is not None or window._restoring_search
+    window._pilot_compare_direction = None
     if guidance.get("unresolved_writer") or guidance.get("recovered_checks"):
         return
     evidence = guidance.get("correction_history") or {}
@@ -138,6 +139,10 @@ def present(window, view, *, preferred_retry):
     if route.role in {"method", "waiting"}:
         window._pilot_route = (view.snapshot, footer, route, None)
         return
+    if "next" in available and action == "fit_direction_compare" and not review.get("pending"):
+        # An alternative preparation can replace the footer. The user can
+        # still explicitly compare the same verified pair from this view.
+        window._pilot_compare_direction = footer[2]
     _history(window, evidence)
     if route.role == "none":
         return

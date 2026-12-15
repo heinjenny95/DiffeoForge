@@ -51,6 +51,7 @@ def context_for_view(window, view, *, invoke=None):
 
     if not running and getattr(window, "_method_comparison_view", None) is view:
         if guidance.get("screen_references"):
+            facts["screening_pair"] = True
             facts["next_reason"] = (
                 "Once both previews are ready, choose Use Current or Use Varifold "
                 "under the fit you prefer. Inspect is optional. Your choice leaves "
@@ -146,6 +147,11 @@ def context_for_view(window, view, *, invoke=None):
     working = (direction.get("current") if direction.get("mode") == "return"
                else feedback.get("selected"))
     if not running and not review.get("pending"):
+        if (route and "compare" not in labels and direction.get("alternative")
+                and getattr(window, "_pilot_compare_direction", None) is direction):
+            from diffeoforge.desktop.guided_fit_direction import open_comparison
+
+            offer("compare", "Compare saved fits", lambda: open_comparison(window, direction))
         history = []
         for row in feedback.get("choices", []):
             reference, label = row["reference"], row["label"]

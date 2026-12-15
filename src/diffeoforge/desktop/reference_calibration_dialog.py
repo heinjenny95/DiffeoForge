@@ -44,6 +44,7 @@ from diffeoforge.desktop.full_review_policy import FullGeometryReviewMixin
 from diffeoforge.desktop.info_disclosure import InfoDisclosure
 from diffeoforge.desktop.notifications import notify
 from diffeoforge.desktop.pilot_adaptive_display import adaptive_phase, progress_description
+from diffeoforge.desktop.pilot_inspection import finish_inspection, request_inspection
 from diffeoforge.desktop.pilot_view_preparation import prepare_pilot_view
 from diffeoforge.desktop.preview_mesh_loader import PreviewMeshLoader
 from diffeoforge.desktop.reference_calibration_presentation import (
@@ -5246,9 +5247,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                     context,
                 )
 
-        self._viewer_preparation.request_operation(
-            (root, candidate), prepare,
-        )
+        request_inspection(self, (root, candidate), prepare)
 
     def _open_guided_working_fit(self, identifier, reference, *, view_hint=None,
                                  restore_partial=False, expected_starting_choice=None,
@@ -5296,7 +5295,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                         alternatives(parent, candidate.candidate_id, context),
                         context)
 
-        self._viewer_preparation.request_operation(("guided-common", origin, reference), prepare)
+        request_inspection(self, ("guided-common", origin, reference), prepare)
 
     def _open_guided_saved_fit(self, reference, *, working_for=None, view_hint=None,
                                restore_partial=False, expected_starting_choice=None,
@@ -5351,9 +5350,12 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 return (parent, pairs, normalized_candidate_subject_fit(parent, candidate),
                         (), None, inspected)
 
-        self._viewer_preparation.request_operation(
-            ("guided-working", origin, reference, working_for) if working_for is not None else
-            ("guided-saved", origin, reference), prepare)
+        key = (("guided-working", origin, reference, working_for) if working_for is not None
+               else ("guided-saved", origin, reference))
+        request_inspection(
+            self, key, prepare, view_hint=view_hint,
+            options=(restore_partial, expected_starting_choice, require_selected, failed_for),
+        )
 
     def _review_early_screen(self) -> None:
         state = self._snapshot.early_screening
@@ -5374,10 +5376,11 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             )
 
         self.status.setText("Loading this specimen's screening fit…")
-        self._viewer_preparation.request_operation(("early-screen", origin, child), prepare)
+        request_inspection(self, ("early-screen", origin, child), prepare)
 
     @Slot(object, str)
     def _candidate_prepare_failed(self, key: object, message: str) -> None:
+        current = finish_inspection(self)
         if key[0] == "guided-fit-direction":
             from diffeoforge.desktop.guided_fit_direction import preparation_failed
 
@@ -5390,7 +5393,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             "guided-working", "guided-saved", "guided-common", "guided-inputs",
             "early-screen", "compare-plan-b",
         } else key[0]
-        if (self._view_closed or self._review_saving or self._worker
+        if (not current or self._view_closed or self._review_saving or self._worker
                 or origin != self.study_directory):
             return
         if key[0] == "guided-working" and self._mark_error_action:
@@ -5406,10 +5409,12 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
     def _candidate_preparation_cancelled(self) -> None:
         from diffeoforge.desktop.guided_fit_direction import preparation_cancelled
 
+        self._pilot_inspection = None
         preparation_cancelled(self)
 
     @Slot(object, object)
     def _candidate_prepared(self, key: object, prepared: object) -> None:
+        current = finish_inspection(self)
         if key[0] == "guided-fit-direction":
             from diffeoforge.desktop.guided_fit_direction import show_comparison
 
@@ -5418,7 +5423,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         from diffeoforge.desktop.guided_fit_direction import preparation_replaced
 
         preparation_replaced(self)
-        if self._view_closed or self._review_saving:
+        if not current or self._view_closed or self._review_saving:
             return
         if key[0] == "guided-working":
             if key[1] == self.study_directory and not self._worker:
@@ -5460,6 +5465,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                     show_adjustments(self, direction["identifier"])
             return
         if key[0] == "compare-plan-b":
+            if key[1] != self.study_directory or self._worker is not None:
+                return
             root, candidate, pairs = prepared
             dialog = CalibrationCandidateViewerDialog(
                 root, candidate, self, pairs=pairs, read_only=True
@@ -5780,4 +5787,4 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             return fallback.study_directory, saved, (compare,)
 
         self.status.setText("Preparing Plan B comparison…")
-        self._viewer_preparation.request_operation(("compare-plan-b", root), prepare)
+        request_inspection(self, ("compare-plan-b", root), prepare)

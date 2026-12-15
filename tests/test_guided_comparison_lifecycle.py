@@ -220,7 +220,8 @@ def test_changed_origin_discards_ready_or_failed_callback(
     assert window._guided_comparison_request is None
 
 
-@pytest.mark.parametrize("flag", ["_view_closed", "_review_saving", "_worker"])
+@pytest.mark.parametrize("flag", ["_view_closed", "_review_saving", "_worker", "_view_loading",
+                                  "_restoring_search", "_prepared_view", "_pilot_route"])
 def test_computation_review_or_close_supersedes_pending_comparison(
     application, setup, monkeypatch, flag,
 ):

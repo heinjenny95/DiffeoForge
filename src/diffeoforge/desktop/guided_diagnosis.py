@@ -3,6 +3,7 @@
 from PySide6.QtWidgets import QFrame, QLabel, QPushButton, QVBoxLayout
 
 from diffeoforge.desktop.info_disclosure import InfoDisclosure
+from diffeoforge.desktop.pilot_inspection import request_inspection
 from diffeoforge.pilot_recovery import DESCRIPTIONS
 
 
@@ -101,7 +102,7 @@ def inspect_inputs(window, reference, identifier=None):
                 review = offer(current, identifier, reference)
             return _prepare_inputs(parent, candidate, reference["target"], review=review)
 
-    window._viewer_preparation.request_operation(("guided-inputs", origin, reference), prepare)
+    request_inspection(window, ("guided-inputs", origin, reference), prepare, options=(identifier,))
 
 
 def _prepare_inputs(snapshot, candidate, target_name, *, review=None):
@@ -135,4 +136,4 @@ def inspect_template(window, identifier):
                 raise ValueError("The failed attempt changed. Reopen the pilot result.")
             return _prepare_inputs(snapshot, candidate, guided.record(snapshot)["target"])
 
-    window._viewer_preparation.request_operation(("guided-inputs", origin, identifier), prepare)
+    request_inspection(window, ("guided-inputs", origin, identifier), prepare)

@@ -101,7 +101,7 @@ def measure(original, reconstruction, regions, *, material_lineage=None):
     directly. Filtering a whole-shape sample can miss a small reverse projection.
     An empty reverse patch stays unknown, never a zero error or correspondence.
     """
-    from diffeoforge.reference_fit_search import grouped_surface_distances, surface_samples
+    from diffeoforge.reference_fit_search import independent_surface_distances, surface_samples
 
     if not regions:
         return []
@@ -143,8 +143,9 @@ def measure(original, reconstruction, regions, *, material_lineage=None):
                  reverse_selected_faces=int(reverse_chosen.sum()),
                  diagonal=diagonal, repeats=repeats)
         )
-    forward = grouped_surface_distances(forward_groups, bv, bf)
-    reverse = grouped_surface_distances(reverse_groups, av, af)
+    forward, reverse = independent_surface_distances([
+        (forward_groups, bv, bf), (reverse_groups, av, af),
+    ])
     repeats = [repeat for row in result for repeat in row["repeats"]]
     for repeat, distances, back in zip(repeats, forward, reverse, strict=True):
         repeat.update(

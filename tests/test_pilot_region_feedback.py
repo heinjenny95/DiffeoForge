@@ -154,7 +154,13 @@ def test_marked_patch_is_sampled_even_when_reverse_surface_is_absent(monkeypatch
     face_center = v[f[0]].mean(axis=0)
     row = patch("a" * 64, center=face_center.tolist(), radius=0.01)
     # Analytical separation for this sampling contract; geometric distances are tested separately.
-    monkeypatch.setattr(search, "distances_to_surface", lambda p, *_: np.full(len(p), 10.0))
+    def separate_directions(queries):
+        forward, reverse = queries
+        assert all(len(p) == 2048 for p in forward[0])
+        assert all(len(p) == 0 for p in reverse[0])
+        return [[np.full(len(p), 10.0) for p in groups] for groups, _, _ in queries]
+
+    monkeypatch.setattr(search, "independent_surface_distances", separate_directions)
     measured = regions.measure(original, fitted, [row])
     assert measured[0]["selected_faces"] == 1
     assert all(

@@ -264,7 +264,7 @@ def has_bidirectional_baseline(regions, measurements):
     return True
 
 
-def prepare(arguments, *, wall_seconds=None, probe_profile=policy.RESPONSE_PROBES):
+def prepare(arguments, *, wall_seconds=None, probe_profile=policy.HISTORY_PROBES):
     """Prepare one NEW bounded action from freshly verified normal batch arguments."""
     action_started = time.time()
     if wall_seconds is not None and (
@@ -350,7 +350,7 @@ def prepare(arguments, *, wall_seconds=None, probe_profile=policy.RESPONSE_PROBE
         preference=None,
     )
     args["strategy"] = strategy
-    pairs = {} if probe_profile == policy.RESPONSE_PROBES else None
+    pairs = {} if probe_profile in policy.RESPONSE_PROFILES else None
     red_errors = _red_baseline(dict(args["feedback"], baseline=measurements)
                                if joint else args["feedback"], pairs)
     if wall_seconds is not None and time.time() >= action_started + wall_seconds:

@@ -25,7 +25,9 @@ STABLE_PROBES = "stable-local-v2"
 SEARCH_PROBES = "local-search-v3"
 ITERATIVE_PROBES = "iterative-local-v4"
 RESPONSE_PROBES = "response-local-v5"
-ITERATIVE_PROFILES = (ITERATIVE_PROBES, RESPONSE_PROBES)
+HISTORY_PROBES = "history-local-v6"
+RESPONSE_PROFILES = (RESPONSE_PROBES, HISTORY_PROBES)
+ITERATIVE_PROFILES = (ITERATIVE_PROBES, *RESPONSE_PROFILES)
 EXTRA_PROBES = ("radius_probe", "weight_probe", "refine_probe")
 SEARCH_WIDTHS = (0.25, 0.5, 0.75, 1.0, 1.25)
 ITERATIVE_WIDTHS = tuple(i / 8 for i in range(2, 11))
@@ -443,6 +445,22 @@ class LedgerState:
         return self.deadline is not None and self.now >= self.deadline
 
 
+def _retained(contract, stage, best):
+    # Compare siblings against their common starting field. Rank by
+    # the worst target-relative error, then the sum, never likelihood.
+    receipt = stage["receipt"]
+    search = search_enabled(contract)
+    comparison = search and stage["plan"]["purpose"] in _PROBES + EXTRA_PROBES
+    reference = stage["plan"]["seed"] if comparison else best
+    if (
+        (_qualified_trial(receipt, contract) if search else _feasible(receipt, contract))
+        and _dominates(receipt, reference)
+        and _score(receipt, contract) < _score(best, contract)
+    ):
+        return receipt
+    return best
+
+
 def _state(contract, baseline, head, sequence, stages, now):
     best, spent, held = baseline, 0, 0
     for stage in stages:
@@ -453,18 +471,7 @@ def _state(contract, baseline, head, sequence, stages, now):
         else:
             receipt = stage["receipt"]
             spent += receipt["iterations"]
-            comparison = (search_enabled(contract)
-                          and stage["plan"]["purpose"] in _PROBES + EXTRA_PROBES)
-            # Compare siblings against their common starting field. Rank by
-            # the worst target-relative error, then the sum, never likelihood.
-            reference = stage["plan"]["seed"] if comparison else best
-            if (
-                (_qualified_trial(receipt, contract) if search_enabled(contract)
-                 else _feasible(receipt, contract))
-                and _dominates(receipt, reference)
-                and _score(receipt, contract) < _score(best, contract)
-            ):
-                best = receipt
+            best = _retained(contract, stage, best)
     remaining = contract["total_iterations"] - spent - held
     if remaining < 0 or sum(row["status"] == "reserved" for row in stages) > 1:
         raise ValueError("The adaptive action exceeded its cumulative reserved budget")
@@ -861,6 +868,11 @@ def _matching_plan(plan, state):
 
 
 def load_ledger(path, *, now=None):
+    return _replay(path, now, None)[0]
+
+
+def _replay(path, now, retry_id):
+    """Verify every file on each read. Accumulate the prefix once per replay."""
     root = Path(path).absolute()
     if root.resolve() != root or root.is_symlink():
         raise ValueError("Adaptive ledger identity changed")
@@ -880,6 +892,7 @@ def load_ledger(path, *, now=None):
     if len(paths) > _MAX_EVENTS:
         raise ValueError("Oversized adaptive action ledger")
     heads = [head]
+    best, spent, retry = baseline, 0, None
     for index, path in enumerate(paths, 1):
         event = _read(path)
         payload = {key: value for key, value in event.items() if key != "event_hash"}
@@ -894,8 +907,14 @@ def load_ledger(path, *, now=None):
         stamp = _number(event.get("recorded_at"), "recorded_at")
         if stamp < previous_time:
             raise ValueError("Adaptive action clock moved backwards")
-        state = _state(contract, baseline, head, index - 1, stages, stamp)
+        active = stages[-1] if stages and stages[-1]["status"] == "reserved" else None
         if event["event"] == "stage_reserved":
+            if active:
+                raise ValueError("A previous adaptive child still holds its reservation")
+            # This view never escapes the replay. Only the final state needs a
+            # detached copy of the complete history and retained receipt.
+            state = LedgerState(contract, baseline, head, index - 1, tuple(stages),
+                                best, spent, 0, contract["total_iterations"] - spent, stamp)
             row = event["payload"]
             if (
                 not _matching_plan(row["plan"], state)
@@ -906,20 +925,24 @@ def load_ledger(path, *, now=None):
             _binding(row["binding"], row["plan"], state)
             stages.append(dict(row, status="reserved"))
         else:
-            active = state.active
             if not active or event["payload"].get("stage_id") != active["stage_id"]:
                 raise ValueError("Adaptive terminal event has no matching reserved child")
             row = stages[-1]
             if event["event"] == "stage_completed":
                 receipt = _receipt(event["payload"]["receipt"], contract, stage=active)
                 row.update(status="completed", receipt=receipt)
+                best = _retained(contract, row, best)
+                spent += receipt["iterations"]
             elif event["event"] == "stage_aborted":
                 if event["payload"].get("shutdown_verified") is not True:
                     raise ValueError("An unverified backend cannot release its action reservation")
                 row.update(status="aborted", reason=event["payload"]["reason"])
+                spent += row["plan"]["iterations"]
             else:
                 raise ValueError("Unknown adaptive ledger event")
         head, previous_time = event["event_hash"], stamp
+        if retry_id is not None and event["request_id"] == retry_id:
+            retry = event
         operations.add(event["request_id"])
         heads.append(head)
     for marker in markers:
@@ -935,21 +958,15 @@ def load_ledger(path, *, now=None):
     stamp = _number(time.time() if now is None else now, "now")
     if stamp < previous_time:
         raise ValueError("Adaptive action clock moved backwards; its budget cannot be reset")
-    return _state(contract, baseline, head, len(paths), stages, stamp)
-
-
-def _events(root):
-    return [_read(path) for path in sorted((root / "events").glob("*.json"))]
+    return _state(contract, baseline, head, len(paths), stages, stamp), retry
 
 
 def _append(root, kind, payload, request_id, expected_head, now):
     if not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", request_id):
         raise ValueError("An adaptive operation needs a stable retry identity")
-    state = load_ledger(root, now=now)
-    previous = _events(root)
-    old = next((event for event in previous if event["request_id"] == request_id), None)
+    state, old = _replay(root, now, request_id)
     if old:
-        if old["event"] != kind or old["payload"] != payload:
+        if old["event"] != kind or digest(old["payload"]) != digest(payload):
             raise StaleLedger("An adaptive retry changed its already recorded operation")
         _marker(root, old["sequence"], old["event_hash"])
         return load_ledger(root, now=now)

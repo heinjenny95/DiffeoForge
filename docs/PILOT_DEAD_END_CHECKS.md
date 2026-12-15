@@ -1,5 +1,17 @@
 # Pilot workflow and recovery checks
 
+## Pilot transitions in dev269
+
+- Repeatedly inspect the same comparison before loading completes. The
+  pending request should finish once, even if the user keeps clicking.
+- Navigate to a different fit, change the next action, or close the pilot
+  during loading. Late results and failures must leave the new view intact.
+- Request a comparison from chat. Check both fit identities and confirm
+  that inspection alone never records an approval.
+- Compare settings on multiple forms. Check that reversals identify the
+  affected forms and measures, missing retries remain visible, and unmatched
+  protocols and duplicate inputs cannot count as independent evidence.
+
 ## Pilot transitions in dev268
 
 - Save an unchanged fit and its unchanged marks twice. When an adjustment

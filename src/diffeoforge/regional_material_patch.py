@@ -4,6 +4,72 @@ import heapq
 
 import numpy as np
 
+from diffeoforge.mesh_filter_worker import current_cancellation
+
+
+def _check_cancelled(cancelled):
+    if cancelled is not None and cancelled():
+        raise InterruptedError("Surface checks cancelled; saved fit retained")
+
+
+def _all_incident_neighbors(faces, free, cancelled):
+    """Keep every pair on a nonmanifold edge in the original insertion order."""
+    adjacency = [[] for _ in faces]
+    edges = {}
+    for index, i in enumerate(free):
+        if index % 1024 == 0:
+            _check_cancelled(cancelled)
+        a, b, c = faces[i]
+        for x, y in ((a, b), (b, c), (c, a)):
+            key = (int(min(x, y)), int(max(x, y)))
+            for other in edges.get(key, ()):
+                adjacency[i].append(other)
+                adjacency[other].append(int(i))
+            edges.setdefault(key, []).append(int(i))
+    return adjacency.__getitem__
+
+
+def _paired_face_rows(faces, free, cancelled):
+    """Return each shared edge in insertion order, or None for a nonmanifold edge."""
+    _check_cancelled(cancelled)
+    triangles = faces[free]
+    end = triangles[:, [1, 2, 0]]
+    lo = np.minimum(triangles, end).ravel()
+    hi = np.maximum(triangles, end).ravel()
+    del triangles, end
+    # Stable sorting preserves the original face/edge order within each key.
+    # Keep both vertex IDs separate so high indices cannot collide by overflow.
+    order = np.lexsort((hi, lo))
+    _check_cancelled(cancelled)
+    a, b = order[:-1], order[1:]
+    paired = (lo[a] == lo[b]) & (hi[a] == hi[b])
+    del lo, hi
+    if (paired[:-1] & paired[1:]).any():
+        return None
+
+    # The original loop appends both neighbors on visiting the *second* edge.
+    # Restore that chronological order before grouping rows by source face.
+    insertion = np.argsort(b[paired], kind="stable")
+    first = free[a[paired][insertion] // 3]
+    second = free[b[paired][insertion] // 3]
+    return np.column_stack((second, first))
+
+
+def _free_neighbors(faces, free, cancelled):
+    """Index edge neighbors in compact rows without changing the patch traversal."""
+    rows = _paired_face_rows(faces, free, cancelled)
+    if rows is None:
+        return _all_incident_neighbors(faces, free, cancelled)
+    source = rows.ravel()
+    adjacent = rows[:, ::-1].ravel()[np.argsort(source, kind="stable")]
+    offsets = np.concatenate(([0], np.bincount(source, minlength=len(faces)).cumsum()))
+    _check_cancelled(cancelled)
+
+    def neighbors(i):
+        return adjacent[offsets[i]:offsets[i + 1]].tolist()
+
+    return neighbors
+
 
 def select(vertices, faces, target_vertices, target_faces, regions, fixed_ids=(), *,
            infer=True, extend_partial=False, target_masks=None, material_lineage=None,
@@ -18,6 +84,8 @@ def select(vertices, faces, target_vertices, target_faces, regions, fixed_ids=()
     """
     from diffeoforge.regional_fit import mask
 
+    cancelled = current_cancellation()
+    _check_cancelled(cancelled)
     v, f = np.asarray(vertices, float), np.asarray(faces, int)
     tv, tf = np.asarray(target_vertices, float), np.asarray(target_faces, int)
     centres, target_centres = v[f].mean(1), tv[tf].mean(1)
@@ -26,11 +94,12 @@ def select(vertices, faces, target_vertices, target_faces, regions, fixed_ids=()
         blocked |= excluded_faces
     selected = np.zeros(len(f), bool)
     proposals = []
-    adjacency = None
+    neighbors = None
     triangles = v[f]
     areas = np.linalg.norm(np.cross(triangles[:, 1]-triangles[:, 0],
                                     triangles[:, 2]-triangles[:, 0]), axis=1)*.5
     for index, region in enumerate(regions):
+        _check_cancelled(cancelled)
         target_selected = (mask(target_centres, [region]) if target_masks is None
                            else np.asarray(target_masks[index], bool))
         reconstruction = region.get("reconstruction")
@@ -81,21 +150,14 @@ def select(vertices, faces, target_vertices, target_faces, regions, fixed_ids=()
             else:
                 centre = target_centres[target_selected].mean(0)
                 seeds = [int(free[np.argmin(np.linalg.norm(centres[free]-centre, axis=1))])]
-            if adjacency is None:
-                adjacency = [[] for _ in f]
-                edges = {}
-                for i in free:
-                    a, b, c = f[i]
-                    for x, y in ((a, b), (b, c), (c, a)):
-                        key = (int(min(x, y)), int(max(x, y)))
-                        for other in edges.get(key, ()):
-                            adjacency[i].append(other)
-                            adjacency[other].append(int(i))
-                        edges.setdefault(key, []).append(int(i))
+            if neighbors is None:
+                neighbors = _free_neighbors(f, free, cancelled)
             queue = [(0., i) for i in seeds]
             heapq.heapify(queue)
             lengths, visited, area = dict.fromkeys(seeds, 0.), set(), initial_area
             while queue and area < target_area:
+                if len(visited) % 256 == 0:
+                    _check_cancelled(cancelled)
                 distance, i = heapq.heappop(queue)
                 if i in visited or distance != lengths[i]:
                     continue
@@ -103,7 +165,7 @@ def select(vertices, faces, target_vertices, target_faces, regions, fixed_ids=()
                 if not chosen[i]:
                     chosen[i] = True
                     area += float(areas[i])
-                for other in adjacency[i]:
+                for other in neighbors(i):
                     length = distance+float(np.linalg.norm(centres[other]-centres[i]))
                     if other not in visited and length < lengths.get(other, np.inf):
                         lengths[other] = length

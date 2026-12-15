@@ -204,9 +204,30 @@ Running out of alternatives, budget or time alone does not establish a
 plateau. A separate +300 continuation, when available, retains the objective
 and weights of the selected fit. The user still reviews anatomy.
 
+### Matched trial history in dev269
+
+New actions record `history-local-v6`. The v5 budget, stopping rules,
+protection checks, target distances and review requirements still apply.
+Older actions and their extensions use the policy recorded at preparation.
+
+A weight probe that worsens an unresolved area beyond the improvement
+threshold without helping another area can prompt a probe in the opposite
+direction. After a new baseline, history can redirect a proposed repeat of
+a measured loss. The evidence must come from qualified pairs in this action
+with identical starting fields within each pair, equal iteration allowances
+and equal accepted effort. The physical grid and all settings except one
+width or weight change must match. Conflicting directions or a trade-off
+prevent the history hint. A past improvement alone does not justify another
+step in that direction.
+
+Every proposed setting still needs a fresh fit and its own checks. No
+distances or optimizer state are transplanted across rounds. Synthetic
+search comparisons include ties and regressions. They do not establish
+a better anatomical fit or a globally optimal setting.
+
 ### Response to local errors from dev268
 
-New actions record `response-local-v5`. The control limit, 600-update budget,
+Actions prepared in dev268 record `response-local-v5`. The control limit, 600-update budget,
 optional deadline, protection checks, target distances, ranking and explicit
 review are unchanged. Existing actions, including their separate extensions,
 retain their original profile. Decisions use the original measurement units.

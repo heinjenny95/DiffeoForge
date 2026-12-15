@@ -1,4 +1,4 @@
-"""Deterministic local search for v4 and v5. Every proposal is replayable from measured stages."""
+"""Deterministic local search from v4 onwards. Every proposal is replayable from measured stages."""
 
 from __future__ import annotations
 
@@ -154,7 +154,7 @@ def _group(state):
 def exhausted_plateau(state):
     """Two slow blocks alone must not suppress a new direction."""
     probes = _group(state)
-    if state.contract["probe_profile"] == policy.RESPONSE_PROBES:
+    if state.contract["probe_profile"] in policy.RESPONSE_PROFILES:
         from .pilot_response_search import flat_round
 
         return tuple(probes) if flat_round(probes, state.contract) else ()
@@ -222,7 +222,7 @@ def propose(state):
             return stage("motion_probe", anchor, "Halve movement width on the denser grid.")
 
     weighted = [s for s in probes if s["plan"]["purpose"] in ("weight_probe", "refine_probe")]
-    response = contract["probe_profile"] == policy.RESPONSE_PROBES
+    response = contract["probe_profile"] in policy.RESPONSE_PROFILES
     option = None
     if response and len(probes) < _MAX_COMPARISONS:
         from .pilot_response_search import alternative
