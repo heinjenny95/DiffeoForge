@@ -85,6 +85,10 @@ def context_for_view(window, view, *, invoke=None):
         _, _, decision, button = route
         if decision.reason:
             facts["next_reason"] = decision.reason
+        if decision.role == "next" and button is not window.next_step_button and enabled(button):
+            # The inline coverage confirmation prepares a test. As with the
+            # normal footer, name it without offering preparation in chat.
+            facts["next_label"] = button.text()
         if decision.role in {"work", "adjust", "repeat"} and enabled(button):
             name = "adjustments" if decision.role == "adjust" else "retained"
             offer(name, button.text(), button.click)

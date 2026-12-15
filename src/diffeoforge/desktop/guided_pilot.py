@@ -1460,7 +1460,7 @@ def _render(window, prepared):
             if (decision is True and info["phase"] != "joint" and not regional
                     and candidate.candidate_id not in next_forms):
                 remaining = remaining_forms(snapshot, candidate.candidate_id, context=guidance)
-                action(
+                confirm = action(
                     layout,
                     ("Check remaining forms" if remaining else "Prepare joint check")
                     + f" · {info['target']} · Test {info['screen_trials_spent']}"
@@ -1472,6 +1472,8 @@ def _render(window, prepared):
                     available=not unresolved and valid,
                     fixed=common_flow,
                 )
+                if not common_flow:
+                    confirm.setProperty("pilotConfirmCandidate", candidate.candidate_id)
         if accepted_to_common:
             if quality and quality.get("numerical_selection_suitable") is False:
                 warning = QLabel("The individual fit has numerical warnings. "

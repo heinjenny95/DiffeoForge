@@ -104,6 +104,17 @@ def present(window, view, *, preferred_retry):
         available.add("method")
     if not footer:
         available.discard("next")
+        # Older individual plans keep confirmation on the approved card.
+        # Do not send the reviewer back to the same already reviewed result.
+        if len(view.snapshot.candidates) == 1:
+            candidate = view.snapshot.candidates[0].candidate_id
+            confirms = [b for b in window.content.findChildren(QPushButton, "primary")
+                        if b.property("pilotConfirmCandidate") == candidate
+                        and b.isEnabled() and not b.isHidden()]
+            if len(confirms) == 1 and view.snapshot.visual_reviews.get(candidate) is True:
+                buttons["next"] = confirms[0]
+                available.add("next")
+                action = "adaptive_confirm"
     work = [b for b in window.content.findChildren(QPushButton, "primary")
             if b.property("pilotWorkingCandidate") and b.isEnabled()]
     if len(work) == 1 and len(view.snapshot.candidates) == 1:

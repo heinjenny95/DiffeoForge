@@ -103,7 +103,9 @@ def test_actual_exhausted_button_prepares_one_test_and_errors_survive_async_rend
     from pilot_view_helpers import wait_pilot_view
     from PySide6.QtWidgets import QApplication, QPushButton
 
+    from diffeoforge.desktop.pilot_assistant_context import context_for_view
     from diffeoforge.desktop.reference_calibration_dialog import ReferenceCalibrationDialog
+    from diffeoforge.pilot_assistant import reply
 
     current = exhausted_snapshot(tmp_path, monkeypatch)
     app = QApplication.instance() or QApplication([])
@@ -114,6 +116,13 @@ def test_actual_exhausted_button_prepares_one_test_and_errors_survive_async_rend
         button = next(b for b in dialog.content.findChildren(QPushButton)
                       if b.text().startswith("Use Varifold"))
         assert button.isVisible() and button.isEnabled() and button.objectName() == "primary"
+        assert dialog._pilot_route[3] is button
+        assert dialog.review_next_button.isVisible() and dialog.review_next_button.isEnabled()
+        assert dialog.review_next_button.objectName() != "primary"
+        context, _ = context_for_view(dialog, dialog._prepared_view)
+        answer = reply(context, "What next?")
+        assert answer.get("verified") and not answer["actions"]
+        assert button.text() in answer["message"]
         assert not any(b.isVisible() and b.text().startswith("Add 1 coverage")
                        for b in dialog.content.findChildren(QPushButton))
         monkeypatch.setattr(study.ReferenceCalibrationStudyRunner, "run_current_stage",
@@ -126,6 +135,9 @@ def test_actual_exhausted_button_prepares_one_test_and_errors_survive_async_rend
             time.sleep(.002)
         wait_pilot_view(dialog)
         assert dialog.study_directory != current.study_directory
+        assert guided.record(dialog._snapshot)["target"] == guided.coverage_step(
+            current, "guided-varifold")["remaining"][0]
+        assert len(dialog._snapshot.candidates) == 1 and not dialog._snapshot.visual_reviews
         assert all(c.attempts == 0 for c in dialog._snapshot.candidates)
         assert dialog.start_button.isVisible() and dialog.start_button.isEnabled()
         dialog._failed("Synthetic transition failure")
