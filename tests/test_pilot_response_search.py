@@ -129,9 +129,9 @@ def test_reopened_panel_keeps_reasons_in_disclosure_and_waits_for_review(panel):
     panel.render()
     summary = panel.window.findChild(QLabel, "adaptiveAreaSummary")
     detail = panel.window.findChild(QLabel, "adaptiveAreaDetails")
-    assert summary.text() == "C little change" and not detail.isVisible()
+    assert summary.text() == "Retained fit · C · little change" and not detail.isVisible()
     next(w for w in panel.window.findChildren(InfoDisclosure)
-         if w.title == "Retained fit by area").toggle_button.click()
+         if w.title == "Correction details").toggle_button.click()
     assert detail.isVisible() and "P95" in detail.text()
     assert not panel.invoked and not panel.snapshot.visual_reviews
 

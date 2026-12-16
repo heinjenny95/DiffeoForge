@@ -1,6 +1,7 @@
 """Compact guided actions, separate method cards and visible recovery after rejection."""
 
 import math
+from copy import deepcopy
 from datetime import datetime
 
 from PySide6.QtCore import Qt
@@ -23,7 +24,8 @@ from diffeoforge.desktop.pilot_adaptive_display import (
     SEARCH_DESCRIPTION,
     CorrectionTime,
     adaptive_phase,
-    describe_limit,
+    automatic_areas,
+    correction_label,
     local_scope,
     show_search_step,
 )
@@ -96,7 +98,7 @@ def _extension_reason(offer):
     )
 
 
-def _regional_check_note(quality, *, capped, approved, starting_choice):
+def _regional_check_note(quality, *, capped, approved, starting_choice, detected=False):
     failures = [
         label for key, label in (
             ("no_new_intersection_flags", "new surface intersection flags"),
@@ -120,7 +122,8 @@ def _regional_check_note(quality, *, capped, approved, starting_choice):
             and all(type(value) in (float, int) and math.isfinite(value)
                     for value in (before, after))
             and 0 <= after < before):
-        improvement = f"Marked-area P95 distance fell by {(1 - after / before) * 100:.1f}%. "
+        name = "Detected-area" if detected else "Marked-area"
+        improvement = f"{name} P95 distance fell by {(1 - after / before) * 100:.1f}%. "
     if approved:
         result = "Your suitable-fit decision is saved. Surface checks still report " + causes + "."
     elif starting_choice:
@@ -190,21 +193,32 @@ def _locked_view(window, snapshot, guidance, running):
         window.content_layout.addWidget(button)
 
 
-def _show_area_scope(layout, info):
+def _show_area_scope(layout, info, action=None, *, inherited=False):
+    """Keep fitting rules and per-area measurements together, below the brief status."""
     scope = local_scope(info)
-    if not scope and not (info.get("strategy") or {}).get("automatic_regions"):
-        return
-    note = QLabel(scope or
-                  "DiffeoForge selected the areas from surface distances. "
-                  "Check the anatomy before accepting the fit.")
-    note.setObjectName("manualCorrectionAreas"
-                       if (info.get("strategy") or {}).get("matched_manual_regions")
-                       else "automaticCorrectionAreas")
-    note.setWordWrap(True)
-    layout.addWidget(note)
+    automatic = inherited or automatic_areas(info)
+    if inherited:
+        scope = ("These areas were detected in an earlier test. This correction also fits "
+                 "the whole surface.")
+    if not (scope or automatic or action):
+        return None
+    content = QWidget()
+    details = QVBoxLayout(content)
+    details.setContentsMargins(0, 0, 0, 0)
+    if scope or automatic:
+        note = QLabel(scope or
+                      "DiffeoForge selected the areas from surface distances. "
+                      "Check the anatomy before accepting the fit.")
+        note.setObjectName("automaticCorrectionAreas" if automatic else "manualCorrectionAreas")
+        note.setWordWrap(True)
+        details.addWidget(note)
+    if action:
+        show_search_step(details, action, automatic=automatic)
+    layout.addWidget(InfoDisclosure("Correction details", content))
+    return details
 
 
-def _adaptive_checks_view(window, info, action, running):
+def _adaptive_checks_view(window, info, action, running, *, inherited=False):
     """Keep the original Start dispatch, but never offer the retained fit as this test."""
     from diffeoforge.desktop.reference_calibration_dialog import _set_action_emphasis
 
@@ -225,7 +239,6 @@ def _adaptive_checks_view(window, info, action, running):
     scope.setObjectName("pilotScope")
     scope.setWordWrap(True)
     window.content_layout.addWidget(scope)
-    _show_area_scope(window.content_layout, info)
     deadline = action["deadline_unix"]
     if deadline is not None:
         deadline = datetime.fromtimestamp(deadline).strftime("%d %b %Y, %H:%M:%S")
@@ -247,7 +260,7 @@ def _adaptive_checks_view(window, info, action, running):
     effort.setObjectName("adaptiveEffort")
     effort.setWordWrap(True)
     window.content_layout.addWidget(effort)
-    show_search_step(window.content_layout, action)
+    _show_area_scope(window.content_layout, info, action, inherited=inherited)
     window.start_button.setText(label)
     window.start_button.setToolTip(message)
     window.start_button.setVisible(not running)
@@ -319,6 +332,41 @@ def _area_offer(snapshot, guidance, info, *, matched=False):
     return offer
 
 
+def current_correction_choice(window):
+    """Recheck both buttons against the same reviewed field and review journal."""
+    view = window._prepared_view
+    goal = window._guided_footer_goal
+    if (not view or not goal or view.snapshot is not window._correction_snapshot
+            or window.study_directory != view.snapshot.study_directory
+            or window._view_loading or window._review_saving or window._restoring_search
+            or window._worker is not None or getattr(window, "_view_closed", False)
+            or getattr(window, "_projection_page", None) is not None
+            or window.next_step_button.isHidden() or not window.next_step_button.isEnabled()
+            or window._guided_footer_action != (
+                window.study_directory, "adaptive_auto_correction", goal.get("identifier"))):
+        return None
+    if _area_offer(view.snapshot, view.guidance, record(view.snapshot)) == goal:
+        return goal
+    return None
+
+
+def interactive_button(window):
+    button = QPushButton("Interactive")
+    button.setAutoDefault(False)
+    button.setToolTip("Mark areas to improve or protect on the selected fit.")
+    button.hide()
+
+    def open_editor():
+        if button.isHidden():
+            return
+        choice = current_correction_choice(window)
+        if choice:
+            window._open_interactive_correction(choice["identifier"], choice["reference"])
+
+    button.clicked.connect(open_editor)
+    return button
+
+
 def _show_matched_preparation(window, prepared, offer):
     """Keep the ordinary correction available and require an explicit comparison choice."""
     snapshot = prepared.snapshot
@@ -334,10 +382,7 @@ def _show_matched_preparation(window, prepared, offer):
     button.setDefault(False)
     button.setObjectName("matchedManualCorrection")
     button.setToolTip(offer["reason"] + " Choose Run separately.")
-    note = QLabel(offer["reason"] + " Choose Run separately.")
-    note.setWordWrap(True)
     window.content_layout.addWidget(button)
-    window.content_layout.addWidget(note)
 
     def prepare():
         view = window._prepared_view
@@ -365,6 +410,8 @@ def _render(window, prepared):
     window._guided_footer_goal = None
     window._guided_footer_time = None
     window.next_step_button.hide()
+    window.interactive_button.hide()
+    window._correction_snapshot = None
     # Let the scroll area grow its content rather than compressing recovery cards.
     window.content_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
     window.content_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
@@ -377,6 +424,7 @@ def _render(window, prepared):
         _locked_view(window, snapshot, guidance, running)
         return
     bounded_action = guidance.get("bounded_adaptive")
+    inherited = bool(guidance.get("automatic_area_origin"))
     restart = guidance.get("interrupted_correction")
     advice = bounded_action and bounded_action.get("closed") and bounded_action.get("guidance")
     regional_trial = bool(snapshot.attachment_comparison.get("regional_objective"))
@@ -475,7 +523,7 @@ def _render(window, prepared):
             and len(snapshot.candidates) == 1 and not guard_failures and not common_failure
             and snapshot.candidates[0].status in {"failed", "interrupted"}
             and snapshot.candidates[0].candidate_id in checks_pending):
-        _adaptive_checks_view(window, info, bounded_action, running)
+        _adaptive_checks_view(window, info, bounded_action, running, inherited=inherited)
         return
     approved_common_revision = bool(
         not running and len(snapshot.candidates) == 1
@@ -498,7 +546,7 @@ def _render(window, prepared):
         else "Suitable fit saved" if optional_choice
         else "Choose a starting fit" if starting_choice and not running
         else "Review the saved fit" if manual
-        else f"Prepare a correction from the saved {automatic['reference']['method'].title()} fit"
+        else f"Improve the {automatic['reference']['method'].title()} fit"
         if automatic
         else "Review the stopped test" if guard_failures or (
             bounded_action and bounded_action["closed"] and checks_pending)
@@ -534,6 +582,8 @@ def _render(window, prepared):
         if info["phase"] == "joint"
         else f"{info['target']} · 1 specimen from the {guidance['total']} selected"
         if common_flow
+        else f"{info['target']} · Test {info['screen_trials_spent']}"
+        if bounded_action or automatic or matched
         else f"{info['target']}\nTest {info['screen_trials_spent']}"
         if guidance.get("form_progress_summary")
         else f"{info['target']}\n{guidance['total']} selected pilot forms · "
@@ -551,7 +601,7 @@ def _render(window, prepared):
         note.setObjectName("preparedSpecimenStart")
         window.content_layout.addWidget(note)
     if (strategy.get("correction_policy") == ATLAS_FIRST and info["phase"] == "screen"
-            and not method_choice):
+            and not (method_choice or automatic or matched)):
         from diffeoforge.regional_pilot import MINIMUM_NEW_NATIVE_TIMEPOINTS
 
         basis_note = QLabel(
@@ -568,19 +618,17 @@ def _render(window, prepared):
         effort_layout = QVBoxLayout(previous_effort)
         window.content_layout.addWidget(InfoDisclosure(
             f"Individual correction · Test {info['screen_trials_spent']}", previous_effort))
-    _show_area_scope(effort_layout, info)
+    detected = inherited or automatic_areas(info)
+    scope_info = guidance.get("regional_scope")
     if bounded_action:
         extension_from = bounded_action.get("extension_from")
         effort_label = (
             f"Continuation after {extension_from} iterations" if extension_from
-            else "Adaptive correction"
+            else correction_label(info, bounded_action, scope_info, inherited=inherited)
         )
         effort = QLabel(
             f"{effort_label} · {bounded_action['spent']} / {bounded_action['total']} "
-            f"iterations used across all attempts · "
-            f"{bounded_action['stage_iterations']} maximum in this stage. "
-            f"{describe_limit(bounded_action['wall_seconds'])} "
-            "Saved fits and approvals stay available.")
+            "iterations used")
         if restart:
             effort.setText(
                 f"Interrupted correction · {bounded_action['spent']} / {bounded_action['total']} "
@@ -592,11 +640,6 @@ def _render(window, prepared):
         effort.setObjectName("adaptiveEffort")
         effort.setWordWrap(True)
         effort_layout.addWidget(effort)
-        show_search_step(effort_layout, bounded_action)
-        if bounded_action.get("joint_status"):
-            detail = QLabel(bounded_action["joint_status"])
-            detail.setWordWrap(True)
-            effort_layout.addWidget(detail)
         if bounded_action["closed"]:
             outcome = bounded_action["reason"]
             if not regional_accepted:
@@ -660,14 +703,16 @@ def _render(window, prepared):
         target_note.setObjectName("pilotReviewTarget")
         target_note.setWordWrap(True)
         window.content_layout.addWidget(target_note)
-    if guidance.get('regional_scope'):
-        scope_text = guidance['regional_scope']['text']
+    if scope_info and not detected:
+        scope_text = scope_info["text"]
         if restart:
             scope_text = scope_text.replace('This trial:', 'Interrupted trial:', 1)
         scope = QLabel(scope_text)
         scope.setWordWrap(True)
         scope.setObjectName('regionalTrialScope')
         effort_layout.addWidget(scope)
+    correction_details = _show_area_scope(
+        effort_layout, info, bounded_action, inherited=inherited)
     progress_summary = valid_next or guidance.get("form_progress_summary")
     if progress_summary:
         multiscale = (info.get("strategy") or {}).get("common_multiscale")
@@ -684,7 +729,9 @@ def _render(window, prepared):
             f"Common-model checks: {progress_summary['checked']} / "
             f"{progress_summary['total']}.")
         progress_note.setWordWrap(True)
-        window.content_layout.addWidget(progress_note)
+        progress_layout = (correction_details if bounded_action and not common_flow
+                           else window.content_layout)
+        progress_layout.addWidget(progress_note)
         start_description = (progress_summary.get("common_reuse") or {}).get("start_description")
         descriptions = (progress_summary.get("transfer_note"), start_description)
         for description in dict.fromkeys(descriptions):
@@ -743,6 +790,7 @@ def _render(window, prepared):
             conclusion.setWordWrap(True)
             window.content_layout.addWidget(conclusion)
     if (info.get("goal") and not density_pair and not regional_accepted and not local_trial
+            and not detected
             and not approved_common_revision and not guard_failures and not checks_pending):
         from diffeoforge.pilot_recovery import DESCRIPTIONS
 
@@ -750,10 +798,13 @@ def _render(window, prepared):
         if reason:
             description = QLabel(reason[0] + ". " + reason[1])
             description.setWordWrap(True)
-            window.content_layout.addWidget(
-                InfoDisclosure("Why this test was prepared", description)
-                if common_flow else description
-            )
+            if bounded_action and not common_flow:
+                correction_details.addWidget(description)
+            else:
+                window.content_layout.addWidget(
+                    InfoDisclosure("Why this test was prepared", description)
+                    if common_flow else description
+                )
     if (info["phase"] == "screen" and not guidance.get("fit_direction")
             and not method_choice and not automatic):
         why = QLabel(
@@ -980,11 +1031,14 @@ def _render(window, prepared):
         elif automatic:
             automatic_pinned = pin_action(
                 window, snapshot, automatic["title"], "adaptive_auto_correction",
-                automatic["identifier"], SEARCH_DESCRIPTION + " Choose Run separately.",
-                goal=automatic,
+                automatic["identifier"], automatic["reason"] + " Choose Run separately.",
+                goal=deepcopy(automatic),
             )
             if automatic_pinned:
-                window.status.setText(automatic["reason"] + " Choose Run to start fitting.")
+                window._correction_snapshot = snapshot
+                window.interactive_button.setEnabled(True)
+                window.interactive_button.show()
+                window.status.setText("Automatic finds areas. Interactive lets you mark them.")
                 window.status.show()
         if direction and not common_flow and (retry_selected or not (review and review["pending"])):
             mode = direction["mode"]
@@ -1290,7 +1344,8 @@ def _render(window, prepared):
         candidate_label = candidate.label
         if stopped_probe or (bounded_action and bounded_action.get("search")):
             method = snapshot.attachment_comparison["methods"][candidate.candidate_id]
-            phase = (COMPARISONS[bounded_action["purpose"]] if not bounded_action.get("search")
+            phase = ("Standard correction" if inherited else "Automatic" if detected
+                     else COMPARISONS[bounded_action["purpose"]] if not bounded_action.get("search")
                      else "Marked-area search" if (bounded_action.get("joint_status")
                                                    or bounded_action.get("iterative"))
                      else adaptive_phase(bounded_action))
@@ -1396,6 +1451,7 @@ def _render(window, prepared):
                 label.setObjectName('statusWarning')
             note = QLabel(_regional_check_note(
                 quality, capped=capped, approved=decision is True, starting_choice=starting_choice,
+                detected=detected,
             ))
             note.setObjectName("regionalCheckOutcome")
             note.setWordWrap(True)
@@ -1403,28 +1459,31 @@ def _render(window, prepared):
             from diffeoforge.desktop.pilot_area_progress import area_changes
 
             changes, protected = area_changes(
-                info.get("feedback"), subjects.get(info["target"], {}))
+                info.get("feedback"), subjects.get(info["target"], {}), automatic=detected)
             if changes or protected:
+                measurements = correction_details if bounded_action else layout
+                area_label = "Detected" if detected else "Improve"
                 areas = QLabel(
+                    ("Current trial · " if bounded_action else "") +
                     "P95 change in percentage points of the original diagonal · "
                     "Original → fit / fit → original · Negative means closer"
-                    + ("\nImprove   " + "   |   ".join(changes) if changes else "")
+                    + (f"\n{area_label}   " + "   |   ".join(changes) if changes else "")
                 )
                 areas.setObjectName("markedAreaP95Changes")
                 areas.setWordWrap(True)
-                layout.addWidget(areas)
+                measurements.addWidget(areas)
                 if protected:
                     fixed = QLabel("Retain   " + "   |   ".join(protected))
                     fixed.setObjectName("retainedAreaP95Changes")
                     fixed.setWordWrap(True)
-                    layout.addWidget(fixed)
+                    measurements.addWidget(fixed)
         from diffeoforge.guided_density import refinement_for
 
         initialization = refinement_for(snapshot.attachment_comparison, candidate.candidate_id)
         if guidance.get("common_capacity_start"):
             starting = QLabel(guidance["common_capacity_start"])
             starting.setWordWrap(True)
-            layout.addWidget(starting)
+            (correction_details if bounded_action else layout).addWidget(starting)
         elif (initialization and not start_note and candidate.candidate_id not in guard_failures
               and not (local_trial and initialization.get("initialization") == "residual")):
             starting = QLabel(
@@ -1530,11 +1589,6 @@ def _render(window, prepared):
             )
             if not has_fixed_review:
                 inspect = QPushButton("Inspect " + candidate.label + " fit")
-                if (automatic_pinned and automatic["identifier"] == candidate.candidate_id
-                        and automatic["reference"]["directory"] == str(snapshot.study_directory)
-                        and automatic["reference"]["candidate_id"] == candidate.candidate_id):
-                    inspect.setText("Inspect " + candidate.label + " fit and mark areas manually")
-                    inspect.setProperty("markingTarget", True)
                 inspect.setAccessibleName(inspect.text())
                 inspect.setProperty("pilotCandidate", candidate.candidate_id)
                 inspect.clicked.connect(
@@ -1549,13 +1603,14 @@ def _render(window, prepared):
                 r["marked_regions"]["outcome"] for r in subjects.values() if r.get("marked_regions")
             ]
             if outcomes:
+                subject = "Detected-area" if detected else "Marked-area"
                 message = (
-                    "Marked-area or whole-shape distances worsened. Inspect the trade-off."
+                    f"{subject} or whole-shape distances worsened. Inspect the trade-off."
                     if "regression" in outcomes
-                    else "Marked-area distances improved without a measured whole-shape "
+                    else f"{subject} distances improved without a measured whole-shape "
                     "regression. Inspect to confirm."
                     if all(v == "improved" for v in outcomes)
-                    else "Marked-area measurements are inconclusive. Visual review is still needed."
+                    else f"{subject} measurements are inconclusive. Visual review is still needed."
                 )
                 label = QLabel(message)
                 label.setWordWrap(True)

@@ -1,9 +1,23 @@
 # Development continuity
 
+## dev278 — correction choices and detected areas
+
+[Automatic and Interactive](BOUNDED_ADAPTIVE_CORRECTION.md#choosing-correction-areas-in-dev278)
+share an inspected starting fit. Live and reviewed previews show numbered
+search brushes, including unchanged areas verified through earlier trials.
+The latest trial's profile determines the fitting objective. Area origin
+alone does not determine it.
+
+On an eligible individual regional review, **Better** and **Use this fit
+and prepare correction** explicitly select the inspected field, save a
+needs-improvement decision and request a standard protected successor.
+The usual quality warnings and starting-field checks still apply.
+The pilot prepares only a matching eligible request. **Run** stays separate.
+
 ## dev277 — compare manual and automatic area selection
 
 On eligible single-specimen Varifold fits with CUDA and KeOps, the pilot
-offers an explicit [matched manual correction](BOUNDED_ADAPTIVE_CORRECTION.md#matched-area-selection-in-dev277).
+offers an explicit [matched manual correction](BOUNDED_ADAPTIVE_CORRECTION.md#matched-area-selection).
 It uses the same protected local search and whole-surface P95 and P99 limits
 as automatic correction. The standard manual action remains available.
 Preparation records the selection source and starts no fit. Previously

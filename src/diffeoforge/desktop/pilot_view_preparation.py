@@ -171,11 +171,15 @@ def _guidance(snapshot, manifest, *, local_worker=False):
             result["interrupted_correction"] = restart
         declaration = snapshot.attachment_comparison.get('regional_objective')
         if declaration:
+            from diffeoforge.desktop.pilot_area_origin import automatic_area_origin
             from diffeoforge.pilot_region_scope import summary
             from diffeoforge.regional_fit import read_plan
 
             result['regional_scope'] = summary(read_plan(dict(project=dict(
                 parameter_provenance=dict(regional_fit=declaration)))))
+            if not (info.get("strategy") or {}).get("automatic_regions"):
+                result["automatic_area_origin"] = automatic_area_origin(
+                    snapshot, verified_batches=verified_batches)
         if not (locked or local_worker or qualification or context["guard_failures"]):
             from diffeoforge.pilot_cohort_comparison import prepare as compare_cohort
             from diffeoforge.pilot_next_step import prepare

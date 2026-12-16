@@ -39,6 +39,8 @@ def _follow_adjustment(window, identifier):
     selector = window.content.findChild(QComboBox, "pilotAdjustment-" + identifier)
     button = window.next_step_button
     goal = window._guided_footer_goal
+    interactive = window.interactive_button
+    show_interactive = not interactive.isHidden()
     label, tip = button.text(), button.toolTip()
     status, hidden = window.status.text(), window.status.isHidden()
     timer = window._guided_footer_time
@@ -57,6 +59,7 @@ def _follow_adjustment(window, identifier):
             # The card already resolved eligibility and the chosen starting field.
             # Keep exactly one preparation action. Run stays a separate decision.
             prepare.hide()
+            interactive.hide()
             _set_action_emphasis(prepare, False)
             _set_action_emphasis(primary, False)
             button.setText(prepare.text())
@@ -73,6 +76,7 @@ def _follow_adjustment(window, identifier):
             active = (snapshot, window._guided_footer_action, Decision("next", reason), button)
         elif active is not original:
             window._guided_footer_action, window._guided_footer_goal = footer, goal
+            interactive.setVisible(show_interactive)
             button.setText(label)
             button.setToolTip(tip)
             _set_action_emphasis(button, button is primary)
@@ -172,14 +176,12 @@ def present(window, view, *, preferred_retry):
     if (route.role == "next" and action == "adaptive_auto_correction"
             and (guidance.get("automatic_correction") or {}).get("local_residual")
             and view.snapshot.visual_reviews.get(identifier) is False):
-        # Local trials can improve detected patches while missing the feature
-        # the reviewer cares about. Prefer editing this exact reviewed fit.
-        targets = [b for b in window.content.findChildren(QPushButton)
-                   if b.property("markingTarget") and b.property("pilotCandidate") == identifier
-                   and b.isEnabled() and not b.isHidden()]
-        if len(targets) == 1:
-            buttons["work"] = targets[0]
+        # Prefer direct marking when the automatic search may miss an anatomical feature.
+        if window.interactive_button.isEnabled() and not window.interactive_button.isHidden():
+            buttons["work"] = window.interactive_button
             route = Decision("work", window.status.text())
+    if action == "adaptive_auto_correction":
+        buttons["interactive"] = window.interactive_button
     primary = buttons.get(route.role)
     for button in window.content.findChildren(QPushButton, "primary"):
         if button is not primary:

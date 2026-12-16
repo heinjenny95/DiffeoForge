@@ -65,6 +65,8 @@ def _run(tmp_path: Path, n=4, *, version=VERSION):
 
 
 def test_live_marks_bind_to_staged_target_and_plan(tmp_path):
+    from diffeoforge.pilot_adaptive_fit import digest
+
     _run(tmp_path)
     manifest = tmp_path / "manifest.json"
     data = json.loads(manifest.read_bytes())
@@ -82,10 +84,12 @@ def test_live_marks_bind_to_staged_target_and_plan(tmp_path):
     manifest.write_text(json.dumps(data))
     (tmp_path / "manifest.sha256").write_text(f"{sha256_file(manifest)}  manifest.json\n")
     scope = prepare(tmp_path, "verified-regions").region_scope
+    assert scope["marks_sha256"] == digest(marks)
     assert scope["active"] == ["B"] and scope["waiting"] == ["A"] and scope["fixed"] == ["C"]
     assert scope["markers"]["B"] == tuple(marks[1]["center"])
     path.write_text("{}")
     unusable = prepare(tmp_path, "stale-regions").region_scope
+    assert "marks_sha256" not in unusable
     assert not unusable["markers"] and "unavailable" in unusable["text"]
 
 

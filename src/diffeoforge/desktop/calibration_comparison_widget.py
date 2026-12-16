@@ -21,6 +21,7 @@ from diffeoforge.desktop.appearance import canvas_palette
 from diffeoforge.desktop.display_proxy import DEFAULT_DISPLAY_FACES
 from diffeoforge.desktop.landmark_3d_widget import camera_rotation
 from diffeoforge.desktop.mesh_preview import MeshPreviewModel
+from diffeoforge.desktop.pilot_detected_areas import DetectedArea, draw_detected_areas
 from diffeoforge.desktop.surface_rendering import (
     SurfaceFrameCache,
     SurfaceLayer,
@@ -56,6 +57,7 @@ class CalibrationComparisonCanvas3D(QWidget):
         self._presented_key: tuple | None = None
         self._inspection_markers: dict[str, tuple[float, float, float]] = {}
         self._marker_colors: dict[str, str] = {}
+        self._detected_areas: tuple[DetectedArea, ...] = ()
         self._control_points: np.ndarray | None = None
         self._wheel_timer = QTimer(self)
         self._wheel_timer.setSingleShot(True)
@@ -117,6 +119,7 @@ class CalibrationComparisonCanvas3D(QWidget):
         self._original = original
         self._reconstruction = reconstruction
         self._inspection_markers.clear()
+        self._detected_areas = ()
         self._control_points = None
         if not retain_frame:
             self._frames.clear()
@@ -152,6 +155,11 @@ class CalibrationComparisonCanvas3D(QWidget):
         self._marker_colors = dict(colors or {})
         self.update()
 
+    def set_detected_areas(self, areas: tuple[DetectedArea, ...]) -> None:
+        """Show brush footprints without changing scene geometry or review readiness."""
+        self._detected_areas = tuple(areas)
+        self.update()
+
     def set_control_points(self, points: np.ndarray | None) -> None:
         """Show the fitted snapshot's control points, independent of mesh rendering."""
         self._control_points = points
@@ -161,6 +169,7 @@ class CalibrationComparisonCanvas3D(QWidget):
         """Release the previous pair immediately; it cannot stand in for a new case."""
         self._original = self._reconstruction = None
         self._inspection_markers.clear()
+        self._detected_areas = ()
         self._marker_colors.clear()
         self.original_detail.setEnabled(False)
         self._original_vertices = np.empty((0, 3), dtype=np.float64)
@@ -349,11 +358,14 @@ class CalibrationComparisonCanvas3D(QWidget):
                   max(1, self.height() - 56) / max(y, 1e-12))
         return self._zoom * fit / max(1, min(self.width(), self.height()) - 72)
 
+    def _projection_factor(self) -> float:
+        viewport = max(1.0, min(float(self.width()), float(self.height())) - 72.0)
+        return 0.9 * viewport * self._display_zoom()
+
     def _project(self, vertices: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         rotation = self.view_rotation()
         camera = ((vertices - self._center) / self._scale) @ rotation.T
-        viewport = max(1.0, min(float(self.width()), float(self.height())) - 72.0)
-        factor = 0.9 * viewport * self._display_zoom()
+        factor = self._projection_factor()
         screen = np.empty((vertices.shape[0], 2), dtype=np.float64)
         screen[:, 0] = self.width() / 2.0 + self._pan[0] + camera[:, 0] * factor
         screen[:, 1] = self.height() / 2.0 + self._pan[1] - camera[:, 1] * factor
@@ -506,6 +518,12 @@ class CalibrationComparisonCanvas3D(QWidget):
                 pen.setColor(QColor("#9f2d73"))
                 painter.setPen(pen)
                 painter.drawPoints(points)
+            if (self._detected_areas and self._show_original and self._frames.ready(key)
+                    and not scene.navigation):
+                _, centers = self._project(np.asarray([a.center for a in self._detected_areas]))
+                pixels = self._projection_factor() / self._scale
+                radii = [area.radius * pixels for area in self._detected_areas]
+                draw_detected_areas(painter, centers, radii)
             if self._inspection_markers:
                 _, positions = self._project(np.asarray(tuple(self._inspection_markers.values())))
                 painter.setBrush(Qt.BrushStyle.NoBrush)

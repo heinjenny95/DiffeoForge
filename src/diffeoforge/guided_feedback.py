@@ -137,6 +137,11 @@ def local_strategy_reference(snapshot, role):
 
 def _starting_warning_reasons(snapshot, identifier):
     candidate = next(c for c in snapshot.candidates if c.candidate_id == identifier)
+    return correction_warning_reasons(candidate)
+
+
+def correction_warning_reasons(candidate):
+    """Use the same recorded quality warnings at review and later seed selection."""
     subjects = (candidate.metrics or {}).get("attachment_comparison", {}).get("subjects", {})
     flags = (
         ("no_new_intersection_flags", "New surface-intersection flags need review."),

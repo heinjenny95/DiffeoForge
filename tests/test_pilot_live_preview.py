@@ -87,6 +87,7 @@ def test_live_preview_uses_blank_pilot_area_and_exact_frame_iteration(app, tmp_p
         panel.poll()
         wait(app, lambda: panel.status.text().startswith("Accepted iteration 42"))
         assert panel.canvas.reconstruction_model is fit
+        assert panel.show_detected_areas.isHidden()
         assert panel.mark_scope.isVisible() and panel.mark_scope.text() == scope["text"]
         assert panel.canvas._inspection_markers == {
             "B · Active": (.5, 0., 0.), "C · Fixed": (0., .1, 0.), "A · Queued": (-.5, 0., 0.)}
@@ -122,6 +123,99 @@ def test_live_preview_uses_blank_pilot_area_and_exact_frame_iteration(app, tmp_p
     finally:
         dialog._worker = None
         dialog.close()
+        app.processEvents()
+
+
+def test_live_area_info_uses_the_active_child_while_the_view_is_loading(app, tmp_path):
+    from diffeoforge.desktop.pilot_detected_areas import live_area_info
+
+    def trial(name):
+        return SimpleNamespace(
+            study_directory=tmp_path / name,
+            candidates=[SimpleNamespace(candidate_id="guided-varifold")],
+            attachment_comparison=dict(guided=dict(strategy=dict(automatic_regions={"id": name}))))
+
+    previous, current = trial("previous"), trial("current")
+    candidate = current.candidates[0].candidate_id
+    expected = current.attachment_comparison["guided"]
+    progress = dict(snapshot=current)
+    assert live_area_info(current.study_directory, candidate, None, current) is expected
+    assert live_area_info(current.study_directory, candidate, progress, previous) is expected
+    assert live_area_info(previous.study_directory, candidate, progress, previous) is None
+    assert live_area_info(current.study_directory, "another", progress, current) is None
+    current.attachment_comparison["guided"]["strategy"] = dict(matched_manual_regions={"id": 1})
+    assert live_area_info(current.study_directory, candidate, progress, previous) is None
+
+
+@pytest.mark.parametrize("inherited", [False, True])
+def test_automatic_overlay_follows_the_verified_live_trial_and_resolution(
+    app, tmp_path, monkeypatch, inherited,
+):
+    from test_pilot_region_feedback import patch
+
+    from diffeoforge import pilot_auto_correction, pilot_regions
+    from diffeoforge.desktop.pilot_detected_areas import DetectedArea
+    from diffeoforge.desktop.pilot_live_preview import PilotLivePreviewPanel
+    from diffeoforge.pilot_adaptive_fit import digest
+
+    target = _model(tmp_path / "target.vtk")
+    fit = replace(target, path=tmp_path / "fit.vtk")
+    brush = patch(target.sha256, version=pilot_regions.EDIT_VERSION, purpose="problem",
+                  center=[.25, .5, 0.], radius=.15)
+    brush["reconstruction"] = dict(sha256="b" * 64, topology_sha256="c" * 64, face_ids=[8])
+    source = dict(version=pilot_auto_correction.VERSION, source_sha256=target.sha256,
+                  reconstruction_sha256="b" * 64, marks_sha256=digest([brush]))
+    info = dict(target=target.path.name, strategy=dict(automatic_regions=source),
+                feedback=dict(target=target.path.name, regions=[brush]))
+    scope = dict(text="This trial: improve A.", markers={}, marks_sha256=digest([brush]))
+    reads = []
+
+    def prepare(run, request, **_):
+        bound = dict(scope, marks_sha256="e" * 64) if run.name == "stale" else scope
+        return SimpleNamespace(target=target, region_scope=bound)
+
+    def read_frame(binding, after):
+        reads.append(after)
+        return SimpleNamespace(iteration=after + 1, target=binding.target, fit=fit, controls=None)
+
+    host(monkeypatch, prepare=prepare, read_frame=read_frame, release=lambda _: None)
+    panel = PilotLivePreviewPanel()
+    panel.resize(920, 450)
+    panel.set_run(tmp_path, "active", automatic_info=None if inherited else info)
+    try:
+        toggle = panel.show_detected_areas
+        assert toggle.isHidden()
+        if inherited:
+            wait(app, lambda: panel.canvas.comparison_ready)
+            panel.set_area_origin(tmp_path / "elsewhere", info)
+            assert toggle.isHidden()
+            panel.set_area_origin(tmp_path, info)
+        wait(app, lambda: panel.canvas.comparison_ready and toggle.isVisible())
+        areas = (DetectedArea((.25, .5, 0.), .15),)
+        assert toggle.text() == "Show detected areas"
+        assert toggle.isChecked() and panel.canvas._detected_areas == areas
+        assert panel.mark_scope.isHidden() and not panel.canvas._inspection_markers
+        toggle.click()
+        assert not panel.canvas._detected_areas and reads == [-1]
+        panel.resolution.setCurrentIndex(2)
+        wait(app, lambda: panel._displayed_attempt is panel._attempt)
+        assert toggle.isVisible() and not toggle.isChecked() and not panel.canvas._detected_areas
+        toggle.click()
+        assert reads == [-1, -1] and panel.canvas._detected_areas == areas
+        panel.poll()
+        wait(app, lambda: panel._frame.iteration == 1)
+        assert panel.canvas._detected_areas == areas
+        # A previous detection for the same mesh must not leak onto a different trial.
+        old, frame = panel._attempt, panel._frame
+        panel.set_run(tmp_path / "stale", "stale", automatic_info=info)
+        assert toggle.isHidden() and not panel.canvas._detected_areas
+        wait(app, lambda: panel.canvas.reconstruction_model is fit)
+        panel._loaded(old, frame)
+        assert toggle.isHidden() and not panel.canvas._detected_areas
+        assert panel.mark_scope.isHidden()
+    finally:
+        panel.clear()
+        panel.close()
         app.processEvents()
 
 

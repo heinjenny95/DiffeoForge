@@ -26,7 +26,7 @@ def test_saved_red_review_exposes_explicit_matched_preparation(comparison, monke
         assert offer["manual_marks_sha256"] == digest(marks)
         button = dialog.content.findChild(QPushButton, "matchedManualCorrection")
         assert button is not None and button.isVisible() and button.isEnabled()
-        assert button.text() == "Prepare matched correction · manual areas (experimental)"
+        assert button.text() == "Prepare interactive correction"
         assert not button.isDefault() and not button.autoDefault()
         assert dialog.next_step_button.isVisible() and dialog._guided_footer_action
         assert dialog._guided_footer_action[1] != "adaptive_auto_correction"
@@ -46,7 +46,7 @@ def _manual(panel):
     panel.guidance["feedback"][panel.offer["identifier"]]["problem_regions"] = {
         panel.info["target"]: areas}
     offer = panel.guidance["matched_manual_correction"] = dict(
-        panel.offer, title="Prepare matched correction · manual areas (experimental)",
+        panel.offer, title="Prepare interactive correction",
         local_residual=True, manual_marks_sha256=digest(areas))
     return areas, offer
 
@@ -125,6 +125,11 @@ def test_matched_local_trial_identifies_manual_areas_and_global_limits(panel, st
                       proposals={}, regional_scope=dict(text="This trial: improve A, B."))
     p.render()
     note = p.window.content.findChild(QLabel, "manualCorrectionAreas")
+    from diffeoforge.desktop.info_disclosure import InfoDisclosure
+
+    assert not note.isVisible()
+    next(w for w in p.window.content.findChildren(InfoDisclosure)
+         if w.title == "Correction details").toggle_button.click()
     assert note.isVisible() and "manually marked areas" in note.text()
     assert "automatically detected" not in note.text()
     assert "P95 or P99" in note.text() and "whole surface after fitting" in note.text()

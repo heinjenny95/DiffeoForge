@@ -21,10 +21,11 @@ def offer(snapshot, context, chosen, *, manual=False):
     """Only offer detection. No geometry work or implicit anatomical review."""
     info = guided.record(snapshot)
     strategy = info.get("strategy") or {}
-    if (not info.get("target") or info["phase"] == "joint" or is_common_check(info)
+    if (context.get("starting_fit_choice") or not info.get("target")
+            or info["phase"] == "joint" or is_common_check(info)
             or snapshot.plan.pilot_subject_count != 1
             or snapshot.attachment_comparison.get("regional_objective")
-            or strategy.get("adaptive_fit") or context.get("starting_fit_choice")
+            or strategy.get("adaptive_fit")
             or context.get("optional_starting_fit_choice") or context.get("method_choice_pending")
             or any(snapshot.visual_reviews.values())
             or any(c.status != "completed" for c in snapshot.candidates)):
@@ -83,15 +84,15 @@ def offer(snapshot, context, chosen, *, manual=False):
         if not local:
             return None
         return dict(
-            identifier=key, title="Prepare matched correction · manual areas (experimental)",
+            identifier=key, title="Prepare interactive correction",
             reason="Use your red areas with the same local fit and whole-surface checks "
                    "as automatic correction.",
             local_residual=True, reference=ref, version=MANUAL_VERSION,
             manual_marks_sha256=digest(brushes), trigger="manual_areas",
             visual_head=reviews[-1]["event_hash"] if reviews else None,
             review_head=study._load_events(snapshot.study_directory)[-1]["event_hash"])
-    return dict(identifier=key, title="Prepare automatic correction (experimental)",
-                reason=("Mark specific features in Inspect fit, or try automatic detection. "
+    return dict(identifier=key, title="Automatic",
+                reason=("Find areas automatically or mark them with Interactive. "
                         "The local search fixes the starting fit and checks the whole "
                         "surface after fitting." if local else
                         "Find and test areas with persistent surface error. "

@@ -25,7 +25,7 @@ def _change(left, right, key, *, relative):
     return f"{100 * (end - start) / left['diagonal']:+.2f} pp"
 
 
-def area_changes(feedback, subject, *, relative=False):
+def area_changes(feedback, subject, *, relative=False, automatic=False):
     before = (feedback or {}).get("baseline", [])
     after = (subject.get("marked_regions") or {}).get("measurements", [])
     improve, retain = [], []
@@ -51,7 +51,7 @@ def area_changes(feedback, subject, *, relative=False):
             _change(left, right, key, relative=relative)
             for key in ("original_to_fit_p95", "fit_to_original_p95")
         )
-        result = f"{label(index)} · {distances}"
+        result = f"{index + 1 if automatic else label(index)} · {distances}"
         if area.get("purpose", "problem") == "problem":
             improve.append(result)
         elif area["purpose"] == "fixed":
@@ -62,23 +62,26 @@ def area_changes(feedback, subject, *, relative=False):
     return improve, retain
 
 
-def review_summary(snapshot, identifier, comparison, trial):
+def review_summary(snapshot, identifier, comparison, trial, *, inherited=False):
     """Keep the saved trial's baseline separate from later manual selections."""
+    from diffeoforge.desktop.pilot_adaptive_display import automatic_areas
     from diffeoforge.reference_guided_pilot import record
 
-    feedback = (record(snapshot) or {}).get("feedback") or {}
+    info = record(snapshot) or {}
+    feedback = info.get("feedback") or {}
+    automatic = inherited or automatic_areas(info)
     identity = ("directory", "manifest_sha256", "candidate_id", "target", "binding")
     if not all(feedback.get(k) and feedback[k] == comparison.get(k) for k in identity):
         return ""
     candidate = next(c for c in snapshot.candidates if c.candidate_id == identifier)
     subjects = (candidate.metrics or {}).get("attachment_comparison", {}).get("subjects", {})
     subject = subjects.get(comparison["target"], {})
-    improve, retain = area_changes(feedback, subject, relative=True)
+    improve, retain = area_changes(feedback, subject, relative=True, automatic=automatic)
     if not (improve or retain):
         return ""
     rows = [f"P95 change vs {trial} · Original → fit / fit → original · Negative means closer"]
     if improve:
-        rows.append("Improve   " + "     |     ".join(improve))
+        rows.append(("Detected   " if automatic else "Improve   ") + "     |     ".join(improve))
     if retain:
         rows.append("Retain   " + "     |     ".join(retain))
     return "\n".join(rows)

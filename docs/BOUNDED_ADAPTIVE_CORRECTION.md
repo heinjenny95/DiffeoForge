@@ -1,20 +1,52 @@
 # Bounded adaptive correction
 
-## Matched area selection in dev277
+## Choosing correction areas in dev278
+
+After choosing Current or Varifold in the paired review, the same saved fit
+offers **Automatic** and **Interactive**. These options also appear after
+**Needs improvement** on eligible unmarked individual fits. Automatic
+prepares detection. Interactive opens the marking editor once the selected
+preview has settled. Closing the editor without saving preserves the
+previous review. Choosing a method alone does not rate any fit.
+
+The progress line reports the number of detected areas for Automatic.
+Letters refer to interactive marks. Expand **Correction details** for
+the objective, settings and per-area measurements. An active search
+keeps its original area source and budget. Existing marks, pending reviews,
+recovery, common-model checks and explicit input concerns keep their own
+actions. An extension keeps the existing settings and regions.
+
+**Show detected areas** displays the saved search brushes in the live
+preview and in the individual fit review. The numbered outlines are
+projections of the original 3D search spheres. Rotate to check their depth.
+These are locations inspected by the search, not measurements of remaining
+error or anatomical correspondences. The overlay requires the matching
+source mesh and region digest. Live frames also require a matching regional
+plan. Turning it off leaves feedback, fitting and approval unchanged.
+
+**Better** is a comparison rating. **Use this fit and prepare correction**
+selects that exact inspected field for further work despite any displayed
+quality warnings. It records **Needs improvement**. The pilot rechecks the
+field, red areas and eligibility before preparing the standard protected
+correction. This can switch from a local objective to fitting the whole
+surface as well. **Run** remains separate. Saving feedback alone leaves
+an unresolved quality conflict available for explicit starting-fit choice.
+
+## Matched area selection
 
 For a comparison, use the same inspected ordinary Varifold fit on CUDA
 with KeOps in separate study branches. Check the template, target, control
 grid, starting deformation, model settings and budget before comparing.
 Choose **Needs improvement** in each review.
 
-* With no marks, choose **Prepare automatic correction (experimental)**.
-* For manual selection, save red surface brushes and choose **Prepare
-  matched correction · manual areas (experimental)**. Use the same time
+* With no marks, choose **Automatic**.
+* Choose **Interactive**, save red surface brushes and choose **Prepare
+  interactive correction**. Use the same time
   settings in both branches. The standard protected correction remains
   available separately and includes the whole-surface fitting term.
 
 Confirm the stated area source and local objective before choosing **Run**.
-Both experimental options fit the selected patches on a fixed starting
+Both matched options fit the selected patches on a fixed starting
 deformation, regularize movement and protect the surroundings. Both begin
 with up to 40 iterations on the existing grid within 600 total iterations.
 Both use the same adaptive control, width and weight search. A rise in

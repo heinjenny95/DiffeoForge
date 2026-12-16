@@ -20,7 +20,7 @@ def unmarked(panel):
     ref = dict(retained_reference(w.study_directory), directory=str(w.study_directory))
     data = p.guidance["feedback"][identifier]
     data.update(selected=ref, feedback=None)
-    p.offer = dict(identifier=identifier, title="Prepare automatic correction",
+    p.offer = dict(identifier=identifier, title="Automatic",
                    reason="Find areas with large surface distances.",
                    reference=ref, source_sha256="b" * 64)
     p.guidance.update(automatic_correction=deepcopy(p.offer), fit_direction=dict(
@@ -45,19 +45,27 @@ def test_unmarked_preparation_preserves_the_offer_and_manual_review(unmarked, mi
         p.guidance["automatic_correction"] = deepcopy(p.offer)
     p.render()
     assert w.next_step_button.text() == p.offer["title"]
-    assert w.status.text().startswith(p.offer["reason"]) and "Choose Run" in w.status.text()
+    assert w.status.text() == "Automatic finds areas. Interactive lets you mark them."
+    assert w.next_step_button.toolTip().startswith(p.offer["reason"])
+    assert w.interactive_button.isVisible() and w.interactive_button.text() == "Interactive"
+    assert not w.interactive_button.autoDefault()
+    opened = []
+    w._open_interactive_correction = lambda *args: opened.append(args)
+    w.interactive_button.click()
+    assert opened == [(p.offer["identifier"], p.offer["reference"])] and not p.invoked
     assert w.start_button.isHidden() and w.review_next_button.isVisible()
     assert not any(c.isVisible() for c in w.content.findChildren(QComboBox))
     inspect = next(b for b in w.content.findChildren(QPushButton)
                    if b.property("pilotCandidate") == p.offer["identifier"])
-    assert "mark areas" in inspect.text() and inspect.isVisible()
-    preferred = inspect if local else w.next_step_button
+    assert "Inspect" in inspect.text() and inspect.isVisible()
+    preferred = w.interactive_button if local else w.next_step_button
     assert w._pilot_route[3] is preferred and preferred.objectName() == "primary"
     assert (w.next_step_button if local else inspect).objectName() == "secondary"
     inspect.click()
     assert p.inspected == [p.candidate] and not p.invoked
     context, callbacks = context_for_view(w, w._prepared_view)
-    assert context["facts"]["next_reason"].startswith(p.offer["reason"])
+    reason = w.status.text() if local else p.offer["reason"]
+    assert context["facts"]["next_reason"].startswith(reason)
     assert context["facts"]["next_label"] == preferred.text()
     assert "review" in callbacks
     answer = pilot_assistant.reply(context, "What should I do next?")
@@ -107,14 +115,16 @@ def test_settled_pair_uses_only_the_chosen_arm_without_inventing_a_rating(unmark
     assert not w._guided_review_target["pending"]
     assert w._guided_footer_action[1:] == ("adaptive_auto_correction", p.candidate.candidate_id)
     assert w._pilot_route[3] is w.next_step_button
+    assert w.interactive_button.isVisible()
     selector = w.content.findChild(QComboBox, "pilotAdjustment-" + p.candidate.candidate_id)
     selector.setCurrentIndex(selector.findData("motion"))
     assert w._guided_footer_action[1:] == ("adaptive_recover", p.candidate.candidate_id)
-    assert w._guided_footer_time.isHidden()
+    assert w._guided_footer_time.isHidden() and w.interactive_button.isHidden()
     context, _ = context_for_view(w, w._prepared_view)
     assert context["facts"]["next_label"] != p.offer["title"]
     selector.setCurrentIndex(0)
     assert w.next_step_button.text() == p.offer["title"] and w._guided_footer_time.isVisible()
+    assert w.interactive_button.isVisible()
     w.next_step_button.click()
     assert p.invoked == [((), dict(adaptive=False, guided_action=(
         "adaptive_auto_correction", p.candidate.candidate_id, p.offer)))]
@@ -141,6 +151,7 @@ def test_automatic_offer_does_not_override_existing_gates(unmarked, case):
         p.candidate.status = "pending"
     p.render()
     assert not w._guided_footer_action or w._guided_footer_action[1] != "adaptive_auto_correction"
+    assert w.interactive_button.isHidden()
     if case in {"missing", "marks"}:
         assert w._guided_footer_action[1] == "fit_direction_inputs"
     assert not p.invoked
@@ -165,6 +176,34 @@ def test_explicit_input_or_edit_concerns_outrank_automatic_detection(unmarked, i
     assert not p.invoked
 
 
+@pytest.mark.parametrize("stale", [
+    "view", "feedback", "review", "root", "loading", "busy", "closed",
+])
+def test_mode_switch_cannot_reuse_stale_review(unmarked, stale):
+    p, w = unmarked, unmarked.window
+    p.render()
+    opened = []
+    w._open_interactive_correction = lambda *args: opened.append(args)
+    if stale == "view":
+        w._prepared_view.snapshot = deepcopy(p.snapshot)
+    elif stale == "feedback":
+        p.guidance["feedback"][p.candidate.candidate_id]["problem_regions"] = {
+            p.info["target"]: [dict(purpose="problem")]}
+    elif stale == "review":
+        p.guidance["automatic_correction"]["review_head"] = "a" * 64
+    elif stale == "root":
+        w.study_directory = w.study_directory / "next"
+    elif stale == "loading":
+        w._view_loading = True
+    elif stale == "busy":
+        w._worker = object()
+    else:
+        w._view_closed = True
+    w.interactive_button.click()
+    w.next_step_button.click()
+    assert not opened and not p.invoked
+
+
 def test_manual_fallback_is_bound_to_the_failed_review_and_dialog(unmarked):
     p, w = unmarked, unmarked.window
     w._manual_correction = (w.study_directory, p.offer, "Check the saved fit.")
@@ -182,6 +221,8 @@ def test_manual_fallback_is_bound_to_the_failed_review_and_dialog(unmarked):
 def test_prepared_and_completed_fits_identify_system_selected_areas(panel, status, marker):
     from PySide6.QtWidgets import QLabel
 
+    from diffeoforge.desktop.info_disclosure import InfoDisclosure
+
     p = panel
     p.info.update(goal="regional", strategy=dict(automatic_regions=dict(version=1, **marker)))
     p.candidate.status = status
@@ -190,9 +231,15 @@ def test_prepared_and_completed_fits_identify_system_selected_areas(panel, statu
         p.window._worker = object()
     p.snapshot.visual_reviews.clear()
     p.guidance.update(bounded_adaptive=bounded(closed=status == "completed"), feedback={},
-                      proposals={}, regional_scope=dict(text="This trial: improve A, B."))
+                      proposals={}, regional_scope=dict(active=["A", "B"],
+                                                        text="This trial: improve A, B."))
     p.render()
     note = p.window.content.findChild(QLabel, "automaticCorrectionAreas")
+    assert not note.isVisible()
+    assert not p.window.content.findChild(QLabel, "regionalTrialScope")
+    assert "Automatic · 2 areas" in p.window.content.findChild(QLabel, "adaptiveEffort").text()
+    next(w for w in p.window.content.findChildren(InfoDisclosure)
+         if w.title == "Correction details").toggle_button.click()
     assert note.isVisible()
     if marker.get("local_residual"):
         assert "starting deformation stays fixed" in note.text()
@@ -216,7 +263,7 @@ def test_local_checks_recovery_preserves_scope_without_offering_refit(recovery):
     p.info.update(goal="regional", strategy=dict(automatic_regions=dict(local_residual=True)))
     p.render()
     note = p.window.content.findChild(QLabel, "automaticCorrectionAreas")
-    assert note.isVisible() and "whole surface after fitting" in note.text()
+    assert not note.isVisible() and "whole surface after fitting" in note.text()
     assert p.window.start_button.text() == "Resume checks on saved fit"
     assert not p.invoked and not p.snapshot.visual_reviews
 
@@ -257,7 +304,9 @@ def test_local_inspection_keeps_the_scope_and_advice(panel, tmp_path, monkeypatc
         wait(panel.app, lambda: viewer.canvas.comparison_ready)
         viewer._update_review_progress()
         note = viewer.findChild(QLabel, "adaptiveReviewGuidance")
-        assert note.isVisible() and "whole surface after fitting" in note.text()
+        assert note.isVisible() and "whole surface after fitting" in note.toolTip()
+        assert "P95 or P99" in note.toolTip()
+        assert note.text().startswith("Local fit · ") and len(note.text()) < 80
         assert (advice or "surrounding anatomy") in note.text()
         assert not viewer.review_recorded and not panel.invoked
     finally:

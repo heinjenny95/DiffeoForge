@@ -49,9 +49,10 @@ def test_prepared_adaptive_run_names_shared_cap_and_separate_native_stage(panel)
     assert panel.window.start_button.text() == "Run adaptive correction · ≤600 total iterations"
     note = panel.window.findChild(QLabel, "adaptiveEffort")
     assert note is not None and note.isVisible()
-    assert "0 / 600 iterations used across all attempts" in note.text()
-    assert "100 maximum in this stage" in note.text()
-    assert "2 h deadline includes preparation and checks" in note.text()
+    assert "0 / 600 iterations used" in note.text()
+    limits = panel.window.findChild(QLabel, "adaptiveLimits")
+    assert not limits.isVisible() and "100 maximum in this stage" in limits.text()
+    assert "2 h deadline includes preparation and checks" in limits.text()
     assert not panel.invoked
 
 

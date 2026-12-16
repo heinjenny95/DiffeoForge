@@ -69,6 +69,33 @@ def test_interleaved_protection_rows_follow_fixed_order_even_if_first_pair_unava
     assert len(fixed) == 1 and fixed[0].startswith("D ·") and "exceeded limit" in fixed[0]
 
 
+def test_detected_area_changes_use_the_same_ids_in_details_and_review(panel, monkeypatch):
+    from PySide6.QtWidgets import QLabel
+
+    from diffeoforge import reference_guided_pilot
+
+    monkeypatch.setattr(reference_guided_pilot, "record", lambda _: panel.info)
+    ref = retained_reference(panel.snapshot.study_directory)
+    panel.info.update(
+        strategy=dict(automatic_regions=dict(local_residual=True)),
+        feedback=dict(ref, baseline=[_row("problem", 0, 4, 5), _row("problem", 1, 1, 1)]))
+    subject = panel.candidate.metrics["attachment_comparison"]["subjects"]["specimen.vtk"]
+    subject["marked_regions"] = dict(outcome="regression", measurements=[
+        _row("problem", 0, 2, 6), _row("problem", 1, 1, 1)])
+    panel.snapshot.visual_reviews.clear()
+    panel.guidance.update(bounded_adaptive=bounded(closed=True), feedback={}, proposals={})
+    panel.render()
+    summary = review_summary(panel.snapshot, panel.candidate.candidate_id, ref, "Test 3")
+    assert "Detected   1 · -50.00% / +20.00%" in summary
+    details = panel.window.findChild(QLabel, "markedAreaP95Changes")
+    assert not details.isVisible()
+    assert "Current trial" in details.text() and "Detected   1 · -20.00 pp" in details.text()
+    assert "2 ·" in details.text() and "A ·" not in details.text()
+    assert any("distances worsened" in label.text() and label.isVisible()
+               for label in panel.window.content.findChildren(QLabel))
+    assert not panel.invoked and not panel.snapshot.visual_reviews
+
+
 def test_marked_distances_hide_when_another_comparison_is_shown(panel):
     from PySide6.QtWidgets import QCheckBox, QComboBox, QLabel
 

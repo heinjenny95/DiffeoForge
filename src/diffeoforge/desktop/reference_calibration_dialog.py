@@ -45,6 +45,7 @@ from diffeoforge.desktop.info_disclosure import InfoDisclosure
 from diffeoforge.desktop.notifications import notify
 from diffeoforge.desktop.pilot_adaptive_display import (
     adaptive_phase,
+    automatic_areas,
     local_scope,
     progress_description,
 )
@@ -606,6 +607,8 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
         alternative_pairs: tuple = (),
         compact_review: bool = False,
         guided_feedback_context: dict | None = None,
+        detected_area_source: dict | None = None,
+        correction_warning_reasons: tuple[str, ...] | None = None,
         preview_cache: Path | None = None,
         joint_transfer: bool = False,
         common_model: bool = False,
@@ -621,6 +624,7 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
         self._preview_cache = preview_cache or study_directory / "display-cache"
         self._joint_transfer_source = (study_directory, candidate.candidate_id)
         self._marking_candidate = candidate
+        self._mark_on_open: str | None = None
         self.display_scopes: dict[str, str] = {}
         self._fit = dict(subject_fit or {})
         self._pairs = tuple(
@@ -648,6 +652,8 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
         self.fit_preferences = None
         self.guided_feedback = None
         self._guided_feedback_only = False
+        self.use_for_correction = False
+        self._correction_action = None
         self._valid_individual = not (compare_preferences or compact_review) or (
             candidate.status == "completed"
             and bool(candidate.metrics)
@@ -762,6 +768,18 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
         self.show_reconstruction.setChecked(True)
         toggles.addWidget(self.show_original)
         toggles.addWidget(self.show_reconstruction)
+        self._detected_area_source = detected_area_source
+        self._display_areas = ()
+        self.show_detected_areas = QCheckBox("Show detected areas")
+        self.show_detected_areas.setObjectName("showDetectedAreas")
+        self.show_detected_areas.setToolTip(
+            "Numbered circles show the projected search areas on the original. "
+            "Rotate to check their depth.")
+        self.show_detected_areas.setChecked(True)
+        self.show_detected_areas.hide()
+        self.show_original.toggled.connect(self.show_detected_areas.setEnabled)
+        self.show_detected_areas.toggled.connect(self._toggle_detected_areas)
+        toggles.addWidget(self.show_detected_areas)
         toggles.addStretch()
         reset = QPushButton("Reset view")
         reset.clicked.connect(lambda: self.canvas.reset_view())
@@ -1058,8 +1076,9 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
                 "features mean Needs improvement; the method can still be a starting point.")
             advice = (guided_feedback_context or {}).get("adaptive_guidance")
             if scope := (guided_feedback_context or {}).get("local_correction_scope"):
-                advice = scope + " " + (
-                    advice or "Inspect the corrected areas and surrounding anatomy.")
+                quality.setToolTip(scope)
+                advice = "Local fit · " + (
+                    advice or "Check the corrected areas and surrounding anatomy.")
             if advice:
                 quality.setText(advice)
                 quality.setObjectName("adaptiveReviewGuidance")
@@ -1100,6 +1119,11 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
                             self.guided_feedback.save.setText(f"Save feedback · keep “{existing}”")
                     self.guided_feedback.saveRequested.connect(self._record_guided_feedback)
                     self.guided_feedback.buttons.buttonClicked.connect(self._update_review_progress)
+                    if (correction_warning_reasons is not None and not self._common_review
+                            and not (common_model or joint_transfer or read_only
+                                     or compare_preferences or allow_plan_b)
+                            and self._valid_individual and len(self._required_pair_indexes) == 1):
+                        self._add_correction_action(root, correction_warning_reasons)
                     decision_layout.insertWidget(0 if self._common_review else 1,
                                                  self.guided_feedback)
                     feature_layout.addWidget(self.anatomical_notes)
@@ -1119,7 +1143,68 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
             self.saved_comparison.toggle.setChecked(True)
         self._update_review_progress()
 
+    def _add_correction_action(self, root, warnings):
+        # Keep the explicit choice outside the scrolling review controls on a laptop.
+        self._correction_action = QWidget()
+        layout = QHBoxLayout(self._correction_action)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self._correction_warning_text = " ".join((*warnings,
+            "Needs improvement · standard correction including the whole surface "
+            "· Run separately."))
+        self.correction_warning = QLabel(self._correction_warning_text)
+        self.correction_warning.setObjectName("statusWarning" if warnings else "hint")
+        self.correction_warning.setWordWrap(True)
+        layout.addWidget(self.correction_warning, 1)
+        self.use_for_correction_button = QPushButton("Use this fit and prepare correction")
+        self.use_for_correction_button.setObjectName("primary")
+        self.use_for_correction_button.setAutoDefault(False)
+        self.use_for_correction_button.setToolTip(
+            "Use this inspected fit as the starting point. No fit is approved or started.")
+        self.use_for_correction_button.clicked.connect(self._choose_correction)
+        layout.addWidget(self.use_for_correction_button)
+        self._correction_action.hide()
+        root.insertWidget(root.indexOf(self._window_actions), self._correction_action)
+        self.guided_feedback.symptom.currentIndexChanged.connect(self._update_review_progress)
+
+    def _correction_available(self, pair):
+        if (self._correction_action is None or not pair or not pair.required
+                or not self.guided_feedback.outcomes["better"].isChecked()):
+            return False
+        target = pair.original_path.name
+        rows = self.problem_regions.get(target)
+        blocked = {"alignment", "topology", "view", "gap", "position"}
+        return bool(rows and target not in self.cleared_region_subjects
+                    and (self.guided_feedback.data.get("comparison") or {}).get("target") == target
+                    and self.guided_feedback.symptom.currentData() not in blocked
+                    and all(row.get("purpose", "problem") == "problem"
+                            and row.get("source_sha256") == pair.original_sha256
+                            and row.get("symptom") not in blocked for row in rows))
+
+    def _correction_ready(self, pair):
+        decision = self.guided_feedback_decision
+        saved = getattr(self, "saved_comparison", None)
+        return bool(self.canvas.comparison_ready and self._ranking_ready()
+                    and decision and decision["outcome"] == "better"
+                    and decision["inspected_subjects"] == [pair.original_path.name]
+                    and self.display_scopes.get(pair.original_path.name) in {"preview", "original"}
+                    and (not saved or not saved.toggle.isChecked()
+                         or decision["comparison_displayed"])
+                    and self.canvas.original_model.path == pair.original_path
+                    and self.canvas.original_model.sha256 == pair.original_sha256
+                    and self.canvas.reconstruction_model.path == pair.reconstruction_path
+                    and self.canvas.reconstruction_model.sha256 == pair.reconstruction_sha256)
+
+    @Slot()
+    def _choose_correction(self):
+        index = self.mesh_combo.currentData()
+        pair = self._pairs[int(index)] if index is not None else None
+        if self._correction_available(pair) and self._correction_ready(pair):
+            # Only this explicit button chooses a working field. Better alone is feedback.
+            self.use_for_correction = True
+            self._record_visual_qc_fail()
+
     def done(self, result):
+        self._mark_on_open = None
         if self.fit_preferences:
             self.fit_preferences.shutdown()
         self._mesh_loader.cancel()
@@ -1265,6 +1350,8 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
         pair = self._pairs[int(pair_index)]
         self._show_feature_check(pair)
         self.canvas.clear()
+        self._display_areas = ()
+        self.show_detected_areas.hide()
         self.status.setText("Loading comparison and preparing reduced displays…")
         self._mesh_loader.request_paths(
             int(pair_index),
@@ -1349,10 +1436,22 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
             self.feature_observations[name] = values
         self._update_review_progress()
 
+    @Slot()
+    def _mark_when_presented(self) -> None:
+        """Only the Interactive entry requests one editor on the settled comparison."""
+        target = self._mark_on_open
+        index = self.mesh_combo.currentData()
+        if (target and index is not None and self.isVisible() and self.canvas.comparison_ready
+                and self._pairs[int(index)].required
+                and self._pairs[int(index)].original_path.name == target
+                and self.display_scopes.get(target)):
+            self._mark_region()
+
     def _mark_region(self) -> None:
         index = self.mesh_combo.currentData()
         if index is None or not self.canvas.comparison_ready:
             return
+        self._mark_on_open = None
         from diffeoforge.desktop.region_marking_geometry import load_region_marking_mesh
 
         pair = self._pairs[int(index)]
@@ -1467,10 +1566,31 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
     @Slot(object, str)
     def _pair_failed(self, _key: object, message: str) -> None:
         self.canvas.clear()
+        self._display_areas = ()
+        self.show_detected_areas.hide()
         self.status.setText(f"Comparison could not be displayed: {message}")
         if self.fit_preferences:
             self.fit_preferences._failed(_key, message)
         self._update_review_progress()
+
+    @Slot(bool)
+    def _toggle_detected_areas(self, checked: bool) -> None:
+        self.canvas.set_detected_areas(self._display_areas if checked else ())
+
+    def _display_detected_areas(self, pair, original) -> None:
+        """Only the bound original carries the overlay, independent of editable marks."""
+        self._display_areas = ()
+        if (self._detected_area_source and pair.required and pair.original_sha256
+                and original.path == pair.original_path.resolve()
+                and original.sha256 == pair.original_sha256):
+            from diffeoforge.desktop.pilot_detected_areas import detected_areas
+
+            self._display_areas = detected_areas(
+                self._detected_area_source, target=pair.original_path.name,
+                source_sha256=pair.original_sha256)
+        self.show_detected_areas.setVisible(bool(self._display_areas))
+        if self._display_areas:
+            self._toggle_detected_areas(self.show_detected_areas.isChecked())
 
     @Slot(object, object)
     def _pair_loaded(self, index: object, models: object) -> None:
@@ -1482,6 +1602,7 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
         pair = self._pairs[int(index)]
         original, reconstruction = models
         self.canvas.set_models(original, reconstruction)
+        self._display_detected_areas(pair, original)
         if detail:
             self.canvas.original_detail.setChecked(True)
         else:
@@ -1591,6 +1712,21 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
             self.retention_button.setEnabled(bool(pair and pair.required))
         if self.guided_feedback:
             self.guided_feedback.set_ready(current_seen and self._valid_individual)
+        offer = False
+        if self._correction_action is not None:
+            offer = self._correction_available(pair)
+            self._correction_action.setVisible(offer)
+            ready = offer and self._correction_ready(pair)
+            self.use_for_correction_button.setEnabled(ready)
+            if offer:
+                saved = getattr(self, "saved_comparison", None)
+                wrong_pair = (not ready and saved and saved.toggle.isChecked()
+                              and saved.full_comparison_ready
+                              and not (self.guided_feedback_decision or {}).get(
+                                  "comparison_displayed"))
+                self.correction_warning.setText(
+                    "Select the starting fit in the comparison or hide the comparison."
+                    if wrong_pair else self._correction_warning_text)
         self.mark_region_button.setEnabled(current_seen)
         count = len(self.problem_regions.get(pair.original_path.name, [])) if pair else 0
         self.clear_regions_button.setVisible(count > 0)
@@ -1600,15 +1736,18 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
             area = "area" if count == 1 else "areas"
             self.region_summary.setText(f"This review keeps {count} marked {area}.")
         else:
-            self.region_summary.setText(
-                f"{count} marked area(s). Save the corrections to continue with this result."
-            )
+            detected = bool(count and self._display_areas and self._detected_area_source
+                            and self.problem_regions[pair.original_path.name]
+                            == self._detected_area_source["feedback"]["regions"])
+            source = "detected" if detected else "marked"
+            self.region_summary.setText(f"{count} {source} {'area' if count == 1 else 'areas'}")
         if self._compact_review and total == 1 and not self._read_only:
             if self._common_review:
                 comparing = self.saved_comparison and self.saved_comparison.toggle.isChecked()
                 label = "Still needs work → next step" if comparing else "Needs improvement"
             else:
-                label = "Save corrections → next step" if count else "Needs improvement"
+                label = ("Save review only" if offer else "Save corrections → next step"
+                         if count else "Needs improvement")
             self.fail_button.setText(label)
             self.fail_button.setToolTip(
                 "Record a needs-improvement review with your marked corrections."
@@ -2143,7 +2282,10 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             open_chat(self)
 
         self.pilot_assistant_button.clicked.connect(open_pilot_chat)
+        from diffeoforge.desktop.guided_pilot import interactive_button
+
         self.next_step_button = QPushButton()
+        self.interactive_button = interactive_button(self)
         self._guided_footer_action = None
         self._guided_footer_goal = None
         self._guided_review_target = None
@@ -2183,6 +2325,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         main_actions.addWidget(self.pilot_assistant_button)
         main_actions.addStretch()
         main_actions.addWidget(self.next_step_button)
+        main_actions.addWidget(self.interactive_button)
         main_actions.addWidget(self.final_finish_button)
         main_actions.addWidget(self.final_retry_button)
         main_actions.addWidget(self.start_button)
@@ -2339,7 +2482,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 self.pilot_tools.setEnabled(False)
                 for control in (self.start_button, self.advance_button,
                                 self.review_next_button, self.keep_previous_button,
-                                self.next_step_button, self.final_finish_button,
+                                self.next_step_button, self.interactive_button,
+                                self.final_finish_button,
                                 self.final_retry_button, self.pilot_assistant_button,
                                 self.selection_combo, self.find_fit_button,
                                 self.collect_evidence_button,
@@ -2367,6 +2511,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self._density_hidden_visibility = {}
         self.finer_resolution_button.hide()
         self.next_step_button.hide()
+        self.interactive_button.hide()
         self.final_finish_button.hide()
         self.final_retry_button.hide()
         self.final_check_summary.hide()
@@ -2507,6 +2652,13 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         if guided_view:
             from diffeoforge.desktop.guided_pilot import render
 
+            inherited = (prepared.guidance or {}).get("automatic_area_origin")
+            if running and inherited:
+                self._live_fit_preview.set_area_origin(self._snapshot.study_directory, inherited)
+                progress = getattr(self, "_bounded_adaptive_progress", None)
+                if (progress and getattr(progress.get("snapshot"), "study_directory", None)
+                        == self._snapshot.study_directory):
+                    progress["inherited_detection"] = True
             render(self, prepared)
             if self._mark_error_action:
                 self._offer_mark_recovery()
@@ -3226,7 +3378,16 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                         self._open_guided_working_fit(i, r, require_selected=True))
                     self.content_layout.addWidget(button)
             return
+        correction = getattr(self, "_pending_correction", None)
+        self._pending_correction = None
         self._render(prepared=prepared)
+        if correction:
+            from diffeoforge.desktop.pilot_correction_shortcut import prepare_selected_correction
+
+            if not prepare_selected_correction(self, prepared, correction):
+                self.status.setText("Fit saved. Check the available corrections before continuing.")
+                self.status.show()
+            return
         selected = getattr(self, "_pending_view_selection", None)
         self._pending_view_selection = None
         if selected is not None:
@@ -3250,6 +3411,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             return
         self._view_loading = False
         self._prepared_view = None
+        self._pending_correction = None
         self._mark_error_action = None
         self._guided_footer_action = None
         self._guided_review_target = None
@@ -3455,6 +3617,11 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                     show_adjustments(self, identifier)
                 else:
                     goal = getattr(self, "_guided_footer_goal", None)
+                    if action == "adaptive_auto_correction":
+                        from diffeoforge.desktop.guided_pilot import current_correction_choice
+
+                        if current_correction_choice(self) is None:
+                            return
                     if action in {"adaptive_bounded_fit", "adaptive_replace_failed_comparison",
                                   "adaptive_restart_interrupted", "adaptive_auto_correction"}:
                         choice = getattr(self, "_guided_footer_time", None)
@@ -4483,6 +4650,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self.qualification_button.setEnabled(False)
         self.finer_model_button.setEnabled(False)
         self.next_step_button.setEnabled(False)
+        self.interactive_button.hide()
         self.final_finish_button.setEnabled(False)
         self.final_retry_button.setEnabled(False)
         self.status.show()
@@ -4724,8 +4892,22 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                     request = event.get("request_id")
                     if (self._worker is not None and isinstance(request, str) and request
                             and not event.get("qualification_only")):
+                        from diffeoforge.desktop.pilot_detected_areas import live_area_info
+
+                        info = live_area_info(
+                            self.study_directory, candidate_id,
+                            getattr(self, "_bounded_adaptive_progress", None),
+                            getattr(self, "_snapshot", None),
+                        )
+                        view = getattr(self, "_prepared_view", None)
+                        if (not info and view
+                                and view.snapshot.study_directory == self.study_directory
+                                and len(view.snapshot.candidates) == 1
+                                and view.snapshot.candidates[0].candidate_id == candidate_id):
+                            info = (view.guidance or {}).get("automatic_area_origin")
                         self._live_fit_preview.set_run(
-                            review_run, request, iteration_offset=event.get("iteration_offset", 0)
+                            review_run, request, iteration_offset=event.get("iteration_offset", 0),
+                            automatic_info=info,
                         )
             phase = ("Checking saved fit" if event.get("qualification_only")
                      else "Preparing reference fit")
@@ -5265,7 +5447,35 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             return
         self._start_pilot(adaptive=False, stage_selection_id=str(selected))
 
-    def _open_candidate(self, candidate: CalibrationStudyCandidateState) -> None:
+    def _open_interactive_correction(self, identifier, reference) -> None:
+        """Open the exact working field. Only a current candidate can receive a new review."""
+        from copy import deepcopy
+
+        view = self._prepared_view
+        if (not view or view.snapshot is not self._snapshot or self._view_loading
+                or self._review_saving or self._view_closed or self._restoring_search
+                or self._worker is not None or getattr(self, "_projection_page", None) is not None
+                or view.snapshot.study_directory != self.study_directory or not reference):
+            return
+        guidance = view.guidance or {}
+        selected = (guidance.get("feedback", {}).get(identifier) or {}).get("selected")
+        if selected is None:
+            offer = (guidance.get("automatic_correction")
+                     or guidance.get("matched_manual_correction"))
+            if offer and offer["identifier"] == identifier:
+                selected = offer["reference"]
+        if reference != selected:
+            return
+        if reference["directory"] != str(self.study_directory):
+            self._open_guided_working_fit(identifier, deepcopy(reference), require_selected=True)
+            return
+        candidate = next((c for c in view.snapshot.candidates
+                          if c.candidate_id == identifier), None)
+        if candidate and reference["candidate_id"] == identifier:
+            self._open_candidate(candidate, interactive_reference=deepcopy(reference))
+
+    def _open_candidate(self, candidate: CalibrationStudyCandidateState, *,
+                        interactive_reference=None) -> None:
         if self._view_loading or self._view_closed or self._review_saving:
             return
         if candidate.status != "completed":
@@ -5290,6 +5500,23 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 if current != candidate:
                     raise ValueError("Saved comparison identity changed; reopen the option")
                 context = prepare_context(snapshot, current.candidate_id)
+                if (context and context.get("comparison") and not context.get("common_review")
+                        and not context.get("retention_context") and not bounded.get("extension")):
+                    from diffeoforge.desktop.pilot_correction_shortcut import reviewed_reference
+
+                    context["correction_reference"] = reviewed_reference(
+                        snapshot, current.candidate_id)
+                if interactive_reference is not None:
+                    from diffeoforge.guided_feedback import reference
+
+                    selected = (context or {}).get("selected")
+                    if (not context or context.get("starting_fit_choice")
+                            or any(snapshot.visual_reviews.values())
+                            or (selected is not None and selected != interactive_reference)
+                            or (selected is None
+                                and snapshot.visual_reviews.get(current.candidate_id) is not False)
+                            or reference(snapshot, current.candidate_id) != interactive_reference):
+                        raise ValueError("The starting fit changed. Recheck the saved pilot.")
                 if (context and bounded.get("closed") and bounded.get("guidance")
                         and not snapshot.visual_reviews.get(current.candidate_id)):
                     context["adaptive_guidance"] = bounded["guidance"]
@@ -5300,7 +5527,9 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                     context,
                 )
 
-        request_inspection(self, (root, candidate), prepare)
+        key = ((root, candidate, interactive_reference) if interactive_reference is not None
+               else (root, candidate))
+        request_inspection(self, key, prepare)
 
     def _open_guided_working_fit(self, identifier, reference, *, view_hint=None,
                                  restore_partial=False, expected_starting_choice=None,
@@ -5531,6 +5760,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 dialog.deleteLater()
             return
         screen_parent = None
+        mark_target = None
         if key[0] in {"guided-saved", "guided-common"}:
             if key[1] != self.study_directory or self._worker:
                 return
@@ -5545,15 +5775,27 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             reviewed_snapshot, pairs, fit = prepared[:3]
             root, candidate = reviewed_snapshot.study_directory, reviewed_snapshot.candidates[0]
         else:
-            root, candidate = key
+            root, candidate = key[:2]
             if self._view_closed or root != self.study_directory:
                 return
+            if len(key) == 3:
+                if self._worker is not None or self._view_loading or self._restoring_search:
+                    return
+                mark_target = key[2]["target"]
             reviewed_snapshot, pairs, fit = prepared[:3]
         dialog = None
         try:
             from diffeoforge.reference_guided_pilot import record as guided_record
 
             guided_info = guided_record(reviewed_snapshot) or {}
+            context = prepared[4] if len(prepared) >= 5 else None
+            correction_ref = (context or {}).get("correction_reference")
+            warnings = None
+            if (correction_ref and key[0] == self.study_directory
+                    and not self._individual_checkpoint() and self._worker is None):
+                from diffeoforge.guided_feedback import correction_warning_reasons
+
+                warnings = correction_warning_reasons(candidate)
             dialog = CalibrationCandidateViewerDialog(
                 root,
                 candidate,
@@ -5563,7 +5805,10 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 common_model=key[0] == "guided-common",
                 pairs=pairs,
                 alternative_pairs=prepared[3] if len(prepared) >= 4 else (),
-                guided_feedback_context=prepared[4] if len(prepared) >= 5 else None,
+                guided_feedback_context=context,
+                correction_warning_reasons=warnings,
+                detected_area_source=(guided_info if automatic_areas(guided_info)
+                                      else (context or {}).get("automatic_area_origin")),
                 compact_review=bool(guided_info),
                 joint_transfer=bool(
                     guided_info.get("phase") == "joint"
@@ -5657,6 +5902,12 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             if index is not None:
                 dialog._show_feature_check(dialog._pairs[int(index)])
             dialog._update_review_progress()
+            if mark_target:
+                dialog._mark_on_open = mark_target
+                # Canvas readiness is emitted while painting. Let the displayed pair
+                # settle and its inspection scope be recorded before loading the editor.
+                dialog.canvas.fullResolutionReadyChanged.connect(
+                    dialog._mark_when_presented, Qt.ConnectionType.QueuedConnection)
             dialog.exec()
             if key[0] == "guided-saved" and len(prepared) >= 6 and prepared[5]:
                 if key[1] == self.study_directory and not self._view_closed:
@@ -5679,6 +5930,11 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             review = candidate_review_payload(dialog, candidate.candidate_id)
             keep = dialog.keep_as_plan_b
             origin = self.study_directory
+            correction = None
+            if (warnings is not None and dialog.use_for_correction and record_review
+                    and guided_decision and guided_decision["outcome"] == "better"
+                    and not review["approved"] and not keep and not screen_parent):
+                correction = (correction_ref, review["problem_regions"][correction_ref["target"]])
 
             def save():
                 if guided_decision is not None:
@@ -5693,6 +5949,11 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                     return None
                 saved = (record_reference_calibration_candidate_review(root, **review)
                          if record_review else load_reference_calibration_study(root))
+                if correction:
+                    from diffeoforge.desktop.pilot_correction_shortcut import select_reviewed_fit
+
+                    select_reviewed_fit(root, candidate.candidate_id, correction[0], review)
+                    return load_reference_calibration_study(root)
                 if screen_parent:
                     from diffeoforge.reference_stage_screening import record_screen_review
 
@@ -5705,12 +5966,13 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             self.content.setEnabled(False)
             self.pilot_tools.setEnabled(False)
             self.next_step_button.setEnabled(False)
+            self.interactive_button.setEnabled(False)
             self.advance_button.setEnabled(False)
             self.selection_combo.setEnabled(False)
             self.status.setText("Saving your review in background…")
             self._review_save_loader.request_operation(
                 (origin, root, candidate.candidate_id,
-                 review["approved"] if record_review else None, keep, screen_parent),
+                 review["approved"] if record_review else None, keep, screen_parent, correction),
                 save,
             )
         except (OSError, RuntimeError, TypeError, ValueError) as error:
@@ -5723,7 +5985,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
     @Slot(object, object)
     def _review_saved(self, key, snapshot) -> None:
         self._review_saving = False
-        origin, root, candidate_id, approved, keep, screen_parent = key
+        origin, root, candidate_id, approved, keep, screen_parent, *extra = key
         if self._view_closed or self.study_directory != origin:
             return
         if self._mark_error_action:
@@ -5735,7 +5997,9 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             if root == self.study_directory and self._worker is None:
                 self._start_pilot(adaptive=False, specimen_action=("maybe", candidate_id, 0))
             return
-        if screen_parent:
+        if extra and extra[0] and root == origin and approved is False:
+            self._pending_correction = extra[0]
+        elif screen_parent:
             self._pending_screen_review = True
         elif root == origin and approved is not None:
             self._pending_specimen_review = (root, candidate_id, approved)

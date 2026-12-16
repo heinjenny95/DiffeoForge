@@ -136,7 +136,8 @@ def test_existing_search_shows_phase_and_immutable_budget(panel, purpose, label,
     panel.guidance.update(bounded_adaptive=action, feedback={}, proposals={})
     panel.render()
     effort = panel.window.findChild(QLabel, "adaptiveEffort").text()
-    assert {None: "No time limit", 4500: "75 min deadline", 7200: "2 h deadline"}[seconds] in effort
+    limits = panel.window.findChild(QLabel, "adaptiveLimits").text()
+    assert {None: "No time limit", 4500: "75 min deadline", 7200: "2 h deadline"}[seconds] in limits
     assert "600" in effort
     assert any(label in item.text() for item in panel.window.content.findChildren(QLabel))
     assert not _choices(panel) and not panel.invoked

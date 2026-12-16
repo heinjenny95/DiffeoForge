@@ -190,6 +190,7 @@ def _model(path, sha256, points, faces, edges, source_faces, face_budget=FACE_BU
 
 
 def _region_scope(run, provenance, protected, target_hash):
+    from diffeoforge.pilot_adaptive_fit import digest
     from diffeoforge.pilot_region_scope import label, summary
     from diffeoforge.regional_fit import instruction_regions
 
@@ -207,7 +208,8 @@ def _region_scope(run, provenance, protected, target_hash):
         if not scope:
             return None
         markers = {}
-        for index, region in enumerate(instruction_regions(plan)):
+        regions = instruction_regions(plan)
+        for index, region in enumerate(regions):
             if region.get("source_sha256") != target_hash:
                 raise ValueError("Mark belongs to another specimen")
             # A reconstruction brush binds material on an earlier field. Its saved
@@ -217,9 +219,9 @@ def _region_scope(run, provenance, protected, target_hash):
                 if center.shape != (3,) or not np.isfinite(center).all():
                     raise ValueError("Invalid mark centre")
                 markers[label(index)] = tuple(center)
-        if len(markers) != len(instruction_regions(plan)):
+        if len(markers) != len(regions):
             scope["text"] += " Marks on an earlier reconstruction are listed here by role only."
-        return dict(scope, markers=markers)
+        return dict(scope, markers=markers, marks_sha256=digest(regions))
     except (OSError, KeyError, ValueError, TypeError):
         return dict(text="Mark positions unavailable for this preview.", markers={})
 

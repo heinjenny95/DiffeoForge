@@ -152,13 +152,18 @@ def prepare_context(snapshot, identifier, *, common_origin=None):
     if data and (scope := local_scope(record(snapshot))):
         data["local_correction_scope"] = scope
     if data and data["comparison"]:
+        from diffeoforge.desktop.pilot_area_origin import automatic_area_origin
         from diffeoforge.desktop.pilot_area_progress import review_summary
 
         ref = data["comparison"]
+        automatic = automatic_area_origin(snapshot)
+        if automatic:
+            data["automatic_area_origin"] = automatic
         parent = verify_reference(ref)
         candidate = next(c for c in parent.candidates if c.candidate_id == ref["candidate_id"])
         data["area_summary"] = review_summary(
-            snapshot, identifier, ref, trial_label(parent, candidate).split(" · ", 1)[0])
+            snapshot, identifier, ref, trial_label(parent, candidate).split(" · ", 1)[0],
+            inherited=automatic is not None)
         pair = next(p for p in collect_calibration_qc_pairs(parent.study_directory, candidate)
                     if p.original_path.name == ref["target"] and p.required)
         data["comparison_pair_id"] = pair.pair_id

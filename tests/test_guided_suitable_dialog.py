@@ -62,6 +62,8 @@ def panel(monkeypatch, tmp_path):
     window._review_saving = False
     window.layout().addWidget(window.review_next_button)
     window.layout().addWidget(window.next_step_button)
+    window.interactive_button = ui.interactive_button(window)
+    window.layout().addWidget(window.interactive_button)
     _set_action_emphasis(window.close_button, False)
     window.close_button.clicked.connect(window.close)
     window.layout().addWidget(window.close_button)

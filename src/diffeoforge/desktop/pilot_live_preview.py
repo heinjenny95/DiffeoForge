@@ -81,6 +81,8 @@ class PilotLivePreviewPanel(QFrame):
         self._attempt = None
         self._frame = None
         self._displayed_attempt = None
+        self._automatic_info = None
+        self._display_areas = ()
         self._busy = False
         self._preferred_budget = 6_000
 
@@ -117,6 +119,15 @@ class PilotLivePreviewPanel(QFrame):
         options.addWidget(resolution_label)
         options.addWidget(self.resolution)
         options.addStretch(1)
+        self.show_detected_areas = QCheckBox("Show detected areas")
+        self.show_detected_areas.setObjectName("showLiveDetectedAreas")
+        self.show_detected_areas.setToolTip(
+            "Numbered circles show the projected search areas on the original. "
+            "Rotate to check their depth.")
+        self.show_detected_areas.setChecked(True)
+        self.show_detected_areas.hide()
+        self.show_detected_areas.toggled.connect(self._toggle_detected_areas)
+        options.addWidget(self.show_detected_areas)
         body.addLayout(options)
         self.resolution_note = QLabel("Display only. Snapshots update at most every 20 seconds.")
         self.resolution_note.setWordWrap(True)
@@ -144,11 +155,12 @@ class PilotLivePreviewPanel(QFrame):
         self._timer.timeout.connect(self.poll)
         self.hide()
 
-    def set_run(self, run, request_id, *, iteration_offset=0):
+    def set_run(self, run, request_id, *, iteration_offset=0, automatic_info=None):
         if (self._attempt is not None and self._attempt.run == run
                 and self._attempt.request_id == request_id):
             return
         self.clear()
+        self._automatic_info = automatic_info
         self._restore_resolution_choices()
         self._attempt = _Attempt(run, request_id, iteration_offset, self._preferred_budget)
         self.status.setText("Waiting for the first accepted snapshot…")
@@ -164,6 +176,9 @@ class PilotLivePreviewPanel(QFrame):
         self._loader.cancel()
         self._frame = None
         self._displayed_attempt = None
+        self._automatic_info = None
+        self._display_areas = ()
+        self.show_detected_areas.hide()
         self.control_points.setEnabled(False)
         self.mark_scope.clear()
         self.mark_scope.hide()
@@ -237,12 +252,43 @@ class PilotLivePreviewPanel(QFrame):
     def _set_busy(self, busy):
         self._busy = busy
 
+    def set_area_origin(self, directory, info):
+        """Attach verified history if a child's view arrives after its first live frame."""
+        attempt = self._attempt
+        if not attempt or not attempt.run.is_relative_to(directory) or not info:
+            return
+        self._automatic_info = info
+        self.mark_scope.hide()
+        if self._displayed_attempt is attempt and self._frame is not None:
+            self.canvas.set_inspection_markers({})
+            binding = attempt.binding
+            self._display_detected_areas(
+                binding, self._frame.target, getattr(binding, "region_scope", None))
+
+    def _toggle_detected_areas(self, checked):
+        self.canvas.set_detected_areas(self._display_areas if checked else ())
+
+    def _display_detected_areas(self, binding, target, scope):
+        from diffeoforge.desktop.pilot_detected_areas import detected_areas
+
+        self._display_areas = ()
+        # Live target vertices retain the original coordinate system. Require
+        # this exact frame binding AND this trial's verified regional plan.
+        if scope and target is getattr(binding, "target", None):
+            areas = detected_areas(
+                self._automatic_info, target=target.path.name, source_sha256=target.sha256)
+            if (areas and scope.get("marks_sha256")
+                    == self._automatic_info["strategy"]["automatic_regions"]["marks_sha256"]):
+                self._display_areas = areas
+        self.show_detected_areas.setVisible(bool(self._display_areas))
+        self._toggle_detected_areas(self.show_detected_areas.isChecked())
+
     def _loaded(self, attempt, frame):
         if attempt is not self._attempt or not self._active():
             return
         self._update_resolution_support(attempt)
         scope = getattr(attempt.binding, "region_scope", None)
-        if scope:
+        if scope and self._automatic_info is None:
             self.mark_scope.setText(scope["text"])
             self.mark_scope.show()
         if frame is None:
@@ -257,7 +303,9 @@ class PilotLivePreviewPanel(QFrame):
         self._frame = frame
         self._displayed_attempt = attempt
         self.canvas.set_models(frame.target, frame.fit, keep_viewport=True)
-        if scope and scope["markers"]:
+        if self._automatic_info is not None:
+            self._display_detected_areas(attempt.binding, frame.target, scope)
+        elif scope and scope["markers"]:
             markers, colors = {}, {}
             for role, caption, color in (
                 ("active", "Active", "#ac391e"), ("fixed", "Fixed", "#147162"),
