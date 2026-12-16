@@ -1,5 +1,12 @@
 # Roadmap
 
+## Reduce desktop notifications (16 December 2026)
+
+- [ ] When any DiffeoForge window has focus, including the pilot or a dialog,
+  show status changes in the app without system pop-ups. When the app is in
+  the background or minimized, notify once when a job finishes or needs
+  user input. Skip routine intermediate steps and duplicate alerts.
+
 ## Deformetrica as the sole atlas engine (10 December 2026)
 
 - [x] Retire the Modern/Apexmorph solver, its desktop and remote launch paths,
