@@ -589,10 +589,20 @@ def proposal(snapshot, identifier, data, *, symptom=None):
                              or (joint and ordinary_start(selected_parent, seed["candidate_id"]))))
     # Keep the original protected checkpoint if a new ordinary-field route
     # fails its material-frame or two-direction checks below.
-    early_warm = (not bounded_seed and selected_parent is not None
-                  and seed.get("candidate_id") and ordinary_warm_recipe(recipe)
-                  and recipe.get("protection_reference") == seed
-                  and ordinary_start(selected_parent, seed["candidate_id"]))
+    early_warm = False
+    if (available and not bounded_seed and selected_parent is not None
+            and seed.get("candidate_id") and ordinary_warm_recipe(recipe)
+            and recipe.get("protection_reference") == seed
+            and (not retention or retention.get("reference") == seed)):
+        # All selector previews share one read of the exact candidate's stop
+        # evidence. Full field and grid verification still runs at preparation.
+        exports = data.setdefault("ordinary_export_checks", {})
+        key = (seed["directory"], seed["candidate_id"])
+        if key not in exports:
+            exports[key] = ordinary_start(
+                selected_parent, seed["candidate_id"], require_export=True,
+            )
+        early_warm = exports[key]
     bounded_available = available and bool(bounded_seed or early_warm) and eligible(
         dict(goal="regional", regions=marked, method=method, reference=seed, regional_recipe=recipe)
     )

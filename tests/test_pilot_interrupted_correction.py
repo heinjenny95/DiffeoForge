@@ -173,8 +173,16 @@ def warm(action, tmp_path, monkeypatch):
     action.base.plan.pilot_subject_count = 1
     config = action.base.study_directory / "config.json"
     config.write_text(json.dumps(dict(project={}, optimization=dict(
-        method="gradient_ascent", freeze_template=True, freeze_control_points=True))))
+        method="gradient_ascent", freeze_template=True, freeze_control_points=True,
+        max_iterations=120))))
     action.base.candidates[0].config_path = config
+    output = tmp_path / "ordinary"
+    (output / "logs").mkdir(parents=True)
+    (output / "manifest.json").write_text("{}")
+    (output / "output-inventory.json").write_text("{}")
+    (output / "result.json").write_text(json.dumps(dict(status="completed", return_code=0)))
+    (output / "logs/deformetrica.log").write_text("Iteration: 120")
+    action.base.candidates[0].run_directory = output
     action.marks[:] = [dict(action.marks[0], center=[i, 0, 0],
                             **({"reconstruction": {"index": i}} if i else {})) for i in range(3)]
     feedback = dict(action.arguments["feedback"], regions_cleared=False, baseline=[

@@ -4,8 +4,10 @@
 
 For a first same-method protected correction, an inspected ordinary
 GradientAscent export can seed a new adaptive search. This includes a single
-problem area or a mixture of original and reconstruction marks. Preparation
-checks the normal completion, frozen template and ordered controls, source
+problem area or a mixture of original and reconstruction marks. Before
+offering the search, the pilot checks for a successful result, the inventory
+and a normal stop in the native log. Protected marks must still refer to the
+selected fit. Preparation rechecks the stop, frozen template and ordered controls, source
 binding and material frame. It remeasures both surface directions for every
 problem area. The export remains a reference with no native acceptance claim.
 

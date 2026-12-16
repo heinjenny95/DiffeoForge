@@ -80,7 +80,19 @@ def basis_sha256(points):
     return hashlib.sha256(values.tobytes()).hexdigest()
 
 
-def ordinary_start(snapshot, identifier):
+def _normal_ordinary_completion(run, maximum):
+    result = json.loads((run / "result.json").read_bytes())
+    log = (run / "logs/deformetrica.log").read_text(errors="replace")
+    iterations = re.findall(r"Iteration:\s*(\d+)", log)
+    log = log.lower()
+    return bool(
+        iterations and ("tolerance threshold met" in log or int(iterations[-1]) == maximum)
+        and "line search loops exceeded" not in log and result["status"] == "completed"
+        and type(result["return_code"]) is int and result["return_code"] == 0
+    )
+
+
+def ordinary_start(snapshot, identifier, *, require_export=False):
     """Cheap structural check for a frozen, ordinary single-specimen field."""
     from diffeoforge.config import load_config
 
@@ -91,6 +103,13 @@ def ordinary_start(snapshot, identifier):
         candidate = next(c for c in snapshot.candidates if c.candidate_id == identifier)
         config = load_config(candidate.config_path)
         opt = config["optimization"]
+        if require_export:
+            from diffeoforge import reference_calibration_study as study
+
+            run = study.calibration_candidate_run_directory(candidate)
+            if (not (run / "output-inventory.json").is_file()
+                    or not _normal_ordinary_completion(run, opt["max_iterations"])):
+                return False
         return (candidate.status == "completed" and opt["method"] == "gradient_ascent"
                 and opt["freeze_template"] and opt["freeze_control_points"]
                 and not config["project"].get("parameter_provenance", {}).get(
@@ -135,13 +154,8 @@ def inspect_start(snapshot, identifier, recipe):
     data = field_inputs(run, None)
     config = data.run_report.manifest["effective_config"]
     opt = config["optimization"]
-    result = json.loads((run / "result.json").read_bytes())
-    log = (run / "logs/deformetrica.log").read_text(errors="replace")
-    iterations = [int(x) for x in re.findall(r"Iteration:\s*(\d+)", log)]
-    if (not iterations or not ("tolerance threshold met" in log.lower()
-                               or iterations[-1] == opt["max_iterations"])
-            or "line search loops exceeded" in log.lower() or result["status"] != "completed"
-            or result["return_code"] != 0 or opt["method"] != "gradient_ascent"
+    if (not _normal_ordinary_completion(run, opt["max_iterations"])
+            or opt["method"] != "gradient_ascent"
             or not opt["freeze_template"] or not opt["freeze_control_points"]
             or data.subject_labels != (ref["target"],)
             or config["model"]["attachment"]["type"] != ref["method"]

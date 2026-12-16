@@ -68,7 +68,7 @@ def _cancelled_warm(snapshot, identifier, events):
             or not adaptive.has_bidirectional_baseline(marks, feedback["baseline"])):
         return None
     seed = _same_source(snapshot, ref)
-    if (not native.ordinary_start(seed, ref["candidate_id"])
+    if (not native.ordinary_start(seed, ref["candidate_id"], require_export=True)
             or warm_start_requires_residual(seed, ref["candidate_id"], snapshot)):
         return None
     offer = dict(kind="cancelled_initial_warm", interrupted_sha256=stop["event_hash"],

@@ -1,4 +1,5 @@
 """Early guided corrections must keep material identity and fallback limits."""
+import json
 from copy import deepcopy
 from types import SimpleNamespace
 
@@ -11,9 +12,11 @@ from diffeoforge import regional_material_frame, regional_pilot
 
 
 @pytest.mark.parametrize("mixed", [False, True])
-@pytest.mark.parametrize("failure", [None, "no_reverse", "refined", "unverified"])
+@pytest.mark.parametrize("failure", [
+    None, "no_reverse", "refined", "unverified", "missing", "early", "line_search", "other_seed",
+])
 def test_first_ordinary_correction_checks_all_red_marks_before_skipping_single_trial(
-    monkeypatch, mixed, failure,
+    tmp_path, monkeypatch, mixed, failure,
 ):
     from diffeoforge import config
 
@@ -22,11 +25,25 @@ def test_first_ordinary_correction_checks_all_red_marks_before_skipping_single_t
     parent = data["references"][ref["directory"]]
     parent.plan.baseline_parameter_ratios = {}
     parent.attachment_comparison = {}
+    (tmp_path / "manifest.json").write_text("{}")
+    (tmp_path / "output-inventory.json").write_text("{}")
+    (tmp_path / "logs").mkdir()
+    log = "Iteration: 119" if failure == "early" else "Iteration: 120"
+    if failure == "line_search":
+        log += "\nLine search loops exceeded"
+    (tmp_path / "logs/deformetrica.log").write_text(log)
+    if failure != "missing":
+        (tmp_path / "result.json").write_text(json.dumps(dict(status="completed", return_code=0)))
     parent.candidates = [SimpleNamespace(
         candidate_id=ref["candidate_id"], status="completed", config_path="ordinary",
+        run_directory=tmp_path,
         metrics=dict(runtime_seconds=540., final_iteration=120),
     )]
     data["current_reference"] = ref
+    if failure == "other_seed":
+        data["retention_context"] = dict(available=True, automatic_start_allowed=True,
+                                         reference=dict(ref, candidate_id="other"))
+        monkeypatch.setattr("diffeoforge.retained_mark_source.current_is_bound", lambda _: False)
     red = dict(purpose="problem", symptom="unsure", radius=.2, center=[0., 0., 0.],
                source_sha256="a"*64)
     marks = [red]
@@ -47,7 +64,7 @@ def test_first_ordinary_correction_checks_all_red_marks_before_skipping_single_t
                         strategy=dict(correction_policy=guided.ATLAS_FIRST)))
     monkeypatch.setattr(native, "eligible_seed", lambda *_: False)
     monkeypatch.setattr(config, "load_config", lambda _: dict(project={},
-        optimization=dict(method="gradient_ascent", freeze_template=True,
+        optimization=dict(method="gradient_ascent", freeze_template=True, max_iterations=120,
                           freeze_control_points=failure != "unverified")))
     monkeypatch.setattr(regional_material_frame, "warm_start_requires_residual",
                         lambda *_: failure == "refined")
