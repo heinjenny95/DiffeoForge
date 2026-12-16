@@ -136,11 +136,11 @@ def test_cancellation_keeps_native_fit_and_launches_no_evaluation(tmp_path, monk
     assert all(sha256_file(p) == digest for p, digest in bindings.items())
 
 
-def test_whole_surface_sampling_includes_unmarked_long_faces(tmp_path, monkeypatch):
-    from diffeoforge import mesh_filter_worker, source_refinement
+def test_whole_surface_sampling_includes_unmarked_long_faces():
+    from diffeoforge import source_refinement
 
+    # Exercise the real isolated filter and its empty integer face-index array.
     v, f = cube()
-    monkeypatch.setattr(mesh_filter_worker, "run_mesh_filter", lambda *a, **k: {"faces": []})
     assert not source_refinement.selection(v, f, [], 0.2).any()
     assert source_refinement.selection(v, f, [], 0.2, whole_surface=True).all()
 
