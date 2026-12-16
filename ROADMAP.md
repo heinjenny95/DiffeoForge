@@ -1,5 +1,11 @@
 # Roadmap
 
+## Compare pilot feedback under a shared objective (16 December 2026)
+
+- [x] Offer an explicitly matched local correction for red brushes on
+  eligible Varifold fits. Keep the area source visible and verify equal
+  search settings, effort limits and whole-surface selection criteria.
+
 ## Reduce desktop notifications (16 December 2026)
 
 - [x] When any DiffeoForge window has focus, including the pilot or a dialog,

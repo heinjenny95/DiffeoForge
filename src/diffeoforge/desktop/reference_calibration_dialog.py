@@ -44,9 +44,8 @@ from diffeoforge.desktop.full_review_policy import FullGeometryReviewMixin
 from diffeoforge.desktop.info_disclosure import InfoDisclosure
 from diffeoforge.desktop.notifications import notify
 from diffeoforge.desktop.pilot_adaptive_display import (
-    LOCAL_SCOPE,
     adaptive_phase,
-    automatic_local,
+    local_scope,
     progress_description,
 )
 from diffeoforge.desktop.pilot_inspection import finish_inspection, request_inspection
@@ -1058,8 +1057,8 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
                 "Check the overall shape and relevant local details. Missing or distorted "
                 "features mean Needs improvement; the method can still be a starting point.")
             advice = (guided_feedback_context or {}).get("adaptive_guidance")
-            if (guided_feedback_context or {}).get("automatic_local_residual") is True:
-                advice = LOCAL_SCOPE + " " + (
+            if scope := (guided_feedback_context or {}).get("local_correction_scope"):
+                advice = scope + " " + (
                     advice or "Inspect the corrected areas and surrounding anatomy.")
             if advice:
                 quality.setText(advice)
@@ -2497,11 +2496,11 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         stages_completed = sum(c.status == "completed" for c in self._snapshot.candidates)
         info = guided_record(self._snapshot)
         guided_view = bool(info and stage and stage.order == 1)
+        correction_scope = local_scope(info) if running and guided_view else None
         self.pilot_details.setText(
             f"{self._snapshot.plan.pilot_subject_count} pilot specimens\n"
             f"{stages_completed} of {len(self._snapshot.candidates)} trials complete"
-            + ("\n\nLocal correction\nWhole-surface checks after fitting"
-               if running and guided_view and automatic_local(info) else "")
+            + ("\n\n" + correction_scope if correction_scope else "")
         )
         self.pilot_assistant_button.setVisible(guided_view)
         self.pilot_assistant_button.setEnabled(guided_view)
@@ -4504,6 +4503,9 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             if guided_action and guided_action[0] == "adaptive_extend_bounded"
             else "Checking the retained fit and preparing a new correction with its saved areas…"
             if guided_action and guided_action[0] == "adaptive_replace_failed_comparison"
+            else "Checking your saved marks… Choose Run to start fitting."
+            if guided_action and guided_action[0] == "adaptive_auto_correction"
+            and (guided_action[2] or {}).get("manual_marks_sha256")
             else "Finding areas to improve on the saved fit… Choose Run to start fitting."
             if guided_action and guided_action[0] == "adaptive_auto_correction"
             else "Preparing the marked-area search… Choose Run to start fitting."

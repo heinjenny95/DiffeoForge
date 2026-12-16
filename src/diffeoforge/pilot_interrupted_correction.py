@@ -180,6 +180,7 @@ def plan(snapshot, identifier, expected):
         # The detector's declaration identifies only its exact original brushes.
         # Keep it on the stopped action, never on a manually changed objective.
         strategy.pop("automatic_regions", None)
+        strategy.pop("matched_manual_regions", None)
     if marks != feedback["regions"] or ref != original["seed_reference"]:
         # Never pass measurements for the initial marks to an edited objective.
         # Joint-surface preparations recapture both directions in adaptive.prepare.

@@ -10,8 +10,9 @@ SEARCH_DESCRIPTION = (
     "If progress slows, it can start another round within the same 600 iterations."
 )
 LOCAL_SCOPE = (
-    "The starting deformation stays fixed. The pilot fits the automatically detected areas "
-    "locally, limits movement elsewhere and checks the whole surface after fitting."
+    "The starting deformation stays fixed. The pilot fits the {areas} "
+    "locally, limits movement elsewhere and checks the whole surface after fitting. "
+    "A rise in whole-surface P95 or P99 prevents automatic selection."
 )
 
 COMPARISONS = {
@@ -24,10 +25,15 @@ COMPARISONS = {
 }
 
 
-def automatic_local(info):
+def local_scope(info):
     """Use the prepared trial's own declaration, never the current device or next offer."""
-    areas = ((info or {}).get("strategy") or {}).get("automatic_regions")
-    return isinstance(areas, dict) and areas.get("local_residual") is True
+    strategy = (info or {}).get("strategy") or {}
+    for key, areas in (("matched_manual_regions", "manually marked areas"),
+                       ("automatic_regions", "automatically detected areas")):
+        record = strategy.get(key)
+        if isinstance(record, dict) and record.get("local_residual") is True:
+            return LOCAL_SCOPE.format(areas=areas)
+    return None
 
 
 def _iterative_phase(progress):

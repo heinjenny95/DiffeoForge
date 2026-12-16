@@ -372,6 +372,7 @@ def prepare_proposals(snapshot, context):
         context["working_proposals"] = {}
         context["failed_proposals"] = {}
         context["automatic_correction"] = None
+        context["matched_manual_correction"] = None
         chosen = _explicit_start(snapshot, context)
         # Two unsuitable fits can still have a clear visual winner. Only the
         # researcher can make that relative choice, including after reopening.
@@ -423,6 +424,8 @@ def prepare_proposals(snapshot, context):
         from diffeoforge.pilot_capped_direction import preview as capped_direction
 
         context["automatic_correction"] = offer(snapshot, context, chosen)
+        if not context["automatic_correction"]:
+            context["matched_manual_correction"] = offer(snapshot, context, chosen, manual=True)
         pending = context.get("starting_fit_choice")
         context["next_area"] = None if pending else _next_area_direction(snapshot, context, chosen)
         next_area = None if any(snapshot.visual_reviews.values()) else context["next_area"]
@@ -1046,6 +1049,7 @@ def _plan_transition(snapshot, action, identifier, *, goal=None):
     # action marker must never leak into an ordinary or newly prepared successor.
     strategy.pop("adaptive_fit", None)
     strategy.pop("automatic_regions", None)
+    strategy.pop("matched_manual_regions", None)
     strategy["previous"] = dict(directory=str(snapshot.study_directory),
         manifest_sha256=sha256_file(snapshot.study_directory / study.STUDY_MANIFEST))
     history = [*info["history"], dict(**strategy["previous"], outcome="adaptive_" + action)]
@@ -1084,7 +1088,10 @@ def _plan_transition(snapshot, action, identifier, *, goal=None):
         if action == "auto_correction":
             from diffeoforge.pilot_auto_correction import propose
 
-            proposed, strategy["automatic_regions"] = propose(snapshot, identifier, goal)
+            proposed, declaration = propose(snapshot, identifier, goal)
+            origin = ("matched_manual_regions" if "manual_marks_sha256" in declaration
+                      else "automatic_regions")
+            strategy[origin] = declaration
         elif action == "recover_from_retained":
             from diffeoforge.guided_failed_parent import trial
 

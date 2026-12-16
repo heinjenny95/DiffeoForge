@@ -1,5 +1,42 @@
 # Bounded adaptive correction
 
+## Matched area selection in dev277
+
+For a comparison, use the same inspected ordinary Varifold fit on CUDA
+with KeOps in separate study branches. Check the template, target, control
+grid, starting deformation, model settings and budget before comparing.
+Choose **Needs improvement** in each review.
+
+* With no marks, choose **Prepare automatic correction (experimental)**.
+* For manual selection, save red surface brushes and choose **Prepare
+  matched correction · manual areas (experimental)**. Use the same time
+  settings in both branches. The standard protected correction remains
+  available separately and includes the whole-surface fitting term.
+
+Confirm the stated area source and local objective before choosing **Run**.
+Both experimental options fit the selected patches on a fixed starting
+deformation, regularize movement and protect the surroundings. Both begin
+with up to 40 iterations on the existing grid within 600 total iterations.
+Both use the same adaptive control, width and weight search. A rise in
+either whole-surface P95 or P99 relative to the starting fit prevents
+automatic selection. The full numerical checks and anatomical review apply.
+
+The matched path uses the location and radius of each red brush. It
+binds reconstruction faces at their centres in the same frame used by
+automatic detection and uses the same detail objective. Saved edits keep
+their original identity. Preparation checks existing material bindings and
+requires support on both surfaces. A box, green constraint, positional
+guide or unresolved input issue cannot silently become a matched brush.
+If the option is unavailable or detection fails, record that outcome.
+Recheck the objective after editing a stopped search.
+
+The shared policy does not guarantee equal trial counts or identical
+anatomical targets. For evaluation, use the same independently specified
+regions on both original surfaces and report whole-shape outcomes, effort
+and failed attempts. Synthetic tests verify equal proposals and saved
+search settings for the same regions. Anatomical accuracy requires
+separate evaluation.
+
 ## Local residual in dev273
 
 For a new automatic single-specimen Varifold correction on the guarded

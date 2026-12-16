@@ -20,12 +20,11 @@ from PySide6.QtWidgets import (
 from diffeoforge.desktop.info_disclosure import InfoDisclosure
 from diffeoforge.desktop.pilot_adaptive_display import (
     COMPARISONS,
-    LOCAL_SCOPE,
     SEARCH_DESCRIPTION,
     CorrectionTime,
     adaptive_phase,
-    automatic_local,
     describe_limit,
+    local_scope,
     show_search_step,
 )
 from diffeoforge.guided_strategy import remaining_forms
@@ -191,13 +190,16 @@ def _locked_view(window, snapshot, guidance, running):
         window.content_layout.addWidget(button)
 
 
-def _show_automatic_scope(layout, info):
-    if not (info.get("strategy") or {}).get("automatic_regions"):
+def _show_area_scope(layout, info):
+    scope = local_scope(info)
+    if not scope and not (info.get("strategy") or {}).get("automatic_regions"):
         return
-    note = QLabel(LOCAL_SCOPE if automatic_local(info) else
+    note = QLabel(scope or
                   "DiffeoForge selected the areas from surface distances. "
                   "Check the anatomy before accepting the fit.")
-    note.setObjectName("automaticCorrectionAreas")
+    note.setObjectName("manualCorrectionAreas"
+                       if (info.get("strategy") or {}).get("matched_manual_regions")
+                       else "automaticCorrectionAreas")
     note.setWordWrap(True)
     layout.addWidget(note)
 
@@ -223,7 +225,7 @@ def _adaptive_checks_view(window, info, action, running):
     scope.setObjectName("pilotScope")
     scope.setWordWrap(True)
     window.content_layout.addWidget(scope)
-    _show_automatic_scope(window.content_layout, info)
+    _show_area_scope(window.content_layout, info)
     deadline = action["deadline_unix"]
     if deadline is not None:
         deadline = datetime.fromtimestamp(deadline).strftime("%d %b %Y, %H:%M:%S")
@@ -278,13 +280,23 @@ def render(window, prepared):
     show_cohort(window, prepared.guidance)
 
 
-def _automatic_offer(snapshot, guidance, info):
+def _area_offer(snapshot, guidance, info, *, matched=False):
     """Keep preparation tied to a rejected fit or a settled, explicit method choice."""
-    offer = guidance.get("automatic_correction")
+    offer = guidance.get("matched_manual_correction" if matched else "automatic_correction")
     if not offer:
         return None
     identifier = offer["identifier"]
     feedback = guidance.get("feedback", {}).get(identifier) or {}
+    marks = feedback.get("problem_regions") or {}
+    if matched:
+        from diffeoforge.pilot_adaptive_fit import digest
+
+        areas = marks.get(info["target"])
+        if (not areas or not offer.get("local_residual")
+                or offer.get("manual_marks_sha256") != digest(areas)):
+            return None
+    elif any(marks.values()):
+        return None
     inputs = guidance.get("input_review") or {}
     preferred = (info["phase"] == "screen" and len(snapshot.candidates) == 2
                  and guidance.get("provisional_comparison", {}).get("eligible")
@@ -295,7 +307,6 @@ def _automatic_offer(snapshot, guidance, info):
         return None
     if (any(snapshot.visual_reviews.values())
             or not guidance.get("allowed", {}).get(identifier)
-            or any(feedback.get("problem_regions", {}).values())
             or info["target"] in feedback.get("cleared_region_subjects", ())
             or (feedback.get("feedback") or {}).get("symptom") in {
                 "alignment", "topology", "view", "gap", "position"}
@@ -306,6 +317,42 @@ def _automatic_offer(snapshot, guidance, info):
             or not any(c.candidate_id == identifier for c in snapshot.candidates)):
         return None
     return offer
+
+
+def _show_matched_preparation(window, prepared, offer):
+    """Keep the ordinary correction available and require an explicit comparison choice."""
+    snapshot = prepared.snapshot
+    clock = window._guided_footer_time
+    if clock is None:
+        clock = CorrectionTime()
+        clock.limit.setText("Limit matched correction time")
+        window.content_layout.addWidget(clock)
+    else:
+        clock.setProperty("sharedWithMatched", True)
+    button = QPushButton(offer["title"])
+    button.setAutoDefault(False)
+    button.setDefault(False)
+    button.setObjectName("matchedManualCorrection")
+    button.setToolTip(offer["reason"] + " Choose Run separately.")
+    note = QLabel(offer["reason"] + " Choose Run separately.")
+    note.setWordWrap(True)
+    window.content_layout.addWidget(button)
+    window.content_layout.addWidget(note)
+
+    def prepare():
+        view = window._prepared_view
+        if (not view or view.snapshot is not snapshot or window._view_loading
+                or window._review_saving or window._worker is not None
+                or window._restoring_search or getattr(window, "_view_closed", False)
+                or getattr(window, "_projection_page", None) is not None
+                or window.study_directory != snapshot.study_directory
+                or button.isHidden()
+                or _area_offer(snapshot, view.guidance, record(snapshot), matched=True) != offer):
+            return
+        window._start_pilot(adaptive=False, guided_action=(
+            "adaptive_auto_correction", offer["identifier"], clock.request(offer)))
+
+    button.clicked.connect(prepare)
 
 
 def _render(window, prepared):
@@ -335,7 +382,7 @@ def _render(window, prepared):
     regional_trial = bool(snapshot.attachment_comparison.get("regional_objective"))
     iterations = snapshot.attachment_comparison.get("iterations")
     strategy = info.get("strategy") or {}
-    local_trial = automatic_local(info)
+    local_trial = local_scope(info)
     checkpoint = (strategy.get("regional_recipe") or {}).get("review_checkpoint")
     checkpoint_continuation = bool(checkpoint and strategy.get("optimization"))
     pending_choice = guidance.get("starting_fit_choice")
@@ -360,16 +407,18 @@ def _render(window, prepared):
     window._guided_common_flow = common_flow
     from diffeoforge.desktop.pilot_review_target import choose as review_target
 
-    automatic = None
-    if not (running or method_choice or common_flow or starting_choice or bounded_action
+    automatic = matched = None
+    area_choice = not (running or method_choice or common_flow or starting_choice or bounded_action
             or density_pair or guidance.get("guard_failures")
-            or guidance.get("qualification_pending") or guidance.get("common_stage_failures")):
-        automatic = _automatic_offer(snapshot, guidance, info)
-    review = review_target(snapshot, guidance, info, automatic=automatic)
+            or guidance.get("qualification_pending") or guidance.get("common_stage_failures"))
+    if area_choice:
+        automatic = _area_offer(snapshot, guidance, info)
+        matched = _area_offer(snapshot, guidance, info, matched=True)
+    review = review_target(snapshot, guidance, info, automatic=automatic or matched)
     if method_choice:
         review = None  # Both reviewed fits have their own equally accessible inspection buttons.
     if review and review["pending"]:
-        automatic = None
+        automatic = matched = None
     fallback = getattr(window, "_manual_correction", None)
     manual = fallback[2] if automatic and fallback and fallback[:2] == (
         snapshot.study_directory, automatic) else None
@@ -519,7 +568,7 @@ def _render(window, prepared):
         effort_layout = QVBoxLayout(previous_effort)
         window.content_layout.addWidget(InfoDisclosure(
             f"Individual correction · Test {info['screen_trials_spent']}", previous_effort))
-    _show_automatic_scope(effort_layout, info)
+    _show_area_scope(effort_layout, info)
     if bounded_action:
         extension_from = bounded_action.get("extension_from")
         effort_label = (
@@ -1149,12 +1198,25 @@ def _render(window, prepared):
             window._guided_footer_time.limit.setText("Limit adaptive correction time")
         window.content_layout.addWidget(window._guided_footer_time)
 
+    if matched:
+        _show_matched_preparation(window, prepared, matched)
+    elif (area_choice and not automatic and not regional_trial and not unresolved
+          and not (review and review["pending"])
+          and any(mark.get("purpose") == "fixed"
+                  for key, row in guidance.get("feedback", {}).items()
+                  if snapshot.visual_reviews.get(key) is False
+                  for mark in ((row or {}).get("problem_regions") or {}).get(info["target"], ()))):
+        note = QLabel("Green marks require the standard protected correction. "
+                      "Matched correction is available for red areas only.")
+        note.setWordWrap(True)
+        window.content_layout.addWidget(note)
+
     # Once a starting method is chosen, its own recovery or continuation takes over.
     screen_methods = snapshot.attachment_comparison.get("methods", {})
     if (info["phase"] == "screen" and len(completed) == len(snapshot.candidates) == 2
             and {screen_methods.get(c.candidate_id) for c in completed} == {"current", "varifold"}
             and not (running or density_pair or starting_choice or guard_failures or common_flow
-                     or checks_pending or direction or automatic
+                     or checks_pending or direction or automatic or matched
                      or guidance.get("working_proposals")
                      or any(row.get("available") for row in next_forms.values()))):
         from diffeoforge.desktop.pilot_method_comparison import render as compare_methods

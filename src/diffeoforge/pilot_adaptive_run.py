@@ -265,6 +265,23 @@ def has_bidirectional_baseline(regions, measurements):
     return True
 
 
+def _region_selection(strategy):
+    """Keep provenance separate from the shared residual and QC policy."""
+    automatic = strategy.get("automatic_regions")
+    manual = strategy.get("matched_manual_regions")
+    if manual is not None:
+        from diffeoforge.pilot_auto_correction import MANUAL_VERSION
+
+        if (automatic is not None or not isinstance(manual, dict)
+                or manual.get("version") != MANUAL_VERSION
+                or manual.get("trigger") != "manual_areas"
+                or manual.get("local_residual") is not True
+                or not manual.get("manual_marks_sha256")):
+            raise ValueError("The matched manual selection changed")
+        return manual
+    return automatic
+
+
 def prepare(arguments, *, wall_seconds=None, probe_profile=policy.WIDTH_PROBES):
     """Prepare one NEW bounded action from freshly verified normal batch arguments."""
     action_started = time.time()
@@ -378,7 +395,10 @@ def prepare(arguments, *, wall_seconds=None, probe_profile=policy.WIDTH_PROBES):
     runtime = field.get("config", {}).get("runtime", {})
     fused = (probe_profile in policy.ITERATIVE_PROFILES and ref["method"] == "varifold"
              and runtime.get("device") == "cuda" and runtime.get("kernel_backend") == "keops")
-    local = (strategy.get("automatic_regions") or {}).get("local_residual") is True
+    selection = _region_selection(strategy)
+    if selection and selection.get("marks_sha256") != policy.digest(marks):
+        raise ValueError("The selected areas changed before preparing the protected search")
+    local = (selection or {}).get("local_residual") is True
     if local and (not fused or joint or residual_start):
         raise ValueError("Reopen the selected single fit for a local residual comparison")
     objective = dict(recipe=_recipe_identity(recipe), seed=ref)
@@ -410,7 +430,7 @@ def prepare(arguments, *, wall_seconds=None, probe_profile=policy.WIDTH_PROBES):
         residual_start=residual_start,
         probe_profile=probe_profile,
         **({"warm_iterations": ORDINARY_WARM_ITERATIONS}
-           if early_warm or strategy.get("automatic_regions") else {}),
+           if early_warm or selection else {}),
         execution_profile=LOCAL_PROFILE if local else PROFILE if fused else None,
         global_limits=native.global_tails(args["feedback"]["global_baseline"]) if local else None,
         **({"separate_weights": joint or supports_material_terms(recipe, marks)}
@@ -493,9 +513,10 @@ def verify_declaration(root, manifest, record):
         raise ValueError("Adaptive child plan is stale or is not the ledger's next decision")
     strategy = record["guided"]["strategy"]
     recipe = strategy.get("regional_recipe") or {}
-    local = (strategy.get("automatic_regions") or {}).get("local_residual") is True
+    selection = _region_selection(strategy)
+    local = (selection or {}).get("local_residual") is True
     if local != ("global_limits" in state.contract) or (local and not recipe.get("residual")):
-        raise ValueError("The automatic local objective or its protected prefix changed")
+        raise ValueError("The local objective or its protected prefix changed")
     if policy.iterative_search(state.contract):
         from diffeoforge.regional_joint_surface import VERSION as JOINT_SURFACE
 
@@ -508,8 +529,9 @@ def verify_declaration(root, manifest, record):
     if (
         policy.digest(record["guided"]["feedback"]["regions"]) != state.contract["marks_sha256"]
         or strategy.get("automatic_regions") != context["strategy"].get("automatic_regions")
-        or (strategy.get("automatic_regions") and
-            strategy["automatic_regions"].get("marks_sha256") != state.contract["marks_sha256"])
+        or strategy.get("matched_manual_regions") != context["strategy"].get(
+            "matched_manual_regions")
+        or (selection and selection.get("marks_sha256") != state.contract["marks_sha256"])
         or _recipe_identity(recipe) != _recipe_identity(context["strategy"]["regional_recipe"])
         or strategy.get("anchor") != context["seed_reference"]
         or strategy.get("baseline") != decision["seed"]["reference"]

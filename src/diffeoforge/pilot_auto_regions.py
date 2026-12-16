@@ -99,6 +99,40 @@ def _area(mesh, selected):
     return float(np.linalg.norm(np.cross(b - a, c - a), axis=1).sum() / 2)
 
 
+def _material(row, face_ids, reconstruction_sha256, topology):
+    return dict(row, reconstruction=dict(
+        sha256=reconstruction_sha256, topology_sha256=topology, face_ids=face_ids.tolist()))
+
+
+def bind_manual(original, reconstruction, brushes, *, source_sha256, reconstruction_sha256):
+    """Translate reviewed brush locations to the detector's material representation.
+
+    The saved edit remains immutable. Only location and radius are inputs to this
+    experiment. Never infer a different radius or silently drop a difficult mark.
+    """
+    rows = pilot_regions.validate({"source": brushes}, {"source": source_sha256})["source"]
+    meshes = [(np.asarray(m.vertices, float), np.asarray(m.triangles, int))
+              for m in (original, reconstruction)]
+    topology = topology_sha256(*meshes[1])
+    centres = [v[f].mean(axis=1) for v, f in meshes]
+    bound = []
+    for row in rows:
+        _check_cancelled(current_cancellation())
+        if (row.get("purpose", "problem") != "problem" or row.get("shape")
+                or row["symptom"] in {"alignment", "topology", "view", "gap", "position"}):
+            raise ValueError("Matched correction requires red surface brushes only")
+        ids = [np.flatnonzero(mask(points, [row])) for points in centres]
+        if not all(map(len, ids)):
+            raise ValueError("Each brush must cover both surfaces. Enlarge the area "
+                             "or use the standard correction.")
+        brush = dict(row, version=pilot_regions.EDIT_VERSION, purpose="problem", symptom="detail")
+        material = _material(brush, ids[1], reconstruction_sha256, topology)
+        if "reconstruction" in row and row["reconstruction"] != material["reconstruction"]:
+            raise ValueError("The marked material changed. Review the saved reconstruction.")
+        bound.append(material)
+    return pilot_regions.validate({"source": bound}, {"source": source_sha256})["source"]
+
+
 def detect(original, reconstruction, *, source_sha256, reconstruction_sha256, tolerance):
     """Return up to three editable suggestions in original mesh coordinates.
 
@@ -167,10 +201,7 @@ def detect(original, reconstruction, *, source_sha256, reconstruction_sha256, to
             meshes[side][1], ids[side], high, cancelled
         ):
             continue
-        row["reconstruction"] = dict(
-            sha256=reconstruction_sha256, topology_sha256=topology, face_ids=ids[1].tolist()
-        )
-        marks.append(row)
+        marks.append(_material(row, ids[1], reconstruction_sha256, topology))
         if len(marks) == 3:
             break
     if not marks:

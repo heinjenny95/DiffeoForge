@@ -1,4 +1,4 @@
-"""Route an unmarked individual review through the protected adaptive search."""
+"""Prepare the same protected search from detected or explicitly matched regions."""
 
 from diffeoforge import pilot_adaptive_native as native
 from diffeoforge import reference_calibration_study as study
@@ -9,13 +9,15 @@ from diffeoforge.pilot_form_progress import is_common_check
 from diffeoforge.pilot_input_review import status as input_status
 
 VERSION = "automatic-surface-discrepancies-v1"
+MANUAL_VERSION = "matched-manual-surface-regions-v1"
+_INPUT_CONCERNS = {"alignment", "topology", "view", "gap", "position"}
 
 
 class NoAutomaticRegions(ValueError):
     """Detection cannot establish a testable, protected comparison for this review."""
 
 
-def offer(snapshot, context, chosen):
+def offer(snapshot, context, chosen, *, manual=False):
     """Only offer detection. No geometry work or implicit anatomical review."""
     info = guided.record(snapshot)
     strategy = info.get("strategy") or {}
@@ -35,6 +37,18 @@ def offer(snapshot, context, chosen):
         return None
     key = identifiers[0]
     row = context["feedback"].get(key) or {}
+    marked = row.get("problem_regions") or {}
+    brushes = marked.get(info["target"]) or []
+    if manual:
+        # Never discard a retention instruction, positional constraint or box.
+        # The ordinary protected correction remains available for these edits.
+        if not brushes or any(
+            r.get("purpose", "problem") != "problem" or r.get("shape")
+            or r.get("symptom") in _INPUT_CONCERNS for r in brushes
+        ):
+            return None
+    elif any(marked.values()):
+        return None
     preference = bool(chosen and chosen["event"] == "guided_method_preference"
                       and info["phase"] == "screen" and len(methods) == 2
                       and key not in snapshot.visual_reviews and row.get("current_inspected")
@@ -45,9 +59,7 @@ def offer(snapshot, context, chosen):
             or row.get("needs_direction")
             or snapshot.attachment_comparison.get("early_density_comparison")
             or info["target"] in row.get("cleared_region_subjects", ())
-            or (row.get("feedback") or {}).get("symptom") in {
-                "alignment", "topology", "view", "gap", "position"}
-            or any(row.get("problem_regions", {}).values())
+            or (row.get("feedback") or {}).get("symptom") in _INPUT_CONCERNS
             or (chosen and chosen.get("confirm_retention"))):
         return None
     ref = row.get("selected")
@@ -67,6 +79,17 @@ def offer(snapshot, context, chosen):
     root, _ = study._search_extension_series(snapshot.study_directory)
     reviews = study._read_review_journal(root)
     local = _local_runtime(seed, ref)
+    if manual:
+        if not local:
+            return None
+        return dict(
+            identifier=key, title="Prepare matched correction · manual areas (experimental)",
+            reason="Use your red areas with the same local fit and whole-surface checks "
+                   "as automatic correction.",
+            local_residual=True, reference=ref, version=MANUAL_VERSION,
+            manual_marks_sha256=digest(brushes), trigger="manual_areas",
+            visual_head=reviews[-1]["event_hash"] if reviews else None,
+            review_head=study._load_events(snapshot.study_directory)[-1]["event_hash"])
     return dict(identifier=key, title="Prepare automatic correction (experimental)",
                 reason=("Mark specific features in Inspect fit, or try automatic detection. "
                         "The local search fixes the starting fit and checks the whole "
@@ -97,20 +120,29 @@ def propose(snapshot, identifier, goal):
     from diffeoforge.pilot_recovery import feedback_surfaces
 
     context = guided_strategy.state(snapshot)
-    current = offer(snapshot, context, guided_strategy._explicit_start(snapshot, context))
+    manual = isinstance(goal, dict) and "manual_marks_sha256" in goal
+    current = offer(snapshot, context, guided_strategy._explicit_start(snapshot, context),
+                    manual=manual)
     if not current or current != goal or current["identifier"] != identifier:
         raise ValueError("The review or starting fit changed. Reopen this fit before preparing.")
     ref = current["reference"]
-    if region_state(snapshot, identifier, ref["target"])[0]:
+    saved, cleared = region_state(snapshot, identifier, ref["target"])
+    if manual and (cleared or not saved or digest(saved) != current["manual_marks_sha256"]):
+        raise ValueError("The reviewed areas changed. Reopen this fit before preparing.")
+    if not manual and saved:
         raise ValueError("Use the existing marked areas for this correction.")
     seed = verify_reference(ref)
     key = ref["candidate_id"]
     candidate = next(c for c in seed.candidates if c.candidate_id == key)
     original, fitted, source_hash, fitted_hash, _ = feedback_surfaces(
         seed, candidate, ref["target"], [])
-    regions = pilot_auto_regions.detect(
-        original, fitted, source_sha256=source_hash, reconstruction_sha256=fitted_hash,
-        tolerance=ref["values"]["noise_std"] / 4)
+    if manual:
+        regions = pilot_auto_regions.bind_manual(
+            original, fitted, saved, source_sha256=source_hash, reconstruction_sha256=fitted_hash)
+    else:
+        regions = pilot_auto_regions.detect(
+            original, fitted, source_sha256=source_hash, reconstruction_sha256=fitted_hash,
+            tolerance=ref["values"]["noise_std"] / 4)
     if not regions:
         raise NoAutomaticRegions("No consistent local discrepancy found. Inspect the fit or "
                                  "mark an area to guide a correction. No fit was started.")
@@ -126,11 +158,16 @@ def propose(snapshot, identifier, goal):
     if (not proposed.get("bounded_fit_available")
             or proposed.get("anchor") != ref or proposed.get("initialization_reference") != ref
             or proposed.get("regions") != regions or not proposed.get("regional_recipe")):
+        if manual:
+            raise ValueError("Matched correction cannot use this field safely. "
+                             "Inspect the starting fit and the selected areas.")
         raise NoAutomaticRegions("Automatic correction cannot use this field safely. Review "
                                  "the starting fit or mark areas manually.")
-    declaration = dict(version=VERSION, review_head=current["review_head"],
+    declaration = dict(version=current["version"], review_head=current["review_head"],
                        visual_head=current["visual_head"],
                        local_residual=current["local_residual"],
                        trigger=current["trigger"], source_sha256=source_hash,
                        reconstruction_sha256=fitted_hash, marks_sha256=digest(regions))
+    if manual:
+        declaration["manual_marks_sha256"] = current["manual_marks_sha256"]
     return proposed, declaration

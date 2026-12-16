@@ -1,5 +1,14 @@
 # Development continuity
 
+## dev277 — compare manual and automatic area selection
+
+On eligible single-specimen Varifold fits with CUDA and KeOps, the pilot
+offers an explicit [matched manual correction](BOUNDED_ADAPTIVE_CORRECTION.md#matched-area-selection-in-dev277).
+It uses the same protected local search and whole-surface P95 and P99 limits
+as automatic correction. The standard manual action remains available.
+Preparation records the selection source and starts no fit. Previously
+prepared actions keep their saved profiles.
+
 ## dev276 — quieter desktop notifications
 
 When any DiffeoForge window has focus, status updates stay in the app.
