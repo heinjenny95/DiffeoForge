@@ -164,6 +164,17 @@ def present(window, view, *, preferred_retry):
     if route.reason:
         window.status.setText(route.reason)
         window.status.show()
+    if (route.role == "next" and action == "adaptive_auto_correction"
+            and (guidance.get("automatic_correction") or {}).get("local_residual")
+            and view.snapshot.visual_reviews.get(identifier) is False):
+        # Local trials can improve detected patches while missing the feature
+        # the reviewer cares about. Prefer editing this exact reviewed fit.
+        targets = [b for b in window.content.findChildren(QPushButton)
+                   if b.property("markingTarget") and b.property("pilotCandidate") == identifier
+                   and b.isEnabled() and not b.isHidden()]
+        if len(targets) == 1:
+            buttons["work"] = targets[0]
+            route = Decision("work", window.status.text())
     primary = buttons.get(route.role)
     for button in window.content.findChildren(QPushButton, "primary"):
         if button is not primary:
@@ -172,7 +183,7 @@ def present(window, view, *, preferred_retry):
         _set_action_emphasis(button, button is primary)
     window._pilot_route = (view.snapshot, footer, route, primary)
     if "adjust" in available and (route.role == "adjust" or (
-        route.role == "next" and action in {
+        route.role in {"next", "work"} and action in {
             "show_adjustments", "fit_direction_working", "fit_direction_compare",
             "fit_direction_inputs", "adaptive_recover", "adaptive_recover_start",
             "adaptive_bounded_fit", "adaptive_density_comparison", "adaptive_auto_correction",

@@ -84,6 +84,7 @@ from diffeoforge.reference_calibration_study import (
 from diffeoforge.result_report import collect_run_report
 
 _OPTIMIZER_CHECK_PREFIXES = ("qualification-", "continue-")
+MARK_IMPROVEMENT = "show where this needs improvement"
 
 _FEASIBILITY_PARAMETER_LABELS = {
     "attachment_kernel_width": "surface-matching detail width",
@@ -1009,6 +1010,22 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
         window_actions.setContentsMargins(0, 0, 0, 0)
         window_actions.addWidget(self.full_screen_button)
         window_actions.addStretch()
+        if compact_review and not read_only:
+            # Keep the existing, source-checked editor reachable even when
+            # comparison feedback fills the scrollable decision panel.
+            region_controls.removeWidget(self.mark_region_button)
+            self.mark_region_button.setText(MARK_IMPROVEMENT)
+            self.mark_region_button.setAutoDefault(False)
+            self.mark_region_button.setToolTip(
+                "Mark areas on the current fit. Review and save your marks separately.")
+            actions = (self.full_screen_button, self.mark_region_button, self.close_button)
+            width = sum(b.sizeHint().width() for b in actions) + 4 * window_actions.spacing()
+            if width > min(self.width(), self.screen().availableGeometry().width()) - (
+                    root.contentsMargins().left() + root.contentsMargins().right()):
+                root.addWidget(self.mark_region_button, 0, Qt.AlignmentFlag.AlignHCenter)
+            else:
+                window_actions.addWidget(self.mark_region_button)
+                window_actions.addStretch()
         window_actions.addWidget(self.close_button)
         if read_only and not compact_review:
             close_comparison = QPushButton("Close comparison")

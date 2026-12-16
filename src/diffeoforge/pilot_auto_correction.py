@@ -67,9 +67,10 @@ def offer(snapshot, context, chosen):
     root, _ = study._search_extension_series(snapshot.study_directory)
     reviews = study._read_review_journal(root)
     local = _local_runtime(seed, ref)
-    return dict(identifier=key, title="Prepare automatic correction",
-                reason=("Keep the starting fit fixed. Fit local errors and protect the "
-                        "surroundings, then check the whole surface." if local else
+    return dict(identifier=key, title="Prepare automatic correction (experimental)",
+                reason=("Mark specific features in Inspect fit, or try automatic detection. "
+                        "The local search fixes the starting fit and checks the whole "
+                        "surface after fitting." if local else
                         "Find and test areas with persistent surface error. "
                         "Dense surfaces can take a long time. A time limit is optional."),
                 local_residual=local,

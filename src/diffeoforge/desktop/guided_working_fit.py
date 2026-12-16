@@ -8,7 +8,10 @@ from PySide6.QtWidgets import QDialog, QLabel, QPushButton
 
 
 def viewer(window, origin, parent, candidate, pairs, fit, context):
-    from diffeoforge.desktop.reference_calibration_dialog import CalibrationCandidateViewerDialog
+    from diffeoforge.desktop.reference_calibration_dialog import (
+        MARK_IMPROVEMENT,
+        CalibrationCandidateViewerDialog,
+    )
 
     pairs = tuple(p for p in pairs if p.required and p.original_path.name == context["target"])
     hint = context.get("view_hint")
@@ -62,7 +65,9 @@ def viewer(window, origin, parent, candidate, pairs, fit, context):
             dialog.layout().addWidget(label)
     dialog.problem_regions = deepcopy(context["problem_regions"])
     dialog.cleared_region_subjects = set(context["cleared_region_subjects"])
-    edit = QPushButton("Mark / edit multiple areas on this starting fit")
+    edit = QPushButton(MARK_IMPROVEMENT)
+    edit.setAutoDefault(False)
+    edit.setToolTip("Mark or edit areas on this saved starting fit.")
     edit.setObjectName("secondary")
     edit.clicked.connect(dialog._mark_region)
     dialog.layout().addWidget(edit)

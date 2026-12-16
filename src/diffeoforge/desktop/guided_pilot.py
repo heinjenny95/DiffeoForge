@@ -1472,6 +1472,7 @@ def _render(window, prepared):
                         and automatic["reference"]["directory"] == str(snapshot.study_directory)
                         and automatic["reference"]["candidate_id"] == candidate.candidate_id):
                     inspect.setText("Inspect " + candidate.label + " fit and mark areas manually")
+                    inspect.setProperty("markingTarget", True)
                 inspect.setAccessibleName(inspect.text())
                 inspect.setProperty("pilotCandidate", candidate.candidate_id)
                 inspect.clicked.connect(

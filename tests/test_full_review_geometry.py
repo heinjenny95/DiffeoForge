@@ -155,6 +155,46 @@ def test_full_screen_fits_the_mesh_and_keeps_review_controls_reachable(viewer):
     assert dialog.complete_button.isEnabled() and not dialog.review_recorded
 
 
+def test_pilot_marking_is_pinned_and_opens_editor_without_a_decision(viewer, monkeypatch):
+    from PySide6.QtWidgets import QPushButton
+
+    v = viewer.v
+    button = v.mark_region_button
+    assert not button.isEnabled()
+    v.resize(900, 600)
+    show_proxy(viewer)
+    label = "show where this needs improvement"
+    assert [b for b in v.findChildren(QPushButton) if b.text() == label] == [button]
+    assert not v.body_scroll.isAncestorOf(button)
+    assert not button.autoDefault()
+    scroll = v.body_scroll.verticalScrollBar()
+    for pos in (scroll.minimum(), scroll.maximum()):
+        scroll.setValue(pos)
+        viewer.app.processEvents()
+        assert button.isVisible() and not button.visibleRegion().isEmpty()
+        assert button.width() > button.fontMetrics().horizontalAdvance(label)
+    calls = []
+    monkeypatch.setattr(v._region_loader, "request_operation", lambda *a: calls.append(a))
+    button.click()
+    assert len(calls) == 1 and calls[0][0] == v._pairs[0].pair_id
+    assert not v.review_recorded and not v.problem_regions
+
+
+def test_read_only_comparison_does_not_offer_marking(viewer):
+    v = viewer.v
+    dialog = FullGeometryReviewDialog(
+        viewer.paths[0].parent, v._marking_candidate, pairs=v._pairs,
+        compact_review=True, read_only=True)
+    try:
+        dialog.show()
+        dialog._pair_loaded(0, tuple(model(p, True) for p in viewer.paths))
+        wait(viewer.app, lambda: dialog.canvas.comparison_ready)
+        assert not dialog.mark_region_button.isVisible()
+        assert dialog.mark_region_button.parentWidget() is not dialog._window_actions
+    finally:
+        dialog.close()
+
+
 def test_native_maximize_and_restore_preserve_the_fit_review(viewer):
     from PySide6.QtCore import Qt
 

@@ -44,7 +44,6 @@ def test_unmarked_preparation_preserves_the_offer_and_manual_review(unmarked, mi
         p.offer.update(local_residual=True, reason="Keep the starting fit fixed. Fit local errors.")
         p.guidance["automatic_correction"] = deepcopy(p.offer)
     p.render()
-    assert w._pilot_route[3] is w.next_step_button
     assert w.next_step_button.text() == p.offer["title"]
     assert w.status.text().startswith(p.offer["reason"]) and "Choose Run" in w.status.text()
     assert w.start_button.isHidden() and w.review_next_button.isVisible()
@@ -52,15 +51,19 @@ def test_unmarked_preparation_preserves_the_offer_and_manual_review(unmarked, mi
     inspect = next(b for b in w.content.findChildren(QPushButton)
                    if b.property("pilotCandidate") == p.offer["identifier"])
     assert "mark areas" in inspect.text() and inspect.isVisible()
+    preferred = inspect if local else w.next_step_button
+    assert w._pilot_route[3] is preferred and preferred.objectName() == "primary"
+    assert (w.next_step_button if local else inspect).objectName() == "secondary"
     inspect.click()
     assert p.inspected == [p.candidate] and not p.invoked
     context, callbacks = context_for_view(w, w._prepared_view)
-    assert context["facts"]["next_reason"] == p.offer["reason"]
-    assert context["facts"]["next_label"] == p.offer["title"]
+    assert context["facts"]["next_reason"].startswith(p.offer["reason"])
+    assert context["facts"]["next_label"] == preferred.text()
     assert "review" in callbacks
     answer = pilot_assistant.reply(context, "What should I do next?")
-    assert answer["verified"] and p.offer["title"] in answer["message"]
-    assert not answer["actions"]  # Chat may point to preparation but never dispatch it.
+    assert answer["verified"] and preferred.text() in answer["message"]
+    if not local:
+        assert not answer["actions"]  # Chat may point to preparation but never dispatch it.
     clock = w._guided_footer_time
     assert clock.isVisible() and not clock.limit.isChecked()
     expected = deepcopy(p.offer)

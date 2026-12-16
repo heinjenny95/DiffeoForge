@@ -1,5 +1,20 @@
 # Development continuity
 
+## dev274 — visible pilot marking
+
+In an editable pilot review, **show where this needs improvement** opens
+the current fit's existing area editor. It stays outside scrollable
+feedback and uses the same preview checks. Saving the marks and running
+a fit are separate decisions. The editable saved starting fit uses the
+same label. Read-only comparisons do not offer editing.
+
+Prioritize inspection when the user has specific anatomy in mind.
+Automatic correction is an explicit experimental option. In two guarded
+comparisons, the detected areas improved while whole-surface P95 increased.
+Both trials were withheld from automatic selection. Keep the existing fit
+and inspect the features relevant to the study. No change to fitting or
+approval rules in this build.
+
 ## dev273 — local fitting for automatic Varifold corrections
 
 Eligible new CUDA/KeOps searches with automatic areas use a
