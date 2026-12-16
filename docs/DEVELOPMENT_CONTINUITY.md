@@ -1,8 +1,17 @@
 # Development continuity
 
+## dev270 — local movement before a plateau
+
+New adaptive corrections use [width-local-v7](BOUNDED_ADAPTIVE_CORRECTION.md#movement-width-coverage-in-dev270).
+When qualified trials show little change, the pilot checks narrower movement
+on the same control grid and prioritizes untested marks. The first round can
+reach quarter width within the existing comparison budget. Saved actions
+and their extensions keep their original profile. The native optimizer,
+surface measurements, protection checks and approval rules are unchanged.
+
 ## dev269 — pilot search, inspection and surface checks
 
-New adaptive corrections use [history-local-v6](BOUNDED_ADAPTIVE_CORRECTION.md#matched-trial-history-in-dev269).
+Corrections prepared in dev269 use [history-local-v6](BOUNDED_ADAPTIVE_CORRECTION.md#matched-trial-history-in-dev269).
 They can try the opposite weight direction after a setback and use matching
 earlier trials to avoid repeating a loss. Prepared actions and extensions keep
 their existing policy. Replay verifies the stored history on every load.

@@ -32,7 +32,8 @@ def _run(path, state, errors=None, **options):
     slot = policy.reserve_stage(
         path, plan, _binding(state, plan), request_id="start-" + plan["stage_id"],
         expected_head=state.head, now=state.now)
-    red = dict(zip("ABC", errors, strict=True)) if errors else None
+    keys = sorted(state.contract["red_tolerances"])
+    red = dict(zip(keys, errors, strict=True)) if errors else None
     return finish(path, policy.load_ledger(path, now=state.now), slot, red=red,
                   native_accepted=True, **options)
 

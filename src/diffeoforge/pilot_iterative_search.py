@@ -155,9 +155,11 @@ def exhausted_plateau(state):
     """Two slow blocks alone must not suppress a new direction."""
     probes = _group(state)
     if state.contract["probe_profile"] in policy.RESPONSE_PROFILES:
-        from .pilot_response_search import flat_round
+        from .pilot_response_search import flat_round, missing_flat_width
 
-        return tuple(probes) if flat_round(probes, state.contract) else ()
+        if flat_round(probes, state.contract) and not missing_flat_width(state, probes):
+            return tuple(probes)
+        return ()
     if (len(probes) >= _MAX_COMPARISONS
             and all(policy._small_change(s, state.contract) for s in probes)):
         return tuple(probes)
@@ -225,8 +227,14 @@ def propose(state):
     response = contract["probe_profile"] in policy.RESPONSE_PROFILES
     option = None
     if response and len(probes) < _MAX_COMPARISONS:
-        from .pilot_response_search import alternative
+        from .pilot_response_search import alternative, missing_flat_width
 
+        narrow = missing_flat_width(state, probes)
+        if narrow:
+            arm, factor = narrow
+            return stage("radius_probe", anchor,
+                         "Little change so far. Test a narrower movement width on the same grid.",
+                         basis_arm=arm, width_factor=factor)
         proposal = alternative(state, probes, winner)
         if proposal is None and not winner:
             return ("No further safe comparison is available. Review the saved fit "

@@ -264,7 +264,7 @@ def has_bidirectional_baseline(regions, measurements):
     return True
 
 
-def prepare(arguments, *, wall_seconds=None, probe_profile=policy.HISTORY_PROBES):
+def prepare(arguments, *, wall_seconds=None, probe_profile=policy.WIDTH_PROBES):
     """Prepare one NEW bounded action from freshly verified normal batch arguments."""
     action_started = time.time()
     if wall_seconds is not None and (

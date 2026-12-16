@@ -40,6 +40,34 @@ def matched(probes, contract):
     return rows
 
 
+def missing_flat_width(state, probes):
+    """Isolate movement at the round's original weights while all trials are flat.
+
+    Spend existing comparison slots early enough to leave room for weights.
+    A short budget must not itself count as evidence for a plateau.
+    """
+    contract = state.contract
+    if (contract["probe_profile"] != policy.WIDTH_PROBES or len(probes) < 2
+            or not all(policy._small_change(p, contract) for p in probes)
+            or len(matched(probes, contract)) != len(probes)):
+        return None
+
+    # Prefer the nested grid, where the normal motion probe has already
+    # measured half width. Dense starts and later rounds have just one grid.
+    anchor = probes[0]["plan"]["seed"]
+    arm = ("cp_probe" if any(p["plan"]["purpose"] == "cp_probe" for p in probes)
+           else "baseline_probe")
+    weights = tuple(sorted(_weights(anchor, contract).items()))
+    observed = {coordinate(p) for p in probes}
+    minimum = .25 * state.baseline["movement_width"]
+    allowed = [f for f in policy.ITERATIVE_WIDTHS
+               if f < 1 and f * anchor["movement_width"] >= minimum]
+    for factor in (.5, min(allowed, default=1.)):
+        if factor in allowed and (arm, factor, weights) not in observed:
+            return arm, factor
+    return None
+
+
 def flat_round(probes, contract):
     """Require both width and weight contrasts before ending a flat search."""
     if len(probes) < 6 or not all(policy._small_change(p, contract) for p in probes):
@@ -167,7 +195,7 @@ def _alternative(state, probes, winner):
     prefix = "Last test failed checks. " if failed else ""
     original = state.baseline["movement_width"]
 
-    if contract["probe_profile"] == policy.HISTORY_PROBES:
+    if contract["probe_profile"] in policy.HISTORY_PROFILES:
         from .pilot_search_history import reverse_weight
 
         reverse = reverse_weight(state, rows, last, center, keys)
@@ -207,7 +235,12 @@ def _alternative(state, probes, winner):
         return None
 
     weighted = [p for p in probes if p["plan"]["purpose"] in ("weight_probe", "refine_probe")]
-    if (weighted and last is weighted[-1] and last is not winner
+    # On a flat round, cover the other marks before repeating an unchanged
+    # weight contrast on a second grid. This frees a slot for narrower movement.
+    pending = (contract["probe_profile"] == policy.WIDTH_PROBES and untried
+               and len(rows) == len(probes)
+               and all(policy._small_change(p, contract) for p in probes))
+    if (not pending and weighted and last is weighted[-1] and last is not winner
             and not failed and not winner and len(weighted) == 1):
         # A flat isolated change may need extra degrees of freedom.
         for p in rows:
@@ -226,7 +259,7 @@ def _alternative(state, probes, winner):
 def alternative(state, probes, winner):
     choice = _alternative(state, probes, winner)
     if (not choice or len(probes) != 1 or probes[0]["plan"]["round_index"] < 2
-            or state.contract["probe_profile"] != policy.HISTORY_PROBES):
+            or state.contract["probe_profile"] not in policy.HISTORY_PROFILES):
         return choice
     from .pilot_search_history import follow_history
 

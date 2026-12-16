@@ -26,9 +26,10 @@ def _second_round(folder, *, separate=True):
     return path, state
 
 
-def test_reverses_detrimental_weight_but_preserves_the_original_profile(tmp_path):
+@pytest.mark.parametrize("new_profile", policy.HISTORY_PROFILES)
+def test_reverses_detrimental_weight_but_preserves_the_original_profile(tmp_path, new_profile):
     plans = []
-    for profile in policy.RESPONSE_PROFILES:
+    for profile in (policy.RESPONSE_PROBES, new_profile):
         path, state = _action(tmp_path / profile, profile=profile)
         state = _run(path, _initial(path, state), (6, 4, 6))
         plan = policy.next_decision(state)

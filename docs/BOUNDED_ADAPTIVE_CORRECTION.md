@@ -215,9 +215,41 @@ distance can then remain above target. Inspect the patch boundary and the
 whole fit before interpreting the residual as a protrusion. This distinction
 does not change the measured distances, selection rules or review requirement.
 
+### Movement width coverage in dev270
+
+New corrections record `width-local-v7`. The previous policy could stop after
+six flat comparisons that only used full and half width. On some synthetic
+surfaces a narrower kernel moved nearby features more independently.
+
+After at least two distinct, qualified comparisons in the same round, if
+every unresolved area has changed by at most the recorded threshold in
+every trial, the pilot prioritizes missing width comparisons. A first round
+with added controls checks the standard three settings first. Matched trials
+have equal iteration limits. A native tolerance stop can use fewer updates.
+The pilot uses the
+round's starting field and weights on the nested control grid when present,
+otherwise on the starting grid. It tries half width and then the smallest
+allowed narrower width. The first round can reach one quarter of the
+original width. After recentering, the factor must still lie on the existing
+eighth-step grid and the resulting width must stay within the original bounds.
+
+The pilot tests remaining individual weights before repeating a flat weight
+contrast on another grid. The usual plateau conditions still apply, including
+at least six qualified comparisons. Missing width coverage prevents a plateau
+claim. A short remaining budget can end the search without that claim.
+Every comparison needs its full allowance to start. The action still has
+at most 600 updates, ten comparisons per round and four rounds. Each trial
+gets independent checks and a new residual. The existing ranking, protection
+limits and explicit anatomical review still apply.
+
+This is a search rule, not evidence that smaller widths fit every structure
+better. Saved actions, including separate continuations, use their recorded
+profile. The tests cover ledger replay, budget boundaries, dense grids,
+weight coverage, rejected fits, cancellation and synthetic surface contrasts.
+
 ### Matched trial history in dev269
 
-New actions record `history-local-v6`. The v5 budget, stopping rules,
+Actions prepared in dev269 record `history-local-v6`. The v5 budget, stopping rules,
 protection checks, target distances and review requirements still apply.
 Older actions and their extensions use the policy recorded at preparation.
 
