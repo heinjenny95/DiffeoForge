@@ -166,6 +166,8 @@ def test_pilot_marking_is_pinned_and_opens_editor_without_a_decision(viewer, mon
     label = "show where this needs improvement"
     assert [b for b in v.findChildren(QPushButton) if b.text() == label] == [button]
     assert not v.body_scroll.isAncestorOf(button)
+    assert button.objectName() == "primary"
+    assert v.complete_button.objectName() == "secondary"
     assert not button.autoDefault()
     scroll = v.body_scroll.verticalScrollBar()
     for pos in (scroll.minimum(), scroll.maximum()):

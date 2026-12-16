@@ -30,6 +30,10 @@ def test_working_view_needs_settled_pair_and_saves_workspace_areas(tmp_path, mon
     try:
         save = next(b for b in dialog.findChildren(QPushButton)
                     if b.text().startswith("Use this fit and save"))
+        edit = next(b for b in dialog.findChildren(QPushButton)
+                    if b.text() == "show where this needs improvement")
+        assert edit.objectName() == "primary" and not edit.autoDefault()
+        assert save.objectName() == "secondary" and not edit.isEnabled()
         assert not save.isEnabled()
         assert dialog._preview_cache == current / "display-cache"
         assert "Selected starting fit" in dialog.findChild(QLabel, "title").text()

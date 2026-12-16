@@ -18,7 +18,8 @@ class FullGeometryReviewMixin:
         self._relative_display_signature = None
         self._full_decision_geometry = None
         super().__init__(*args, **kwargs)
-        self.mark_region_button.setObjectName("secondary")
+        if not self._compact_review or self._read_only:
+            self.mark_region_button.setObjectName("secondary")
         self.canvas.original_detail.setText("Load full detail (optional, slower)")
         self.canvas.original_detail.setToolTip(
             "You can review the preview. Load the complete original and reconstruction "

@@ -1015,6 +1015,7 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
             # comparison feedback fills the scrollable decision panel.
             region_controls.removeWidget(self.mark_region_button)
             self.mark_region_button.setText(MARK_IMPROVEMENT)
+            _set_action_emphasis(self.mark_region_button, True)
             self.mark_region_button.setAutoDefault(False)
             self.mark_region_button.setToolTip(
                 "Mark areas on the current fit. Review and save your marks separately.")
@@ -1665,7 +1666,9 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
             self.close_button.setText("Close comparison")
         _set_action_emphasis(self.next_specimen_button, not all_pass)
         if not self._common_review:
-            _set_action_emphasis(self.complete_button, all_pass and not conflicts)
+            _set_action_emphasis(
+                self.complete_button, not self._compact_review and all_pass and not conflicts
+            )
 
     @Slot()
     def _record_visual_qc_pass(self) -> None:

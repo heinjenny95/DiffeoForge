@@ -1,5 +1,12 @@
 # Development continuity
 
+## dev275 — emphasize marking during pilot review
+
+**show where this needs improvement** uses the primary button style in
+editable pilot reviews and saved starting fits. Suitability and saving
+use neutral controls. Highlighting the editor does not make it the
+default Enter action. The existing preview, saving and approval rules apply.
+
 ## dev274 — visible pilot marking
 
 In an editable pilot review, **show where this needs improvement** opens

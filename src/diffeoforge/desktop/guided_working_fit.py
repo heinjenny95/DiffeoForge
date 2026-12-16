@@ -68,11 +68,11 @@ def viewer(window, origin, parent, candidate, pairs, fit, context):
     edit = QPushButton(MARK_IMPROVEMENT)
     edit.setAutoDefault(False)
     edit.setToolTip("Mark or edit areas on this saved starting fit.")
-    edit.setObjectName("secondary")
+    edit.setObjectName("primary")
     edit.clicked.connect(dialog._mark_region)
     dialog.layout().addWidget(edit)
     save = QPushButton("Use this fit and save marked areas → next steps")
-    save.setObjectName("primary")
+    save.setObjectName("secondary")
     dialog.layout().addWidget(save)
     dialog.working_decision = None
 
