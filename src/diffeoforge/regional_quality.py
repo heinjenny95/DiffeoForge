@@ -215,11 +215,9 @@ def measure(config, fitted_path, *, source_path=None, baseline_path=None,
                 )
             )
     preserved = all(r["area_change"] <= 0.01 and r["rigid_rms"] <= 0.005 for r in shape_rows)
-    from diffeoforge.mesh_filter_worker import independent_measurements
+    from diffeoforge._surface_contacts import contact_faces
 
-    before_flags, after_flags = independent_measurements("intersections", [
-        dict(vertices=sv, faces=sf), dict(vertices=fv, faces=ff),
-    ])
+    before_flags, after_flags = contact_faces((sv, sf), (fv, ff))
     new_flags = np.setdiff1d(after_flags, before_flags)
     local_improved = _local_improved(current, before)
     joint = {}
@@ -279,6 +277,7 @@ def measure(config, fitted_path, *, source_path=None, baseline_path=None,
 def evaluate_and_measure(
     root, manifest, candidate, run, *, cancelled=lambda: False, event_callback=None
 ):
+    from diffeoforge._qualification_cache import qualification_cache
     from diffeoforge.mesh_filter_worker import mesh_filter_cancellation
 
     started = time.monotonic()
@@ -287,7 +286,9 @@ def evaluate_and_measure(
         if event_callback:
             event_callback(dict(event, qualification_elapsed_seconds=time.monotonic()-started))
 
-    with mesh_filter_cancellation(cancelled):
+    with mesh_filter_cancellation(cancelled), qualification_cache(
+        root, run, candidate.candidate_id, progress if event_callback else None
+    ):
         return _evaluate_and_measure(
             root, manifest, candidate, run, cancelled=cancelled,
             event_callback=progress if event_callback else None

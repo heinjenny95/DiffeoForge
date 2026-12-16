@@ -1,5 +1,26 @@
 # Bounded adaptive correction
 
+## Resuming regional checks in dev279
+
+**Resume checks on saved fit** keeps the fitted field. The pilot can now reuse
+completed fixed-field evaluations and contact measurements when verifying
+the same candidate again. This includes the contact check already performed
+on the final refinement grid. Each attempt writes separate evidence and
+recomputes the quality decision. No reuse grants anatomical approval.
+
+Receipts live in the local user cache. They bind the build, worker, study,
+candidate and native result. Fixed-field reuse also checks the integration
+grid, ordered input, field chain, protected files and endpoint bytes. MeshLab
+face indices require identical ordered coordinates and connectivity. A missing
+or invalid receipt causes fresh measurement. Earlier versions did not write
+these receipts, so the first check after upgrading still needs to run.
+
+Large before/after meshes use separate supervised filters. Two filters can
+run concurrently if the pair fits the existing 64 MiB input budget. Larger
+pairs run in sequence. Each filter has a 300-second watchdog through 500,000
+faces, scaling with face count up to 600 seconds. The pilot's cancellation,
+optional overall deadline, optimizer budget and numerical criteria still apply.
+
 ## Choosing correction areas in dev278
 
 After choosing Current or Varifold in the paired review, the same saved fit

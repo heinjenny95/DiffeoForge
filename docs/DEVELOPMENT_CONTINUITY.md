@@ -1,5 +1,13 @@
 # Development continuity
 
+## dev279 — retry regional checks without repeating completed measurements
+
+The [regional checks](BOUNDED_ADAPTIVE_CORRECTION.md#resuming-regional-checks-in-dev279)
+isolate dense self-intersection filters with individual watchdogs. They verify
+and reuse exact contact sets and fixed-field evaluations across attempts for
+the same saved fit. Older pilots can resume their checks without refitting.
+They acquire reusable receipts during their first check in this build.
+
 ## dev278 — correction choices and detected areas
 
 [Automatic and Interactive](BOUNDED_ADAPTIVE_CORRECTION.md#choosing-correction-areas-in-dev278)

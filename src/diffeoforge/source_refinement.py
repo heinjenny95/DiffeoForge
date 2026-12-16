@@ -40,25 +40,25 @@ def _subdivide_with_edges(vertices, faces, selected, *, maximum_vertices=500_000
 
 
 def selection(vertices, faces, regions, width, *, source_vertices=None, whole_surface=False):
-    from diffeoforge.mesh_filter_worker import run_mesh_filter
+    from diffeoforge._surface_contacts import contact_faces
     from diffeoforge.regional_fit import mask
 
     v, f = np.asarray(vertices, float), np.asarray(faces, np.int64)
     active = np.ones(len(f), bool) if whole_surface else mask(v[f].mean(1), regions, halo=width)
     lengths = np.max(np.linalg.norm(v[f] - v[np.roll(f, 1, axis=1)], axis=2), axis=1)
     selected = active & (lengths > width * 0.5 * (1 + 1e-8))
-    flagged = run_mesh_filter("intersections", vertices=v, faces=f)["faces"]
     # Straight triangles can cross even when the ambient field is smooth. Chase
     # new contacts across the whole surface, including just outside the focus.
     # A caller may exempt genuine original-input contacts. A discretized prefix
     # of a clean original input can itself need denser material evaluation.
-    seeds = np.asarray(flagged, dtype=np.int64)
     if source_vertices is not None:
         original = np.asarray(source_vertices, float)
         if original.shape != v.shape or not np.isfinite(original).all():
             raise ValueError("Contact refinement needs the matching original material grid")
-        preexisting = run_mesh_filter("intersections", vertices=original, faces=f)["faces"]
+        seeds, preexisting = contact_faces((v, f), (original, f))
         seeds = np.setdiff1d(seeds, preexisting)
+    else:
+        seeds, = contact_faces((v, f))
     if len(seeds):
         selected |= np.isin(f, np.unique(f[seeds])).any(1)
     return selected
@@ -80,7 +80,7 @@ def _selection(receipt, source, fitted, regions, width, *, coarse_input_clean=Fa
 
 def coarse_input_contacts(receipt, cache=None):
     """Inspect the verified coarse input, not its roundoff-sensitive subdivision."""
-    from diffeoforge.mesh_filter_worker import run_mesh_filter
+    from diffeoforge._surface_contacts import contact_faces
     from diffeoforge.regional_evaluation import field_inputs
     from diffeoforge.surface_io import load_surface_mesh
 
@@ -96,8 +96,7 @@ def coarse_input_contacts(receipt, cache=None):
     row = next(r for r in data.run_report.manifest['inputs'] if r['role'] == 'template')
     path = run / row['staged_path']
     mesh = load_surface_mesh(path).geometry
-    count = len(run_mesh_filter('intersections', vertices=mesh.vertices,
-                                faces=mesh.triangles)['faces'])
+    count = len(contact_faces((mesh.vertices, mesh.triangles))[0])
     return dict(path=str(path), sha256=sha256_file(path), flagged_faces=count, clean=count == 0)
 
 

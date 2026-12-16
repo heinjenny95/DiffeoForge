@@ -58,8 +58,10 @@ def _native_key(config, inputs, seed, count, prefix, point_cloud):
 
 def _check_artifact(root, relative, digest):
     path = root / relative
-    if (path.is_symlink() or not path.is_file()
-            or not path.resolve().is_relative_to(root.resolve()) or sha256_file(path) != digest):
+    if (path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1
+            or path.resolve() != path.absolute()
+            or not path.absolute().is_relative_to(root.absolute())
+            or sha256_file(path) != digest):
         raise ValueError("A cached fixed Shooting artifact changed or is missing")
     return path
 
@@ -95,6 +97,8 @@ def _copy_native(entry, destination, cancelled):
             or source.is_relative_to(destination.resolve())):
         raise ValueError("Cached fixed Shooting destinations must remain separate")
     for relative, digest in entry["files"].items():
+        if cancelled():
+            raise InterruptedError("Fixed-field evaluation cancelled before endpoint reuse")
         _check_artifact(source, relative, digest)
     if cancelled():
         raise InterruptedError("Fixed-field evaluation cancelled before endpoint reuse")
@@ -108,13 +112,15 @@ def _copy_native(entry, destination, cancelled):
                 if cancelled():
                     raise InterruptedError("Fixed-field endpoint reuse cancelled")
                 outgoing.write(data)
-        _check_artifact(destination, relative, digest)
+        _check_artifact(destination.resolve(), relative, digest)
     paths = {label: destination / relative for label, relative in entry["endpoints"].items()}
     return paths, copy.deepcopy(entry["protected"])
 
 
 def _shoot(config, inputs, seed, destination, count, prefix, *, point_cloud, cache,
            cancelled, event_callback):
+    from diffeoforge import _regional_endpoint_cache
+    from diffeoforge._qualification_cache import current_cache
     from diffeoforge.reference_fixed_shooting import shoot
 
     def identity():
@@ -131,11 +137,27 @@ def _shoot(config, inputs, seed, destination, count, prefix, *, point_cloud, cac
         return _native_key(config, inputs, seed, count, prefix, point_cloud)
 
     key = identity() if cache is not None else None
-    if key is not None and key in cache:
-        entry = cache[key]
-        paths, protected = _copy_native(entry, destination, cancelled)
+    entry = cache.get(key) if key is not None else None
+    recovered = key is not None and entry is None
+    if recovered:
+        entry = _regional_endpoint_cache.restore(destination, key, seed)
+    if entry is not None:
+        try:
+            paths, protected = _copy_native(entry, destination, cancelled)
+        except InterruptedError:
+            raise
+        except (ValueError, OSError):
+            # Missing or changed evidence from an earlier attempt is a miss only
+            # before copying begins. Never overwrite a partially copied directory.
+            if not recovered or destination.exists():
+                raise
+            entry = None
+    if entry is not None:
         if identity() != key:
             raise ValueError("Fixed Shooting inputs changed during endpoint reuse")
+        if recovered:
+            current_cache().hits["shoot"] += 1
+        cache[key] = entry
         return paths, protected, dict(version=key[0], source=str(entry["directory"]),
             identity=key[1], native_process_started=False,
             scope="Byte-verified fixed Shooting artifact reuse, not a new native run")
@@ -152,6 +174,7 @@ def _shoot(config, inputs, seed, destination, count, prefix, *, point_cloud, cac
         if identity() != key:
             raise ValueError("Fixed Shooting inputs changed during evaluation")
         cache[key] = _snapshot_native(destination, paths, protected)
+        _regional_endpoint_cache.record(destination, key, seed, cache[key])
     return paths, protected, None
 
 
