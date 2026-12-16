@@ -1,0 +1,146 @@
+"""Visual review of the completed stage just before a stopped adaptive probe.
+
+The numerical recommendation, reserved effort and latest search pointer stay
+unchanged. A researcher may inspect a warning-bearing result without making
+it a trusted numerical seed or writing to its frozen event stream.
+"""
+
+from pathlib import Path
+
+from diffeoforge import guided_feedback
+from diffeoforge import pilot_adaptive_fit as policy
+from diffeoforge import pilot_adaptive_native as native
+from diffeoforge import pilot_adaptive_run as adaptive
+from diffeoforge import reference_calibration_study as study
+from diffeoforge import reference_guided_pilot as guided
+from diffeoforge.pilot_execution_recovery import LOCK, writer
+from diffeoforge.reference_qualification_resume import pending
+
+
+def _verified(snapshot, *, writing=False, preview=False):
+    root = snapshot.study_directory
+    mark = adaptive.marker(snapshot.attachment_comparison)
+    if (not mark or len(snapshot.candidates) != 1
+            or snapshot.candidates[0].status not in {"interrupted", "failed"}
+            or adaptive._has_successor(root)
+            or (not writing and ((root / LOCK).exists() or (root / LOCK).is_symlink()))):
+        return None
+    current = snapshot.candidates[0]
+    events = study._load_events(root)
+    finish = adaptive._current_finish(events)
+    if not finish or pending(snapshot):
+        return None
+    terminal = next((e for e in reversed(events) if e.get("candidate_id") == current.candidate_id
+                     and e["event"] in {"candidate_started", "candidate_interrupted",
+                                        "candidate_failed", "candidate_completed"}), None)
+    if (not terminal or terminal["event"] != "candidate_" + current.status
+            or terminal["sequence"] >= finish["sequence"]
+            or terminal.get("stage_id") != snapshot.current_stage.stage_id
+            or terminal.get("attempt") != current.attempts
+            or terminal.get("phase") == "qualification" or terminal.get("completed_native_fit")):
+        return None
+    ledger, state, context = adaptive._context(mark)
+    if (len(state.stages) < 2 or not state.active or state.stages[-2]["status"] != "completed"
+            or adaptive._can_resume_checks(snapshot, mark, state, finish)):
+        return None
+    if (state.active["plan"] != mark["plan"] or state.held != mark["plan"]["iterations"]
+            or state.active["binding"] != adaptive._child_binding(snapshot, mark)
+            or finish.get("ledger") != str(ledger)
+            or finish.get("contract_sha256") != policy.digest(state.contract)
+            or finish.get("best_reference") != state.best_feasible.get("reference")
+            or finish.get("held_iterations") != state.held or finish.get("spent") != state.spent):
+        raise ValueError("The stopped adaptive stage no longer matches the saved action.")
+
+    previous = state.stages[-2]
+    receipt = previous["receipt"]
+    ref = receipt.get("reference")
+    if (not ref or not receipt["finite"] or not receipt["normal_terminal"]
+            or receipt.get("native_accepted") is not True):
+        return None
+    info = guided.record(snapshot)
+    parent_root = Path(ref["directory"])
+    previous_link = dict(directory=ref["directory"], manifest_sha256=ref["manifest_sha256"])
+    history_link = dict(previous_link, outcome="bounded_" + mark["plan"]["purpose"])
+    successor = dict(directory=str(root),
+                     manifest_sha256=state.active["binding"]["child_manifest_sha256"])
+    pointer = parent_root / "fit-search-latest.json"
+    if (parent_root.parent != ledger.parent or parent_root.resolve() != parent_root
+            or parent_root == root or parent_root.is_symlink()
+            or (parent_root / LOCK).exists() or (parent_root / LOCK).is_symlink()
+            or info["strategy"].get("previous") != previous_link or not info["history"]
+            or info["history"][-1] != history_link or pointer.is_symlink()
+            or study._read_json(pointer, "adaptive successor") != successor):
+        raise ValueError("The saved fit is no longer the preceding adaptive stage.")
+    parent = adaptive._snapshot(ref)
+    earlier = guided.record(parent)
+    declaration = adaptive.marker(parent.attachment_comparison)
+    if (not declaration or declaration["ledger"] != str(ledger)
+            or declaration["contract"] != state.contract or declaration["plan"] != previous["plan"]
+            or len(parent.candidates) != 1 or parent.candidates[0].status != "completed"
+            or parent.candidates[0].candidate_id != ref["candidate_id"]
+            or parent.plan.pilot_subject_count != 1 or snapshot.plan.pilot_subject_count != 1
+            or earlier["origin"] != info["origin"]
+            or earlier["origin"] != context["source_directory"]
+            or earlier["target"] != info["target"] or earlier["target"] != ref["target"]
+            or earlier["target"] != context["target"]
+            or earlier["screen_trials_spent"] + 1 != info["screen_trials_spent"]
+            or previous["binding"] != adaptive._child_binding(parent, declaration)):
+        raise ValueError("The previous fit no longer matches this specimen and correction.")
+    # The offer alone confers no permission. Opening, saving and advancing each
+    # re-read the full field inventory and every QC result before using it.
+    if not preview:
+        actual = native.stage_receipt(parent, ref["candidate_id"], state.contract)
+        if policy._receipt(actual, state.contract, stage=previous) != receipt:
+            raise ValueError("The previous native fit or its numerical checks changed.")
+        if not adaptive.finished_reference(snapshot):
+            raise ValueError("The stopped correction no longer has a retained fit.")
+    return parent, parent.candidates[0], ref, receipt
+
+
+def target(snapshot):
+    """Derive a review offer in the background without selecting a field."""
+    with study.calibration_verification_scope():
+        result = _verified(snapshot, preview=True)
+    if result is None:
+        return None
+    parent, candidate, ref, receipt = result
+    warnings = list(guided_feedback.correction_warning_reasons(candidate))
+    if receipt.get("global_regression"):
+        warnings.append("Whole-surface P95 or P99 increased.")
+    if not warnings and not receipt["accepted"]:
+        warnings.append("The saved fit did not pass its numerical selection checks.")
+    return dict(reference=ref, identifier=snapshot.candidates[0].candidate_id,
+                trial_index=guided.record(parent)["screen_trials_spent"],
+                approved=parent.visual_reviews.get(candidate.candidate_id),
+                warnings=warnings)
+
+
+def load(directory, expected_reference, *, _writing=False):
+    """Revalidate the latest stopped action and the exact field to display."""
+    with study.calibration_verification_scope():
+        current = study.load_reference_calibration_study(directory)
+        result = _verified(current, writing=_writing)
+        if not result or result[2] != expected_reference:
+            raise ValueError("Reopen the latest stopped test and inspect its completed fit.")
+        return result[:2]
+
+
+def save(directory, expected_reference, review):
+    """Append only a scope-bound human decision. No selection, launch or pointer change."""
+    root = Path(directory).resolve()
+    lock = root / "guided-transition-active.lock"
+    try:
+        lock.mkdir()
+    except FileExistsError as error:
+        raise ValueError("A guided transition is active or needs explicit recovery.") from error
+    try:
+        with writer(root):
+            parent, candidate = load(root, expected_reference, _writing=True)
+            if (review.get("candidate_id") != candidate.candidate_id
+                    or not review.get("display_scopes")):
+                raise ValueError("Inspect the completed fit before saving its review.")
+            adaptive._require_latest(root)
+            study.record_reference_calibration_candidate_review(parent.study_directory, **review)
+    finally:
+        lock.rmdir()
+    return study.load_reference_calibration_study(root)

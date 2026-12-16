@@ -1,8 +1,8 @@
 """Bounded, display-only reduction (no analysis geometry edits).
 
 Desktop previews use volume-preserving quadric edge collapse rather than merging
-nearby sides of a thin feature into one spatial cell. The NumPy-only headless
-fallback retains bounded clustering. Both are lossy visualization, not topology
+nearby sides of a thin feature into one spatial cell. Bounded NumPy clustering
+handles headless use and native budget overruns. Both are lossy visualization, not topology
 preservation, anatomical validation, or scientific mesh decimation.
 """
 
@@ -71,7 +71,7 @@ def _finish(
 def _quadric_edge_proxy(
     points: np.ndarray, faces: np.ndarray, budget: int,
     cancelled: threading.Event | None,
-) -> DisplayProxy:
+) -> DisplayProxy | None:
     from vtkmodules.util.numpy_support import (
         numpy_to_vtk,
         numpy_to_vtkIdTypeArray,
@@ -105,8 +105,12 @@ def _quadric_edge_proxy(
     reducer.Update()
     _check(cancelled)
     output = reducer.GetOutput()
-    if not output.GetNumberOfPoints() or not 0 < output.GetNumberOfPolys() <= budget:
+    if not output.GetNumberOfPoints() or not output.GetNumberOfPolys():
         raise ValueError("No bounded display proxy available; inspect original detail explicitly")
+    if output.GetNumberOfPolys() > budget:
+        # VTK can exhaust its collapses above target on refined surfaces.
+        # Discard that partial geometry and cluster the original coordinates.
+        return None
     offsets = vtk_to_numpy(output.GetPolys().GetOffsetsArray())
     if not np.all(np.diff(offsets) == 3):
         raise ValueError("Display reduction returned non-triangular geometry")
@@ -152,12 +156,15 @@ def build_display_proxy(
     if not span > 0:
         raise ValueError("Display geometry has no spatial extent")
     try:
-        return _quadric_edge_proxy(points, faces, budget, cancelled)
+        proxy = _quadric_edge_proxy(points, faces, budget, cancelled)
+        if proxy is not None:
+            return proxy
     except ModuleNotFoundError as error:
         # VTK is a required desktop dependency. Keep the NumPy-only library
         # usable in headless environments without importing optional GUI stacks.
         if not error.name or not error.name.startswith("vtk"):
             raise
+    _check(cancelled)
     normalized = (points - origin) / span
     # Resolution decreases monotonically. At most ten bounded clustering passes;
     # no source faces are dropped by uniform sampling to hit the final budget.

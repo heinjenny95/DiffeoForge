@@ -4363,6 +4363,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             elif target["kind"] == "bounded_retained":
                 if self._worker is None and not self._restoring_search and not self._review_saving:
                     self._open_guided_working_fit(target["candidate_id"], target["reference"])
+            elif target["kind"] == "completed_stage":
+                self._open_completed_stage(target)
             elif target["kind"] == "common":
                 self._open_common_saved_fit(target["reference"])
             else:
@@ -4405,6 +4407,13 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
 
         if (guided_record(self._snapshot) and self._snapshot.current_stage
                 and self._snapshot.current_stage.order == 1):
+            view = getattr(self, "_prepared_view", None)
+            guidance = view.guidance if view and view.snapshot is self._snapshot else None
+            bounded = (guidance or {}).get("bounded_adaptive") or {}
+            if bounded.get("review_pause"):
+                if self.start_button.isEnabled() and not self.start_button.isHidden():
+                    self._start_pilot(adaptive=False, adaptive_continuation=bounded["next_stage"])
+                return
             self._start_pilot(adaptive=False)
             return
         if getattr(self, "_density_record", None) and any(
@@ -4538,6 +4547,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self,
         *,
         adaptive: bool | None = None,
+        adaptive_continuation: dict | None = None,
         continuation: tuple[str, int] | None = None,
         specimen_fit: bool = False,
         specimen_action: tuple[str, str, int | dict] | None = None,
@@ -4563,6 +4573,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         if self._restoring_search or self._view_loading or self._review_saving:
             raise ValueError("Wait until the saved search has finished loading")
         runner = ReferenceCalibrationStudyRunner(self.study_directory)
+        runner.pause_after_first_adaptive_stage = True
+        runner.adaptive_continuation = adaptive_continuation
         qualification = qualification or bool(
             self._snapshot.current_stage
             and self._snapshot.current_stage.order == 4
@@ -5579,6 +5591,24 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
 
         request_inspection(self, ("guided-common", origin, reference), prepare)
 
+    def _open_completed_stage(self, target):
+        if (self._view_loading or self._view_closed or self._review_saving or self._worker
+                or self._restoring_search or self.study_directory != target["root"]):
+            return
+        origin, reference = self.study_directory, target["reference"]
+
+        def prepare():
+            from diffeoforge.pilot_completed_review import load
+            from diffeoforge.reference_calibration_study import calibration_verification_scope
+
+            with calibration_verification_scope():
+                parent, candidate = load(origin, reference)
+                pairs = collect_calibration_qc_pairs(parent.study_directory, candidate)
+                return parent, pairs, normalized_candidate_subject_fit(parent, candidate)
+
+        request_inspection(self, ("completed-stage", origin, reference, target["trial_index"],
+                                  tuple(target["warnings"])), prepare)
+
     def _open_guided_saved_fit(self, reference, *, working_for=None, view_hint=None,
                                restore_partial=False, expected_starting_choice=None,
                                require_selected=False, failed_for=None):
@@ -5673,7 +5703,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         preparation_replaced(self)
         origin = key[1] if key[0] in {
             "guided-working", "guided-saved", "guided-common", "guided-inputs",
-            "early-screen", "compare-plan-b",
+            "early-screen", "compare-plan-b", "completed-stage",
         } else key[0]
         if (not current or self._view_closed or self._review_saving or self._worker
                 or origin != self.study_directory):
@@ -5761,7 +5791,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             return
         screen_parent = None
         mark_target = None
-        if key[0] in {"guided-saved", "guided-common"}:
+        if key[0] in {"guided-saved", "guided-common", "completed-stage"}:
             if key[1] != self.study_directory or self._worker:
                 return
             reviewed_snapshot, pairs, fit = prepared[:3]
@@ -5789,6 +5819,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
 
             guided_info = guided_record(reviewed_snapshot) or {}
             context = prepared[4] if len(prepared) >= 5 else None
+            if key[0] == "completed-stage":
+                context = {"adaptive_guidance": " ".join(key[4])}
             correction_ref = (context or {}).get("correction_reference")
             warnings = None
             if (correction_ref and key[0] == self.study_directory
@@ -5820,7 +5852,11 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 compare_preferences=self._individual_checkpoint()
                 and Path(root).resolve() == self.study_directory.resolve(),
             )
-            if key[0] == "guided-saved":
+            if key[0] == "completed-stage":
+                title = f"Review completed fit · Test {key[3]}"
+                dialog.setWindowTitle(title)
+                dialog.findChild(QLabel, "title").setText(title)
+            elif key[0] == "guided-saved":
                 dialog.setWindowTitle("Saved starting fit — comparison only")
                 dialog.findChild(QLabel, "title").setText("Saved starting fit")
                 dialog._comparison_intro.setText(
@@ -5937,6 +5973,12 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 correction = (correction_ref, review["problem_regions"][correction_ref["target"]])
 
             def save():
+                if key[0] == "completed-stage":
+                    from diffeoforge.pilot_completed_review import save as save_completed
+
+                    if not record_review or guided_decision or preference or keep:
+                        raise ValueError("Choose a visual decision for the completed fit.")
+                    return save_completed(origin, key[2], review)
                 if guided_decision is not None:
                     from diffeoforge.guided_feedback import save_feedback
 

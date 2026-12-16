@@ -657,6 +657,22 @@ def _next_action(directory, action, candidate_id=None, *, goal=None):
     if action.startswith("adaptive_") or info["version"] == ADAPTIVE_VERSION:
         from diffeoforge.guided_strategy import transition
 
+        if action == "adaptive_use_completed":
+            from diffeoforge.guided_feedback import select, selection
+            from diffeoforge.pilot_completed_review import load
+
+            # The stopped child remains the history head. The reviewer must
+            # explicitly choose the verified, approved predecessor to advance.
+            if (len(snapshot.candidates) != 1
+                    or snapshot.candidates[0].candidate_id != candidate_id):
+                raise ValueError("Reopen the current stopped comparison.")
+            parent, candidate = load(directory, goal)
+            _approved_record(parent, candidate.candidate_id)
+            if selection(snapshot, candidate_id) != goal:
+                snapshot = select(directory, candidate_id, goal)
+            if selection(snapshot, candidate_id) != goal:
+                raise ValueError("The chosen starting fit changed. Review it again.")
+            return transition(snapshot, "confirm_start", candidate_id, goal=None)
         return transition(snapshot, action.removeprefix("adaptive_"), candidate_id, goal=goal)
     if info.get("coverage_extension") and action not in {"choose", "approve"}:
         raise ValueError(

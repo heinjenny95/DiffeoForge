@@ -246,6 +246,9 @@ def _adaptive_checks_view(window, info, action, running, *, inherited=False):
         label = "Check saved fit only"
         message = (f"The original deadline passed ({deadline} local time). " if deadline else "")
         message += "Only surface checks will run. No further fitting or comparisons."
+    elif action.get("first_stage"):
+        label = "Resume checks on saved fit"
+        message = "Finish the surface checks and stop for review before any comparison."
     else:
         label = "Resume checks on saved fit"
         message = ("This fit will not run again. After its checks, planned comparisons may "
@@ -289,8 +292,41 @@ def render(window, prepared):
     window._pilot_route = None
     window._pilot_adjustment = None
     preferred_retry = _render(window, prepared)
+    if (not (window._worker or window._restoring_search)
+            and prepared.guidance.get("completed_review")):
+        _completed_review(window, prepared.snapshot, prepared.guidance["completed_review"])
+        preferred_retry = False
     present(window, prepared, preferred_retry=bool(preferred_retry))
     show_cohort(window, prepared.guidance)
+
+
+def _completed_review(window, snapshot, saved):
+    """Keep the preceding completed field distinct from a stopped comparison and its seed."""
+    from diffeoforge.desktop.pilot_common_model import pin_action
+    from diffeoforge.desktop.reference_calibration_dialog import _set_action_emphasis
+
+    number = saved["trial_index"]
+    approved = saved["approved"]
+    window._guided_review_target = dict(
+        kind="completed_stage", root=snapshot.study_directory, pending=approved is None,
+        reference=saved["reference"], trial_index=number, warnings=saved["warnings"],
+    )
+    button = window.review_next_button
+    button.setText(("Review" if approved is None else "Reopen") + f" completed fit · Test {number}")
+    button.setToolTip("Review the last completed fit against the original. No fit starts.")
+    button.setEnabled(True)
+    button.show()
+    if approved is True:
+        window._guided_footer_action = None
+        pin_action(window, snapshot, f"Use approved Test {number} · prepare next step",
+                   "adaptive_use_completed", saved["identifier"],
+                   "Prepare the next pilot step from your approved fit. No fit starts.",
+                   goal=saved["reference"])
+        window.status.setText(f"Test {number} saved as suitable. The later test stays stopped.")
+    elif approved is None:
+        _set_action_emphasis(window.next_step_button, False)
+        window.status.setText(f"The comparison stopped. Test {number} is ready for review."
+                              + (" Check the surface warnings." if saved["warnings"] else ""))
 
 
 def _area_offer(snapshot, guidance, info, *, matched=False):
@@ -542,6 +578,9 @@ def _render(window, prepared):
                        else "Prepare the common fit.")
     title = QLabel(
         "Which method fit this specimen better?" if method_choice
+        else "Stopped comparison" if guidance.get("completed_review")
+        else "Review completed fit" if (bounded_action and bounded_action.get("review_pause")
+                                        and not snapshot.visual_reviews and not running)
         else "Check the approved fit with the common model" if accepted_to_common
         else "Suitable fit saved" if optional_choice
         else "Choose a starting fit" if starting_choice and not running
@@ -644,6 +683,10 @@ def _render(window, prepared):
             outcome = bounded_action["reason"]
             if not regional_accepted:
                 outcome = advice or outcome + " Anatomical review is still required."
+            if guidance.get("completed_review"):
+                outcome = " ".join(guidance["completed_review"]["warnings"])
+                if outcome:
+                    outcome = f"Test {guidance['completed_review']['trial_index']} · " + outcome
             if stopped_probe:
                 legacy_note = {
                     "baseline_probe": "The extra controls and narrower kernel were not tested.",
@@ -868,6 +911,9 @@ def _render(window, prepared):
         window.start_button.setText(
             "Run +300 continuation" if bounded_action.get("extension_from") else
             f"Run {action_name} · ≤{bounded_action['total']} total iterations")
+        if can_run and bounded_action.get("first_stage"):
+            window.start_button.setText(
+                f"Run first fit · ≤{bounded_action['stage_iterations']} iterations, then review")
     elif regional_trial and can_run and not (resume_checks or common_flow or retry_blocked):
         window.start_button.setText(
             "Run local continuation" if checkpoint_continuation else
@@ -1177,6 +1223,26 @@ def _render(window, prepared):
     pending_latest = review and review["pending"] and review["kind"] == "current"
     if retry_selected and direction_pinned:
         adaptive_note.hide()  # The user has already inspected and chosen the next starting fit.
+    if (bounded_action and bounded_action.get("review_pause")
+            and not bounded_action["closed"] and len(completed) == 1
+            and not (running or pending or starting_choice or guard_failures or common_failure
+                     or checks_pending or valid_next or regional_accepted)
+            and snapshot.visual_reviews.get(completed[0].candidate_id) is not True):
+        number = info["screen_trials_spent"]
+        window.start_button.setText("Continue adaptive search")
+        window.start_button.setToolTip(
+            f"Start the next comparison (up to {bounded_action['next_stage']['iterations']} "
+            f"iterations) and continue within the original {bounded_action['total']}-iteration "
+            "budget. The saved fit stays available.")
+        window.start_button.setEnabled(True)
+        window.start_button.show()
+        if pending_latest:
+            window.review_next_button.setText(f"Review completed fit · Test {number}")
+            window.status.setText(
+                f"Test {number} saved. Review the fit or continue the search. No fit is running.")
+            _set_action_emphasis(window.start_button, False)
+        elif not window._guided_footer_action:
+            window.status.setText("Review saved. Continue the search to test other settings.")
     if (advice and pending_latest and not (running or starting_choice or reviewed_next
             or common_failure or retry_blocked or unresolved or extension)):
         retained = bounded_action.get("recommendation")
@@ -1237,6 +1303,8 @@ def _render(window, prepared):
             window.review_next_button.hide()
             title = ("Review saved fit · " + bounded_action["retained_label"] if advice else
                      "Review retained adaptive fit · mark / edit areas")
+            if guidance.get("completed_review") and bounded_action.get("retained_label"):
+                title = f"Inspect retained fit · {bounded_action['retained_label']}"
             pin_action(window, snapshot, title,
                        "bounded_retained", (identifier, retained),
                        "Inspect the verified retained field. Save a starting fit and its marks "

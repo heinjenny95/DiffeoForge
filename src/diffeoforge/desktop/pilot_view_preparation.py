@@ -169,6 +169,15 @@ def _guidance(snapshot, manifest, *, local_worker=False):
         restart = _interrupted_offer(snapshot, info, result, busy=locked or local_worker)
         if restart:
             result["interrupted_correction"] = restart
+        if (result["bounded_adaptive"] and result["bounded_adaptive"]["closed"]
+                and len(snapshot.candidates) == 1
+                and snapshot.candidates[0].status in {"interrupted", "failed"}
+                and not (locked or local_worker or qualification or restart
+                         or context.get("common_stage_failures")
+                         or result["bounded_adaptive"].get("resume_checks"))):
+            from diffeoforge.pilot_completed_review import target
+
+            result["completed_review"] = target(snapshot)
         declaration = snapshot.attachment_comparison.get('regional_objective')
         if declaration:
             from diffeoforge.desktop.pilot_area_origin import automatic_area_origin

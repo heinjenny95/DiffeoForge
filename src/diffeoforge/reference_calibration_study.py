@@ -2286,6 +2286,10 @@ class ReferenceCalibrationStudyRunner:
         self._controller_factory = controller_factory
         self._active_controller: _Controller | None = None
         self._cancel_requested = False
+        # Interactive pilots stop before preparing the first successor. Batch
+        # runners retain the sealed serial policy unless they explicitly opt in.
+        self.pause_after_first_adaptive_stage = False
+        self.adaptive_continuation: dict | None = None
 
     def request_cancel(self) -> bool:
         if self._cancel_requested:
@@ -2323,8 +2327,10 @@ class ReferenceCalibrationStudyRunner:
         initial_config = load_config(self.study_directory / initial["source_config"]["copy"])
         from diffeoforge.pilot_adaptive_run import marker as adaptive_marker
 
-        if (not getattr(self, "_bounded_adaptive_dispatch", False)
-                and adaptive_marker(initial.get("attachment_comparison", {}))):
+        marked = adaptive_marker(initial.get("attachment_comparison", {}))
+        if self.adaptive_continuation is not None and not marked:
+            raise ValueError("The saved adaptive correction no longer matches the review")
+        if not getattr(self, "_bounded_adaptive_dispatch", False) and marked:
             from diffeoforge.pilot_adaptive_run import run as run_adaptive
 
             return run_adaptive(self, event_callback, candidate_ids=candidate_ids)

@@ -1,5 +1,31 @@
 # Bounded adaptive correction
 
+## Desktop review in dev280
+
+The desktop pilot waits after the first completed correction and its checks
+if another comparison is available. The same rule applies when the first
+stage begins with a short comparison or finishes through resumed checks.
+Closing and reopening keeps this review point. The pilot neither prepares
+the next child nor reserves iterations for it while waiting.
+
+**Suitable fit** records a visual decision and ends the offer to continue
+the search. **Continue adaptive search** explicitly starts the remaining
+comparisons under the original policy, budget and optional deadline. Further
+stages can run consecutively. A changed review, ledger or successor
+invalidates the pending request. Batch execution keeps its serial behavior.
+
+If a later comparison stopped before it could be checked, **Review completed
+fit** can reopen the immediately preceding verified result. Its visual review
+uses the original fit's separate journal. A further explicit choice prepares
+the next step from an approved fit. The stopped child, numerical warnings
+and iteration accounting are preserved. No visual decision overrides
+numerical selection or approves the common model.
+
+For display only, when native decimation exceeds the face budget, the
+viewer rebuilds a bounded preview from the verified source by clustering.
+This can merge nearby thin features. Full detail remains optional. Neither
+the optimizer nor the surface checks use the preview.
+
 ## Resuming regional checks in dev279
 
 **Resume checks on saved fit** keeps the fitted field. The pilot can now reuse

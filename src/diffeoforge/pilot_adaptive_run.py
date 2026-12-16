@@ -999,6 +999,31 @@ def _search_status(mark, retained=None):
                 strategy_note=plan["reason"] if retained is None else "")
 
 
+def _review_successor(snapshot, mark, state, events):
+    """Derive the first-stage review point from saved evidence, without reserving work."""
+    from diffeoforge.reference_calibration_study import _read_review_journal
+
+    if (len(state.stages) != 1 or state.stages[0]["status"] != "completed"
+            or state.stages[0]["plan"] != mark["plan"] or len(snapshot.candidates) != 1
+            or state.expired or _current_finish(events)
+            or _has_successor(snapshot.study_directory)):
+        return None
+    candidate = snapshot.candidates[0]
+    if (candidate.status != "completed"
+            or snapshot.visual_reviews.get(candidate.candidate_id) is True):
+        return None
+    decision = policy.next_decision(state)
+    if decision["kind"] != "stage":
+        return None
+    if (state.stages[0]["receipt"].get("reference")
+            != _reference(snapshot, candidate.candidate_id)):
+        raise ValueError("The saved first correction changed before review")
+    reviews = _read_review_journal(snapshot.study_directory)
+    return dict(purpose=decision["purpose"], iterations=decision["iterations"],
+                ledger_head=state.head, event_head=events[-1]["event_hash"],
+                review_head=reviews[-1]["event_hash"] if reviews else None)
+
+
 def presentation(snapshot):
     """Read-only, background-verified effort and retained-result presentation."""
     from diffeoforge import reference_calibration_study as study
@@ -1019,6 +1044,7 @@ def presentation(snapshot):
     if not ending and (expired or historical):
         recommendation, retained_label = _verified_best_reference(state, context, with_label=True)
     resume_checks = _can_resume_checks(snapshot, mark, state, ending)
+    next_stage = _review_successor(snapshot, mark, state, events)
     extension = None
     extension_incomplete = False
     if ending and not historical and not resume_checks:
@@ -1090,6 +1116,9 @@ def presentation(snapshot):
                                        else 1.0),
         spent=state.spent, held=state.held, total=state.contract["total_iterations"],
         stage_iterations=mark["plan"]["iterations"], purpose=mark["plan"]["purpose"],
+        first_stage=not state.contract.get("extension_of") and (
+            not state.stages or state.stages[0]["plan"] == mark["plan"]),
+        review_pause=next_stage is not None, next_stage=next_stage,
         wall_seconds=state.contract["wall_seconds"], closed=bool(ending) or expired or historical,
         resume_checks=resume_checks, checks_only=resume_checks and expired,
         deadline_unix=state.deadline,
@@ -1287,7 +1316,16 @@ def run(runner, event_callback=None, *, candidate_ids=None):
     current = study.load_reference_calibration_study(runner.study_directory)
     mark = marker(_record(current))
     ledger, state, context = _context(mark)
-    ending = _current_finish(study._load_events(current.study_directory))
+    events = study._load_events(current.study_directory)
+    ending = _current_finish(events)
+    interactive = getattr(runner, "pause_after_first_adaptive_stage", False)
+    continuation = getattr(runner, "adaptive_continuation", None)
+    if continuation is not None:
+        runner.adaptive_continuation = None
+        if not interactive or continuation != _review_successor(current, mark, state, events):
+            raise ValueError("The adaptive review has changed. Reopen the latest saved fit.")
+        verify_declaration(current.study_directory, study._verify_manifest(current.study_directory),
+                           _record(current))
     if ending:
         if runner._cancel_requested or not _can_resume_checks(current, mark, state, ending):
             return current
@@ -1399,6 +1437,16 @@ def run(runner, event_callback=None, *, candidate_ids=None):
             if decision["kind"] != "stage":
                 return _finish(current, state, ledger, decision["reason"], event_callback)
             _require_latest(current.study_directory)
+            if interactive and len(state.stages) == 1:
+                # This also covers a completed check-only retry. Keep the action
+                # open, without publishing a successor or reserving its budget.
+                if continuation is None:
+                    return current
+                if continuation != _review_successor(
+                        current, mark, state, study._load_events(current.study_directory)):
+                    raise ValueError(
+                        "The adaptive review has changed. Reopen the latest saved fit.")
+                continuation = None
             try:
                 current = _next_child(current, ledger, state, context, decision)
             except (OSError, ValueError, InterruptedError) as error:

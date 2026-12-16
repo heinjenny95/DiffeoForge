@@ -1,5 +1,13 @@
 # Development continuity
 
+## dev280 — review before further pilot comparisons
+
+The [desktop review point](BOUNDED_ADAPTIVE_CORRECTION.md#desktop-review-in-dev280)
+also applies after resuming the first fit's surface checks. A stopped
+comparison can expose the preceding completed fit for a separate visual
+decision. An oversized native display reduction now falls back to bounded
+clustering of the verified source for preview only.
+
 ## dev279 — retry regional checks without repeating completed measurements
 
 The [regional checks](BOUNDED_ADAPTIVE_CORRECTION.md#resuming-regional-checks-in-dev279)
