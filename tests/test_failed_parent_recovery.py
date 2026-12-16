@@ -478,6 +478,7 @@ def test_actual_failed_card_inspects_parent_then_explicitly_prepares_without_run
         "next_step_button",
     ):
         setattr(window, name, QPushButton(name, window))
+    window.interactive_button = ui.interactive_button(window)
     invoked = []
     inspected = []
     window._start_pilot = lambda *a, **k: invoked.append((a, k))
