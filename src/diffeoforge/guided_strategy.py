@@ -371,6 +371,7 @@ def prepare_proposals(snapshot, context):
         context["proposals"] = {}
         context["working_proposals"] = {}
         context["failed_proposals"] = {}
+        context["automatic_correction"] = None
         chosen = _explicit_start(snapshot, context)
         # Two unsuitable fits can still have a clear visual winner. Only the
         # researcher can make that relative choice, including after reopening.
@@ -418,8 +419,10 @@ def prepare_proposals(snapshot, context):
                                                       verified=verified)
                 context["working_proposals"][identifier] = {
                     request: working.propose(parent, request, working_data) for request in requests}
+        from diffeoforge.pilot_auto_correction import offer
         from diffeoforge.pilot_capped_direction import preview as capped_direction
 
+        context["automatic_correction"] = offer(snapshot, context, chosen)
         pending = context.get("starting_fit_choice")
         context["next_area"] = None if pending else _next_area_direction(snapshot, context, chosen)
         next_area = None if any(snapshot.visual_reviews.values()) else context["next_area"]
@@ -1042,6 +1045,7 @@ def _plan_transition(snapshot, action, identifier, *, goal=None):
     # Every separately requested action needs its own declared budget. An old
     # action marker must never leak into an ordinary or newly prepared successor.
     strategy.pop("adaptive_fit", None)
+    strategy.pop("automatic_regions", None)
     strategy["previous"] = dict(directory=str(snapshot.study_directory),
         manifest_sha256=sha256_file(snapshot.study_directory / study.STUDY_MANIFEST))
     history = [*info["history"], dict(**strategy["previous"], outcome="adaptive_" + action)]
@@ -1068,8 +1072,8 @@ def _plan_transition(snapshot, action, identifier, *, goal=None):
         values = guided.adjusted_values(reference["values"], "density", conservative=True)
         preference = None
         phase, goal = "refine", "density"
-    elif action in {"recover", "recover_from_retained", "recover_start"}:
-        bound = action != "recover_from_retained" and isinstance(goal, dict)
+    elif action in {"recover", "recover_from_retained", "recover_start", "auto_correction"}:
+        bound = action in {"recover", "recover_start"} and isinstance(goal, dict)
         if bound and goal.get("reviewed_next") and any(
             snapshot.visual_reviews.get(c.candidate_id) is True
             or not starting_allowed(snapshot, c.candidate_id)
@@ -1077,7 +1081,11 @@ def _plan_transition(snapshot, action, identifier, *, goal=None):
         ):
             raise ValueError("The saved reviews changed. Reopen the next-step guidance.")
         request = goal["request"] if bound else goal or "unsure"
-        if action == "recover_from_retained":
+        if action == "auto_correction":
+            from diffeoforge.pilot_auto_correction import propose
+
+            proposed, strategy["automatic_regions"] = propose(snapshot, identifier, goal)
+        elif action == "recover_from_retained":
             from diffeoforge.guided_failed_parent import trial
 
             proposed = trial(snapshot, identifier, goal, state(snapshot))
@@ -1117,6 +1125,8 @@ def _plan_transition(snapshot, action, identifier, *, goal=None):
         comparison = proposed["anchor"]
         comparison_snapshot = verify_reference(comparison)
         marked, cleared = region_state(snapshot, identifier, target)
+        if action == "auto_correction":
+            marked, cleared = proposed["regions"], False
         if bound and goal["regions"] != marked:
             raise ValueError("The marked areas changed. Reopen the next-step guidance.")
         feedback = capture(comparison_snapshot, comparison["candidate_id"], target, regions=marked)
@@ -1303,7 +1313,8 @@ def transition(snapshot, action, identifier, *, goal=None):
     with study.calibration_verification_scope():
         verified = study.load_reference_calibration_study(snapshot.study_directory)
         wall_seconds = None
-        bounded = action in {"bounded_fit", "replace_failed_comparison", "restart_interrupted"}
+        bounded = action in {"bounded_fit", "replace_failed_comparison", "restart_interrupted",
+                             "auto_correction"}
         if bounded and isinstance(goal, dict):
             goal = dict(goal)
             wall_seconds = goal.pop("wall_seconds", None)

@@ -1,7 +1,7 @@
 """One explicit review destination, independent from selected repair/history fits."""
 
 
-def choose(snapshot, guidance, info):
+def choose(snapshot, guidance, info, *, automatic=None):
     reuse = next((row["common_reuse"] for row in guidance.get("next_forms", {}).values()
                   if row.get("available")
                   and (row.get("common_reuse") or {}).get("mode") in {"review", "feedback"}),
@@ -57,12 +57,12 @@ def choose(snapshot, guidance, info):
              if common_current else "individual")
     from diffeoforge.pilot_form_progress import is_common_check
 
-    direction = guidance.get("fit_direction") or {}
+    direction = automatic or guidance.get("fit_direction") or {}
     repair = next((row for row in completed
                    if row.candidate_id == direction.get("identifier")), None)
     feedback_only = bool(
         scope == "individual" and not is_common_check(info)
-        and direction.get("mode") in {"trial", "density", "return", "inputs"}
+        and (automatic or direction.get("mode") in {"trial", "density", "return", "inputs"})
         and snapshot.plan.pilot_subject_count == 1
         and repair is not None and repair.candidate_id not in snapshot.visual_reviews
         and guidance.get("allowed", {}).get(repair.candidate_id)

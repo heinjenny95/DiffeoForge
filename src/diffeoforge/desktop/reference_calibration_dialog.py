@@ -279,7 +279,7 @@ class _CalibrationStageWorker(QRunnable):
         stage_selection_id: str | None = None,
         provisional_override_id: str | None = None,
         integration_tolerances: Mapping[str, float] | None = None,
-        guided_action: tuple[str, str | None, str | None] | None = None,
+        guided_action: tuple[str, str | None, str | dict | None] | None = None,
     ) -> None:
         super().__init__()
         self.runner = runner
@@ -1711,6 +1711,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self._view_loading = False
         self._view_closed = False
         self._mark_error_action = None
+        self._manual_correction = None
         self._review_saving = False
         self._review_save_loader = PreviewMeshLoader(self)
         self._review_save_loader.loaded.connect(self._review_saved)
@@ -3408,7 +3409,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                     from diffeoforge.desktop.guided_diagnosis import inspect_inputs
 
                     inspect_inputs(self, identifier)
-                elif action == "fit_direction_working":
+                elif action in {"fit_direction_working", "manual_correction"}:
                     if self._guided_footer_goal:
                         self._open_guided_working_fit(*identifier, restore_partial=True)
                     else:
@@ -3424,7 +3425,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 else:
                     goal = getattr(self, "_guided_footer_goal", None)
                     if action in {"adaptive_bounded_fit", "adaptive_replace_failed_comparison",
-                                  "adaptive_restart_interrupted"}:
+                                  "adaptive_restart_interrupted", "adaptive_auto_correction"}:
                         choice = getattr(self, "_guided_footer_time", None)
                         if choice is not None:
                             goal = choice.request(goal)
@@ -4359,7 +4360,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         density_next: bool = False,
         stage_selection_id: str | None = None,
         provisional_override_id: str | None = None,
-        guided_action: tuple[str, str | None, str | None] | None = None,
+        guided_action: tuple[str, str | None, str | dict | None] | None = None,
     ) -> None:
         if self._restoring_search or self._view_loading or self._review_saving:
             raise ValueError("Wait until the saved search has finished loading")
@@ -4471,6 +4472,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             if guided_action and guided_action[0] == "adaptive_extend_bounded"
             else "Checking the retained fit and preparing a new correction with its saved areas…"
             if guided_action and guided_action[0] == "adaptive_replace_failed_comparison"
+            else "Finding areas to improve on the saved fit… Choose Run to start fitting."
+            if guided_action and guided_action[0] == "adaptive_auto_correction"
             else "Preparing the marked-area search… Choose Run to start fitting."
             if guided_action and guided_action[0] in {"adaptive_bounded_fit",
                                                        "adaptive_restart_interrupted"}
@@ -4875,6 +4878,17 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self._pending_screen_review = False
         self._pending_continue_stage = False
         recovery = None
+        if (action and action[0] == "adaptive_auto_correction" and isinstance(action[2], dict)
+                and message.startswith("NoAutomaticRegions:")):
+            # The worker forwards the exception type. Only this verified detection outcome
+            # retires an offer, and only for this dialog and the unchanged review.
+            offer = dict(action[2])
+            offer.pop("wall_seconds", None)
+            reason = message.partition(":")[2].strip()
+            self._manual_correction = (self.study_directory, offer, reason)
+            self._render()
+            self._notify_review_ready(failure=reason)
+            return
         if (action and message.startswith("ReconstructionMaterialUnavailable:")
                 and self._prepared_view and self._prepared_view.snapshot is self._snapshot):
             _, identifier, request = action

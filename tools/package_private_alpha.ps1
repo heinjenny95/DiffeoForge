@@ -14,7 +14,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$SetupName = "DiffeoForge-v271-Windows-CPU-x86_64-Setup.exe"
+$SetupName = "DiffeoForge-v272-Windows-CPU-x86_64-Setup.exe"
 $ManifestName = "private-alpha-manifest.json"
 $SidecarName = "private-alpha-manifest.sha256"
 $ReadmeName = "PRIVATE-ALPHA-README.txt"

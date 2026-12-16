@@ -264,6 +264,36 @@ def render(window, prepared):
     show_cohort(window, prepared.guidance)
 
 
+def _automatic_offer(snapshot, guidance, info):
+    """Keep preparation tied to a rejected fit or a settled, explicit method choice."""
+    offer = guidance.get("automatic_correction")
+    if not offer:
+        return None
+    identifier = offer["identifier"]
+    feedback = guidance.get("feedback", {}).get(identifier) or {}
+    inputs = guidance.get("input_review") or {}
+    preferred = (info["phase"] == "screen" and len(snapshot.candidates) == 2
+                 and guidance.get("provisional_comparison", {}).get("eligible")
+                 and (guidance.get("preference") or {}).get("candidate_id") == identifier
+                 and feedback.get("current_inspected"))
+    if (snapshot.visual_reviews.get(identifier) is not False
+            and not (identifier not in snapshot.visual_reviews and preferred)):
+        return None
+    if (any(snapshot.visual_reviews.values())
+            or not guidance.get("allowed", {}).get(identifier)
+            or any(feedback.get("problem_regions", {}).values())
+            or info["target"] in feedback.get("cleared_region_subjects", ())
+            or (feedback.get("feedback") or {}).get("symptom") in {
+                "alignment", "topology", "view", "gap", "position"}
+            or (inputs.get("identifier") == identifier
+                and inputs.get("decision") == "needs_correction")
+            or feedback.get("needs_direction")
+            or not all(c.status == "completed" for c in snapshot.candidates)
+            or not any(c.candidate_id == identifier for c in snapshot.candidates)):
+        return None
+    return offer
+
+
 def _render(window, prepared):
     from diffeoforge.desktop.pilot_common_model import pin_action, pin_recovery, pin_revision
     from diffeoforge.desktop.reference_calibration_dialog import _set_action_emphasis
@@ -315,9 +345,19 @@ def _render(window, prepared):
     window._guided_common_flow = common_flow
     from diffeoforge.desktop.pilot_review_target import choose as review_target
 
-    review = review_target(snapshot, guidance, info)
+    automatic = None
+    if not (running or method_choice or common_flow or starting_choice or bounded_action
+            or density_pair or guidance.get("guard_failures")
+            or guidance.get("qualification_pending") or guidance.get("common_stage_failures")):
+        automatic = _automatic_offer(snapshot, guidance, info)
+    review = review_target(snapshot, guidance, info, automatic=automatic)
     if method_choice:
         review = None  # Both reviewed fits have their own equally accessible inspection buttons.
+    if review and review["pending"]:
+        automatic = None
+    fallback = getattr(window, "_manual_correction", None)
+    manual = fallback[2] if automatic and fallback and fallback[:2] == (
+        snapshot.study_directory, automatic) else None
     window._guided_review_target = review
     guard_failures = guidance.get("guard_failures", {})
     stopped_probe = bool(guard_failures and bounded_action and bounded_action["closed"]
@@ -393,6 +433,9 @@ def _render(window, prepared):
         else "Check the approved fit with the common model" if accepted_to_common
         else "Suitable fit saved" if optional_choice
         else "Choose a starting fit" if starting_choice and not running
+        else "Review the saved fit" if manual
+        else f"Prepare a correction from the saved {automatic['reference']['method'].title()} fit"
+        if automatic
         else "Review the stopped test" if guard_failures or (
             bounded_action and bounded_action["closed"] and checks_pending)
         else "Finish checks on the saved fit" if checks_pending
@@ -552,6 +595,12 @@ def _render(window, prepared):
         target_note.setObjectName("pilotReviewTarget")
         target_note.setWordWrap(True)
         window.content_layout.addWidget(target_note)
+    if strategy.get("automatic_regions"):
+        note = QLabel("DiffeoForge selected the areas from surface distances. "
+                      "Check the anatomy before accepting the fit.")
+        note.setObjectName("automaticCorrectionAreas")
+        note.setWordWrap(True)
+        effort_layout.addWidget(note)
     if guidance.get('regional_scope'):
         scope_text = guidance['regional_scope']['text']
         if restart:
@@ -646,7 +695,8 @@ def _render(window, prepared):
                 InfoDisclosure("Why this test was prepared", description)
                 if common_flow else description
             )
-    if info["phase"] == "screen" and not guidance.get("fit_direction") and not method_choice:
+    if (info["phase"] == "screen" and not guidance.get("fit_direction")
+            and not method_choice and not automatic):
         why = QLabel(
             "Current uses oriented surfaces; Varifold ignores normal direction. "
             "Inspect each result when ready. You can choose a starting method even if "
@@ -810,7 +860,8 @@ def _render(window, prepared):
                 break
 
     direction_pinned = False
-    direction = None if starting_choice else guidance.get("fit_direction")
+    automatic_pinned = False
+    direction = None if starting_choice or automatic else guidance.get("fit_direction")
     retry_selected = bool(
         advice and direction and direction.get("explicit_start")
         and direction["mode"] == "trial" and not regional_accepted
@@ -857,6 +908,24 @@ def _render(window, prepared):
             window, snapshot, guidance.get("common_recovery"), current_target=info.get("target"),
         )
         pin_revision(window, snapshot, guidance, info.get("target"))
+        if manual:
+            automatic_pinned = pin_action(
+                window, snapshot, "Mark areas on the saved fit", "manual_correction",
+                (automatic["identifier"], automatic["reference"]),
+                "Inspect the saved fit and choose areas to improve. No fitting starts.",
+            )
+            if automatic_pinned:
+                window.status.setText(manual)
+                window.status.show()
+        elif automatic:
+            automatic_pinned = pin_action(
+                window, snapshot, automatic["title"], "adaptive_auto_correction",
+                automatic["identifier"], SEARCH_DESCRIPTION + " Choose Run separately.",
+                goal=automatic,
+            )
+            if automatic_pinned:
+                window.status.setText(automatic["reason"] + " Choose Run to start fitting.")
+                window.status.show()
         if direction and not common_flow and (retry_selected or not (review and review["pending"])):
             mode = direction["mode"]
             if mode == "compare":
@@ -946,7 +1015,7 @@ def _render(window, prepared):
             # Choosing the other method is still explicit on its card. Do not
             # duplicate the selected field's adjustments under another method.
             return
-        if not (direction_pinned or marked_direction):
+        if not (direction_pinned or marked_direction or automatic_pinned):
             _recovery(window, snapshot, candidate, layout, guidance)
             return
         panel = QWidget()
@@ -1063,7 +1132,7 @@ def _render(window, prepared):
                 adaptive_note.hide()
 
     if window._guided_footer_action and window._guided_footer_action[1] in {
-            "adaptive_bounded_fit", "adaptive_restart_interrupted"}:
+            "adaptive_bounded_fit", "adaptive_restart_interrupted", "adaptive_auto_correction"}:
         window._guided_footer_time = CorrectionTime()
         if single_restart:
             window._guided_footer_time.limit.setText("Limit adaptive correction time")
@@ -1074,7 +1143,8 @@ def _render(window, prepared):
     if (info["phase"] == "screen" and len(completed) == len(snapshot.candidates) == 2
             and {screen_methods.get(c.candidate_id) for c in completed} == {"current", "varifold"}
             and not (running or density_pair or starting_choice or guard_failures or common_flow
-                     or checks_pending or direction or guidance.get("working_proposals")
+                     or checks_pending or direction or automatic
+                     or guidance.get("working_proposals")
                      or any(row.get("available") for row in next_forms.values()))):
         from diffeoforge.desktop.pilot_method_comparison import render as compare_methods
 
@@ -1386,6 +1456,10 @@ def _render(window, prepared):
             )
             if not has_fixed_review:
                 inspect = QPushButton("Inspect " + candidate.label + " fit")
+                if (automatic_pinned and automatic["identifier"] == candidate.candidate_id
+                        and automatic["reference"]["directory"] == str(snapshot.study_directory)
+                        and automatic["reference"]["candidate_id"] == candidate.candidate_id):
+                    inspect.setText("Inspect " + candidate.label + " fit and mark areas manually")
                 inspect.setAccessibleName(inspect.text())
                 inspect.setProperty("pilotCandidate", candidate.candidate_id)
                 inspect.clicked.connect(

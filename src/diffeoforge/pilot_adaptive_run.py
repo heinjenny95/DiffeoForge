@@ -403,7 +403,8 @@ def prepare(arguments, *, wall_seconds=None, probe_profile=policy.WIDTH_PROBES):
         wall_seconds=wall_seconds,
         residual_start=residual_start,
         probe_profile=probe_profile,
-        **({"warm_iterations": ORDINARY_WARM_ITERATIONS} if early_warm else {}),
+        **({"warm_iterations": ORDINARY_WARM_ITERATIONS}
+           if early_warm or strategy.get("automatic_regions") else {}),
         execution_profile=PROFILE if fused else None,
         **({"separate_weights": joint or supports_material_terms(recipe, marks)}
            if probe_profile in policy.ITERATIVE_PROFILES else {}),
@@ -486,6 +487,9 @@ def verify_declaration(root, manifest, record):
         policy.validate_weights(decision.get("red_weights"), state.contract)
     if (
         policy.digest(record["guided"]["feedback"]["regions"]) != state.contract["marks_sha256"]
+        or strategy.get("automatic_regions") != context["strategy"].get("automatic_regions")
+        or (strategy.get("automatic_regions") and
+            strategy["automatic_regions"].get("marks_sha256") != state.contract["marks_sha256"])
         or _recipe_identity(recipe) != _recipe_identity(context["strategy"]["regional_recipe"])
         or strategy.get("anchor") != context["seed_reference"]
         or strategy.get("baseline") != decision["seed"]["reference"]

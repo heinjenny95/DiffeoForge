@@ -1,5 +1,15 @@
 # Development continuity
 
+## dev272 — automatic correction without manual marks
+
+An eligible individual **Needs improvement** review now offers
+[automatic area selection](BOUNDED_ADAPTIVE_CORRECTION.md#automatic-area-selection-in-dev272).
+Choosing a method from a settled pair can also prepare this search. The
+pilot preserves that choice separately from anatomical approval. Marks and
+explicit input concerns still take priority. Detection runs during preparation.
+**Run** starts the search. Check dense surfaces for runtime and review both
+the retained fit and the automatic regions before drawing anatomical conclusions.
+
 ## dev271 — adaptive entry from a reviewed ordinary fit
 
 Eligible first corrections now [enter the search directly](BOUNDED_ADAPTIVE_CORRECTION.md#first-marked-correction-in-dev271).

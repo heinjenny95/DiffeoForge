@@ -23,12 +23,20 @@ TARGET = "target.vtk"
 
 
 @pytest.fixture
-def interrupted(action, monkeypatch):
+def interrupted(action, monkeypatch, request):
     """Use a real reserved ledger and real journal, with a synthetic interrupted worker."""
     for row in action.marks:
         row.update(version=pilot_regions.EDIT_VERSION, source_sha256="b" * 64,
                    space="original_mesh_coordinates")
-    first = adaptive.prepare(action.arguments)
+    automatic = getattr(request, "param", False)
+    if automatic:
+        action.arguments["strategy"]["automatic_regions"] = dict(
+            version="automatic-surface-discrepancies-v1", trigger="needs_improvement",
+            review_head="a" * 64, source_sha256="b" * 64, reconstruction_sha256="c" * 64,
+            marks_sha256=policy.digest(action.marks))
+        first = action.prepare_iterative(action.arguments)
+    else:
+        first = adaptive.prepare(action.arguments)
     origin = str(action.base.study_directory)
     action.base.attachment_comparison["guided"] = dict(origin=origin)
     guided.record(first).update(phase="refine", origin=origin, approved=[])
@@ -59,7 +67,8 @@ def interrupted(action, monkeypatch):
 
     stopped = adaptive.run(Cancelled(first.study_directory))
     assert adaptive.finished_reference(stopped) == action.seed
-    assert policy.load_ledger(adaptive.marker(stopped.attachment_comparison)["ledger"]).held == 100
+    held = policy.load_ledger(adaptive.marker(stopped.attachment_comparison)["ledger"]).held
+    assert held == (adaptive.ORDINARY_WARM_ITERATIONS if automatic else 100)
     monkeypatch.setattr(adaptive, "prepare", action.prepare_iterative)
     return stopped
 
@@ -70,10 +79,12 @@ def _save(stopped, seed, marks):
     return guided.next_action(stopped.study_directory, "adaptive_working_start", ID, goal=decision)
 
 
+@pytest.mark.parametrize("interrupted", [False, True], indirect=True, ids=["manual", "auto"])
 @pytest.mark.parametrize("edited", [False, True])
 def test_interrupted_save_prepare_reopens_new_action(action, interrupted, monkeypatch, edited):
     assert restart.preview(interrupted, ID) is None
     original = adaptive.marker(interrupted.attachment_comparison)
+    declaration = deepcopy(guided.record(interrupted)["strategy"].get("automatic_regions"))
     old_root = interrupted.study_directory
     old_ledger = Path(original["ledger"])
     old_files = {path: path.read_bytes() for path in old_ledger.parent.rglob("*")
@@ -113,11 +124,15 @@ def test_interrupted_save_prepare_reopens_new_action(action, interrupted, monkey
     assert state.spent == state.held == 0 and state.remaining == 600
     assert context["seed_reference"] == action.seed
     assert context["feedback"]["regions"] == marks
+    expected = None if edited else declaration
+    assert context["strategy"].get("automatic_regions") == expected
+    assert guided.record(prepared)["strategy"].get("automatic_regions") == expected
+    assert guided.record(interrupted)["strategy"].get("automatic_regions") == declaration
     if edited:
         assert measured and state.baseline["red_errors"] == {"R0": 13.}
     assert not action.launches and not prepared.visual_reviews
     assert prepared.candidates[0].status == "pending" and prepared.candidates[0].attempts == 0
-    assert policy.load_ledger(old_ledger).held == 100
+    assert policy.load_ledger(old_ledger).held == original["plan"]["iterations"]
     assert all(path.read_bytes() == data for path, data in old_files.items())
     pointer = json.loads((old_root / "fit-search-latest.json").read_bytes())
     assert Path(pointer["directory"]) == prepared.study_directory

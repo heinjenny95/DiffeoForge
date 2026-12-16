@@ -1,0 +1,120 @@
+"""Route an unmarked individual review through the protected adaptive search."""
+
+from diffeoforge import pilot_adaptive_native as native
+from diffeoforge import reference_calibration_study as study
+from diffeoforge import reference_guided_pilot as guided
+from diffeoforge.guided_feedback import verify_reference
+from diffeoforge.pilot_adaptive_fit import digest
+from diffeoforge.pilot_form_progress import is_common_check
+from diffeoforge.pilot_input_review import status as input_status
+
+VERSION = "automatic-surface-discrepancies-v1"
+
+
+class NoAutomaticRegions(ValueError):
+    """Detection cannot establish a testable, protected comparison for this review."""
+
+
+def offer(snapshot, context, chosen):
+    """Only offer detection. No geometry work or implicit anatomical review."""
+    info = guided.record(snapshot)
+    strategy = info.get("strategy") or {}
+    if (not info.get("target") or info["phase"] == "joint" or is_common_check(info)
+            or snapshot.plan.pilot_subject_count != 1
+            or snapshot.attachment_comparison.get("regional_objective")
+            or strategy.get("adaptive_fit") or context.get("starting_fit_choice")
+            or context.get("optional_starting_fit_choice") or context.get("method_choice_pending")
+            or any(snapshot.visual_reviews.values())
+            or any(c.status != "completed" for c in snapshot.candidates)):
+        return None
+    methods = snapshot.attachment_comparison["methods"]
+    identifiers = ([chosen["editing_candidate_id"]] if chosen else
+                   [k for k, method in methods.items() if method == context["preferred"]
+                    or len(methods) == 1])
+    if len(identifiers) != 1:
+        return None
+    key = identifiers[0]
+    row = context["feedback"].get(key) or {}
+    preference = bool(chosen and chosen["event"] == "guided_method_preference"
+                      and info["phase"] == "screen" and len(methods) == 2
+                      and key not in snapshot.visual_reviews and row.get("current_inspected")
+                      and context["provisional_comparison"]["eligible"])
+    if not preference and snapshot.visual_reviews.get(key) is not False:
+        return None
+    if (not context["allowed"].get(key) or row.get("starting_fit_choice")
+            or row.get("needs_direction")
+            or snapshot.attachment_comparison.get("early_density_comparison")
+            or info["target"] in row.get("cleared_region_subjects", ())
+            or (row.get("feedback") or {}).get("symptom") in {
+                "alignment", "topology", "view", "gap", "position"}
+            or any(row.get("problem_regions", {}).values())
+            or (chosen and chosen.get("confirm_retention"))):
+        return None
+    ref = row.get("selected")
+    if not ref:
+        from diffeoforge.guided_strategy import _reference
+
+        ref = _reference(snapshot, key)
+    if (ref["method"] != methods[key] or ref["target"] != info["target"]
+            or (chosen and chosen["reference"] != ref)
+            or input_status(snapshot, key, ref) == "needs_correction"):
+        return None
+    seed = verify_reference(ref)
+    if (seed.attachment_comparison.get("regional_objective")
+            or not (native.ordinary_start(seed, ref["candidate_id"], require_export=True)
+                    or native.eligible_seed(seed, ref["candidate_id"]))):
+        return None
+    root, _ = study._search_extension_series(snapshot.study_directory)
+    reviews = study._read_review_journal(root)
+    return dict(identifier=key, title="Prepare automatic correction",
+                reason="Find and test areas with persistent surface error. "
+                       "Dense surfaces can take a long time. A time limit is optional.",
+                reference=ref, version=VERSION,
+                trigger="method_preference" if preference else "needs_improvement",
+                visual_head=reviews[-1]["event_hash"] if reviews else None,
+                review_head=study._load_events(snapshot.study_directory)[-1]["event_hash"])
+
+
+def propose(snapshot, identifier, goal):
+    """Revalidate the review, detect on the retained field, and seal the resulting regions."""
+    from diffeoforge import guided_search, guided_strategy, pilot_auto_regions
+    from diffeoforge.guided_feedback import region_state
+    from diffeoforge.pilot_recovery import feedback_surfaces
+
+    context = guided_strategy.state(snapshot)
+    current = offer(snapshot, context, guided_strategy._explicit_start(snapshot, context))
+    if not current or current != goal or current["identifier"] != identifier:
+        raise ValueError("The review or starting fit changed. Reopen this fit before preparing.")
+    ref = current["reference"]
+    if region_state(snapshot, identifier, ref["target"])[0]:
+        raise ValueError("Use the existing marked areas for this correction.")
+    seed = verify_reference(ref)
+    key = ref["candidate_id"]
+    candidate = next(c for c in seed.candidates if c.candidate_id == key)
+    original, fitted, source_hash, fitted_hash, _ = feedback_surfaces(
+        seed, candidate, ref["target"], [])
+    regions = pilot_auto_regions.detect(
+        original, fitted, source_sha256=source_hash, reconstruction_sha256=fitted_hash,
+        tolerance=ref["values"]["noise_std"] / 4)
+    if not regions:
+        raise NoAutomaticRegions("No consistent local discrepancy found. Inspect the fit or "
+                                 "mark an area to guide a correction. No fit was started.")
+    data = guided_search.inputs(snapshot, identifier, context, regions_override=regions,
+                                allow_continuation=False)
+    if ref["directory"] != str(snapshot.study_directory) or ref["candidate_id"] != identifier:
+        from diffeoforge import guided_working_fit
+
+        parent, data = guided_working_fit.inputs(snapshot, identifier, context, verified=data)
+        proposed = guided_working_fit.propose(parent, "regional:detail", data)
+    else:
+        proposed = guided_search.propose(snapshot, identifier, "regional:detail", data)
+    if (not proposed.get("bounded_fit_available")
+            or proposed.get("anchor") != ref or proposed.get("initialization_reference") != ref
+            or proposed.get("regions") != regions or not proposed.get("regional_recipe")):
+        raise NoAutomaticRegions("Automatic correction cannot use this field safely. Review "
+                                 "the starting fit or mark areas manually.")
+    declaration = dict(version=VERSION, review_head=current["review_head"],
+                       visual_head=current["visual_head"],
+                       trigger=current["trigger"], source_sha256=source_hash,
+                       reconstruction_sha256=fitted_hash, marks_sha256=digest(regions))
+    return proposed, declaration

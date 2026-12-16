@@ -176,6 +176,10 @@ def plan(snapshot, identifier, expected):
     strategy = deepcopy(original["strategy"])
     strategy.update(previous=previous, preference=None, baseline=ref, anchor=ref, control_basis=ref)
     feedback = deepcopy(original["feedback"])
+    if marks != feedback["regions"]:
+        # The detector's declaration identifies only its exact original brushes.
+        # Keep it on the stopped action, never on a manually changed objective.
+        strategy.pop("automatic_regions", None)
     if marks != feedback["regions"] or ref != original["seed_reference"]:
         # Never pass measurements for the initial marks to an edited objective.
         # Joint-surface preparations recapture both directions in adaptive.prepare.

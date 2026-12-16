@@ -122,7 +122,9 @@ def present(window, view, *, preferred_retry):
         buttons["work"] = work[0]
         available.add("work")
     inputs = guidance.get("input_review") or {}
-    identifier = (inputs.get("identifier") or (guidance.get("fit_direction") or {}).get(
+    identifier = (footer[2] if action == "adaptive_auto_correction" else
+                  footer[2][0] if action == "manual_correction" else
+                  inputs.get("identifier") or (guidance.get("fit_direction") or {}).get(
         "identifier") or (view.snapshot.candidates[0].candidate_id
                           if len(view.snapshot.candidates) == 1 else None))
     if _adjustment(window, identifier, guidance):
@@ -173,7 +175,8 @@ def present(window, view, *, preferred_retry):
         route.role == "next" and action in {
             "show_adjustments", "fit_direction_working", "fit_direction_compare",
             "fit_direction_inputs", "adaptive_recover", "adaptive_recover_start",
-            "adaptive_bounded_fit", "adaptive_density_comparison",
+            "adaptive_bounded_fit", "adaptive_density_comparison", "adaptive_auto_correction",
+            "manual_correction",
         }
     )):
         window._pilot_adjustment = _follow_adjustment(window, identifier)

@@ -116,8 +116,6 @@ def capture(snapshot, identifier, target, *, regions=None, joint_surface=False):
     from diffeoforge import reference_calibration_study as study
     from diffeoforge.pilot_regions import measure
     from diffeoforge.reference_attachment_comparison import compare_geometry
-    from diffeoforge.result_report import collect_run_report
-    from diffeoforge.surface_io import load_surface_mesh
 
     regions = (regions if regions is not None
                else snapshot.problem_regions.get(identifier, {}).get(target, []))
@@ -129,6 +127,34 @@ def capture(snapshot, identifier, target, *, regions=None, joint_surface=False):
                 manifest_sha256=sha256_file(snapshot.study_directory / study.STUDY_MANIFEST),
                 binding=study._candidate_review_binding(candidate), target=target, regions=[],
                 baseline=[], global_baseline=measured[target])
+    original, fitted, original_key, _, material_options = feedback_surfaces(
+        snapshot, candidate, target, regions)
+    extra = {}
+    if joint_surface:
+        from diffeoforge.regional_joint_surface import measure as joint_measure
+
+        extra["joint_measurements"] = joint_measure(original, fitted, regions)
+    return dict(
+        **extra,
+        directory=str(snapshot.study_directory),
+        candidate_id=identifier,
+        manifest_sha256=sha256_file(snapshot.study_directory / study.STUDY_MANIFEST),
+        binding=study._candidate_review_binding(candidate),
+        target=target,
+        regions=regions,
+        baseline=measure(original, fitted, regions, **material_options),
+        global_baseline=(candidate.metrics or {}).get("attachment_comparison", {}).get(
+            "subjects", {}).get(target) or compare_geometry(
+                original, fitted, original_key=original_key),
+    )
+
+
+def feedback_surfaces(snapshot, candidate, target, regions):
+    """Load the same verified full-resolution pair for detection and evaluation."""
+    from diffeoforge import reference_calibration_study as study
+    from diffeoforge.result_report import collect_run_report
+    from diffeoforge.surface_io import load_surface_mesh
+
     manifest = study._verify_manifest(snapshot.study_directory)
     row = next(r for r in manifest["inputs"]["subjects"] if r["filename"] == target)
     run = study.calibration_candidate_run_directory(candidate)
@@ -173,25 +199,8 @@ def capture(snapshot, identifier, target, *, regions=None, joint_surface=False):
     if (original_source.metadata.sha256 != row["sha256"]
             or fitted_source.metadata.sha256 != fitted_hash):
         raise ValueError("Regional feedback geometry changed while loading")
-    original, fitted = original_source.geometry, fitted_source.geometry
-    extra = {}
-    if joint_surface:
-        from diffeoforge.regional_joint_surface import measure as joint_measure
-
-        extra["joint_measurements"] = joint_measure(original, fitted, regions)
-    return dict(
-        **extra,
-        directory=str(snapshot.study_directory),
-        candidate_id=identifier,
-        manifest_sha256=sha256_file(snapshot.study_directory / study.STUDY_MANIFEST),
-        binding=study._candidate_review_binding(candidate),
-        target=target,
-        regions=regions,
-        baseline=measure(original, fitted, regions, **material_options),
-        global_baseline=(candidate.metrics or {}).get("attachment_comparison", {}).get(
-            "subjects", {}).get(target) or compare_geometry(
-                original, fitted, original_key=row["sha256"]),
-    )
+    return (original_source.geometry, fitted_source.geometry, row["sha256"], fitted_hash,
+            material_options)
 
 
 def verify(feedback, subjects):

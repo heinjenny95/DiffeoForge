@@ -1,5 +1,42 @@
 # Bounded adaptive correction
 
+## Automatic area selection in dev272
+
+Choose **Needs improvement** on a completed individual fit without drawing
+marks, or choose **Use Current** or **Use Varifold** after inspecting both
+previews. **Prepare automatic correction** becomes the primary action when
+the selected field supports protected adaptive fitting. The pilot still
+requires an explicit choice between unresolved alternatives. Manual marks,
+deliberately cleared areas, alignment or topology concerns, and unresolved
+quality checks keep their own review paths. The original study and existing
+search budgets are unchanged.
+
+Preparation rechecks both review journals and the selected field. It samples
+each full triangle surface twice with fixed seeds, using 12,288 points
+stratified by area per draw. Each point is measured against the opposite
+triangle surface. In each direction the detector considers the largest
+distances above the 90th percentile, a median-based floor and the protection
+tolerance. At least six high-error samples per repeat and connected support
+on multiple faces must persist near a proposed centre. The pilot ranks
+patches by the smaller of the two median high errors. It keeps up to three
+non-overlapping patches with support on both meshes and records their
+original coordinates and reconstructed face identities.
+
+The prepared search binds those regions and their origin to the saved
+field. All candidates use the same areas and separate bidirectional P95
+measurements, including checks on the surrounding surface. Automatic areas
+identify geometric discrepancies. They do not establish anatomical
+correspondence. Inspect the result, especially small projections and gaps.
+If no supported area can be isolated, the pilot offers manual marking.
+Changing areas on an interrupted search starts a separate action and drops
+the previous automatic designation.
+
+**Run** starts the native fit with up to 40 initial iterations and a shared
+limit of 600 across stages. The time limit is optional. Full-resolution
+double-precision tests can be much slower than the initial screen. Each
+line search may evaluate the full surfaces several times. Choosing a method,
+detecting areas and finishing numerical checks never grant anatomical approval.
+
 ## First marked correction in dev271
 
 For a first same-method protected correction, an inspected ordinary

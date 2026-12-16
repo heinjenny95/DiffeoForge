@@ -103,7 +103,8 @@ def context_for_view(window, view, *, invoke=None):
                 "inspect_failed_template": "inputs", "common_retained": "retained",
                 "common_review": "review", "fit_direction_choose_start": "choose_start",
                 "fit_direction_working": "retained", "bounded_retained": "retained",
-                "review_failed_marks": "retained", "show_adjustments": "adjustments"}.get(
+                "review_failed_marks": "retained", "manual_correction": "retained",
+                "show_adjustments": "adjustments"}.get(
                     footer_action)
         if mode:
             offer(mode, facts["next_label"], window.next_step_button.click)
@@ -127,6 +128,15 @@ def context_for_view(window, view, *, invoke=None):
                          and common.get("mode") == "inspect_alignment")
     if failure and not running:
         facts["next_reason"] = failure["message"]
+    elif next_selected and footer_action == "manual_correction":
+        direction = guidance["automatic_correction"]
+        facts["next_reason"] = window.status.text()
+    elif next_selected and footer_action == "adaptive_auto_correction":
+        direction = guidance["automatic_correction"]
+        facts["next_reason"] = direction["reason"]
+        facts["expected_result"] = (
+            f"The saved {direction['reference']['method'].title()} fit remains available. "
+            "Fitting starts only when you choose Run.")
     elif (next_selected and not facts.get("next_reason") and common.get("reason")
           and (inspecting_common or footer_action in {"adaptive_common_continue",
                                                        "common_retained"})):
