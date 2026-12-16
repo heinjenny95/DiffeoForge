@@ -325,6 +325,14 @@ def _render(window, prepared):
                          and bounded_action.get("purpose") in COMPARISONS)
     checks_pending = guidance.get('qualification_pending', {})
     common_failures = guidance.get("common_stage_failures", {})
+    single_restart = (
+        restart and not bounded_action and regional_trial and len(snapshot.candidates) == 1
+        and snapshot.candidates[0].status == "interrupted"
+        and getattr(snapshot, "status", None) != "running"
+        and not (running or checks_pending or guard_failures or common_failures
+                 or common_flow or starting_choice or method_choice or checkpoint_continuation)
+        and (restart.get("kind") == "cancelled_initial_warm" or restart.get("blocked_reason"))
+    )
     window.status.setObjectName("statusWarning" if guard_failures or common_failures else "status")
     window.status.style().unpolish(window.status)
     window.status.style().polish(window.status)
@@ -501,7 +509,9 @@ def _render(window, prepared):
             adaptive_note.setWordWrap(True)
             effort_layout.addWidget(adaptive_note)
     elif regional_trial and not guard_failures and type(iterations) is int and iterations > 0:
-        if checkpoint:
+        if single_restart:
+            text = f"Interrupted single local fit · limit {iterations:,} iterations"
+        elif checkpoint:
             total = checkpoint["total_iterations"]
             text = (
                 f"Local continuation · up to {iterations:,} more iterations. "
@@ -820,7 +830,21 @@ def _render(window, prepared):
                             and direction["request"]["goal"] == "regional")
     offers = guidance.get("density_comparisons", {})
     optional_density = None
-    if method_choice and not running:
+    if single_restart:
+        label = "Retry single local fit now"
+        if type(iterations) is int and iterations > 0:
+            label += f" · up to {iterations:,} iterations"
+        window.start_button.setText(label)
+        window.start_button.setToolTip("Rerun the single test with its original settings.")
+        if restart.get("blocked_reason"):
+            window.status.setText(restart["blocked_reason"])
+        else:
+            pin_action(window, snapshot, "Prepare adaptive correction",
+                       "adaptive_restart_interrupted", interrupted[0].candidate_id,
+                       SEARCH_DESCRIPTION + " Choose Run separately.", goal=restart)
+            window.status.setText("Prepare a new search from the saved fit and marks, then choose "
+                                  "Run. The interrupted test stays stopped.")
+    elif method_choice and not running:
         comparison = guidance["provisional_comparison"]
         reason = ("Both fits need improvement. Which method better preserved the overall shape "
                   "and the projections that matter to you? " + (
@@ -1041,6 +1065,8 @@ def _render(window, prepared):
     if window._guided_footer_action and window._guided_footer_action[1] in {
             "adaptive_bounded_fit", "adaptive_restart_interrupted"}:
         window._guided_footer_time = CorrectionTime()
+        if single_restart:
+            window._guided_footer_time.limit.setText("Limit adaptive correction time")
         window.content_layout.addWidget(window._guided_footer_time)
 
     # Once a starting method is chosen, its own recovery or continuation takes over.
@@ -1645,7 +1671,9 @@ def _recovery(window, snapshot, candidate, layout, guidance, *, optional=False,
             + (f"Keep all fitting settings; allow up to {proposed['optimization_iterations']} "
                "new iterations from that saved field, with new optimizer history. "
                if proposed['numerical_extension'] else "")
-            + ("Prepare one protected regional test, then inspect it. Regional constraints "
+            + ("Compare settings within one shared iteration budget. Review the best saved fit. "
+               if state["bounded"] else
+               "Prepare one protected regional test, then inspect it. Regional constraints "
                "remain explicit; a shared cohort objective needs separate validation. "
                if proposed['goal'] == 'regional' else
                f"Prepare one test here, then inspect it. If suitable: "

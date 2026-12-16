@@ -22,6 +22,7 @@ from diffeoforge.atomic_io import write_text_safely
 from diffeoforge.mesh import sha256_file
 
 MAX_WALL_SECONDS = 7 * 24 * 3600
+ORDINARY_WARM_ITERATIONS = 40
 _EXTENSION_DIRECTORY = "extension-300"
 _LATEST_SEARCH = "fit-search-latest.json"
 _POINTER_LIMIT = 4 * 1024 * 1024
@@ -313,8 +314,9 @@ def prepare(arguments, *, wall_seconds=None, probe_profile=policy.WIDTH_PROBES):
     from diffeoforge import regional_joint_surface as joint_surface
 
     joint = strategy["regional_recipe"].get("joint_surface") == joint_surface.VERSION
+    early_warm = not joint and field.get("reviewed_ordinary_export", False)
     identity_keys = ("directory", "candidate_id", "manifest_sha256", "binding", "target")
-    if joint or any(incoming.get(key) != ref[key] for key in identity_keys):
+    if joint or early_warm or any(incoming.get(key) != ref[key] for key in identity_keys):
         from diffeoforge.pilot_recovery import capture
 
         refreshed = capture(
@@ -401,6 +403,7 @@ def prepare(arguments, *, wall_seconds=None, probe_profile=policy.WIDTH_PROBES):
         wall_seconds=wall_seconds,
         residual_start=residual_start,
         probe_profile=probe_profile,
+        **({"warm_iterations": ORDINARY_WARM_ITERATIONS} if early_warm else {}),
         execution_profile=PROFILE if fused else None,
         **({"separate_weights": joint or supports_material_terms(recipe, marks)}
            if probe_profile in policy.ITERATIVE_PROFILES else {}),
@@ -412,7 +415,7 @@ def prepare(arguments, *, wall_seconds=None, probe_profile=policy.WIDTH_PROBES):
         contract,
         red_errors=red_errors,
         regions=marks,
-        **({"recipe": recipe} if joint else {}),
+        **({"recipe": recipe} if joint or early_warm else {}),
     )
     if pairs is not None:
         baseline["red_directions"] = pairs

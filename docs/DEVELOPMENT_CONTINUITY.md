@@ -1,5 +1,14 @@
 # Development continuity
 
+## dev271 — adaptive entry from a reviewed ordinary fit
+
+Eligible first corrections now [enter the search directly](BOUNDED_ADAPTIVE_CORRECTION.md#first-marked-correction-in-dev271).
+The pilot can keep both original and reconstruction marks on the selected
+frozen field. It checks up to 40 initial iterations within the existing 600.
+After a cancelled single trial, **Prepare adaptive correction** creates a
+separate action. **Run** remains explicit. Previously prepared searches and
+the single-trial retry keep their own budgets and settings.
+
 ## dev270 — local movement before a plateau
 
 New adaptive corrections use [width-local-v7](BOUNDED_ADAPTIVE_CORRECTION.md#movement-width-coverage-in-dev270).

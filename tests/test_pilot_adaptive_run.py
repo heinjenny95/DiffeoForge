@@ -792,6 +792,8 @@ def test_real_batch_prepares_declared100_without_dispatch_or_source_rewrites(tmp
         prefix_sha256=None,
         native_receipt_sha256=h("separately-tested-guard"),
     )
+    # This fixture represents a guarded field, without ordinary native exports.
+    monkeypatch.setattr(native, "ordinary_start", lambda *_: False)
     monkeypatch.setattr(native, "inspect_field", lambda *_: field)
 
     def baseline(_snapshot, _identifier, contract, *, red_errors, regions):

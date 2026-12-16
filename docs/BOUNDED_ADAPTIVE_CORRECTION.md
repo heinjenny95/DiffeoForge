@@ -1,5 +1,27 @@
 # Bounded adaptive correction
 
+## First marked correction in dev271
+
+For a first same-method protected correction, an inspected ordinary
+GradientAscent export can seed a new adaptive search. This includes a single
+problem area or a mixture of original and reconstruction marks. Preparation
+checks the normal completion, frozen template and ordered controls, source
+binding and material frame. It remeasures both surface directions for every
+problem area. The export remains a reference with no native acceptance claim.
+
+These new searches use blocks of up to 40 iterations on the selected field
+within the shared 600-iteration ceiling. The existing policy compares controls,
+movement width and weights against a matched reference. Each problem area
+keeps its own measurements. Fixed regions, surrounding surfaces and numerical
+checks still constrain selection. An incompatible material frame or a missing
+measurement direction keeps the existing protected single-test route.
+
+For a cancelled first single test, the pilot checks the terminal cancellation,
+absence of pending checks and the exact inspected source and marks again
+before preparing a separate search. Partial output is never a seed. Retrying
+the original single test remains a separate choice. Preparation starts no
+optimizer and records no anatomical approval.
+
 ## CUDA execution
 
 New iterative Varifold corrections on CUDA with KeOps seal the

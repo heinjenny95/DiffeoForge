@@ -63,6 +63,31 @@ def prepare_pilot_view(directory: Path, snapshot=None, *, local_worker=False) ->
         )
 
 
+def _interrupted_offer(snapshot, info, guidance, *, busy):
+    """Verify a possible new preparation on the view worker, before rendering."""
+    if (busy or getattr(snapshot, "status", None) == "running"
+            or len(snapshot.candidates) != 1 or snapshot.candidates[0].status != "interrupted"
+            or guidance.get("qualification_pending") or guidance.get("guard_failures")
+            or guidance.get("common_stage_failures")):
+        return None
+    bounded = guidance.get("bounded_adaptive")
+    if bounded:
+        if (not bounded["closed"] or not bounded.get("recommendation")
+                or bounded.get("resume_checks") or bounded.get("extension")):
+            return None
+    else:
+        strategy = info.get("strategy") or {}
+        recipe = strategy.get("regional_recipe") or {}
+        if (info["phase"] != "refine" or info.get("goal") != "regional"
+                or not snapshot.attachment_comparison.get("regional_objective")
+                or strategy.get("adaptive_fit") or strategy.get("optimization")
+                or recipe.get("phase") != "initial_warm" or recipe.get("residual") is not False):
+            return None
+    from diffeoforge.pilot_interrupted_correction import preview
+
+    return preview(snapshot, snapshot.candidates[0].candidate_id)
+
+
 def _guidance(snapshot, manifest, *, local_worker=False):
     from diffeoforge import pilot_execution_recovery
     from diffeoforge.guided_strategy import prepare_proposals, state
@@ -140,16 +165,10 @@ def _guidance(snapshot, manifest, *, local_worker=False):
             identifier = snapshot.candidates[0].candidate_id
             if (context["guard_failures"].get(identifier) or {}).get("verified"):
                 result["replacement_comparison"] = preview(snapshot, identifier)
-        bounded = result["bounded_adaptive"]
-        if (bounded and bounded["closed"] and bounded.get("recommendation")
-                and len(snapshot.candidates) == 1 and snapshot.candidates[0].status == "interrupted"
-                and not (locked or qualification or context["guard_failures"]
-                         or bounded.get("resume_checks") or bounded.get("extension"))):
-            from diffeoforge.pilot_interrupted_correction import preview
-
-            identifier = snapshot.candidates[0].candidate_id
-            result["interrupted_correction"] = preview(snapshot, identifier)
         result['qualification_pending'] = context['qualification_pending']
+        restart = _interrupted_offer(snapshot, info, result, busy=locked or local_worker)
+        if restart:
+            result["interrupted_correction"] = restart
         declaration = snapshot.attachment_comparison.get('regional_objective')
         if declaration:
             from diffeoforge.pilot_region_scope import summary

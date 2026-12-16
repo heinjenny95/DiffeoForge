@@ -11,12 +11,82 @@ from diffeoforge import reference_guided_pilot as guided
 from diffeoforge.mesh import sha256_file
 
 
+def _cancelled_warm(snapshot, identifier, events):
+    """Offer a fresh search on the inspected ordinary seed, never on a partial field."""
+    from diffeoforge import pilot_adaptive_native as native
+    from diffeoforge.guided_feedback import _same_source
+    from diffeoforge.pilot_execution_recovery import LOCK
+    from diffeoforge.pilot_iteration_effort import review_checkpoint
+    from diffeoforge.pilot_multiscale_failure import EXECUTION_CANCELLED
+    from diffeoforge.regional_material_frame import warm_start_requires_residual
+
+    record = snapshot.attachment_comparison
+    info = guided.record(snapshot) or {}
+    strategy = deepcopy(info.get("strategy") or {})
+    recipe = strategy.get("regional_recipe") or {}
+    root = snapshot.study_directory
+    lock = root / LOCK
+    if (info.get("version") != guided.ADAPTIVE_VERSION or info.get("phase") != "refine"
+            or info.get("goal") != "regional" or not record.get("regional_objective")
+            or snapshot.plan.pilot_subject_count != 1 or recipe.get("phase") != "initial_warm"
+            or any(key in strategy for key in (
+                "adaptive_fit", "optimization", "regional_continuation"))
+            or lock.exists() or lock.is_symlink() or len(events) < 2):
+        return None
+    start, stop = events[-2:]
+    candidate = snapshot.candidates[0]
+    if (start["event"] != "candidate_started" or stop["event"] != "candidate_interrupted"
+            or start.get("qualification_only") is not False or start.get("iteration_offset") != 0
+            or stop.get("error") != EXECUTION_CANCELLED or "phase" in stop
+            or "completed_native_fit" in stop or not start.get("run_directory")
+            or stop.get("run_directory") != start["run_directory"]
+            or any(row.get("stage_id") != snapshot.current_stage.stage_id
+                   or row.get("candidate_id") != identifier
+                   or row.get("attempt") != candidate.attempts for row in (start, stop))
+            or root / start["run_directory"] != candidate.run_directory):
+        return None
+    # The checkpoint belongs only to the cancelled single trial. Keep that
+    # manifest intact and let the successor declare its own effort contract.
+    checkpoint = review_checkpoint(recipe)
+    if checkpoint and record["iterations"] != checkpoint["first_iterations"]:
+        return None
+    recipe.pop("review_checkpoint", None)
+    ref = strategy.get("baseline")
+    feedback = info.get("feedback") or {}
+    marks = feedback.get("regions")
+    if (not native.ordinary_warm_recipe(recipe) or not ref
+            or any(ref != other for other in (recipe.get("protection_reference"),
+                    strategy.get("anchor"), strategy.get("control_basis"),
+                    (record.get("refinement") or {}).get("reference")))
+            or record.get("source_directory") != info["origin"]
+            or feedback.get("regions_cleared")
+            or any(feedback.get(key) != ref[key] for key in (
+                "directory", "candidate_id", "manifest_sha256", "binding", "target"))
+            or not adaptive.eligible(dict(
+                goal=info["goal"], regions=marks, reference=ref,
+                method=record["methods"][identifier], regional_recipe=recipe))
+            or not adaptive.has_bidirectional_baseline(marks, feedback["baseline"])):
+        return None
+    seed = _same_source(snapshot, ref)
+    if (not native.ordinary_start(seed, ref["candidate_id"])
+            or warm_start_requires_residual(seed, ref["candidate_id"], snapshot)):
+        return None
+    offer = dict(kind="cancelled_initial_warm", interrupted_sha256=stop["event_hash"],
+                 seed_sha256=policy.digest(ref), marks_sha256=policy.digest(marks),
+                 preparation_sha256=sha256_file(root / study.STUDY_MANIFEST))
+    context = dict(source_directory=info["origin"],
+                   source_manifest_sha256=record["source_manifest_sha256"],
+                   strategy=strategy, feedback=feedback, approved=info["approved"],
+                   seed_reference=ref, goal=info["goal"])
+    return offer, context, ref, marks
+
+
 def _verified(snapshot, identifier):
-    """Only an explicit post-stop selection can bind the next preparation."""
+    """A reserved search still requires an explicit post-stop selection."""
     from diffeoforge.reference_qualification_resume import pending
 
     mark = adaptive.marker(snapshot.attachment_comparison)
-    if (not mark or len(snapshot.candidates) != 1
+    if (len(snapshot.candidates) != 1
             or snapshot.candidates[0].candidate_id != identifier
             or snapshot.candidates[0].status != "interrupted" or pending(snapshot)):
         return None
@@ -25,6 +95,10 @@ def _verified(snapshot, identifier):
     if pointer.exists() or pointer.is_symlink():
         return None
     events = study._load_events(root)
+    if mark is None:
+        return _cancelled_warm(snapshot, identifier, events)
+    if not mark:
+        return None
     end = adaptive._current_finish(events)
     if not end or events[-1]["event"] != "guided_starting_fit_selected":
         return None

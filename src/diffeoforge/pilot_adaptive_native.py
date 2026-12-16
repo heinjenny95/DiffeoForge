@@ -81,7 +81,7 @@ def basis_sha256(points):
 
 
 def ordinary_start(snapshot, identifier):
-    """An inspected ordinary pilot field can initialize a new guarded joint action."""
+    """Cheap structural check for a frozen, ordinary single-specimen field."""
     from diffeoforge.config import load_config
 
     try:
@@ -99,8 +99,28 @@ def ordinary_start(snapshot, identifier):
         return False
 
 
+def ordinary_warm_recipe(recipe):
+    """Allow the first protected correction on the same inspected field only."""
+    if not isinstance(recipe, dict):
+        return False
+    tolerance = recipe.get("protection_tolerance")
+    return (
+        recipe.get("version") == "protected-local-v7"
+        and recipe.get("phase") == "initial_warm"
+        and recipe.get("residual") is False
+        and recipe.get("guide_noise") is None
+        and recipe.get("symptom") not in {"gap", "position"}
+        and type(tolerance) in (int, float) and math.isfinite(tolerance) and tolerance > 0
+        and not any(recipe.get(key) for key in (
+            "guides", "joint_surface", "joint_widths", "protected_capture",
+            "previous_focus_regions", "review_checkpoint", "whole_surface_contrast",
+        ))
+    )
+
+
 def inspect_start(snapshot, identifier, recipe):
-    if not recipe.get("joint_surface") or not ordinary_start(snapshot, identifier):
+    joint = recipe.get("joint_surface")
+    if (not joint and not ordinary_warm_recipe(recipe)) or not ordinary_start(snapshot, identifier):
         return inspect_field(snapshot, identifier)
     from diffeoforge import reference_calibration_study as study
     from diffeoforge.guided_density import controls_for
@@ -108,6 +128,8 @@ def inspect_start(snapshot, identifier, recipe):
     from diffeoforge.regional_evaluation import field_inputs
 
     ref = reference(snapshot, identifier)
+    if not joint and recipe.get("protection_reference") != ref:
+        raise ValueError("The inspected field differs from the marked starting fit")
     candidate = next(c for c in snapshot.candidates if c.candidate_id == identifier)
     run = study.calibration_candidate_run_directory(candidate)
     data = field_inputs(run, None)

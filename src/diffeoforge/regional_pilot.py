@@ -570,8 +570,16 @@ def proposal(snapshot, identifier, data, *, symptom=None):
     if retention and (not retention["available"] or not retention["automatic_start_allowed"]):
         available = False
         blocked = retention["reason"]
-    from diffeoforge.pilot_adaptive_native import eligible_seed, ordinary_start
-    from diffeoforge.pilot_adaptive_run import eligible, has_bidirectional_baseline
+    from diffeoforge.pilot_adaptive_native import (
+        eligible_seed,
+        ordinary_start,
+        ordinary_warm_recipe,
+    )
+    from diffeoforge.pilot_adaptive_run import (
+        ORDINARY_WARM_ITERATIONS,
+        eligible,
+        has_bidirectional_baseline,
+    )
 
     selected_parent = data["references"].get(seed["directory"])
     if selected_parent is None and Path(seed["directory"]).resolve() == snapshot.study_directory:
@@ -579,7 +587,13 @@ def proposal(snapshot, identifier, data, *, symptom=None):
     bounded_seed = bool(selected_parent is not None and seed.get("candidate_id")
                         and (eligible_seed(selected_parent, seed["candidate_id"])
                              or (joint and ordinary_start(selected_parent, seed["candidate_id"]))))
-    bounded_available = available and bounded_seed and eligible(
+    # Keep the original protected checkpoint if a new ordinary-field route
+    # fails its material-frame or two-direction checks below.
+    early_warm = (not bounded_seed and selected_parent is not None
+                  and seed.get("candidate_id") and ordinary_warm_recipe(recipe)
+                  and recipe.get("protection_reference") == seed
+                  and ordinary_start(selected_parent, seed["candidate_id"]))
+    bounded_available = available and bool(bounded_seed or early_warm) and eligible(
         dict(goal="regional", regions=marked, method=method, reference=seed, regional_recipe=recipe)
     )
     bounded_note = ""
@@ -624,7 +638,7 @@ def proposal(snapshot, identifier, data, *, symptom=None):
     inherited = getattr(snapshot, "attachment_comparison", {}).get("iterations", 120)
     effort = regional_allowance(recipe, marked, inherited)
     checkpoint = None
-    if available and not bounded_seed:
+    if available and not bounded_seed and not bounded_available:
         prior = next((c for c in getattr(selected_parent, "candidates", ())
                       if c.candidate_id == seed.get("candidate_id")), None)
         checkpoint = legacy_checkpoint(recipe, effort["maximum_iterations"], prior)
@@ -636,6 +650,11 @@ def proposal(snapshot, identifier, data, *, symptom=None):
             f"and surface checks pass, review whether to use the rest of the "
             f"{checkpoint['total_iterations']}-iteration allowance. "
         )
+    elif early_warm and bounded_available:
+        bounded_note = (f"Start with up to {ORDINARY_WARM_ITERATIONS} iterations. "
+                        "Compare settings on the same marked areas within the shared "
+                        "600-iteration budget.")
+        reason += bounded_note + " "
     else:
         reason += (
             f"Allow up to {effort['maximum_iterations']} iterations for this local test. "
