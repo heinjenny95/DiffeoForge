@@ -9,6 +9,10 @@ SEARCH_DESCRIPTION = (
     "The pilot tests control points, movement widths and red-area weights. "
     "If progress slows, it can start another round within the same 600 iterations."
 )
+LOCAL_SCOPE = (
+    "The starting deformation stays fixed. The pilot fits the automatically detected areas "
+    "locally, limits movement elsewhere and checks the whole surface after fitting."
+)
 
 COMPARISONS = {
     "baseline_probe": "Starting control points",
@@ -18,6 +22,12 @@ COMPARISONS = {
     "weight_probe": "Increase weight on red areas",
     "refine_probe": "Compare red-area weights",
 }
+
+
+def automatic_local(info):
+    """Use the prepared trial's own declaration, never the current device or next offer."""
+    areas = ((info or {}).get("strategy") or {}).get("automatic_regions")
+    return isinstance(areas, dict) and areas.get("local_residual") is True
 
 
 def _iterative_phase(progress):

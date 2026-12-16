@@ -153,7 +153,7 @@
           "additionalProperties": false,
           "required": ["profile", "scale_reference", "ratios", "sources"],
           "properties": {
-            "execution_profile": {"const": "fused-varifold-f64-v1"},
+            "execution_profile": {"enum": ["fused-varifold-f64-v1", "local-residual-varifold-f64-v2"]},
             "python_child_isolation": {"enum": [
               {"version": "bounded-child-pythonpath-isolation-v1"}
             ]},

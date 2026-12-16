@@ -1,5 +1,26 @@
 # Bounded adaptive correction
 
+## Local residual in dev273
+
+For a new automatic single-specimen Varifold correction on the guarded
+Float64 CUDA/KeOps path, the first trial fixes the saved deformation,
+starts an additional field at zero on the existing control grid and fits
+the detected patches while protecting the surrounding shape. The local
+objective includes regularization and omits the whole-surface Varifold
+term during optimization. Its values cannot be compared directly to those
+of a whole-surface fit. The matched control replaces the initial warm trial
+within the same 600-iteration budget. Subsequent comparisons can vary control
+density, movement width and patch weights according to the measured response.
+
+The full reconstruction and the original surface remain available for
+independent evaluation. For P95 and P99 separately, take the larger of the
+two whole-surface measurements. Neither may exceed the corresponding value
+on the starting field for automatic selection. The regional, protection and
+numerical checks also apply. A failed trial stays available for inspection.
+Only the reviewer can approve anatomy. Export and full checks can still take
+minutes after the optimizer stops. Manual marks, other runtimes and saved
+actions retain their declared fitting method.
+
 ## Automatic area selection in dev272
 
 Choose **Needs improvement** on a completed individual fit without drawing

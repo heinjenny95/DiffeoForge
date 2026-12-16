@@ -66,13 +66,27 @@ def offer(snapshot, context, chosen):
         return None
     root, _ = study._search_extension_series(snapshot.study_directory)
     reviews = study._read_review_journal(root)
+    local = _local_runtime(seed, ref)
     return dict(identifier=key, title="Prepare automatic correction",
-                reason="Find and test areas with persistent surface error. "
-                       "Dense surfaces can take a long time. A time limit is optional.",
+                reason=("Keep the starting fit fixed. Fit local errors and protect the "
+                        "surroundings, then check the whole surface." if local else
+                        "Find and test areas with persistent surface error. "
+                        "Dense surfaces can take a long time. A time limit is optional."),
+                local_residual=local,
                 reference=ref, version=VERSION,
                 trigger="method_preference" if preference else "needs_improvement",
                 visual_head=reviews[-1]["event_hash"] if reviews else None,
                 review_head=study._load_events(snapshot.study_directory)[-1]["event_hash"])
+
+
+def _local_runtime(seed, ref):
+    from diffeoforge.config import load_config
+
+    if ref["method"] != "varifold":
+        return False
+    c = next(c for c in seed.candidates if c.candidate_id == ref["candidate_id"])
+    runtime = load_config(c.config_path)["runtime"]
+    return runtime.get("device") == "cuda" and runtime.get("kernel_backend") == "keops"
 
 
 def propose(snapshot, identifier, goal):
@@ -115,6 +129,7 @@ def propose(snapshot, identifier, goal):
                                  "the starting fit or mark areas manually.")
     declaration = dict(version=VERSION, review_head=current["review_head"],
                        visual_head=current["visual_head"],
+                       local_residual=current["local_residual"],
                        trigger=current["trigger"], source_sha256=source_hash,
                        reconstruction_sha256=fitted_hash, marks_sha256=digest(regions))
     return proposed, declaration

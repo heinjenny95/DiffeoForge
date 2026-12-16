@@ -186,6 +186,10 @@ def propose(state):
         return stage("continue", best, "Continue the selected fit with its saved weights.",
                      limit=policy.EXTENSION_ITERATIONS)
     if not stages:
+        if "global_limits" in contract:
+            # The fixed-prefix baseline is itself the first matched control.
+            index = 1
+            return stage("baseline_probe", best, "Fit local errors on the original control grid.")
         return stage("warm", best, "Measure progress with the starting settings.",
                      limit=contract["warm_iterations"])
 

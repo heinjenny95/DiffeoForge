@@ -123,9 +123,11 @@ def render_starting_choice(window, identifier, layout, data):
 
 def prepare_context(snapshot, identifier, *, common_origin=None):
     """Called in the existing background viewer preparation scope."""
+    from diffeoforge.desktop.pilot_adaptive_display import automatic_local
     from diffeoforge.desktop.reference_calibration_dialog import collect_calibration_qc_pairs
     from diffeoforge.desktop.saved_fit_comparison import common_seed_source, trial_label
     from diffeoforge.guided_feedback import common_review, presentation, verify_reference
+    from diffeoforge.reference_guided_pilot import record
 
     data = presentation(snapshot, identifier)
     if data and common_origin is not None:
@@ -147,6 +149,8 @@ def prepare_context(snapshot, identifier, *, common_origin=None):
         data["require_fit_decision"] = identifier not in snapshot.visual_reviews
         data["recorded_suitability"] = snapshot.visual_reviews.get(identifier)
         return data
+    if data and automatic_local(record(snapshot)):
+        data["automatic_local_residual"] = True
     if data and data["comparison"]:
         from diffeoforge.desktop.pilot_area_progress import review_summary
 

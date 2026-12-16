@@ -20,9 +20,11 @@ from PySide6.QtWidgets import (
 from diffeoforge.desktop.info_disclosure import InfoDisclosure
 from diffeoforge.desktop.pilot_adaptive_display import (
     COMPARISONS,
+    LOCAL_SCOPE,
     SEARCH_DESCRIPTION,
     CorrectionTime,
     adaptive_phase,
+    automatic_local,
     describe_limit,
     show_search_step,
 )
@@ -189,6 +191,17 @@ def _locked_view(window, snapshot, guidance, running):
         window.content_layout.addWidget(button)
 
 
+def _show_automatic_scope(layout, info):
+    if not (info.get("strategy") or {}).get("automatic_regions"):
+        return
+    note = QLabel(LOCAL_SCOPE if automatic_local(info) else
+                  "DiffeoForge selected the areas from surface distances. "
+                  "Check the anatomy before accepting the fit.")
+    note.setObjectName("automaticCorrectionAreas")
+    note.setWordWrap(True)
+    layout.addWidget(note)
+
+
 def _adaptive_checks_view(window, info, action, running):
     """Keep the original Start dispatch, but never offer the retained fit as this test."""
     from diffeoforge.desktop.reference_calibration_dialog import _set_action_emphasis
@@ -210,6 +223,7 @@ def _adaptive_checks_view(window, info, action, running):
     scope.setObjectName("pilotScope")
     scope.setWordWrap(True)
     window.content_layout.addWidget(scope)
+    _show_automatic_scope(window.content_layout, info)
     deadline = action["deadline_unix"]
     if deadline is not None:
         deadline = datetime.fromtimestamp(deadline).strftime("%d %b %Y, %H:%M:%S")
@@ -321,6 +335,7 @@ def _render(window, prepared):
     regional_trial = bool(snapshot.attachment_comparison.get("regional_objective"))
     iterations = snapshot.attachment_comparison.get("iterations")
     strategy = info.get("strategy") or {}
+    local_trial = automatic_local(info)
     checkpoint = (strategy.get("regional_recipe") or {}).get("review_checkpoint")
     checkpoint_continuation = bool(checkpoint and strategy.get("optimization"))
     pending_choice = guidance.get("starting_fit_choice")
@@ -504,6 +519,7 @@ def _render(window, prepared):
         effort_layout = QVBoxLayout(previous_effort)
         window.content_layout.addWidget(InfoDisclosure(
             f"Individual correction · Test {info['screen_trials_spent']}", previous_effort))
+    _show_automatic_scope(effort_layout, info)
     if bounded_action:
         extension_from = bounded_action.get("extension_from")
         effort_label = (
@@ -595,12 +611,6 @@ def _render(window, prepared):
         target_note.setObjectName("pilotReviewTarget")
         target_note.setWordWrap(True)
         window.content_layout.addWidget(target_note)
-    if strategy.get("automatic_regions"):
-        note = QLabel("DiffeoForge selected the areas from surface distances. "
-                      "Check the anatomy before accepting the fit.")
-        note.setObjectName("automaticCorrectionAreas")
-        note.setWordWrap(True)
-        effort_layout.addWidget(note)
     if guidance.get('regional_scope'):
         scope_text = guidance['regional_scope']['text']
         if restart:
@@ -683,7 +693,7 @@ def _render(window, prepared):
             }[comparison] + " Inspect the two fits before choosing one.")
             conclusion.setWordWrap(True)
             window.content_layout.addWidget(conclusion)
-    if (info.get("goal") and not density_pair and not regional_accepted
+    if (info.get("goal") and not density_pair and not regional_accepted and not local_trial
             and not approved_common_revision and not guard_failures and not checks_pending):
         from diffeoforge.pilot_recovery import DESCRIPTIONS
 
@@ -754,9 +764,10 @@ def _render(window, prepared):
     can_run = bool(pending) and not failure_inspection
     if bounded_action:
         can_run = can_run and not bounded_action["closed"] and not checks_pending
+        action_name = "adaptive local correction" if local_trial else "adaptive correction"
         window.start_button.setText(
             "Run +300 continuation" if bounded_action.get("extension_from") else
-            f"Run adaptive correction · ≤{bounded_action['total']} total iterations")
+            f"Run {action_name} · ≤{bounded_action['total']} total iterations")
     elif regional_trial and can_run and not (resume_checks or common_flow or retry_blocked):
         window.start_button.setText(
             "Run local continuation" if checkpoint_continuation else
@@ -1352,7 +1363,8 @@ def _render(window, prepared):
             starting = QLabel(guidance["common_capacity_start"])
             starting.setWordWrap(True)
             layout.addWidget(starting)
-        elif initialization and not start_note and candidate.candidate_id not in guard_failures:
+        elif (initialization and not start_note and candidate.candidate_id not in guard_failures
+              and not (local_trial and initialization.get("initialization") == "residual")):
             starting = QLabel(
                 "Starting from your saved fitted shape; optimizer history starts anew."
                 if initialization.get("initialization") == "learned"

@@ -151,6 +151,7 @@ def create_contract(
     probe_profile=None,
     separate_weights=False,
     execution_profile=None,
+    global_limits=None,
 ):
     """Declare a NEW action, not a replacement contract for a prepared/running fit.
 
@@ -201,12 +202,19 @@ def create_contract(
         raise ValueError("Independent red weights require an iterative search")
     if iterative_search(contract):
         contract["separate_weights"] = separate_weights
-    if execution_profile is not None:
-        from diffeoforge.reference_varifold import PROFILE
+    if execution_profile is not None or global_limits is not None:
+        from diffeoforge.reference_varifold import LOCAL_PROFILE, PROFILE
 
-        if not iterative_search(contract) or execution_profile != PROFILE:
+        if not iterative_search(contract) or execution_profile not in (PROFILE, LOCAL_PROFILE):
             raise ValueError("Unsupported adaptive execution profile")
         contract["execution_profile"] = execution_profile
+        if execution_profile == LOCAL_PROFILE:
+            if not isinstance(global_limits, dict) or set(global_limits) != {"p95", "p99"}:
+                raise ValueError("Local probes require whole-surface P95 and P99 limits")
+            contract["global_limits"] = {
+                k: _number(global_limits[k], k) for k in ("p95", "p99")}
+        elif global_limits is not None:
+            raise ValueError("Whole-surface limits belong to the local profile")
     if residual_start:
         if residual_start is not True or extension_of is not None:
             raise ValueError("Only a new adaptive action can start with a fixed prefix")
@@ -241,6 +249,7 @@ def _contract(value):
                               probe_profile=value.get("probe_profile"),
                               separate_weights=value.get("separate_weights", False),
                               execution_profile=value.get("execution_profile"),
+                              global_limits=value.get("global_limits"),
                               residual_start=value.get("residual_start", False),
                               extension_of=value.get("extension_of"))
     if value != rebuilt or value["minimum_improvement"] >= 1:
@@ -302,6 +311,15 @@ def _receipt(value, contract, *, seed=False, stage=None):
                     or max(raw.values()) != row["red_errors"][key]):
                 raise ValueError("Directional P95 does not match the recorded area error")
     _number(row.get("outside_error"), "outside_error")
+    if "global_limits" in contract:
+        limits = contract["global_limits"]
+        tails = row.get("global_tails")
+        if not isinstance(tails, dict) or set(tails) != set(limits):
+            raise ValueError("Missing complete whole-surface measurements")
+        values = {k: _number(tails[k], k) for k in limits}
+        if ((seed and not contract.get("extension_of") and values != limits)
+                or (row["accepted"] and any(values[k] > limits[k] for k in limits))):
+            raise ValueError("Whole-surface measurements violate the initial field limits")
     _integer(row.get("control_count"), "control_count", 1, 2_000)
     _number(row.get("movement_width"), "movement_width", positive=True)
     if row.get("prefix_sha256") is not None:

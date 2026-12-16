@@ -43,7 +43,12 @@ from diffeoforge.desktop.calibration_comparison_widget import (
 from diffeoforge.desktop.full_review_policy import FullGeometryReviewMixin
 from diffeoforge.desktop.info_disclosure import InfoDisclosure
 from diffeoforge.desktop.notifications import notify
-from diffeoforge.desktop.pilot_adaptive_display import adaptive_phase, progress_description
+from diffeoforge.desktop.pilot_adaptive_display import (
+    LOCAL_SCOPE,
+    adaptive_phase,
+    automatic_local,
+    progress_description,
+)
 from diffeoforge.desktop.pilot_inspection import finish_inspection, request_inspection
 from diffeoforge.desktop.pilot_view_preparation import prepare_pilot_view
 from diffeoforge.desktop.preview_mesh_loader import PreviewMeshLoader
@@ -1034,8 +1039,12 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
             quality = QLabel(
                 "Check the overall shape and relevant local details. Missing or distorted "
                 "features mean Needs improvement; the method can still be a starting point.")
-            if (guided_feedback_context or {}).get("adaptive_guidance"):
-                quality.setText(guided_feedback_context["adaptive_guidance"])
+            advice = (guided_feedback_context or {}).get("adaptive_guidance")
+            if (guided_feedback_context or {}).get("automatic_local_residual") is True:
+                advice = LOCAL_SCOPE + " " + (
+                    advice or "Inspect the corrected areas and surrounding anatomy.")
+            if advice:
+                quality.setText(advice)
                 quality.setObjectName("adaptiveReviewGuidance")
             if self._common_review:
                 label = self._common_review["current_label"]
@@ -2466,11 +2475,14 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         from diffeoforge.reference_guided_pilot import record as guided_record
 
         stages_completed = sum(c.status == "completed" for c in self._snapshot.candidates)
+        info = guided_record(self._snapshot)
+        guided_view = bool(info and stage and stage.order == 1)
         self.pilot_details.setText(
             f"{self._snapshot.plan.pilot_subject_count} pilot specimens\n"
             f"{stages_completed} of {len(self._snapshot.candidates)} trials complete"
+            + ("\n\nLocal correction\nWhole-surface checks after fitting"
+               if running and guided_view and automatic_local(info) else "")
         )
-        guided_view = bool(guided_record(self._snapshot) and stage and stage.order == 1)
         self.pilot_assistant_button.setVisible(guided_view)
         self.pilot_assistant_button.setEnabled(guided_view)
         if guided_view:

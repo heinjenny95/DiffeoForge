@@ -469,6 +469,14 @@ def _quality_warnings(quality):
     return [key for key in HARD_QUALITY_FLAGS if quality.get(key) is False]
 
 
+def global_tails(subject):
+    """Conservative whole-shape distances from both independent surface samples."""
+    repeats = subject.get("repeats") or []
+    if len(repeats) != 2 or not all(isinstance(row, dict) for row in repeats):
+        raise ValueError("The local search needs two whole-surface measurements")
+    return {k: max(_number(row.get(k), k) for row in repeats) for k in ("p95", "p99")}
+
+
 def baseline_receipt(snapshot, identifier, contract, *, red_errors=None, regions=None, recipe=None):
     """Numerical baseline relative to the explicitly selected field, not approval."""
     from diffeoforge import reference_guided_pilot as guided
@@ -505,6 +513,7 @@ def baseline_receipt(snapshot, identifier, contract, *, red_errors=None, regions
         evaluations=0,
         duration_seconds=0.0,
         red_errors=errors,
+        **({"global_tails": global_tails(subject)} if "global_limits" in contract else {}),
         green_errors={key: 0.0 for key in green},
         outside_error=0.0,
         anatomical_approval=False,
@@ -575,6 +584,9 @@ def stage_receipt(snapshot, identifier, contract):
     else:
         raise ValueError("Unknown surrounding-surface preservation protocol")
     warnings = _quality_warnings(quality)
+    limits = contract.get("global_limits")
+    tails = global_tails(subject) if limits else None
+    regression = bool(limits and any(tails[k] > limits[k] for k in limits))
     run = study.calibration_candidate_run_directory(candidate)
     result = json.loads((run / "result.json").read_text(encoding="utf-8"))
     duration = _number(
@@ -589,11 +601,13 @@ def stage_receipt(snapshot, identifier, contract):
         **({"red_directions": directions} if directions is not None else {}),
         green_errors=green_errors,
         outside_error=outside,
+        **({"global_tails": tails, "global_regression": regression} if limits else {}),
         quality_warnings=warnings,
         native_accepted=True,
-        accepted=not warnings,
+        accepted=not warnings and not regression,
         stop_reason=(
-            "Numerical qualification needs review: " + ", ".join(warnings)
+            "Whole-surface P95 or P99 increased. Review the saved comparison."
+            if regression else "Numerical qualification needs review: " + ", ".join(warnings)
             if warnings
             else "The native field passed numerical qualification; inspect anatomy."
         ),

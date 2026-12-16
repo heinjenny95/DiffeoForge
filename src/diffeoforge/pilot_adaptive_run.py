@@ -373,15 +373,21 @@ def prepare(arguments, *, wall_seconds=None, probe_profile=policy.WIDTH_PROBES):
     marks = args["feedback"]["regions"]
     # Select the execution path only when opening a new search. Replays and
     # continuations always use the declaration sealed in their parent ledger.
-    from diffeoforge.reference_varifold import PROFILE
+    from diffeoforge.reference_varifold import LOCAL_PROFILE, PROFILE
 
     runtime = field.get("config", {}).get("runtime", {})
     fused = (probe_profile in policy.ITERATIVE_PROFILES and ref["method"] == "varifold"
              and runtime.get("device") == "cuda" and runtime.get("kernel_backend") == "keops")
+    local = (strategy.get("automatic_regions") or {}).get("local_residual") is True
+    if local and (not fused or joint or residual_start):
+        raise ValueError("Reopen the selected single fit for a local residual comparison")
+    objective = dict(recipe=_recipe_identity(recipe), seed=ref)
+    if local:
+        objective["profile"] = LOCAL_PROFILE
     contract = policy.create_contract(
         action_id=action.name,
         seed_sha256=field["field_sha256"],
-        objective_sha256=policy.digest(dict(recipe=_recipe_identity(recipe), seed=ref)),
+        objective_sha256=policy.digest(objective),
         marks_sha256=policy.digest(marks),
         evaluation_sha256=policy.digest(
             dict(
@@ -405,7 +411,8 @@ def prepare(arguments, *, wall_seconds=None, probe_profile=policy.WIDTH_PROBES):
         probe_profile=probe_profile,
         **({"warm_iterations": ORDINARY_WARM_ITERATIONS}
            if early_warm or strategy.get("automatic_regions") else {}),
-        execution_profile=PROFILE if fused else None,
+        execution_profile=LOCAL_PROFILE if local else PROFILE if fused else None,
+        global_limits=native.global_tails(args["feedback"]["global_baseline"]) if local else None,
         **({"separate_weights": joint or supports_material_terms(recipe, marks)}
            if probe_profile in policy.ITERATIVE_PROFILES else {}),
         now=action_started,
@@ -428,8 +435,18 @@ def prepare(arguments, *, wall_seconds=None, probe_profile=policy.WIDTH_PROBES):
         raise ValueError("The declared red targets already need review, not a new optimizer")
     basis = _basis(field["control_points_path"], ref["values"]["initial_control_point_spacing"])
     args["destination_parent"] = action
+    if local:
+        args["strategy"]["regional_recipe"] = _probe_recipe(recipe)
     args["strategy"]["adaptive_fit"] = _marker(action / "ledger", state, decision, ref, basis)
     return guided._batch(**args)
+
+
+def _probe_recipe(base):
+    recipe = copy.deepcopy(base)
+    recipe.update(residual=True, phase="adaptive_probe")
+    for key in ("protection_reference", "control_support"):
+        recipe.pop(key, None)
+    return recipe
 
 
 def _marker(ledger, state, decision, human_seed, basis, relation="unchanged"):
@@ -476,6 +493,9 @@ def verify_declaration(root, manifest, record):
         raise ValueError("Adaptive child plan is stale or is not the ledger's next decision")
     strategy = record["guided"]["strategy"]
     recipe = strategy.get("regional_recipe") or {}
+    local = (strategy.get("automatic_regions") or {}).get("local_residual") is True
+    if local != ("global_limits" in state.contract) or (local and not recipe.get("residual")):
+        raise ValueError("The automatic local objective or its protected prefix changed")
     if policy.iterative_search(state.contract):
         from diffeoforge.regional_joint_surface import VERSION as JOINT_SURFACE
 
@@ -758,6 +778,7 @@ def _verify_extension_parent(ledger, state, context):
             and parent.contract["probe_profile"] != state.contract["probe_profile"])
         or parent.contract.get("separate_weights") != state.contract.get("separate_weights")
         or parent.contract.get("execution_profile") != state.contract.get("execution_profile")
+        or parent.contract.get("global_limits") != state.contract.get("global_limits")
         or any(state.contract[key] != parent.contract[key] for key in (
             "objective_sha256", "marks_sha256", "evaluation_sha256", "green_limits",
             "outside_limit", "red_tolerances", "minimum_improvement", "wall_seconds",
@@ -885,6 +906,8 @@ def prepare_extension(snapshot, expected_offer):
         contract_fields += ("separate_weights",)
     if "execution_profile" in state.contract:
         contract_fields += ("execution_profile",)
+    if "global_limits" in state.contract:
+        contract_fields += ("global_limits",)
     contract = policy.create_contract(
         **{key: state.contract[key] for key in contract_fields},
         action_id=action.name, seed_sha256=state.best_feasible["field_sha256"],
@@ -1128,11 +1151,7 @@ def _next_child(current, ledger, state, context, decision):
     basis = _basis(field["control_points_path"], seed["values"]["initial_control_point_spacing"])
     relation = "unchanged"
     if decision["purpose"] in _PROBES:
-        recipe = copy.deepcopy(context["strategy"]["regional_recipe"])
-        recipe.update(residual=True, phase="adaptive_probe")
-        for key in ("protection_reference", "control_support"):
-            recipe.pop(key, None)
-        strategy["regional_recipe"] = recipe
+        strategy["regional_recipe"] = _probe_recipe(context["strategy"]["regional_recipe"])
         if decision["purpose"] == "cp_probe":
             relation = "nested"
         elif decision["purpose"] in policy.EXTRA_PROBES:

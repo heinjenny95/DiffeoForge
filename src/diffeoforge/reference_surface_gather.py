@@ -28,14 +28,14 @@ def validate_execution_profile(config):
     from diffeoforge.config import ConfigurationError
     from diffeoforge.reference_finite_accepted_guard import DECLARATION as GUARD
     from diffeoforge.reference_python_child_isolation import declaration as isolation
-    from diffeoforge.reference_varifold import PROFILE
+    from diffeoforge.reference_varifold import LOCAL_PROFILE, PROFILE
 
     provenance = config.get("project", {}).get("parameter_provenance", {})
     if "execution_profile" not in provenance:
         return None
     runtime = config.get("runtime", {})
     optimization = config.get("optimization", {})
-    if (provenance["execution_profile"] != PROFILE
+    if (provenance["execution_profile"] not in (PROFILE, LOCAL_PROFILE)
             or provenance.get("finite_accepted_guard") != GUARD
             or not provenance.get("regional_fit") or not isolation(config)
             or not double_surface(config) or runtime.get("precision") != "float64"
@@ -45,7 +45,7 @@ def validate_execution_profile(config):
             or optimization.get("freeze_template") is not True
             or optimization.get("freeze_control_points") is not True):
         raise ConfigurationError("Invalid guarded Float64 CUDA Varifold execution profile")
-    return PROFILE
+    return provenance["execution_profile"]
 
 
 def prepare_candidate(config, record):
@@ -94,6 +94,10 @@ def validate_candidate(config, record):
 
     contract = _contract(record)
     actual = validate_execution_profile(config)
+    from diffeoforge.reference_varifold import LOCAL_PROFILE
+
+    if actual == LOCAL_PROFILE and not contract.get("global_limits"):
+        raise ConfigurationError("Local residual fitting requires adaptive whole-surface checks")
     # A standalone same-objective continuation has no adaptive ledger. Its
     # profile is copied and checked against the exact saved numerical identity.
     if contract or not continuation(record):

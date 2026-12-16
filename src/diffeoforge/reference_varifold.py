@@ -5,30 +5,44 @@ import json
 from pathlib import Path
 
 PROFILE = "fused-varifold-f64-v1"
+LOCAL_PROFILE = "local-residual-varifold-f64-v2"
 RECEIPT = "fused-varifold-runtime.json"
 ATTACHMENT = "4a9b6f945ddb30993435bbb59d943bd4db0b4856165a526c3b0b16527c487351"
 KERNEL = "8c9e4638392ccbf1d739b74f10d2165a8808fa1cf0cf14a22111b16f953e8004"
 REDUCTION = "85648e329dc238b18f343dea40c17ee2e5775c576def0933930154c32f8cf724"
 
 
+def source_for(profile):
+    if profile == LOCAL_PROFILE:
+        return LOCAL_SOURCE
+    if profile == PROFILE:
+        return SOURCE
+    raise ValueError("Unknown Varifold execution profile")
+
+
 def verify_receipt(run, config):
     """Check the worker's installed reduction binding before accepting its field."""
     from diffeoforge.reference_surface_gather import validate_execution_profile
 
-    if not validate_execution_profile(config):
+    profile = validate_execution_profile(config)
+    if not profile:
         return
+    source = source_for(profile)
     root = Path(run)
     receipt = root / "output" / RECEIPT
     module = root / "engine" / "fused_varifold.py"
-    policy = dict(profile=PROFILE, sha256=hashlib.sha256(SOURCE).hexdigest())
+    policy = dict(profile=profile, sha256=hashlib.sha256(source).hexdigest())
     expected = dict(policy, attachment_sha256=ATTACHMENT, kernel_sha256=KERNEL,
                     genred_sha256=REDUCTION)
     guard = root / "engine" / "guard-policy.json"
-    for path, limit in ((receipt, 4096), (module, len(SOURCE)), (guard, 1_048_576)):
+    if profile == LOCAL_PROFILE:
+        expected.update(optimization="regional_terms_only", export="all_objects",
+                        plan_sha256=config["project"]["parameter_provenance"]["regional_fit"]["sha256"])
+    for path, limit in ((receipt, 4096), (module, len(source)), (guard, 1_048_576)):
         if (path.is_symlink() or not path.is_file() or path.stat().st_size > limit
                 or path.resolve().parent.parent != root.resolve()):
             raise ValueError("Missing or invalid adaptive CUDA execution evidence")
-    if (module.read_bytes() != SOURCE or json.loads(receipt.read_bytes()) != expected
+    if (module.read_bytes() != source or json.loads(receipt.read_bytes()) != expected
             or json.loads(guard.read_bytes()).get("fused_varifold") != policy):
         raise ValueError("Adaptive CUDA execution evidence changed")
 
@@ -162,4 +176,98 @@ def install(context):
     with (context.root / 'output/fused-varifold-runtime.json').open('x') as stream:
         json.dump(dict(policy, attachment_sha256=ATTACHMENT, kernel_sha256=KERNEL,
                        genred_sha256=REDUCTION), stream)
+'''
+
+
+# Reuse the qualified Float64 reductions and installation checks verbatim. Keep
+# the original v1 payload (including its receipt timing) byte-for-byte replayable.
+LOCAL_SOURCE = SOURCE.partition(b"    patch()\n")[0].replace(
+    PROFILE.encode(), LOCAL_PROFILE.encode()
+) + br'''
+    terms, weights, plan_sha = local_contract(context)
+    patch()
+    from deformetrica.core.model_tools.attachments.multi_object_attachment import (
+        MultiObjectAttachment as Attachment,
+    )
+
+    def receipt():
+        with (context.root / 'output/fused-varifold-runtime.json').open('x') as stream:
+            json.dump(dict(policy, attachment_sha256=ATTACHMENT, kernel_sha256=KERNEL,
+                           genred_sha256=REDUCTION, optimization='regional_terms_only',
+                           export='all_objects', plan_sha256=plan_sha), stream)
+
+    install_local(Attachment, terms, weights, receipt)
+
+
+def local_contract(context):
+    """Bind the primary residual object and all regional terms to the sealed XML order."""
+    import math
+    import xml.etree.ElementTree as ET
+
+    config = context.manifest['effective_config']
+    declaration = config['project']['parameter_provenance']['regional_fit']
+    payload = (context.root / 'input/regional/plan.json').read_bytes()
+    plan_sha = hashlib.sha256(payload).hexdigest()
+    plan = json.loads(payload)
+    residual = (plan.get('residual') or {}).get('source')
+    if (plan_sha != declaration['sha256'] or not residual
+            or plan.get('execution_scope') != 'single_specimen_probe'
+            or context.protected.get('input/regional/' + residual['copy'], {}).get('sha256')
+            != residual['sha256']):
+        raise ValueError('Local probe requires the declared frozen residual source')
+    model = ET.fromstring((context.engine / 'model.xml').read_bytes())
+    dataset = ET.fromstring((context.engine / 'data_set.xml').read_bytes())
+    objects = model.findall('template/object')
+    inputs = dataset.findall('subject/visit/filename')
+    expected = [config['model']['object_id']] + [o['id'] for o in plan['objects']]
+    types = ['varifold'] + ['varifold' if o['kind'] == 'SurfaceMesh' else 'landmark'
+                            for o in plan['objects']]
+    if (len(set(expected)) != len(expected)
+            or [o.get('id') for o in objects] != expected
+            or [i.get('object_id') for i in inputs] != expected
+            or [o.findtext('attachment-type').lower() for o in objects] != types
+            or objects[0].findtext('filename') != '../input/regional/' + residual['copy']
+            or ('focus', 'varifold') not in list(zip(expected, types))
+            or ('protect', 'landmark') not in list(zip(expected, types))):
+        raise ValueError('Local probe object order, residual or protection changed')
+    noise = [float(o.findtext('noise-std')) for o in objects]
+    if not all(math.isfinite(s) and s > 0 for s in noise):
+        raise ValueError('Local probe requires fixed positive noise for every object')
+    return types, [s ** 2 for s in noise], plan_sha
+
+
+def install_local(attachment, terms, weights, receipt):
+    """Restrict the optimizer only. Native compute_distances and write remain complete."""
+    from types import SimpleNamespace
+
+    original = attachment.compute_weighted_distance
+    if getattr(original, '_df_residual', False):
+        raise ValueError('Local residual hook already installed')
+    recorded = False
+
+    def weighted(self, data, multi_obj1, multi_obj2, inverse_weights):
+        nonlocal recorded
+        src, dst = multi_obj1.object_list, multi_obj2.object_list
+        if (list(self.attachment_types) != terms or len(self.kernels) != len(terms)
+                or len(src) != len(terms) or len(dst) != len(terms)
+                or list(inverse_weights) != weights or set(data) != {'landmark_points'}):
+            raise ValueError('Unexpected local residual objects or weights')
+        counts = [obj.get_number_of_points() for obj in src]
+        points = data['landmark_points']
+        if min(counts) <= 0 or tuple(points.shape) != (sum(counts), 3):
+            raise ValueError('Local residual point offsets changed')
+        # All objects share the same full-resolution RK2 flow. Exclude only the
+        # leading whole surface from the optimizer's weighted distance. The
+        # remaining tensors retain autograd links to the original momenta.
+        local = attachment(self.attachment_types[1:], self.kernels[1:])
+        value = original(local, {'landmark_points': points[counts[0]:]},
+                         SimpleNamespace(object_list=src[1:]),
+                         SimpleNamespace(object_list=dst[1:]), inverse_weights[1:])
+        if not recorded:
+            receipt()
+            recorded = True
+        return value
+
+    weighted._df_residual = True
+    attachment.compute_weighted_distance = weighted
 '''

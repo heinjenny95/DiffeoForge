@@ -1,5 +1,17 @@
 # Reference single-fit performance qualification
 
+## Automatic local residuals
+
+The `local-residual-varifold-f64-v2` profile changes the optimization target
+for [eligible automatic searches](BOUNDED_ADAPTIVE_CORRECTION.md#local-residual-in-dev273).
+All objects follow the full-resolution flow. Only the regional attachments
+enter the optimizer's weighted distance. The worker verifies object order,
+weights, frozen source and plan identity, then records use of the local
+objective. Native export still computes distances for every object.
+Measure preparation, optimization, export and independent qualification
+separately. A faster optimizer alone does not establish a faster review
+or an anatomically adequate result.
+
 The reduced live view is a display proxy. It does not replace scientific fitting
 geometry. A local correction may still include the complete original-surface
 attachment, a focus patch, preserved material and repeated deformation integration.

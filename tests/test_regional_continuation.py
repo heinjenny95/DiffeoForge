@@ -282,6 +282,22 @@ def case(tmp_path, monkeypatch, request):
     )
 
 
+def test_local_fields_cannot_drop_global_checks_on_standalone_continuation(case, monkeypatch):
+    from diffeoforge.reference_python_child_isolation import DECLARATION
+    from diffeoforge.reference_surface_gather import DOUBLE_GATHER
+    from diffeoforge.reference_varifold import LOCAL_PROFILE
+
+    case.config["runtime"].update(device="cuda", kernel_backend="keops", precision="float64")
+    case.config["project"]["parameter_provenance"].update(
+        execution_profile=LOCAL_PROFILE, surface_gather=DOUBLE_GATHER,
+        python_child_isolation=DECLARATION)
+    study._write_yaml(case.candidate.config_path, case.config, overwrite=True)
+    assert continuation.proposal(case.snapshot, case.identifier, case.data) is None
+    monkeypatch.setattr(continuation, "bundle", lambda run: {"config": case.config})
+    with pytest.raises(ValueError, match="adaptive search"):
+        continuation._bundle_for_record({}, case.run)
+
+
 @pytest.mark.parametrize("outcome", ["same", "better"])
 def test_same_or_better_capped_field_preserves_objective_despite_prior_extension(case, outcome):
     case.data["context"]["feedback"][case.identifier]["feedback"]["outcome"] = outcome

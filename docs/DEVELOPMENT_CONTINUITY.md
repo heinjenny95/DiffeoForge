@@ -1,5 +1,15 @@
 # Development continuity
 
+## dev273 — local fitting for automatic Varifold corrections
+
+Eligible new CUDA/KeOps searches with automatic areas use a
+[local residual](BOUNDED_ADAPTIVE_CORRECTION.md#local-residual-in-dev273).
+The pilot labels the changed objective before dispatch and during review.
+The first 40 iterations use the original grid. The full surface is checked
+after each trial. An increase in whole-surface P95 or P99 prevents automatic
+selection. Preserve the starting field for review even when the new local
+distances improve. Manual searches and prepared actions keep their settings.
+
 ## dev272 — automatic correction without manual marks
 
 An eligible individual **Needs improvement** review now offers

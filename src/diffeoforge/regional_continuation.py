@@ -438,7 +438,12 @@ def _proposal(snapshot, identifier, data):
     from diffeoforge.config import load_config
 
     config = load_config(current.config_path)
-    if config["project"].get("parameter_provenance", {}).get("finite_accepted_guard") != GUARD:
+    from diffeoforge.reference_varifold import LOCAL_PROFILE
+
+    provenance = config["project"].get("parameter_provenance", {})
+    # Standalone continuations have no ledger for the whole-shape limits.
+    if (provenance.get("finite_accepted_guard") != GUARD
+            or provenance.get("execution_profile") == LOCAL_PROFILE):
         return None
     row = (
         (current.metrics or {})
@@ -581,7 +586,13 @@ def _bundle_for_record(record, run):
     """
     adaptive = (record.get("guided", {}).get("strategy") or {}).get("adaptive_fit")
     if adaptive is None:
-        return bundle(run)
+        from diffeoforge.reference_varifold import LOCAL_PROFILE
+
+        frozen = bundle(run)
+        if (frozen["config"]["project"].get("parameter_provenance", {})
+                .get("execution_profile") == LOCAL_PROFILE):
+            raise ValueError("Continue local fits through the adaptive search for full checks")
+        return frozen
     from diffeoforge.pilot_adaptive_fit import VERSION as ADAPTIVE_VERSION
     from diffeoforge.pilot_adaptive_fit import _contract
     from diffeoforge.pilot_adaptive_native import _normal_stop

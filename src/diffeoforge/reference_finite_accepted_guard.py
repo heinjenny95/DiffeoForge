@@ -154,11 +154,18 @@ def extend_engine_files(config, subject_count, rendered):
             declaration=dict(gather), sha256=hashlib.sha256(source).hexdigest()
         )
     if profile:
-        from diffeoforge.reference_varifold import SOURCE as FUSED_SOURCE
+        from diffeoforge.reference_varifold import LOCAL_PROFILE, source_for
 
-        result["fused_varifold.py"] = FUSED_SOURCE
+        if profile == LOCAL_PROFILE:
+            plan = read_plan(config)
+            kinds = {obj["id"]: obj["kind"] for obj in plan["objects"]}
+            if (not plan.get("residual") or kinds.get("focus") != "SurfaceMesh"
+                    or kinds.get("protect") != "Landmark"):
+                raise ConfigurationError("Local probes require a residual, focus and protection")
+        payload = source_for(profile)
+        result["fused_varifold.py"] = payload
         policy["fused_varifold"] = dict(
-            profile=profile, sha256=hashlib.sha256(FUSED_SOURCE).hexdigest()
+            profile=profile, sha256=hashlib.sha256(payload).hexdigest()
         )
     coordinates = config['project'].get('parameter_provenance', {}).get('regional_conditioning')
     if coordinates:

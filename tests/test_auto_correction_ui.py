@@ -4,6 +4,7 @@ from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
+from test_adaptive_check_resume_ui import recovery as recovery
 from test_adaptive_desktop_flow import bounded, retained_reference
 from test_guided_suitable_dialog import panel as panel
 
@@ -31,13 +32,17 @@ def unmarked(panel):
 
 
 @pytest.mark.parametrize("minutes", [None, 48])
-def test_unmarked_preparation_preserves_the_offer_and_manual_review(unmarked, minutes):
+@pytest.mark.parametrize("local", [False, True])
+def test_unmarked_preparation_preserves_the_offer_and_manual_review(unmarked, minutes, local):
     from PySide6.QtWidgets import QComboBox, QPushButton
 
     from diffeoforge import pilot_assistant
     from diffeoforge.desktop.pilot_assistant_context import context_for_view
 
     p, w = unmarked, unmarked.window
+    if local:
+        p.offer.update(local_residual=True, reason="Keep the starting fit fixed. Fit local errors.")
+        p.guidance["automatic_correction"] = deepcopy(p.offer)
     p.render()
     assert w._pilot_route[3] is w.next_step_button
     assert w.next_step_button.text() == p.offer["title"]
@@ -169,21 +174,91 @@ def test_manual_fallback_is_bound_to_the_failed_review_and_dialog(unmarked):
     assert not p.invoked
 
 
-@pytest.mark.parametrize("status", ["pending", "completed"])
-def test_prepared_and_completed_fits_identify_system_selected_areas(panel, status):
+@pytest.mark.parametrize("status", ["pending", "running", "completed"])
+@pytest.mark.parametrize("marker", [{}, {"local_residual": False}, {"local_residual": True}])
+def test_prepared_and_completed_fits_identify_system_selected_areas(panel, status, marker):
     from PySide6.QtWidgets import QLabel
 
     p = panel
-    p.info.update(goal="regional", strategy=dict(automatic_regions=dict(version=1)))
+    p.info.update(goal="regional", strategy=dict(automatic_regions=dict(version=1, **marker)))
     p.candidate.status = status
+    p.window.layout().addWidget(p.window.start_button)
+    if status == "running":
+        p.window._worker = object()
     p.snapshot.visual_reviews.clear()
     p.guidance.update(bounded_adaptive=bounded(closed=status == "completed"), feedback={},
                       proposals={}, regional_scope=dict(text="This trial: improve A, B."))
     p.render()
     note = p.window.content.findChild(QLabel, "automaticCorrectionAreas")
-    assert note.isVisible() and "surface distances" in note.text()
-    assert "anatomy" in note.text()
+    assert note.isVisible()
+    if marker.get("local_residual"):
+        assert "starting deformation stays fixed" in note.text()
+        assert "automatically detected areas" in note.text()
+        assert "limits movement elsewhere" in note.text()
+        assert "checks the whole surface after fitting" in note.text()
+    else:
+        assert "surface distances" in note.text() and "anatomy" in note.text()
+        assert "stays fixed" not in note.text()
+    if status == "pending":
+        assert p.window.start_button.isVisible() and p.window.start_button.isEnabled()
+        assert ("adaptive local correction" in p.window.start_button.text()) == bool(
+            marker.get("local_residual"))
     assert not p.invoked and not p.snapshot.visual_reviews
+
+
+def test_local_checks_recovery_preserves_scope_without_offering_refit(recovery):
+    from PySide6.QtWidgets import QLabel
+
+    p = recovery
+    p.info.update(goal="regional", strategy=dict(automatic_regions=dict(local_residual=True)))
+    p.render()
+    note = p.window.content.findChild(QLabel, "automaticCorrectionAreas")
+    assert note.isVisible() and "whole surface after fitting" in note.text()
+    assert p.window.start_button.text() == "Resume checks on saved fit"
+    assert not p.invoked and not p.snapshot.visual_reviews
+
+
+@pytest.mark.parametrize("advice", [None, "Review the retained fit."])
+def test_local_inspection_keeps_the_scope_and_advice(panel, tmp_path, monkeypatch, advice):
+    from PySide6.QtWidgets import QLabel
+    from test_fit_preference_dialog import wait
+    from test_reference_calibration_dialog import _model
+
+    from diffeoforge.desktop.guided_feedback import prepare_context
+    from diffeoforge.desktop.preview_mesh_loader import PreviewMeshLoader
+    from diffeoforge.desktop.reference_calibration_dialog import (
+        CalibrationCandidateViewerDialog,
+        CalibrationQcPair,
+    )
+
+    panel.snapshot.attachment_comparison["guided"] = dict(
+        strategy=dict(automatic_regions=dict(local_residual=True)))
+    monkeypatch.setattr("diffeoforge.guided_feedback.presentation",
+                        lambda *_: dict(comparison=None))
+    monkeypatch.setattr(PreviewMeshLoader, "request_paths", lambda *_a, **_kw: None)
+    context = prepare_context(panel.snapshot, panel.candidate.candidate_id)
+    if advice:
+        context["adaptive_guidance"] = advice
+    pair = CalibrationQcPair(
+        pair_id="current", label="specimen.vtk", original_path=tmp_path / "specimen.vtk",
+        reconstruction_path=tmp_path / "fitted.vtk", required=True,
+        original_sha256="0" * 64, reconstruction_sha256="1" * 64)
+    panel.candidate.run_directory = tmp_path
+    viewer = CalibrationCandidateViewerDialog(
+        tmp_path, panel.candidate, pairs=(pair,), compact_review=True,
+        guided_feedback_context=context)
+    try:
+        viewer.show()
+        assert not viewer.complete_button.isEnabled()
+        viewer._pair_loaded(0, (_model(pair.original_path), _model(pair.reconstruction_path)))
+        wait(panel.app, lambda: viewer.canvas.comparison_ready)
+        viewer._update_review_progress()
+        note = viewer.findChild(QLabel, "adaptiveReviewGuidance")
+        assert note.isVisible() and "whole surface after fitting" in note.text()
+        assert (advice or "surrounding anatomy") in note.text()
+        assert not viewer.review_recorded and not panel.invoked
+    finally:
+        viewer.close()
 
 
 def test_real_preference_event_reopens_the_unrated_arm_for_preparation(tmp_path, monkeypatch):
