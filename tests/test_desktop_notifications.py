@@ -4,8 +4,8 @@ from types import SimpleNamespace
 import pytest
 
 pytest.importorskip("PySide6")
-from PySide6.QtCore import QObject, Signal
-from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon, QWidget
+from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QSystemTrayIcon, QWidget
 
 from diffeoforge.desktop import activity, notifications, widgets
 
@@ -14,6 +14,86 @@ from diffeoforge.desktop import activity, notifications, widgets
 def app(monkeypatch):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def signals_sent(app, monkeypatch):
+    sent = []
+    monkeypatch.setattr(QApplication, "alert", lambda *args: sent.append("taskbar"))
+    monkeypatch.setattr(QSystemTrayIcon, "isSystemTrayAvailable", lambda: True)
+    monkeypatch.setattr(QSystemTrayIcon, "supportsMessages", lambda: True)
+    monkeypatch.setattr(QSystemTrayIcon, "show", lambda self: None)
+    monkeypatch.setattr(QSystemTrayIcon, "showMessage", lambda self, *args: sent.append(args[0]))
+    return sent
+
+
+def test_any_active_window_silences_all_system_cues(app, signals_sent):
+    main = QWidget()
+    pilot = QDialog(main)
+    notifications.install_decision_notifications(app)
+    question = QMessageBox(QMessageBox.Icon.Question, "Review", "Continue?",
+                           QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, pilot)
+    try:
+        main.show()
+        app.processEvents()
+        assert app.activeWindow() is main
+        notifications.notify(pilot, "Review", "Open pilot")
+        pilot.open()
+        app.processEvents()
+        assert app.activeWindow() is pilot
+        notifications.notify(main, "Failure", "Check report", warning=True)
+        question.open()
+        app.processEvents()
+        assert app.activeWindow() is question
+        assert question.isVisible() and question.clickedButton() is None
+        notifications.notify(main, "Atlas finished", "Check results")
+        assert not hasattr(main, "_task_notification_tray")
+        assert signals_sent == []
+    finally:
+        question.reject()
+        pilot.reject()
+        main.close()
+        app.processEvents()
+
+
+def test_background_only_combines_repeated_notices(app, monkeypatch, signals_sent):
+    main = QWidget()
+    pilot = QDialog(main)
+    main.show()
+    app.processEvents()
+    clock = [0]
+    monkeypatch.setattr(notifications, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(QApplication, "applicationState", lambda: Qt.ApplicationInactive)
+    try:
+        notifications.notify(main, "Atlas finished", "Review")
+        notifications.notify(pilot, "Atlas finished", "Review")
+        for key in ("first", "first", "second"):
+            notifications.notify(pilot, "Review", "Choose", event_key=key)
+        notifications.notify(main, "Atlas finished", "Review")
+        assert signals_sent == ["DiffeoForge · Atlas finished", "DiffeoForge · Review",
+                                "DiffeoForge · Review"]
+        clock[0] += 11
+        notifications.notify(main, "Atlas finished", "Review")
+        assert signals_sent[-1] == "DiffeoForge · Atlas finished" and len(signals_sent) == 4
+    finally:
+        main.close()
+
+
+def test_taskbar_fallback_only_once_and_only_in_background(app, monkeypatch, signals_sent):
+    monkeypatch.setattr(QSystemTrayIcon, "supportsMessages", lambda: False)
+    main = QWidget()
+    try:
+        main.show()
+        app.processEvents()
+        notifications.notify(main, "Export finished", "Open report")
+        assert not signals_sent
+        main.showMinimized()
+        app.processEvents()
+        for _ in range(2):
+            notifications.notify(main, "Export finished", "Open report")
+        assert signals_sent == ["taskbar"] and main.isMinimized()
+    finally:
+        main.close()
 
 
 def test_banner_keeps_window_minimized_until_clicked(app, monkeypatch):
@@ -34,17 +114,24 @@ def test_banner_keeps_window_minimized_until_clicked(app, monkeypatch):
     window.close()
 
 
-def test_modal_decision_notifies_once_and_waits_for_user(app, monkeypatch):
-    notices = []
-    monkeypatch.setattr(notifications, "notify", lambda *args: notices.append(args))
+def test_modal_decision_notifies_once_and_waits_for_user(app, monkeypatch, signals_sent):
+    monkeypatch.setattr(QApplication, "applicationState", lambda: Qt.ApplicationInactive)
     notifications.install_decision_notifications(app)
     notifications.install_decision_notifications(app)
     box = QMessageBox(QMessageBox.Icon.Question, "Confirm workload", "Start the selected run?",
                       QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
     box.open()
     app.processEvents()
-    assert notices == [(box, "Decision needed", "Confirm workload")]
+    box.hide()
+    box.show()
+    app.processEvents()
+    assert signals_sent == ["DiffeoForge · Decision needed"]
     assert box.isVisible() and box.clickedButton() is None
+    box.reject()
+    box.setText("Start a different run?")
+    box.open()
+    app.processEvents()
+    assert signals_sent == ["DiffeoForge · Decision needed"] * 2
     box.reject()
 
 
@@ -154,3 +241,55 @@ def test_background_ticket_reports_outcome_once(app, monkeypatch):
     assert notices == [("Task finished", {"warning": False}),
                        ("Task needs attention", {"warning": True})]
     window.close()
+
+
+@pytest.mark.parametrize("name", [
+    "_RunLookupWorker", "_TemplatePreviewWorker", "_ReferenceCalibrationOpenWorker",
+    "_ReferencePCADeformationWorker", "_ResultReviewWorker", "_InputPreflightWorker",
+    "_CalibrationStageWorker", "_ReferenceAtlasWorker", "_ProcrustesPreviewWorker",
+])
+def test_intermediate_tasks_still_clear_activity_silently(app, monkeypatch, name):
+    class Signals(QObject):
+        succeeded = Signal(object)
+        failed = Signal(str)
+
+    window = QWidget()
+    pool = activity.ActivityPool(window, pool=SimpleNamespace(start=lambda worker: None))
+    worker = type(name, (), {})()
+    worker.signals = Signals()
+    finished = []
+    pool.indicator.task_finished.connect(finished.append)
+    monkeypatch.setattr(activity, "notify", lambda *a, **k: pytest.fail("intermediate alert"))
+    pool.start(worker)
+    assert pool.indicator.tasks
+    worker.signals.succeeded.emit(None)
+    assert finished == [worker] and not pool.indicator.tasks
+    window.close()
+
+
+@pytest.mark.parametrize(("status", "auto", "expected"), [
+    ("ready", False, []),
+    ("awaiting_review", True, []),
+    ("awaiting_review", False, ["Pilot review needed"]),
+    ("completed", False, ["Pilot finished"]),
+])
+def test_pilot_only_announces_a_real_review(app, monkeypatch, tmp_path, status, auto, expected):
+    from diffeoforge.desktop import reference_calibration_dialog as pilot
+
+    snapshot = SimpleNamespace(
+        status=status, early_screening={}, study_directory=tmp_path, candidates=(),
+        current_stage=SimpleNamespace(order=2, stage_id="example"),
+    )
+    notices = []
+    monkeypatch.setattr(pilot, "notify", lambda _w, title, _msg, **kw: notices.append(title))
+    window = SimpleNamespace(
+        _current_worker_signal=lambda: True, _snapshot=snapshot, _notification_keys=set(),
+        _worker=SimpleNamespace(provisional_override_id="selected" if auto else None),
+        _live_fit_preview=SimpleNamespace(clear=lambda: None), _render=lambda s: None,
+        _fit_search_stop_text=None,
+    )
+    window._notify_review_ready = lambda: pilot.ReferenceCalibrationDialog._notify_review_ready(
+        window
+    )
+    pilot.ReferenceCalibrationDialog._succeeded(window, snapshot)
+    assert notices == expected

@@ -2944,8 +2944,13 @@ def test_desktop_accepts_only_parent_verified_deformetrica_terminal_result(
     window = DiffeoForgeWindow()
     window._review = review
 
+    notices = []
+    monkeypatch.setattr("diffeoforge.desktop.widgets.notify",
+                        lambda _w, title, _msg, **_kw: notices.append(title))
     window._atlas_succeeded(result)
 
+    assert notices == ["Atlas finished"]
+    assert not window._worker.announce_result
     assert window._run_result is result
     assert window.run_result_card.isHidden() is False
     assert "Importing results" in window.run_state_label.text()
@@ -3130,6 +3135,9 @@ def test_desktop_window_verifies_and_renders_step_five_before_artifact_handoff(
 
     window = DiffeoForgeWindow()
     window._thread_pool = FakePool()  # type: ignore[assignment]
+    notices = []
+    monkeypatch.setattr("diffeoforge.desktop.widgets.notify",
+                        lambda _w, title, _msg, **_kw: notices.append(title))
     window._open_completed_result(CompletedResultRun(run, reference=False))
     assert isinstance(window._worker, _ResultReviewWorker)
     assert isinstance(queued[-1], _ResultReviewWorker)
@@ -3142,6 +3150,7 @@ def test_desktop_window_verifies_and_renders_step_five_before_artifact_handoff(
     _wait_for_result_mesh(window)
     application.processEvents()
 
+    assert not notices
     assert window.page_stack.currentIndex() == 5
     assert window.rail_steps[5].objectName() == "stepActive"
     assert [step.isEnabled() for step in window.rail_steps] == [
@@ -3265,7 +3274,9 @@ def test_desktop_window_verifies_and_renders_step_five_before_artifact_handoff(
     assert isinstance(queued[-1], _ReferencePCADeformationWorker)
 
     window.generate_reference_pca_deformations_button.click()
+    notices.clear()
     window._reference_pca_deformation_succeeded(run / "analysis" / "shooting-result")
+    assert not notices
     assert isinstance(window._worker, _ResultReviewWorker)
     assert isinstance(queued[-1], _ResultReviewWorker)
     assert queued[-1].reference is True
@@ -3281,6 +3292,7 @@ def test_desktop_window_verifies_and_renders_step_five_before_artifact_handoff(
         )
     )
     assert window.generate_reference_pca_deformations_button.isEnabled() is True
+    assert notices == ["Results ready"]
     assert window.generate_reference_pca_deformations_button.text() == "Open Visualization"
     assert "endpoint meshes are loaded" in window.reference_pca_deformation_status_label.text()
     window._show_run_page_from_results()

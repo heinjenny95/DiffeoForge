@@ -4857,12 +4857,13 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self._worker = None
         self._live_fit_preview.clear()
         self.study_directory = snapshot.study_directory
-        if finishing and snapshot.status == "completed":
+        if snapshot.status == "completed":
             notify(self, "Pilot finished", "The selected settings are ready for atlas setup.")
-            self._snapshot = snapshot
-            # Parent's existing finished handler applies parameters, never runs an atlas.
-            self.accept()
-            return
+            if finishing:
+                self._snapshot = snapshot
+                # Parent's existing finished handler applies parameters, never runs an atlas.
+                self.accept()
+                return
         if (previous_final_fit_ids is not None
                 and snapshot.current_stage and snapshot.current_stage.order == 4):
             self._pending_view_selection = next(
@@ -4875,8 +4876,12 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 None,
             )
         self._render(snapshot)
-        if not self._notify_review_ready():
-            notify(self, "Pilot step finished", "Open the pilot to see the outcome and next step.")
+        if not (
+            snapshot.status == "completed" or self._pending_continue_stage
+            or getattr(self, "_pending_screen_review", False)
+            or getattr(self, "_pending_specimen_review", None)
+        ):
+            self._notify_review_ready()
         if self._fit_search_stop_text:
             self.status.setText(self._fit_search_stop_text)
         pending = getattr(self, "_pending_specimen_review", None)
@@ -4986,7 +4991,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             + "Open the pilot to review and continue."
         )
         notify(self, "Pilot needs attention" if failure else "Pilot review needed",
-               message, warning=bool(failure))
+               message, warning=bool(failure), event_key=key)
         return True
 
     def _export_audit(self):

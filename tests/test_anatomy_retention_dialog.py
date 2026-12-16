@@ -148,11 +148,15 @@ def test_transfer_requires_explicit_steps_and_reliable_evidence(
     try:
         dialog._loaded("status", status)
         assert notices == []  # Reopening saved status is not a new completion.
+        for operation in ("prepare", "save"):
+            dialog._loaded(operation, None)
+            dialog._loaded("status", status)
+        assert notices == []
         dialog._loaded("projection", None)
         dialog._loaded("status", status)
         dialog._loaded("status", status)
         assert len(notices) == 1 and notices[0][0] == "Common-fit step finished"
-        assert operations == ["status", "status"] and dialog.next_action == expected
+        assert operations == ["status"] * 4 and dialog.next_action == expected
         assert dialog.primary.isEnabled() is bool(expected)
         if expected is None:
             assert dialog.close_button.text() == "Return to pilot" and dialog.inspect.isEnabled()

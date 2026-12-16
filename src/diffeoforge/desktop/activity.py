@@ -49,13 +49,18 @@ _LABELS = {
 }
 
 
-# These workflows report the actual result (including pauses and cancellations)
-# in their own completion slots. Readiness refreshes are automatic UI housekeeping.
-_SEPARATE_NOTICES = {
-    "_ReferenceAtlasWorker", "_ResultReviewWorker",
-    "_CalibrationStageWorker", "_CompletedPilotRefinementWorker", "_PreparationWorker",
-    "_ValidationWorker", "_ReferenceReadinessWorker", "_ReferencePreparationStatusWorker",
-    "_SavedReferencePreparationStatusVerificationWorker",
+# Activity labels also cover previews, lookups, preflight and chained preparation.
+# Only standalone jobs end here. Multi-step jobs announce their verified outcome.
+_STANDALONE_JOBS = {
+    "_ScientificReportWorker", "_PublicationBundleWorker", "_HoldoutOverlayWorker",
+    "_ReferenceShapeSpaceComparisonWorker",
+}
+_FAILURE_ONLY = {
+    "_ReferencePCADeformationWorker", "_ProjectWorker", "_QcRecalibrationWorker",
+    "_PilotAtlasHandoffWorker", "_SavedExportWorker", "_IterationExtensionWorker",
+    "_EarlyAtlasResumeWorker", "_AbandonedReferenceRecoveryWorker",
+    "_ReviewWorker", "_ReferenceParameterWorker", "_ReferenceCalibrationOpenWorker",
+    "_EarlyAtlasDecisionWorker",
 }
 
 
@@ -149,9 +154,9 @@ class _Ticket(QObject):
             pool._tickets.pop(self.key)
             pool.indicator.set_task(self.key, None)
             name = type(self.worker).__name__
-            if title and name not in _SEPARATE_NOTICES and name in _LABELS:
-                notify(pool.indicator, title, _LABELS[name],
-                       warning=title == "Task needs attention")
+            failure = title == "Task needs attention"
+            if title and (name in _STANDALONE_JOBS or (failure and name in _FAILURE_ONLY)):
+                notify(pool.indicator, title, _LABELS[name], warning=failure)
             pool.indicator.task_finished.emit(self.worker)
         self.worker = None
         self.deleteLater()

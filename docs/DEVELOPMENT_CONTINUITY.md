@@ -1,5 +1,17 @@
 # Development continuity
 
+## dev276 — quieter desktop notifications
+
+When any DiffeoForge window has focus, status updates stay in the app.
+In the background, the desktop announces completed jobs, decisions and
+failures that require attention. Reopening results, loading previews and
+automatic pilot transitions stay quiet. A verified atlas completion gets
+one notice even when result import follows. An import failure still alerts.
+
+Repeated notices with the same content and event key share a ten-second
+window. Different pilot reviews can use the same text. If system banners
+are unavailable, the taskbar provides the alert. OS settings control delivery.
+
 ## dev275 — emphasize marking during pilot review
 
 **show where this needs improvement** uses the primary button style in

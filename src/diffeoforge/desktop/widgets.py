@@ -1149,10 +1149,12 @@ class _SavedReferencePreparationStatusVerificationWorker(QRunnable):
 class _ResultReviewWorker(QRunnable):
     """Fully verify one completed atlas/PCA workflow outside the GUI thread."""
 
-    def __init__(self, directory: Path, *, reference: bool = False) -> None:
+    def __init__(self, directory: Path, *, reference: bool = False,
+                 announce_result: bool = False) -> None:
         super().__init__()
         self.directory = directory
         self.reference = reference
+        self.announce_result = announce_result
         self.signals = _WorkerSignals()
 
     @property
@@ -8891,7 +8893,7 @@ class DiffeoForgeWindow(QMainWindow):
             return
         self._visualization_media_by_run[self._pca_media_source_identity] = _result
         self._pca_media_finalizing = True
-        worker = _ResultReviewWorker(review.run_directory, reference=True)
+        worker = _ResultReviewWorker(review.run_directory, reference=True, announce_result=True)
         worker.signals.succeeded.connect(self._result_review_succeeded)
         worker.signals.failed.connect(self._reference_pca_deformation_reload_failed)
         self._worker = worker
@@ -11645,6 +11647,8 @@ class DiffeoForgeWindow(QMainWindow):
 
     @Slot(object)
     def _result_review_succeeded(self, review: ModernResultReview) -> None:
+        # A completed atlas was already announced. Opening saved results is silent.
+        announce = getattr(self._worker, "announce_result", False)
         self._worker = None
         save_library_preference(opened=review.run_directory)
         identity = review.run_directory, review.bundle_manifest_sha256
@@ -11913,9 +11917,10 @@ class DiffeoForgeWindow(QMainWindow):
         self._sync_ready_state()
         released = self._registration_results_released()
         step = 5 if released else 4
-        notify(self, "Results ready" if released else "Visual review needed",
-               "Open the verified results." if released else
-               "The specimen fits are ready. Open Visual quality review to record your decisions.")
+        if announce:
+            notify(self, "Results ready" if released else "Visual review needed",
+                   "Open the verified results." if released else
+                   "Open Visual quality review to record your decisions.")
         self.run_stage_label.setText("Atlas ready" if released else "Awaiting visual review")
         self.run_state_label.setText(
             "Atlas results are available."
@@ -12726,7 +12731,7 @@ class DiffeoForgeWindow(QMainWindow):
             QMessageBox.warning(self, "Results could not be released", str(error))
             return
         if review.registration_manifest_path is not None:
-            worker = _ResultReviewWorker(review.run_directory, reference=True)
+            worker = _ResultReviewWorker(review.run_directory, reference=True, announce_result=True)
             worker.signals.succeeded.connect(self._result_review_succeeded)
             worker.signals.failed.connect(self._qc_pca_preparation_failed)
             self._worker = worker
