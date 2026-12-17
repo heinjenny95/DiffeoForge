@@ -1,5 +1,14 @@
 # Development continuity
 
+## dev282 — review after cancelling the first correction and speed up Current
+
+After a confirmed cancellation, the pilot can [reopen the exact saved
+fit](BOUNDED_ADAPTIVE_CORRECTION.md#review-after-cancelling-the-first-correction-in-dev282)
+for an anatomical decision. The stopped attempt and its reservation stay
+in history. Newly prepared CUDA/KeOps adaptive Current corrections use
+[combined distance and gradient reductions](REFERENCE_FIT_PERFORMANCE.md#adaptive-cuda-current).
+Existing trials retain their execution profiles and approval requirements.
+
 ## dev281 — review a saved fit before running its correction
 
 The [desktop review path](BOUNDED_ADAPTIVE_CORRECTION.md#review-before-running-a-correction-in-dev281)

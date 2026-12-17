@@ -14,6 +14,7 @@ from diffeoforge import pilot_completed_review as completed
 from diffeoforge import reference_calibration_study as study
 from diffeoforge import reference_guided_pilot as guided
 from diffeoforge.pilot_execution_recovery import LOCK
+from diffeoforge.pilot_multiscale_failure import EXECUTION_CANCELLED
 
 ID = "guided-varifold"
 TARGET = "target.vtk"
@@ -148,6 +149,114 @@ def prepared(action, monkeypatch):
     monkeypatch.setattr(guided_feedback, "reference", lambda s, i, *args: adaptive._reference(s, i))
     study.record_reference_calibration_candidate_review(root, **review_payload(False))
     return child
+
+
+@pytest.fixture
+def cancelled_first(prepared, action):
+    """Reserve and cancel the first fit. Its seed was rated Needs improvement."""
+    class Cancelled(action.Runner):
+        def run_current_stage(self, *, event_callback, candidate_ids):
+            root = self.study_directory
+            stage = dict(candidate_id=ID, stage_id="attachment", attempt=1,
+                         run_directory="runs/pilot-attempt-01")
+            study._append_event(root, "candidate_started", dict(
+                stage, iteration_offset=0, qualification_only=False))
+            study._append_event(root, "candidate_interrupted",
+                                dict(stage, error=EXECUTION_CANCELLED))
+            c = prepared.candidates[0]
+            c.status, c.attempts = "interrupted", 1
+            c.run_directory = root / stage["run_directory"]
+            self.request_cancel()
+            return prepared
+
+    return adaptive.run(Cancelled(prepared.study_directory))
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_cancelled_first_review_preserves_stop_and_advances_from_verified_seed(
+        cancelled_first, action, monkeypatch, edited):
+    from diffeoforge import pilot_form_progress
+
+    child = cancelled_first
+    root = child.study_directory
+    mark = adaptive.marker(child.attachment_comparison)
+    if edited:
+        study._append_event(root, "guided_starting_fit_selected", dict(
+            editing_candidate_id=ID, reference=action.seed))
+    events = study._load_events(root)
+    head = adaptive._context(mark)[1].head
+    offer = completed.target(child)
+    assert offer["initial_source"] and offer["approved"] is False
+    assert offer["reference"] == action.seed and "intersection" in offer["warnings"][0]
+    assert completed.load(root, action.seed)[0] is action.base
+    with pytest.raises(ValueError, match="explicitly approve"):
+        guided.next_action(root, "adaptive_use_completed", ID, goal=action.seed)
+    completed.save(root, action.seed, review_payload())
+    assert completed.target(child)["approved"] is True
+    assert not study._read_review_journal(root)
+    assert [r["approved"] for r in study._read_review_journal(
+        action.base.study_directory)] == [False, True]
+
+    def prepare(current, key, *, starting_fit):
+        assert starting_fit and key == ID and current is child
+        assert (root / LOCK).exists() and (root / "guided-transition-active.lock").exists()
+        assert pilot_form_progress._reviewed_source(current, key, True)[0] is action.base
+        return "next"
+
+    monkeypatch.setattr(pilot_form_progress, "transition", prepare)
+    assert guided.next_action(root, "adaptive_use_completed", ID, goal=action.seed) == "next"
+    assert study._load_events(root) == events and not action.launches
+    state = adaptive._context(mark)[1]
+    assert state.head == head and state.held == mark["plan"]["iterations"] and not state.spent
+    assert adaptive.finished_reference(child) == action.seed
+
+
+@pytest.mark.parametrize("problem", [
+    "running", "lock", "other_run", "other_choice", "attempt", "started_checks",
+    "unconfirmed", "receipt", "held", "field", "successor", "pointer", "pending_checks",
+])
+def test_cancelled_first_requires_verified_stop_and_unchanged_source(
+        cancelled_first, action, monkeypatch, problem):
+    child = cancelled_first
+    root = child.study_directory
+    parent = action.base.study_directory
+    ref = completed.target(child)["reference"]
+    before = study._read_review_journal(parent)
+    if problem == "running":
+        child.candidates[0].status = "running"
+    elif problem == "lock":
+        (root / LOCK).mkdir()
+    elif problem == "other_run":
+        child.candidates[0].run_directory = root / "other"
+    elif problem == "other_choice":
+        study._append_event(root, "guided_starting_fit_selected", dict(
+            editing_candidate_id=ID, reference=dict(ref, target="other.vtk")))
+    elif problem == "attempt":
+        child.candidates[0].attempts += 1
+    elif problem in {"receipt", "field"}:
+        key = "native_receipt_sha256" if problem == "receipt" else "field_sha256"
+        altered = {**action.field(action.base, ID), key: "a" * 64}
+        monkeypatch.setattr(native, "inspect_start", lambda *_: altered)
+    elif problem == "successor":
+        (root / "fit-search-latest.json").write_text("{}")
+    elif problem == "pointer":
+        (parent / "fit-search-latest.json").write_text("{}")
+    elif problem == "pending_checks":
+        monkeypatch.setattr(completed, "pending", lambda _: {ID: {}})
+    else:
+        load_events = study._load_events
+        events = load_events(root)
+        if problem == "started_checks":
+            events[2]["qualification_only"] = True
+        elif problem == "unconfirmed":
+            events[3]["error"] = "Could not verify shutdown"
+        elif problem == "held":
+            events[4]["held_iterations"] = 0
+        monkeypatch.setattr(study, "_load_events",
+                            lambda p: events if p == root else load_events(p))
+    with pytest.raises((ValueError, study.ReferenceCalibrationStudyError)):
+        completed.save(root, ref, review_payload())
+    assert study._read_review_journal(parent) == before and not action.launches
 
 
 def test_return_before_run_requires_fresh_approval_and_never_reserves_work(

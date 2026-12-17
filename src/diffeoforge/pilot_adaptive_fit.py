@@ -203,9 +203,10 @@ def create_contract(
     if iterative_search(contract):
         contract["separate_weights"] = separate_weights
     if execution_profile is not None or global_limits is not None:
-        from diffeoforge.reference_varifold import LOCAL_PROFILE, PROFILE
+        from diffeoforge.reference_varifold import CURRENT_PROFILE, LOCAL_PROFILE, PROFILE
 
-        if not iterative_search(contract) or execution_profile not in (PROFILE, LOCAL_PROFILE):
+        if (not iterative_search(contract)
+                or execution_profile not in (PROFILE, LOCAL_PROFILE, CURRENT_PROFILE)):
             raise ValueError("Unsupported adaptive execution profile")
         contract["execution_profile"] = execution_profile
         if execution_profile == LOCAL_PROFILE:

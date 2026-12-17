@@ -17,19 +17,23 @@ from diffeoforge import reference_varifold as fused
 from diffeoforge.runs import prepare_run, verify_prepared_run
 
 
-def _module(path="fused_varifold.py"):
+def _module(path="fused_varifold.py", source=fused.SOURCE):
     namespace = {"__file__": str(path)}
-    tree = ast.parse(fused.SOURCE, feature_version=(3, 8))
+    tree = ast.parse(source, feature_version=(3, 8))
     exec(compile(tree, str(path), "exec"), namespace)
     return namespace
 
 
-def test_binding_and_legacy_render(tmp_path):
+@pytest.mark.parametrize("method,profile,payload", [
+    ("current", fused.CURRENT_PROFILE, fused.CURRENT_SOURCE),
+    ("varifold", fused.PROFILE, fused.SOURCE),
+], ids=["current", "varifold"])
+def test_binding_and_legacy_render(tmp_path, method, profile, payload):
     config = config_fixture(tmp_path)
     config["runtime"].update(device="cuda", kernel_backend="keops",
                              launcher=dict(type="wsl", distribution="Ubuntu",
                                            executable="/bin/deformetrica"))
-    config["model"]["attachment"]["type"] = "varifold"
+    config["model"]["attachment"]["type"] = method
     record = action(policy.ITERATIVE_PROBES)
     legacy = copy.deepcopy(config)
     surface.prepare_candidate(legacy, record)
@@ -38,7 +42,7 @@ def test_binding_and_legacy_render(tmp_path):
     assert b"fused_varifold" not in before["sitecustomize.py"]
     assert b"fused_varifold" not in before["guard-policy.json"]
     fused.verify_receipt(tmp_path, legacy)
-    record["guided"]["strategy"]["adaptive_fit"]["contract"]["execution_profile"] = fused.PROFILE
+    record["guided"]["strategy"]["adaptive_fit"]["contract"]["execution_profile"] = profile
     surface.prepare_candidate(config, record)
     after = render(config)
     assert set(after) - set(before) == {"fused_varifold.py"}
@@ -54,13 +58,13 @@ def test_binding_and_legacy_render(tmp_path):
     manifest = verify_prepared_run(run)
     engine = run / "engine"
     asset = engine / "fused_varifold.py"
-    assert asset.read_bytes() == fused.SOURCE
+    assert asset.read_bytes() == payload
     rows = {r["path"]: r for r in manifest["protected_artifacts"]}
-    digest = hashlib.sha256(fused.SOURCE).hexdigest()
+    digest = hashlib.sha256(payload).hexdigest()
     assert rows["engine/fused_varifold.py"]["sha256"] == digest
     sealed = json.loads((engine / "guard-policy.json").read_bytes())
-    assert sealed["fused_varifold"] == dict(profile=fused.PROFILE, sha256=digest)
-    module = _module(asset)
+    assert sealed["fused_varifold"] == dict(profile=profile, sha256=digest)
+    module = _module(asset, payload)
     calls = []
     module["patch"] = lambda: calls.append("installed")
     context = SimpleNamespace(
@@ -74,7 +78,7 @@ def test_binding_and_legacy_render(tmp_path):
     with pytest.raises(ValueError, match="binding"):
         module["install"](context)
     assert not calls
-    sealed["fused_varifold"]["profile"] = fused.PROFILE
+    sealed["fused_varifold"]["profile"] = profile
     module["install"](context)
     assert calls == ["verified", "installed"]
     fused.verify_receipt(run, config)
@@ -84,7 +88,7 @@ def test_binding_and_legacy_render(tmp_path):
     with pytest.raises(ValueError):
         fused.verify_receipt(run, config)
     receipt.write_bytes(valid)
-    asset.write_bytes(fused.SOURCE + b"\n")
+    asset.write_bytes(payload + b"\n")
     with pytest.raises(ValueError):
         fused.verify_receipt(run, config)
     with pytest.raises(ValueError, match="binding"):

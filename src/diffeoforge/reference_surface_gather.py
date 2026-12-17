@@ -24,27 +24,28 @@ def double_surface(config):
 
 
 def validate_execution_profile(config):
-    """Only explicit guarded CUDA Varifold candidates may install fused reductions."""
+    """Only explicit guarded CUDA surface candidates may install fused reductions."""
     from diffeoforge.config import ConfigurationError
     from diffeoforge.reference_finite_accepted_guard import DECLARATION as GUARD
     from diffeoforge.reference_python_child_isolation import declaration as isolation
-    from diffeoforge.reference_varifold import LOCAL_PROFILE, PROFILE
+    from diffeoforge.reference_varifold import CURRENT_PROFILE, LOCAL_PROFILE, PROFILE
 
     provenance = config.get("project", {}).get("parameter_provenance", {})
     if "execution_profile" not in provenance:
         return None
     runtime = config.get("runtime", {})
     optimization = config.get("optimization", {})
-    if (provenance["execution_profile"] not in (PROFILE, LOCAL_PROFILE)
+    method = "current" if provenance["execution_profile"] == CURRENT_PROFILE else "varifold"
+    if (provenance["execution_profile"] not in (PROFILE, LOCAL_PROFILE, CURRENT_PROFILE)
             or provenance.get("finite_accepted_guard") != GUARD
             or not provenance.get("regional_fit") or not isolation(config)
             or not double_surface(config) or runtime.get("precision") != "float64"
             or runtime.get("device") != "cuda" or runtime.get("kernel_backend") != "keops"
-            or config.get("model", {}).get("attachment", {}).get("type") != "varifold"
+            or config.get("model", {}).get("attachment", {}).get("type") != method
             or optimization.get("method") != "lbfgs"
             or optimization.get("freeze_template") is not True
             or optimization.get("freeze_control_points") is not True):
-        raise ConfigurationError("Invalid guarded Float64 CUDA Varifold execution profile")
+        raise ConfigurationError("Invalid guarded Float64 CUDA surface execution profile")
     return provenance["execution_profile"]
 
 

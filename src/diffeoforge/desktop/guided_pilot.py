@@ -308,8 +308,11 @@ def _completed_review(window, snapshot, saved):
     number = saved["trial_index"]
     approved = saved["approved"]
     prepared = snapshot.candidates[0].status == "pending"
+    seed = prepared or saved.get("initial_source", False)
+    cancelled = seed and not prepared
     window._guided_review_target = dict(
-        kind="completed_stage", root=snapshot.study_directory, pending=approved is None,
+        kind="completed_stage", root=snapshot.study_directory, initial_source=seed,
+        pending=approved is None or (cancelled and approved is False),
         reference=saved["reference"], trial_index=number, warnings=saved["warnings"],
     )
     button = window.review_next_button
@@ -317,9 +320,11 @@ def _completed_review(window, snapshot, saved):
     button.setToolTip("Review the last completed fit against the original. No fit starts.")
     button.setEnabled(True)
     button.show()
-    if prepared:
+    if seed:
         button.setText(f"Review saved fit · Test {number}")
-        window.status.setText(f"Test {number} is saved. The new correction has not started.")
+        window.status.setText(f"Correction cancelled. Review Test {number} to change its rating."
+                              if cancelled else
+                              f"Test {number} is saved. The new correction has not started.")
     if approved is True:
         window.start_button.hide()
         window._guided_footer_action = None
@@ -330,7 +335,7 @@ def _completed_review(window, snapshot, saved):
         window.status.setText(f"Test {number} saved as suitable. No fit is running.")
     elif approved is None:
         _set_action_emphasis(window.next_step_button, False)
-        if not prepared:
+        if not seed:
             window.status.setText(f"The comparison stopped. Test {number} is ready for review."
                                   + (" Check the surface warnings." if saved["warnings"] else ""))
 
@@ -582,10 +587,12 @@ def _render(window, prepared):
         common_step = ("Review the saved common fit." if mode in {"review", "feedback"}
                        else "Open the anatomy transfer." if mode == "project_approved"
                        else "Prepare the common fit.")
+    saved_seed = (guidance.get("completed_review") or {}).get("initial_source")
     title = QLabel(
         "Which method fit this specimen better?" if method_choice
         else "Saved fit and prepared correction" if (
             guidance.get("completed_review") and snapshot.candidates[0].status == "pending")
+        else "Cancelled correction" if saved_seed
         else "Stopped comparison" if guidance.get("completed_review")
         else "Review completed fit" if (bounded_action and bounded_action.get("review_pause")
                                         and not snapshot.visual_reviews and not running)
@@ -680,7 +687,7 @@ def _render(window, prepared):
             effort.setText(
                 f"Interrupted correction · {bounded_action['spent']} / {bounded_action['total']} "
                 f"iterations accounted for · {bounded_action['held']} reserved for the old test")
-        elif stopped_probe:
+        elif stopped_probe or (saved_seed and bounded_action.get("held")):
             effort.setText(
                 f"Stopped correction · {bounded_action['spent']} / {bounded_action['total']} "
                 f"iterations accounted for · {bounded_action['held']} reserved for this test")
@@ -1311,7 +1318,9 @@ def _render(window, prepared):
             window.review_next_button.hide()
             title = ("Review saved fit · " + bounded_action["retained_label"] if advice else
                      "Review retained adaptive fit · mark / edit areas")
-            if guidance.get("completed_review") and bounded_action.get("retained_label"):
+            if saved_seed:
+                title = f"Edit correction areas · {bounded_action['retained_label']}"
+            elif guidance.get("completed_review") and bounded_action.get("retained_label"):
                 title = f"Inspect retained fit · {bounded_action['retained_label']}"
             pin_action(window, snapshot, title,
                        "bounded_retained", (identifier, retained),

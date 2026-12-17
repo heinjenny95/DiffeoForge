@@ -28,6 +28,45 @@ does not remove the underlying pair interactions.
 
 ## Offline measurements
 
+### Adaptive CUDA Current
+
+New iterative Current corrections on the reference CUDA/KeOps runtime seal
+`fused-current-f64-v1` in the adaptive contract and generated worker. The
+existing Varifold adapter also handles the local Varifold terms. Previously
+prepared comparisons and continuations keep their recorded profiles.
+The fixed target norm uses the native cache. The full surface, mark weights,
+control grid, RK2 integration, iteration budget and QC remain in force.
+
+For moving centres x with oriented area normals u and target centres y
+with normals v, one reduction sums K v and K (u·v) (x−y), where
+K = exp(−g‖x−y‖²). The first sum gives both the normal derivative and,
+after a dot product with u, the scalar product. Multiply the second sum
+by −2g for the centre derivative. The self term doubles both derivatives.
+Torch propagates these derivatives through the triangles.
+
+Large surfaces are traversed in spatial order. Only the traversal uses
+quantized coordinates. Bounds use the actual binary64 triangle centres.
+Pairs of boxes whose minimum g‖x−y‖² exceeds 81 are considered last.
+The magnitude of the remaining normal sum per component is bounded by
+exp(−80) sum |v|, with slack for rounding. The moment bound uses the
+dot product of |u| with that bound times the largest possible coordinate
+difference. Each component must have a bound below one eighth of machine
+epsilon times its partial sum magnitude. Otherwise the worker recomputes
+the entire row densely. This test preserves contributions that can affect
+the rounded result in this summation order. A different summation order
+can still change rounding and subsequent optimizer decisions.
+
+For the Current profile on GPUs with at least 8 GiB, the existing two-
+dimensional Gaussian flow reduction can use up to 160 MiB of estimated
+scratch space. The same point and control count restrictions apply.
+Other profiles retain the original limit.
+
+Use `tools/probe_reference_varifold.py --current --large` for repeated
+native comparisons of distances and gradients. The command needs the
+qualified reference GPU environment and cached kernels, or the explicit
+`--allow-compile` option. Timings for this operation exclude other parts
+of an iteration, line searches, export and qualification.
+
 ### Adaptive CUDA Varifold
 
 The `fused-varifold-f64-v1` worker targets guarded, first-order L-BFGS

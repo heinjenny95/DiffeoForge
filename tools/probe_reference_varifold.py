@@ -4,6 +4,7 @@ Run with the reference Python 3.8 environment and CUDA_VISIBLE_DEVICES=0.
 Uses cached KeOps kernels by default. Pass --allow-compile to compile missing
 kernels in the usual KeOps cache. No project, optimizer, dispatch or output files.
 --large adds a 32k-face comparison and a 150k-point Gaussian convolution.
+--current additionally checks oriented surfaces, including sparse ranges.
 """
 
 import argparse
@@ -33,7 +34,7 @@ def grid(n, offset):
     return points, faces
 
 
-def run(large, allow_compile=False):
+def run(large, allow_compile=False, current=False):
     import pykeops
     import torch
     from deformetrica.core import GpuMode, default
@@ -52,7 +53,7 @@ def run(large, allow_compile=False):
     torch.set_num_threads(1)
     default.update_dtype("float64")
     module = Path(__file__).resolve().parents[1] / "src/diffeoforge/reference_varifold.py"
-    code = runpy.run_path(str(module))["SOURCE"]
+    code = runpy.run_path(str(module))["CURRENT_SOURCE" if current else "SOURCE"]
     hook = {}
     exec(compile(code, "fused_varifold.py", "exec"), hook)
     calls = []
@@ -62,7 +63,9 @@ def run(large, allow_compile=False):
         backend = get_tag_backend(kw.get("backend", "auto"), args)
         if backend not in ((1, 0, 0), (1, 1, 0)) or op.dtype != "float64":
             raise RuntimeError("Expected Float64 CUDA reduction on host tensors")
-        calls.append((hook["FORMULA"] in op.formula, backend[1]))
+        fused = hook["FORMULA"] in op.formula or (
+            current and hook["CURRENT_FORMULA"] in op.formula)
+        calls.append((fused, backend[1], kw.get("ranges") is not None))
         return native_call(op, *args, **kw)
 
     def measure(label, evaluate, expected):
@@ -75,8 +78,14 @@ def run(large, allow_compile=False):
             values = evaluate()
             torch.cuda.synchronize()
             elapsed = time.perf_counter() - start
-            warmup = [(False, 0)] if not i and label == "varifold" else []
-            if calls != warmup + expected:
+            warmup = [(False, 0)] if not i and label != "Gaussian" else []
+            observed = [(f, backend) for f, backend, _ in calls]
+            if label == "tiled" and expected[0][0]:
+                # A nearly cancelling component may require a dense retry.
+                observed = observed[:len(warmup)] + [(f, b) for f, b, tiled in calls if tiled]
+                if not all(f for f, _, _ in calls[len(warmup):]):
+                    raise RuntimeError(f"Unexpected Current fallback: {calls}")
+            if observed != warmup + expected:
                 raise RuntimeError(f"{label} reduction path changed: {calls}")
             if any(v.dtype != torch.float64 or not torch.isfinite(v).all() for v in values):
                 raise RuntimeError(f"{label} invalid output or gradient")
@@ -98,18 +107,20 @@ def run(large, allow_compile=False):
         )
         return surface, points
 
-    def varifold(fused, n, width, shift, weight):
+    def surface(fused, n, width, shift, weight, kind="varifold"):
         src, points = mesh(n, 0.0)
         tgt, _ = mesh(n + 1, shift)
         points.requires_grad_(True)
         kernel = KeopsKernel(GpuMode.KERNEL, kernel_width=width, cuda_type="float64")
 
         def attachment():
-            distance = MultiObjectAttachment.varifold_distance(points, src, tgt, kernel)
+            method = (MultiObjectAttachment.varifold_distance if kind == "varifold"
+                      else MultiObjectAttachment.current_distance)
+            distance = method(points, src, tgt, kernel)
             gradient, = torch.autograd.grad(weight * distance, points)
             return distance.detach(), gradient
 
-        return measure("varifold", attachment, [(fused, 0)] * 2)
+        return measure(kind, attachment, [(fused, 0)] * 2)
 
     def gaussian(fused, m, n):
         x, y, p, upstream = (
@@ -126,13 +137,18 @@ def run(large, allow_compile=False):
     def arm(fused):
         torch.manual_seed(326)
         results = {
-            "varifold_98": varifold(fused, 7, 0.35, 0.12, 1.0),
-            "varifold_1922": varifold(fused, 31, 0.09, 0.003, -3.25),
+            "varifold_98": surface(fused, 7, 0.35, 0.12, 1.0),
+            "varifold_1922": surface(fused, 31, 0.09, 0.003, -3.25),
             "gaussian_16384x270": gaussian(fused, 16384, 270),
         }
+        if current:
+            results["current_98"] = surface(fused, 7, .35, .12, 1., "current")
+            results["current_8192"] = surface(fused, 64, .04, .002, -3.25, "tiled")
         if large:
-            results["varifold_32768"] = varifold(fused, 128, 0.19, 0.05, -2.0)
+            results["varifold_32768"] = surface(fused, 128, 0.19, 0.05, -2.0)
             results["gaussian_150000x615"] = gaussian(fused, 150000, 615)
+            if current and torch.cuda.get_device_properties(0).total_memory >= 8 * 1024**3:
+                results["gaussian_450000x1700"] = gaussian(fused, 450000, 1700)
         return results
 
     cache_guard = nullcontext() if allow_compile else patch.object(
@@ -167,6 +183,7 @@ def run(large, allow_compile=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--current", action="store_true")
     parser.add_argument("--large", action="store_true")
     parser.add_argument("--allow-compile", action="store_true")
     print(json.dumps(run(**vars(parser.parse_args())), indent=2, allow_nan=False))

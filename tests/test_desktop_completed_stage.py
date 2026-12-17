@@ -99,6 +99,40 @@ def test_first_check_retry_promises_review_not_automatic_continuation(pilot):
     assert not pilot.invoked
 
 
+@pytest.mark.parametrize("decision", [False, True])
+def test_cancelled_first_correction_promotes_seed_review_over_editing(pilot, decision):
+    w = pilot.window
+    pilot.candidate.status = "interrupted"
+    pilot.candidate.metrics = None
+    pilot.candidate.error = "Correction stopped."
+    ref = retained_reference(w.study_directory)
+    pilot.guidance.update(
+        proposals={}, bounded_adaptive=dict(bounded(closed=True, recommendation=ref),
+                                            first_stage=True, held=100, retained_label="Test 5"),
+        completed_review=dict(reference=ref, identifier=pilot.candidate.candidate_id,
+                              trial_index=5, approved=decision, initial_source=True,
+                              warnings=["surface warning"]))
+    w._open_completed_stage = pilot.inspected.append
+    pilot.render()
+    assert not pilot.invoked and not pilot.inspected
+    assert w.start_button.isHidden() and w.review_next_button.isVisible()
+    assert w.review_next_button.text() == "Review saved fit · Test 5"
+    if decision:
+        assert w.next_step_button.objectName() == "primary"
+        assert "Use approved Test 5" in w.next_step_button.text()
+        w.next_step_button.click()
+        assert pilot.invoked == [((), dict(
+            adaptive=False,
+            guided_action=("adaptive_use_completed", pilot.candidate.candidate_id, ref)))]
+    else:
+        assert w.review_next_button.objectName() == "primary"
+        assert w.next_step_button.text() == "Edit correction areas · Test 5"
+        assert w.next_step_button.objectName() != "primary"
+        w.review_next_button.click()
+        assert pilot.inspected[0]["reference"] == ref and pilot.inspected[0]["initial_source"]
+        assert pilot.inspected[0]["warnings"] == ["surface warning"] and not pilot.invoked
+
+
 @pytest.mark.parametrize("decision", [None, False, True])
 def test_unstarted_correction_reopens_seed_independently_of_run(pilot, decision):
     w = pilot.window

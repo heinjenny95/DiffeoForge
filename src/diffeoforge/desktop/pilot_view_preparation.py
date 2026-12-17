@@ -173,7 +173,9 @@ def _guidance(snapshot, manifest, *, local_worker=False):
         status = snapshot.candidates[0].status if len(snapshot.candidates) == 1 else None
         if (adaptive and ((adaptive["closed"] and status in {"interrupted", "failed"})
                           or (adaptive.get("first_stage") and status == "pending"))
-                and not (locked or local_worker or qualification or restart
+                and (not restart or (adaptive.get("first_stage") and status == "interrupted"
+                                     and not restart.get("blocked_reason")))
+                and not (locked or local_worker or qualification
                          or context.get("common_stage_failures")
                          or adaptive.get("resume_checks"))):
             from diffeoforge.pilot_completed_review import target

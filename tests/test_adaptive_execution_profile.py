@@ -17,7 +17,7 @@ from diffeoforge import reference_guided_pilot as guided
 from diffeoforge import reference_surface_gather as surface
 from diffeoforge.config import ConfigurationError, validate_schema
 from diffeoforge.reference_finite_accepted_guard import DECLARATION as GUARD
-from diffeoforge.reference_varifold import PROFILE
+from diffeoforge.reference_varifold import CURRENT_PROFILE, PROFILE
 
 
 def _seed(monkeypatch, *, device="cuda", kernel="keops", method="varifold"):
@@ -34,7 +34,7 @@ def _seed(monkeypatch, *, device="cuda", kernel="keops", method="varifold"):
 
 @pytest.mark.parametrize("device,kernel,method,legacy", [
     ("cpu", "keops", "varifold", False), ("cuda", "torch", "varifold", False),
-    ("cuda", "keops", "current", False), ("cuda", "keops", "varifold", True),
+    ("cuda", "keops", "current", True), ("cuda", "keops", "varifold", True),
 ])
 def test_unqualified_or_legacy_action_has_no_new_key(
     action, monkeypatch, device, kernel, method, legacy,
@@ -50,6 +50,17 @@ def test_unqualified_or_legacy_action_has_no_new_key(
     assert "execution_profile" not in policy.load_ledger(mark["ledger"]).contract
     with pytest.raises(ValueError, match="execution profile"):
         policy._contract(dict(mark["contract"], execution_profile=PROFILE if legacy else "other"))
+
+
+def test_new_current_action_preserves_the_full_objective(action, monkeypatch):
+    _seed(monkeypatch, method="current")
+    action.seed["method"] = "current"
+    action.arguments["methods"] = ("current",)
+    monkeypatch.setattr(guided, "_batch", lambda **args: args["strategy"]["adaptive_fit"])
+    mark = action.prepare_iterative(action.arguments)
+    assert mark["contract"]["execution_profile"] == CURRENT_PROFILE
+    assert "global_limits" not in mark["contract"]
+    assert policy.load_ledger(mark["ledger"]).contract == mark["contract"]
 
 
 def test_missing_profile_cannot_reserve_even_one_iteration(action, monkeypatch):
@@ -98,19 +109,22 @@ def test_all_arms_and_extension_reuse_sealed_execution_profile(action, monkeypat
     assert sum(action.launches) == 600
 
 
-def test_cuda_varifold_requires_explicit_consistent_profile_even_for_v4(tmp_path):
+@pytest.mark.parametrize("method,profile,other", [
+    ("varifold", PROFILE, "current"), ("current", CURRENT_PROFILE, "varifold"),
+])
+def test_cuda_requires_explicit_consistent_profile_even_for_v4(tmp_path, method, profile, other):
     config = config_fixture(tmp_path)
     config["runtime"].update(device="cuda", kernel_backend="keops",
                              launcher=dict(type="wsl", distribution="Ubuntu",
                                            executable="/bin/deformetrica"))
-    config["model"]["attachment"]["type"] = "varifold"
+    config["model"]["attachment"]["type"] = method
     legacy = declaration(policy.ITERATIVE_PROBES)
     record = copy.deepcopy(legacy)
-    record["guided"]["strategy"]["adaptive_fit"]["contract"]["execution_profile"] = PROFILE
+    record["guided"]["strategy"]["adaptive_fit"]["contract"]["execution_profile"] = profile
     before = copy.deepcopy(config)
     surface.prepare_candidate(config, record)
     validate_schema(config)
-    assert surface.validate_execution_profile(config) == PROFILE
+    assert surface.validate_execution_profile(config) == profile
     surface.prepare_candidate(before, legacy)
     assert surface.validate_execution_profile(before) is None
     with pytest.raises(ConfigurationError, match="execution profile"):
@@ -119,7 +133,7 @@ def test_cuda_varifold_requires_explicit_consistent_profile_even_for_v4(tmp_path
         surface.validate_candidate(before, record)
     for path, value in (
         (("runtime", "device"), "cpu"), (("runtime", "precision"), "float32"),
-        (("runtime", "kernel_backend"), "torch"), (("model", "attachment", "type"), "current"),
+        (("runtime", "kernel_backend"), "torch"), (("model", "attachment", "type"), other),
         (("optimization", "freeze_template"), False),
         (("project", "parameter_provenance", "execution_profile"), "other"),
         (("project", "parameter_provenance", "surface_gather"), surface.DECLARATION),

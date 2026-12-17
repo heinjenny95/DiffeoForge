@@ -390,16 +390,18 @@ def prepare(arguments, *, wall_seconds=None, probe_profile=policy.WIDTH_PROBES):
     marks = args["feedback"]["regions"]
     # Select the execution path only when opening a new search. Replays and
     # continuations always use the declaration sealed in their parent ledger.
-    from diffeoforge.reference_varifold import LOCAL_PROFILE, PROFILE
+    from diffeoforge.reference_varifold import CURRENT_PROFILE, LOCAL_PROFILE, PROFILE
 
     runtime = field.get("config", {}).get("runtime", {})
-    fused = (probe_profile in policy.ITERATIVE_PROFILES and ref["method"] == "varifold"
-             and runtime.get("device") == "cuda" and runtime.get("kernel_backend") == "keops")
+    profile = None
+    if (probe_profile in policy.ITERATIVE_PROFILES and runtime.get("device") == "cuda"
+            and runtime.get("kernel_backend") == "keops"):
+        profile = {"current": CURRENT_PROFILE, "varifold": PROFILE}.get(ref["method"])
     selection = _region_selection(strategy)
     if selection and selection.get("marks_sha256") != policy.digest(marks):
         raise ValueError("The selected areas changed before preparing the protected search")
     local = (selection or {}).get("local_residual") is True
-    if local and (not fused or joint or residual_start):
+    if local and (profile != PROFILE or joint or residual_start):
         raise ValueError("Reopen the selected single fit for a local residual comparison")
     objective = dict(recipe=_recipe_identity(recipe), seed=ref)
     if local:
@@ -431,7 +433,7 @@ def prepare(arguments, *, wall_seconds=None, probe_profile=policy.WIDTH_PROBES):
         probe_profile=probe_profile,
         **({"warm_iterations": ORDINARY_WARM_ITERATIONS}
            if early_warm or selection else {}),
-        execution_profile=LOCAL_PROFILE if local else PROFILE if fused else None,
+        execution_profile=LOCAL_PROFILE if local else profile,
         global_limits=native.global_tails(args["feedback"]["global_baseline"]) if local else None,
         **({"separate_weights": joint or supports_material_terms(recipe, marks)}
            if probe_profile in policy.ITERATIVE_PROFILES else {}),

@@ -1,5 +1,19 @@
 # Bounded adaptive correction
 
+## Review after cancelling the first correction in dev282
+
+Wait for the pilot to confirm cancellation. **Review saved fit** opens
+the original and the completed starting fit. If the anatomy is suitable,
+choose **Suitable fit** followed by **Use approved Test …** to prepare the
+next step. This choice leaves the partial preview out of the review and
+starts no computation. Surface warnings and common-model checks still apply.
+
+The pilot verifies the stopped worker event, attempt, first reservation,
+latest link, specimen and saved field. It keeps the reservation with the
+stopped correction. A running attempt, pending checks, inconsistent evidence
+or an unconfirmed stop cannot expose this shortcut. Later comparisons retain
+their existing route to the previous completed stage.
+
 ## Review before running a correction in dev281
 
 **Review saved fit** opens the preceding fit when it supplied the exact

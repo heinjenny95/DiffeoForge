@@ -11,13 +11,28 @@ from diffeoforge import reference_guided_pilot as guided
 from diffeoforge.mesh import sha256_file
 
 
+def cancelled_attempt(snapshot, identifier, start, stop):
+    """Match a confirmed optimizer cancellation to this exact candidate and run."""
+    from diffeoforge.pilot_multiscale_failure import EXECUTION_CANCELLED
+
+    candidate = snapshot.candidates[0]
+    return (start["event"] == "candidate_started" and stop["event"] == "candidate_interrupted"
+            and start.get("qualification_only") is False and start.get("iteration_offset") == 0
+            and stop.get("error") == EXECUTION_CANCELLED and "phase" not in stop
+            and "completed_native_fit" not in stop and bool(start.get("run_directory"))
+            and stop.get("run_directory") == start["run_directory"]
+            and all(row.get("stage_id") == snapshot.current_stage.stage_id
+                    and row.get("candidate_id") == identifier
+                    and row.get("attempt") == candidate.attempts for row in (start, stop))
+            and snapshot.study_directory / start["run_directory"] == candidate.run_directory)
+
+
 def _cancelled_warm(snapshot, identifier, events):
     """Offer a fresh search on the inspected ordinary seed, never on a partial field."""
     from diffeoforge import pilot_adaptive_native as native
     from diffeoforge.guided_feedback import _same_source
     from diffeoforge.pilot_execution_recovery import LOCK
     from diffeoforge.pilot_iteration_effort import review_checkpoint
-    from diffeoforge.pilot_multiscale_failure import EXECUTION_CANCELLED
     from diffeoforge.regional_material_frame import warm_start_requires_residual
 
     record = snapshot.attachment_comparison
@@ -34,16 +49,7 @@ def _cancelled_warm(snapshot, identifier, events):
             or lock.exists() or lock.is_symlink() or len(events) < 2):
         return None
     start, stop = events[-2:]
-    candidate = snapshot.candidates[0]
-    if (start["event"] != "candidate_started" or stop["event"] != "candidate_interrupted"
-            or start.get("qualification_only") is not False or start.get("iteration_offset") != 0
-            or stop.get("error") != EXECUTION_CANCELLED or "phase" in stop
-            or "completed_native_fit" in stop or not start.get("run_directory")
-            or stop.get("run_directory") != start["run_directory"]
-            or any(row.get("stage_id") != snapshot.current_stage.stage_id
-                   or row.get("candidate_id") != identifier
-                   or row.get("attempt") != candidate.attempts for row in (start, stop))
-            or root / start["run_directory"] != candidate.run_directory):
+    if not cancelled_attempt(snapshot, identifier, start, stop):
         return None
     # The checkpoint belongs only to the cancelled single trial. Keep that
     # manifest intact and let the successor declare its own effort contract.

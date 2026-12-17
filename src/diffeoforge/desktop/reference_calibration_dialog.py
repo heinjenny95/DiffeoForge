@@ -5614,7 +5614,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 return parent, pairs, normalized_candidate_subject_fit(parent, candidate)
 
         request_inspection(self, ("completed-stage", origin, reference, target["trial_index"],
-                                  tuple(target["warnings"])), prepare)
+                                  tuple(target["warnings"]), target["initial_source"]), prepare)
 
     def _open_guided_saved_fit(self, reference, *, working_for=None, view_hint=None,
                                restore_partial=False, expected_starting_choice=None,
@@ -5828,7 +5828,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             context = prepared[4] if len(prepared) >= 5 else None
             if key[0] == "completed-stage":
                 context = {"adaptive_guidance": " ".join(key[4]),
-                           "prepared_seed": self._snapshot.candidates[0].status == "pending"}
+                           "prepared_seed": key[5]}
             correction_ref = (context or {}).get("correction_reference")
             warnings = None
             if (correction_ref and key[0] == self.study_directory

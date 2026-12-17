@@ -18,18 +18,13 @@ from diffeoforge.pilot_execution_recovery import LOCK, writer
 from diffeoforge.reference_qualification_resume import pending
 
 
-def _prepared_source(snapshot, mark, events, *, preview):
-    """Only the exact immediate seed of a fresh correction can be re-rated."""
+def _initial_source(snapshot, mark, ledger, state, context, *, preview):
+    """Verify the immediate seed before launch or after a confirmed first cancellation."""
     root = snapshot.study_directory
     current = snapshot.candidates[0]
-    if (current.attempts or snapshot.plan.pilot_subject_count != 1
-            or [e["event"] for e in events] != ["study_created", "stage_prepared"]
-            or pending(snapshot)):
-        return None
-    ledger, state, context = adaptive._context(mark)
     ref = context["seed_reference"]
     info = guided.record(snapshot)
-    if (state.stages or state.active or state.held or state.spent
+    if (snapshot.plan.pilot_subject_count != 1 or state.spent
             or state.contract.get("extension_of") or root.parent != ledger.parent
             or context["initial_previous_directory"] != ref["directory"]
             or info["phase"] != "refine" or not info["history"]):
@@ -79,7 +74,13 @@ def _verified(snapshot, *, writing=False, preview=False):
     current = snapshot.candidates[0]
     events = study._load_events(root)
     if current.status == "pending":
-        return _prepared_source(snapshot, mark, events, preview=preview)
+        if (current.attempts or pending(snapshot)
+                or [e["event"] for e in events] != ["study_created", "stage_prepared"]):
+            return None
+        ledger, state, context = adaptive._context(mark)
+        if state.stages or state.active or state.held:
+            return None
+        return _initial_source(snapshot, mark, ledger, state, context, preview=preview)
     finish = adaptive._current_finish(events)
     if not finish or pending(snapshot):
         return None
@@ -93,8 +94,7 @@ def _verified(snapshot, *, writing=False, preview=False):
             or terminal.get("phase") == "qualification" or terminal.get("completed_native_fit")):
         return None
     ledger, state, context = adaptive._context(mark)
-    if (len(state.stages) < 2 or not state.active or state.stages[-2]["status"] != "completed"
-            or adaptive._can_resume_checks(snapshot, mark, state, finish)):
+    if not state.active or adaptive._can_resume_checks(snapshot, mark, state, finish):
         return None
     if (state.active["plan"] != mark["plan"] or state.held != mark["plan"]["iterations"]
             or state.active["binding"] != adaptive._child_binding(snapshot, mark)
@@ -104,7 +104,28 @@ def _verified(snapshot, *, writing=False, preview=False):
             or finish.get("held_iterations") != state.held or finish.get("spent") != state.spent):
         raise ValueError("The stopped adaptive stage no longer matches the saved action.")
 
+    if len(state.stages) == 1:
+        from diffeoforge.pilot_interrupted_correction import cancelled_attempt
+
+        # There is no completed child yet. Keep the reservation intact and
+        # review only the saved input of this exact, closed first attempt.
+        if current.status != "interrupted" or current.attempts != 1 or len(events) < 5:
+            return None
+        created, prepared, start, stop, end, *choices = events
+        if (created["event"] != "study_created" or prepared["event"] != "stage_prepared"
+                or stop != terminal or end != finish
+                or not cancelled_attempt(snapshot, current.candidate_id, start, stop)
+                or end["best_reference"] != context["seed_reference"]
+                or any(row["event"] != "guided_starting_fit_selected"
+                       or row.get("reference") != context["seed_reference"]
+                       or row.get("editing_candidate_id") != current.candidate_id
+                       for row in choices)):
+            return None
+        return _initial_source(snapshot, mark, ledger, state, context, preview=preview)
+
     previous = state.stages[-2]
+    if previous["status"] != "completed":
+        return None
     receipt = previous["receipt"]
     ref = receipt.get("reference")
     if (not ref or not receipt["finite"] or not receipt["normal_terminal"]
@@ -165,7 +186,7 @@ def target(snapshot):
     return dict(reference=ref, identifier=snapshot.candidates[0].candidate_id,
                 trial_index=guided.record(parent)["screen_trials_spent"],
                 approved=parent.visual_reviews.get(candidate.candidate_id),
-                warnings=warnings)
+                warnings=warnings, initial_source=receipt is None)
 
 
 def load(directory, expected_reference, *, _writing=False):
