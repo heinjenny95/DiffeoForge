@@ -291,6 +291,7 @@ class _CalibrationStageWorker(QRunnable):
         self.runner = runner
         self.previous_final_fit_ids: frozenset[str] | None = None
         self.guided_action = guided_action
+        self.review_required = False
         self.continuation = continuation
         self.specimen_fit = specimen_fit
         self.specimen_action = specimen_action
@@ -1912,6 +1913,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self._worker: _CalibrationStageWorker | None = None
         self._fit_search_stop_text: str | None = None
         self._notification_keys = set()
+        self._notice_after_view = None
         self._progress_context = {}
         self._assessment = None
         self._thread_pool = ActivityPool(self)
@@ -3387,6 +3389,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             return
         correction = getattr(self, "_pending_correction", None)
         self._pending_correction = None
+        notice, self._notice_after_view = self._notice_after_view, None
         self._render(prepared=prepared)
         if correction:
             from diffeoforge.desktop.pilot_correction_shortcut import prepare_selected_correction
@@ -3411,6 +3414,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         if getattr(self, "_pending_continue_stage", False) and self._worker is None:
             self._pending_continue_stage = False
             self._start()
+        elif notice and notice[0] is prepared.snapshot and self._worker is None:
+            self._notify_review_ready(**notice[1])
 
     @Slot(object, str)
     def _view_failed(self, root, error) -> None:
@@ -3430,6 +3435,10 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self.operation_error.setToolTip("")
         self.operation_error.show()
         self.retry_view_button.show()
+        if self._notice_after_view is not None:
+            self._notice_after_view = None
+            notify(self, "Pilot needs attention", "Open the pilot to retry verification.",
+                   warning=True)
 
     def _retry_view(self):
         if self._view_closed or self._view_loading or self._review_saving or self._worker:
@@ -4709,6 +4718,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             else "Preparing the next attempt…"
         )
         self._notification_keys.clear()
+        self._notice_after_view = None
         self._thread_pool.start(worker)
         if finish_candidate_id:
             self._thread_pool.indicator.label.setText(self.status.text())
@@ -4735,6 +4745,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             self._thread_pool.indicator.label.setText(self.status.text())
             return
         if event["event"] == "adaptive_fit_finished":
+            if self._worker is not None:
+                self._worker.review_required = event.get("requires_review") is True
             self._bounded_adaptive_progress = None
             self.study_directory = event["snapshot"].study_directory
             self._render(event["snapshot"])
@@ -5052,6 +5064,16 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         if not self._current_worker_signal():
             return
         finishing = getattr(self._worker, "finish_candidate_id", None) is not None
+        action = getattr(self._worker, "guided_action", None)
+        notice = {}
+        if getattr(self._worker, "review_required", False):
+            notice["review_required"] = True
+        if action and action[0] in {
+            "adaptive_auto_correction", "adaptive_bounded_fit", "adaptive_restart_interrupted",
+            "adaptive_replace_failed_comparison", "adaptive_extend_bounded",
+            "adaptive_use_completed",
+        }:
+            notice["prepared_correction"] = True
         previous_final_fit_ids = getattr(self._worker, "previous_final_fit_ids", None)
         self._pending_continue_stage = bool(
             getattr(self._worker, "provisional_override_id", None)
@@ -5084,7 +5106,12 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             or getattr(self, "_pending_screen_review", False)
             or getattr(self, "_pending_specimen_review", None)
         ):
-            self._notify_review_ready()
+            # Only announce this worker's result once its verified controls are usable.
+            # Opening an existing study or refreshing a preview never queues a notice.
+            if getattr(self, "_view_loading", False):
+                self._notice_after_view = snapshot, notice
+            else:
+                self._notify_review_ready(**notice)
         if self._fit_search_stop_text:
             self.status.setText(self._fit_search_stop_text)
         pending = getattr(self, "_pending_specimen_review", None)
@@ -5167,10 +5194,17 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             else candidate_id
         )
 
-    def _notify_review_ready(self, *, failure=None):
+    def _notify_review_ready(self, *, failure=None, review_required=False,
+                             prepared_correction=False):
         early = self._snapshot.early_screening
         early_ready = early.get("current_status") == "completed" and not early.get("complete")
-        if not failure and self._snapshot.status != "awaiting_review" and not early_ready:
+        states = {c.status for c in self._snapshot.candidates}
+        stopped = (self._snapshot.status in {"ready", "awaiting_review"}
+                   and bool(states & {"interrupted", "failed"}) and "completed" not in states)
+        prepared = (prepared_correction and self._snapshot.status == "ready"
+                    and "pending" in states and not review_required)
+        if not (failure or early_ready or stopped or prepared or review_required
+                or self._snapshot.status == "awaiting_review"):
             return False
         key = (
             str(self.study_directory),
@@ -5186,15 +5220,20 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         if key in self._notification_keys:
             return True
         self._notification_keys.add(key)
-        message = (
-            "Pilot needs attention. Saved fits remain available."
-            if failure
-            else f"Stage {self._snapshot.current_stage.order}: "
-            + ("early specimen review ready. " if early_ready else "result ready. ")
-            + "Open the pilot to review and continue."
-        )
-        notify(self, "Pilot needs attention" if failure else "Pilot review needed",
-               message, warning=bool(failure), event_key=key)
+        title = "Pilot review needed"
+        if failure or stopped:
+            title = "Pilot needs attention"
+            message = "Open the pilot to check why the step stopped."
+        elif prepared:
+            title = "Pilot ready"
+            message = "Review the prepared settings before starting the next fit."
+        elif review_required:
+            message = "The correction has stopped. Review the saved fit."
+        elif early_ready:
+            message = "Open the pilot to review the next specimen."
+        else:
+            message = f"Stage {self._snapshot.current_stage.order} is ready for review."
+        notify(self, title, message, warning=bool(failure or stopped), event_key=key)
         return True
 
     def _export_audit(self):
@@ -6061,6 +6100,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         if self._view_closed or self.study_directory != key[0]:
             return
         self._render()
+        notify(self, "Pilot needs attention", "The review could not be saved.", warning=True)
         QMessageBox.warning(self, "Review could not be saved", error)
 
     @Slot(int)

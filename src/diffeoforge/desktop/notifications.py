@@ -63,16 +63,18 @@ class _WindowTray(QSystemTrayIcon):
         modal = QApplication.activeModalWidget()
         if modal is not None:
             target = modal
-        if target.isMinimized():
-            target.setWindowState(target.windowState() & ~Qt.WindowState.WindowMinimized)
+        for window in (self.parent(), target):
+            if window.isMinimized():
+                window.setWindowState(window.windowState() & ~Qt.WindowState.WindowMinimized)
         target.raise_()
         target.activateWindow()
 
 
-def notify(widget: QWidget, title: str, message: str, *, warning: bool = False, event_key=None):
-    """Announce a background outcome once, without requesting focus."""
+def notify(widget: QWidget, title: str, message: str, *, warning: bool = False,
+           event_key=None) -> bool:
+    """Return whether a background cue was requested or already covered this event."""
     if _in_foreground():
-        return
+        return False
     target = widget.window()
     owner = target
     while owner.parentWidget() is not None:
@@ -84,12 +86,18 @@ def notify(widget: QWidget, title: str, message: str, *, warning: bool = False, 
     recent = {key: expiry for key, expiry in recent.items() if expiry > now}
     key = (title, message, warning, event_key)
     if key in recent:
-        return
+        return True
     recent[key] = now + _BANNER_SECONDS
     owner._df_recent_notices = recent
+    windows = QApplication.platformName() == "windows"
+    if windows:
+        # A delivered Windows banner can vanish before the user sees it.
+        # The main window owns the taskbar button, even for modal pilot work.
+        QApplication.alert(owner, 0)
     if not QSystemTrayIcon.isSystemTrayAvailable() or not QSystemTrayIcon.supportsMessages():
-        QApplication.alert(target, _BANNER_SECONDS * 1000)
-        return
+        if not windows:
+            QApplication.alert(target, _BANNER_SECONDS * 1000)
+        return True
     tray = getattr(owner, "_task_notification_tray", None)
     if tray is None:
         tray = owner._task_notification_tray = _WindowTray(owner)
@@ -98,3 +106,4 @@ def notify(widget: QWidget, title: str, message: str, *, warning: bool = False, 
     icon = (QSystemTrayIcon.MessageIcon.Warning if warning
             else QSystemTrayIcon.MessageIcon.Information)
     tray.showMessage(f"DiffeoForge · {title}", message, icon, _BANNER_SECONDS * 1000)
+    return True

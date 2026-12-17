@@ -1,5 +1,18 @@
 # Development continuity
 
+## dev283 — background decisions remain visible on Windows
+
+An eligible background event now requests a taskbar alert on the main
+Windows window alongside its single system banner. The alert has no timer.
+Windows controls the appearance of each cue. Foreground work stays quiet.
+
+The pilot waits for the matching verified view before announcing a review,
+including an interrupted correction or a prepared correction awaiting Run.
+The common fit also signals when its transfer is ready to start. If atlas
+completion occurred in the foreground and the user leaves during automatic
+import, the ready result can still trigger one alert. Reopening a saved
+result and automatic transitions remain silent.
+
 ## dev282 — review after cancelling the first correction and speed up Current
 
 After a confirmed cancellation, the pilot can [reopen the exact saved

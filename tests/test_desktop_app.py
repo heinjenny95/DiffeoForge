@@ -2945,8 +2945,12 @@ def test_desktop_accepts_only_parent_verified_deformetrica_terminal_result(
     window._review = review
 
     notices = []
-    monkeypatch.setattr("diffeoforge.desktop.widgets.notify",
-                        lambda _w, title, _msg, **_kw: notices.append(title))
+
+    def background_notice(_w, title, _msg, **_kw):
+        notices.append(title)
+        return True
+
+    monkeypatch.setattr("diffeoforge.desktop.widgets.notify", background_notice)
     window._atlas_succeeded(result)
 
     assert notices == ["Atlas finished"]

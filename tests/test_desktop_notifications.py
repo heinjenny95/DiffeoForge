@@ -96,6 +96,34 @@ def test_taskbar_fallback_only_once_and_only_in_background(app, monkeypatch, sig
         main.close()
 
 
+@pytest.mark.parametrize("banners", [False, True])
+def test_windows_marks_taskbar_owner_until_return_even_with_banner(
+    app, monkeypatch, signals_sent, banners
+):
+    main = QWidget()
+    pilot = QDialog(main)
+    alerts = []
+    monkeypatch.setattr(QApplication, "platformName", lambda: "windows")
+    monkeypatch.setattr(QApplication, "alert", lambda w, ms: alerts.append((w, ms)))
+    monkeypatch.setattr(QSystemTrayIcon, "supportsMessages", lambda: banners)
+    try:
+        main.show()
+        pilot.open()
+        app.processEvents()
+        assert not notifications.notify(pilot, "Review", "Decision")
+        assert not alerts and not signals_sent
+        monkeypatch.setattr(QApplication, "applicationState", lambda: Qt.ApplicationInactive)
+        for _ in range(2):
+            assert notifications.notify(pilot, "Review", "Decision")
+        assert alerts == [(main, 0)]
+        assert signals_sent == (["DiffeoForge · Review"] if banners else [])
+        assert pilot.isVisible()
+    finally:
+        pilot.close()
+        main.close()
+        app.processEvents()
+
+
 def test_banner_keeps_window_minimized_until_clicked(app, monkeypatch):
     window = QWidget()
     window.showMaximized()
@@ -135,14 +163,15 @@ def test_modal_decision_notifies_once_and_waits_for_user(app, monkeypatch, signa
     box.reject()
 
 
-@pytest.mark.parametrize(("outcome", "early", "title"), [
-    ("completed", False, "Atlas finished"),
-    ("interrupted", True, "Atlas review needed"),
-    ("interrupted", False, "Atlas interrupted"),
-    ("prepared_not_executed", False, "Atlas start cancelled"),
+@pytest.mark.parametrize(("outcome", "early", "title", "announced"), [
+    ("completed", False, "Atlas finished", True),
+    ("completed", False, "Atlas finished", False),
+    ("interrupted", True, "Atlas review needed", True),
+    ("interrupted", False, "Atlas interrupted", True),
+    ("prepared_not_executed", False, "Atlas start cancelled", True),
 ])
 def test_reference_atlas_waits_for_controller_outcome(app, monkeypatch, tmp_path,
-                                                     outcome, early, title):
+                                                     outcome, early, title, announced):
     from diffeoforge.desktop.reference_execution_controller import (
         ReferenceExecutionControllerResult,
     )
@@ -151,9 +180,15 @@ def test_reference_atlas_waits_for_controller_outcome(app, monkeypatch, tmp_path
 
     notices = []
     window = widgets.DiffeoForgeWindow()
-    monkeypatch.setattr(widgets, "notify", lambda _w, title, _msg, **kw: notices.append(title))
+
+    def request_notice(_w, title, _msg, **kw):
+        notices.append(title)
+        return announced
+
+    monkeypatch.setattr(widgets, "notify", request_notice)
     monkeypatch.setattr(window, "_refresh_convergence_advice", lambda _source: None)
-    monkeypatch.setattr(window, "_review_run_result", lambda: None)
+    imports = []
+    monkeypatch.setattr(window, "_review_run_result", lambda **kw: imports.append(kw))
     if early:
         (tmp_path / "output").mkdir()
         (tmp_path / "output" / EARLY_CHECK).write_text("{}")
@@ -172,6 +207,7 @@ def test_reference_atlas_waits_for_controller_outcome(app, monkeypatch, tmp_path
     )
     window._atlas_succeeded(result)
     assert notices == [title]
+    assert imports == ([{"announce_result": not announced}] if outcome == "completed" else [])
     window._atlas_failed("Synthetic verification failure")
     assert notices[-1] == "Atlas needs attention"
     window.close()
@@ -293,3 +329,65 @@ def test_pilot_only_announces_a_real_review(app, monkeypatch, tmp_path, status, 
     )
     pilot.ReferenceCalibrationDialog._succeeded(window, snapshot)
     assert notices == expected
+
+
+@pytest.mark.parametrize(("state", "action", "required", "expected"), [
+    ("completed", None, False, "Pilot review needed"),
+    ("interrupted", None, False, "Pilot needs attention"),
+    ("failed", None, False, "Pilot needs attention"),
+    ("pending", "adaptive_auto_correction", False, "Pilot ready"),
+    ("pending", "adaptive_bounded_fit", False, "Pilot ready"),
+    ("pending", "adaptive_use_completed", False, "Pilot ready"),
+    ("pending", None, True, "Pilot review needed"),
+    ("pending", None, False, None),
+])
+def test_worker_notice_waits_for_matching_usable_view(
+    app, monkeypatch, tmp_path, state, action, required, expected
+):
+    from diffeoforge.desktop import reference_calibration_dialog as pilot
+
+    cls = pilot.ReferenceCalibrationDialog
+    snapshot = SimpleNamespace(
+        status="awaiting_review" if state in {"completed", "failed"} else "ready",
+        early_screening={}, study_directory=tmp_path,
+        candidates=(SimpleNamespace(candidate_id="one", status=state, attempts=1),),
+        current_stage=SimpleNamespace(order=1, stage_id="example"),
+    )
+    notices = []
+    monkeypatch.setattr(pilot, "notify", lambda _w, title, _msg, **kw: notices.append(title))
+    window = SimpleNamespace(
+        _current_worker_signal=lambda: True, _snapshot=snapshot, _notification_keys=set(),
+        _worker=SimpleNamespace(guided_action=(action, None, None), review_required=required),
+        _live_fit_preview=SimpleNamespace(clear=lambda: None), _render=lambda *a, **kw: None,
+        _fit_search_stop_text=None, _view_loading=True, _view_closed=False, _review_saving=False,
+    )
+    window._notify_review_ready = lambda **kw: cls._notify_review_ready(window, **kw)
+    cls._succeeded(window, snapshot)
+    assert not notices
+    view = SimpleNamespace(snapshot=snapshot, guidance={})
+    cls._view_loaded(window, tmp_path / "old", view)
+    assert not notices
+    cls._view_loaded(window, tmp_path, view)
+    cls._view_loaded(window, tmp_path, view)
+    assert notices == ([expected] if expected else [])
+
+
+def test_transfer_preparation_alerts_only_once_on_verified_run_choice(app, monkeypatch, tmp_path):
+    from diffeoforge import pilot_common_projection as transfer
+    from diffeoforge.desktop import common_projection_dialog as common
+
+    notices = []
+    monkeypatch.setattr(transfer, "default_directory", lambda *_: tmp_path)
+    monkeypatch.setattr(common.PreviewMeshLoader, "request_operation", lambda *_: None)
+    monkeypatch.setattr(common, "notify", lambda _w, title, _msg: notices.append(title))
+    dialog = common.CommonProjectionDialog(None, object(), {"target": "sample.vtk"})
+    try:
+        dialog._loaded("status", {})
+        dialog._loaded("prepare", None)
+        assert not notices
+        for _ in range(2):
+            dialog._loaded("status", {"projection": "pending"})
+        assert notices == ["Transfer ready"]
+        assert dialog.next_action == "projection"
+    finally:
+        dialog.close()

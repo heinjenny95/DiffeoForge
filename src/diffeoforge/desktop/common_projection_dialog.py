@@ -380,7 +380,9 @@ class CommonProjectionDialog(QWidget):
         if value.get("message"):
             self.status.setText(self.status.text() + "\n" + value["message"])
         finished, self._finished_operation = self._finished_operation, None
-        if finished in {"projection", "original", "recover"}:
+        if finished == "prepare" and self.next_action == "projection":
+            notify(self, "Transfer ready", "Open the pilot to start the transfer.")
+        elif finished in {"projection", "original", "recover"}:
             next_step = self.primary.text() if self.next_action else self.close_button.text()
             notify(self, "Common-fit step finished", f"Next step: {next_step}.")
 

@@ -11527,7 +11527,9 @@ class DiffeoForgeWindow(QMainWindow):
             self.run_result_card.hide()
 
         if result.completed:
-            notify(self, "Atlas finished", "The atlas is saved and verified. Preparing results.")
+            announced = notify(
+                self, "Atlas finished", "The atlas is saved and verified. Preparing results."
+            )
             self.run_stage_label.setText("Atlas saved")
             self.run_state_label.setObjectName("statusSuccess")
             self.run_state_label.setText(
@@ -11598,7 +11600,7 @@ class DiffeoForgeWindow(QMainWindow):
             self._close_after_worker = False
             self.close()
         elif result.completed:
-            self._review_run_result()
+            self._review_run_result(announce_result=not announced)
 
     @Slot(str)
     def _atlas_failed(self, message: str) -> None:
@@ -11627,7 +11629,7 @@ class DiffeoForgeWindow(QMainWindow):
             self.close()
 
     @Slot()
-    def _review_run_result(self) -> None:
+    def _review_run_result(self, *, announce_result: bool = False) -> None:
         if (
             not isinstance(self._run_result, ReferenceExecutionControllerResult)
             or not self._run_result.completed
@@ -11635,7 +11637,7 @@ class DiffeoForgeWindow(QMainWindow):
         ):
             return
         destination = Path(self._run_result.terminal_event.payload["destination"])
-        worker = _ResultReviewWorker(destination, reference=True)
+        worker = _ResultReviewWorker(destination, reference=True, announce_result=announce_result)
         worker.signals.succeeded.connect(self._result_review_succeeded)
         worker.signals.failed.connect(self._result_review_failed)
         self._worker = worker
@@ -11647,7 +11649,7 @@ class DiffeoForgeWindow(QMainWindow):
 
     @Slot(object)
     def _result_review_succeeded(self, review: ModernResultReview) -> None:
-        # A completed atlas was already announced. Opening saved results is silent.
+        # The user may have switched away during automatic import. Manual opens stay quiet.
         announce = getattr(self._worker, "announce_result", False)
         self._worker = None
         save_library_preference(opened=review.run_directory)
