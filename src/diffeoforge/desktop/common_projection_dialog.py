@@ -283,6 +283,7 @@ class CommonProjectionDialog(QWidget):
                 self.stage_finished = True
             self._refresh()
             return
+        previous_action = self.next_action
         projection, original = value.get("projection"), value.get("original")
         self.recovery_run = Path(value["previous_run"]) if projection == "recovery" else None
         self.refresh_status.setVisible(self.recovery_run is not None)
@@ -380,7 +381,8 @@ class CommonProjectionDialog(QWidget):
         if value.get("message"):
             self.status.setText(self.status.text() + "\n" + value["message"])
         finished, self._finished_operation = self._finished_operation, None
-        if finished == "prepare" and self.next_action == "projection":
+        if (finished == "prepare" and previous_action == "prepare"
+                and projection == "pending" and self.next_action == "projection"):
             notify(self, "Transfer ready", "Open the pilot to start the transfer.")
         elif finished in {"projection", "original", "recover"}:
             next_step = self.primary.text() if self.next_action else self.close_button.text()

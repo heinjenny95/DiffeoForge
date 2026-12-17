@@ -383,6 +383,8 @@ def test_transfer_preparation_alerts_only_once_on_verified_run_choice(app, monke
     dialog = common.CommonProjectionDialog(None, object(), {"target": "sample.vtk"})
     try:
         dialog._loaded("status", {})
+        dialog.primary.click()
+        assert dialog.operation == "prepare"
         dialog._loaded("prepare", None)
         assert not notices
         for _ in range(2):
