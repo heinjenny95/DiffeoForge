@@ -20,6 +20,7 @@ from uuid import uuid4
 from diffeoforge import pilot_adaptive_fit as policy
 from diffeoforge.atomic_io import write_text_safely
 from diffeoforge.mesh import sha256_file
+from diffeoforge.regional_evaluation import sibling_prefix_cache
 
 MAX_WALL_SECONDS = 7 * 24 * 3600
 ORDINARY_WARM_ITERATIONS = 40
@@ -431,6 +432,7 @@ def prepare(arguments, *, wall_seconds=None, probe_profile=policy.WIDTH_PROBES):
         wall_seconds=wall_seconds,
         residual_start=residual_start,
         probe_profile=probe_profile,
+        review_policy=policy.REPEATED_QC_REVIEW if probe_profile == policy.WIDTH_PROBES else None,
         **({"warm_iterations": ORDINARY_WARM_ITERATIONS}
            if early_warm or selection else {}),
         execution_profile=LOCAL_PROFILE if local else profile,
@@ -951,6 +953,9 @@ def prepare_extension(snapshot, expected_offer):
 
 def _outcome_guidance(state, reason, retained):
     """Derive advice from the verified journal, including older interrupted actions."""
+    if reason and reason == policy.repeated_qc_reason(state):
+        return False, (f"{reason} Review {retained} and check the target areas "
+                       "before repeating this search.")
     names = {
         "baseline_probe": "original control points",
         "cp_probe": "additional control points",
@@ -1310,6 +1315,7 @@ def _resume_saved_checks(runner, snapshot, ending, event_callback):
     return result
 
 
+@sibling_prefix_cache()
 def run(runner, event_callback=None, *, candidate_ids=None):
     """Run sealed children serially with their normal native/QC/cancellation route."""
     from diffeoforge import pilot_adaptive_native as native

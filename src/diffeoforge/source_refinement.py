@@ -167,6 +167,14 @@ def _augment(receipt, points_receipt, grid, faces, directory, grids):
 
 def refine_evaluation(run, receipt, destination, plan, *, cancelled, event_callback, cache=None):
     """Refine the reference surface, then replay all unchanged fields from it."""
+    from diffeoforge._refinement_grid_cache import _OriginalGridCache
+    from diffeoforge.surface_io import load_surface_mesh
+
+    with _OriginalGridCache(load_surface_mesh) as grids:
+        return _refine(run, receipt, destination, plan, cancelled, event_callback, cache, grids)
+
+
+def _refine(run, receipt, destination, plan, cancelled, event_callback, cache, grids):
     from diffeoforge.regional_evaluation import evaluate_points
     from diffeoforge.regional_fit import _save
     from diffeoforge.surface_io import load_surface_mesh
@@ -182,7 +190,11 @@ def refine_evaluation(run, receipt, destination, plan, *, cancelled, event_callb
     maximum_passes = 16 if original_contacts['clean'] else 8
     stages, limited = [], False
     for level in range(maximum_passes):
-        source = load_surface_mesh(receipt["reference_source"]["path"]).geometry
+        if cancelled():
+            raise InterruptedError("Original-source evaluation cancelled; fitted fields retained")
+        original_path = receipt["reference_source"]["path"]
+        source = (grids.get(original_path) if level else
+                  load_surface_mesh(original_path).geometry)
         fitted = load_surface_mesh(receipt["endpoint"]["path"]).geometry
         v, f = np.asarray(source.vertices), np.asarray(source.triangles)
         if not np.array_equal(f, fitted.triangles) or len(v) != len(fitted.vertices):
@@ -193,12 +205,14 @@ def refine_evaluation(run, receipt, destination, plan, *, cancelled, event_callb
             break
         if cancelled():
             raise InterruptedError("Original-source evaluation cancelled; fitted fields retained")
+        def report(event, current=level + 1):
+            event_callback(dict(event, refinement_pass=current, refinement_maximum=maximum_passes))
+
         if event_callback:
-            event_callback(
+            report(
                 dict(
                     event="qualification_phase",
-                    message=(f"Refining the original source, pass {level + 1}; "
-                             "fitted fields stay unchanged."),
+                    message=f"Checking surface detail · pass {level + 1} of up to {maximum_passes}",
                 )
             )
         try:
@@ -221,10 +235,10 @@ def refine_evaluation(run, receipt, destination, plan, *, cancelled, event_callb
             folder / "new-material-points",
             count=receipt["timepoints"],
             cancelled=cancelled,
-            event_callback=event_callback,
+            event_callback=report if event_callback else None,
             _cache=cache,
         )
-        receipt = augment(receipt, added, grid, faces, folder / "full-composition")
+        receipt = _augment(receipt, added, grid, faces, folder / "full-composition", grids)
         from diffeoforge.reconstruction_material_lineage import append_stage
 
         receipt = append_stage(
@@ -243,7 +257,7 @@ def refine_evaluation(run, receipt, destination, plan, *, cancelled, event_callb
             )
         )
     else:
-        source = load_surface_mesh(receipt["reference_source"]["path"]).geometry
+        source = grids.get(receipt["reference_source"]["path"])
         fitted = load_surface_mesh(receipt["endpoint"]["path"]).geometry
         limited = bool(_selection(receipt, source, fitted, plan['focus_regions'], width,
                                  coarse_input_clean=original_contacts['clean']).any())

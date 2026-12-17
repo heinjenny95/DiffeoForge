@@ -1,5 +1,27 @@
 # Reference single-fit performance qualification
 
+## Regional checks in dev284
+
+Windows regional qualification can keep one supervised WSL process for
+successive singleton Float64 RK2 evaluations with CUDA and KeOps. Each
+request runs the original compute command with fresh model inputs and its
+own output directory. A launcher or configuration change affecting that
+command starts another process. Acknowledgements identify the request.
+The host still verifies the inputs, grid and endpoint. Cancellation closes
+the parent pipe. The process ends with the qualification.
+
+Successive adaptive trials in one dispatch can reuse a matching fixed
+surface prefix. Reuse requires the exact input and field identities, grid,
+integration settings and verified artifact bytes. The child receives its
+own copies and a reuse receipt. New material points and the candidate field
+are evaluated separately. Returning to the reviewer ends this shared scope.
+
+The checker also reuses immutable parsed surfaces after rereading and hashing
+the file bytes. Split-edge membership is checked while reconstructing the
+conforming children. The spatial and temporal limits, original material
+lineage, whole-surface distances and intersection checks still apply.
+Timing depends on the number of grids, field depth, mesh size and hardware.
+
 ## Automatic local residuals
 
 The `local-residual-varifold-f64-v2` profile changes the optimization target

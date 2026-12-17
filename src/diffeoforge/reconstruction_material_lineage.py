@@ -103,24 +103,17 @@ def _verify_stage(old, new, parents, edges):
 
     ov, of = old
     nv, nf = new
-    if (parents.shape != (len(nf),) or edges.ndim != 2 or edges.shape[1] != 2
+    if (parents.shape != (len(nf),) or parents.dtype.kind not in "iu" or not len(parents)
+            or edges.ndim != 2 or edges.shape[1] != 2
             or not len(edges) or len(nv) != len(ov) + len(edges)
             or not np.array_equal(nv[:len(ov)], ov)
-            or parents.min() < 0 or parents.max() >= len(of)
-            or edges.min() < 0 or edges.max() >= len(ov)
-            or not np.array_equal(edges, np.unique(np.sort(edges, axis=1), axis=0))
-            or np.any(edges[:, 0] == edges[:, 1])):
+            or parents.min() < 0 or parents.max() >= len(of)):
         raise ValueError("Invalid or incomplete reconstruction material ancestry")
-    original_edges = np.unique(np.sort(np.concatenate(
-        (of[:, [0, 1]], of[:, [1, 2]], of[:, [2, 0]])), axis=1), axis=0)
-    # Integer edge identities, not vertex coordinates, prove material ownership.
-    keys = edges[:, 0] * len(ov) + edges[:, 1]
-    available = original_edges[:, 0] * len(ov) + original_edges[:, 1]
-    if not np.isin(keys, available).all():
-        raise ValueError("A reconstruction material split edge is not in its parent grid")
+    # The connectivity pass also verifies split bounds, order and membership
+    # before any untrusted edge is used to index the original vertices.
+    expected_faces, expected_parents = children(of, edges, len(ov))
     if not np.array_equal(nv[len(ov):], ov[edges].mean(axis=1)):
         raise ValueError("Refinement changed original material vertices or edge midpoints")
-    expected_faces, expected_parents = children(of, edges, len(ov))
     if (not np.array_equal(nf, expected_faces)
             or not np.array_equal(parents, expected_parents)):
         raise ValueError("Reconstruction material children do not match their recorded parents")

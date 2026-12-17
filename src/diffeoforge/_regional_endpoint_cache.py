@@ -18,9 +18,11 @@ _ALLOWED = {*_REQUIRED, "engine/sitecustomize.py", "source/ordered-grid.vtk",
 
 
 def _index_key(key):
-    from diffeoforge.reference_fixed_shooting import ADAPTER
+    from diffeoforge._fixed_replay import session_adapter
+    from diffeoforge.reference_fixed_shooting import _GEODESIC, ADAPTER
 
-    return hashlib.sha256(json.dumps([*key, ADAPTER]).encode()).hexdigest()
+    adapters = [ADAPTER, session_adapter(_GEODESIC)]
+    return hashlib.sha256(json.dumps([*key, *adapters]).encode()).hexdigest()
 
 
 def _tree(destination):

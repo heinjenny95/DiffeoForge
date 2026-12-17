@@ -66,6 +66,31 @@ def test_old_evaluation_without_lineage_keeps_exact_topology_policy():
     assert lineage.from_evaluation(dict(source_refinement=dict(stages=[]))) is None
 
 
+def test_unused_split_cannot_pass_even_with_matching_midpoint_and_children():
+    vertices = np.array([[0., 0, 0], [1., 0, 0], [1., 1, 0], [0., 1, 0]])
+    faces = np.array([[0, 1, 2], [0, 2, 3]])
+    # Both diagonals share the same midpoint. Only 0–2 is a material edge.
+    edges = np.array([[0, 2], [1, 3]])
+    refined = np.vstack((vertices, vertices[edges].mean(1)))
+    children = np.array([[2, 4, 1], [4, 0, 1], [0, 4, 3], [4, 2, 3]])
+    parents = np.array([0, 0, 1, 1])
+    with pytest.raises(ValueError, match="not in its parent grid"):
+        lineage._verify_stage((vertices, faces), (refined, children), parents, edges)
+
+
+@pytest.mark.parametrize("dtype", [np.uint16, np.int32, np.uint64])
+def test_large_edge_keys_keep_exact_material_proof_without_row_sorts(dtype, monkeypatch):
+    vertices = np.zeros((65536, 3))
+    vertices[-3:] = [[0., 0, 0], [1., 0, 0], [0., 1, 0]]
+    faces = np.array([[65533, 65534, 65535]])
+    edges = np.array([[65533, 65534], [65533, 65535], [65534, 65535]], dtype=dtype)
+    refined = np.vstack((vertices, vertices[edges].mean(1)))
+    children = np.array([[65533, 65536, 65537], [65536, 65534, 65538],
+                         [65537, 65538, 65535], [65536, 65538, 65537]])
+    monkeypatch.setattr(np, "unique", lambda *_a, **_kw: pytest.fail("Redundant edge sort"))
+    lineage._verify_stage((vertices, faces), (refined, children), np.zeros(4, int), edges)
+
+
 def test_multistage_support_follows_exact_ancestor_children_without_moving_mark(chain):
     obj = lineage.from_evaluation(chain["last"])
     v, f, parents = chain["vertices"], chain["faces"], chain["parents"]

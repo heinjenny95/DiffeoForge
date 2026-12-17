@@ -9,6 +9,8 @@ import struct
 import threading
 from collections import OrderedDict
 from collections.abc import Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass, replace
 from numbers import Integral, Real
 from pathlib import Path
@@ -473,11 +475,43 @@ def _read_vtk_triangles(
     return tuple(triangles)
 
 
+_PARSED = ContextVar("verified_vtk_snapshots", default=None)
+
+
+@contextmanager
+def reuse_vtk_snapshots():
+    """Keep immutable tuples for one check only. Every lookup rereads all bytes."""
+    entries = OrderedDict()
+    token = _PARSED.set(entries)
+    try:
+        yield
+    finally:
+        entries.clear()
+        _PARSED.reset(token)
+
+
 def _read_vtk_polydata_bytes(raw: bytes, path: Path) -> tuple[MeshMetadata, TriangleMesh]:
     """Derive validated metadata and geometry from the same immutable snapshot."""
+    entries = _PARSED.get()
+    if entries is not None:
+        digest = hashlib.sha256(raw).hexdigest()
+        if digest in entries:
+            entries.move_to_end(digest)
+            metadata, geometry, _ = entries[digest]
+            return replace(metadata, path=str(path)), geometry
     metadata, geometry = _inspect_vtk_bytes(raw, path, with_geometry=True)
     assert geometry is not None
     _cache_vtk_metadata(metadata)
+    if entries is not None:
+        # Conservative allowance for nested tuples, row pointers and three
+        # Python scalars per xyz/face. Oversized surfaces are still validated.
+        cost = (metadata.points + metadata.cells) * 224
+        budget = 256 * 1024**2
+        if cost <= budget:
+            used = sum(row[2] for row in entries.values())
+            while entries and (used + cost > budget or len(entries) >= 8):
+                used -= entries.popitem(last=False)[1][2]
+            entries[metadata.sha256] = metadata, geometry, cost
     return metadata, geometry
 
 

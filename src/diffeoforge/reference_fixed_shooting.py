@@ -30,7 +30,8 @@ def watch_parent():
     finally:
         os._exit(130)
 threading.Thread(target=watch_parent, daemon=True).start()
-try:
+"""
+_GEODESIC = """try:
     module = importlib.import_module("deformetrica.launch.compute_shooting")
     Base = module.Geodesic
     count = int(os.environ["DF_PILOT_TIMEPOINTS"])
@@ -69,6 +70,7 @@ except BaseException:
     traceback.print_exc()
     os._exit(1)
 """
+ADAPTER += _GEODESIC
 
 
 def _material_geometry(mesh, *, cancelled):
@@ -238,7 +240,13 @@ def shoot(
                 parameters.getroot().remove(old)
         ET.SubElement(parameters.getroot(), "use-rk2").text = "on" if use_rk2 else "off"
         parameters.write(engine / "optimization_parameters.xml", encoding="utf-8")
-    adapter = ADAPTER + ("\nordered_grid = True\n" if ordered else "")
+    from diffeoforge._fixed_replay import active_session, session_adapter
+
+    session = active_session(config, seed, destination, precision, use_rk2)
+    if session is None:
+        adapter = ADAPTER + ("\nordered_grid = True\n" if ordered else "")
+    else:
+        adapter = session_adapter(_GEODESIC)
     (engine / "sitecustomize.py").write_text(adapter, encoding="utf-8")
     artifacts = {
         str(p.relative_to(destination)): sha256_file(p)
@@ -246,6 +254,36 @@ def shoot(
         if p.is_file()
     }
     command = build_shooting_command(config, destination)
+    started = time.monotonic()
+    next_progress = started
+
+    def progress():
+        nonlocal next_progress
+        if event_callback and time.monotonic() >= next_progress:
+            next_progress = time.monotonic() + 1
+            event_callback(dict(
+                event="qualification_progress", phase="fixed_shooting", timepoints=count,
+                completed_subjects=len(list((destination / "output").glob("*__grid.json"))),
+                total_subjects=len(seed["subject_labels"]),
+                elapsed_seconds=time.monotonic() - started,
+            ))
+
+    if session is not None:
+        session.compute(command, _host_working_directory(command), destination, count, ordered,
+                        cancelled, progress)
+    else:
+        _single_process(command, config, destination, count, cancelled, progress)
+    for path, digest in artifacts.items():
+        if sha256_file(destination / path) != digest:
+            raise ValueError("Fixed Shooting input changed during computation")
+    return _endpoints(destination, seed, count, ordered, point_cloud, transport,
+                      cancelled, artifacts)
+
+
+def _single_process(command, config, destination, count, cancelled, progress):
+    from diffeoforge.desktop.windows_job import WindowsKillOnCloseJob
+
+    engine = destination / "engine"
     argv = list(command.argv)
     env = {**os.environ, **command.environment}
     if argv[0].lower().endswith("wsl.exe"):
@@ -258,10 +296,7 @@ def shoot(
         env.update(PYTHONPATH=str(engine), DF_PILOT_TIMEPOINTS=str(count))
     else:
         raise ValueError("Fixed-model qualification currently supports native and WSL launchers")
-    from diffeoforge.desktop.windows_job import WindowsKillOnCloseJob
-
     job = WindowsKillOnCloseJob() if os.name == "nt" else None
-    started = time.monotonic()
     process = None
     try:
         with (
@@ -279,7 +314,6 @@ def shoot(
             )
             if job:
                 job.assign(process)
-            next_progress = started
             while process.poll() is None:
                 if cancelled():
                     process.stdin.close()  # Runtime watcher ends even a Linux process behind WSL.
@@ -287,20 +321,7 @@ def shoot(
                     raise InterruptedError(
                         "Fixed-model qualification cancelled; saved fits retained"
                     )
-                if event_callback and time.monotonic() >= next_progress:
-                    next_progress = time.monotonic() + 1
-                    event_callback(
-                        dict(
-                            event="qualification_progress",
-                            phase="fixed_shooting",
-                            timepoints=count,
-                            completed_subjects=len(
-                                list((destination / "output").glob("*__grid.json"))
-                            ),
-                            total_subjects=len(seed["subject_labels"]),
-                            elapsed_seconds=time.monotonic() - started,
-                        )
-                    )
+                progress()
                 try:
                     process.wait(timeout=.1)
                 except subprocess.TimeoutExpired:
@@ -318,9 +339,9 @@ def shoot(
             process.wait(timeout=30)
         if job:
             job.close()
-    for path, digest in artifacts.items():
-        if sha256_file(destination / path) != digest:
-            raise ValueError("Fixed Shooting input changed during computation")
+
+
+def _endpoints(destination, seed, count, ordered, point_cloud, transport, cancelled, artifacts):
     labels = seed["subject_labels"]
     result = {}
     precise = destination / "endpoints"

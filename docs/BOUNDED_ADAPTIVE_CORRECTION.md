@@ -1,5 +1,20 @@
 # Bounded adaptive correction
 
+## Review after repeated check failures in dev284
+
+New width searches record a review rule in their contracts. Three completed
+comparisons must start from the same retained field in the same round, with
+the same iteration allowance. They must test three distinct settings across
+at least two movement widths. If the retained field has not improved and
+at least two comparisons encounter the same specific quality problem, the
+pilot returns the retained fit for inspection. Whole-surface P95 or P99
+regressions count only where the contract requires those safeguards.
+
+An interrupted or incomplete trial cannot supply this evidence. A general
+failure label alone is insufficient. Repeating an unchanged search can
+show the existing repeat warning. This rule makes no anatomical judgement
+and leaves previously prepared searches unchanged.
+
 ## Review after cancelling the first correction in dev282
 
 Wait for the pilot to confirm cancellation. **Review saved fit** opens

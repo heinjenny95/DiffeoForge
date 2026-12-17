@@ -1,5 +1,15 @@
 # Development continuity
 
+## dev284 — shorter checks between pilot trials
+
+Regional qualification can [reuse WSL startup and verified fixed
+prefixes](REFERENCE_FIT_PERFORMANCE.md#regional-checks-in-dev284). The pilot
+shows the check in progress, the elapsed check time and the current spatial
+pass. A [repeated quality failure](BOUNDED_ADAPTIVE_CORRECTION.md#review-after-repeated-check-failures-in-dev284)
+can return a newly prepared search to review. Existing contracts keep their
+decision rules. No fitting objective, acceptance threshold or iteration
+allowance changed.
+
 ## dev283 — background decisions remain visible on Windows
 
 An eligible background event now requests a taskbar alert on the main

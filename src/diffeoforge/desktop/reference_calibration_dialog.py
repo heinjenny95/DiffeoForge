@@ -115,6 +115,52 @@ def _set_choice_emphasis(combo: QComboBox, emphasized: bool) -> None:
     combo.update()
 
 
+def _qualification_labels(event: Mapping[str, object]) -> tuple[str, str]:
+    """Keep the live task separate from check counters and the cumulative clock."""
+    phase = event.get("phase")
+    if phase == "integration_cached":
+        return "Reusing verified time-resolution check", "No computation was started."
+    if phase == "optimizer_check":
+        return "Checking optimizer stability", (
+            f"Up to {event['iterations']} tighter-tolerance iterations. Saved model retained."
+        )
+    if phase == "optimizer_continuation":
+        return "Continuing saved checkpoint", (
+            f"{event['initial_iteration']} → {event['maximum_iterations']} total iterations "
+            f"(+{event['iterations']} allowance). Same parameters and tolerance."
+        )
+
+    details = []
+    current = event.get("refinement_pass")
+    if current is not None:
+        step = "Checking surface detail"
+        maximum = event.get("refinement_maximum")
+        details.append(f"Pass {current}" + (f" (max {maximum})" if maximum is not None else ""))
+    elif event["event"] == "qualification_phase":
+        # This also covers preflight before an optimizer has started.
+        step = None
+        details.append(str(event["message"]))
+    else:
+        step = event.get("check_step") or "Checking the saved surface"
+
+    elapsed = event.get("qualification_elapsed_seconds")
+    if elapsed is None:
+        elapsed = event.get("elapsed_seconds")
+        timing = "this step"
+    else:
+        timing = "checking"
+    if elapsed is not None:
+        seconds = float(elapsed)
+        duration = f"{seconds / 60:.1f} min" if seconds >= 60 else f"{int(seconds)} s"
+        details.append(f"{duration} {timing}")
+    if "timepoints" in event:
+        details.append(f"{event['timepoints']} time points")
+    total = event.get("total_subjects")
+    if isinstance(total, int) and total > 1 and "completed_subjects" in event:
+        details.append(f"{event['completed_subjects']} / {total} specimens written")
+    return (f"Fit complete · {step}" if step else "Pilot checks"), " · ".join(details)
+
+
 @dataclass(frozen=True)
 class CalibrationQcPair:
     """One bound original/reconstruction pair for visual calibration QC."""
@@ -4777,37 +4823,17 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 "progress", "activity",
             }
         ):
-            self.status.setText(
-                'Stopping the current surface check; the saved fit is retained.'
-                if str(event['event']).startswith('qualification_') else
-                'Cancellation requested — waiting for backend shutdown.')
-            return
-        if event["event"] == "qualification_progress" and "phase" in event:
-            if event["phase"] == "integration_cached":
-                self.status.setText(
-                    "Verified time-resolution check reused. No computation was started."
-                )
-            elif event["phase"] == "optimizer_check":
-                self.status.setText(
-                    f"Checking optimizer stability: up to {event['iterations']} "
-                    "tighter-tolerance iterations. Saved model retained."
-                )
-            elif event["phase"] == "optimizer_continuation":
-                self.status.setText(
-                    f"Continuing saved checkpoint: {event['initial_iteration']} → "
-                    f"{event['maximum_iterations']} total iterations "
-                    f"(+{event['iterations']} allowance). Same parameters and tolerance."
-                )
+            if str(event["event"]).startswith("qualification_"):
+                self._thread_pool.indicator.label.setText("Cancellation requested")
+                self.status.setText("Stopping the current surface check. Saved fits are preserved.")
             else:
-                elapsed = float(event.get(
-                    'qualification_elapsed_seconds', event['elapsed_seconds']))
-                self.status.setText(
-                    f"Fixed-model Shooting: {event['timepoints']} timepoints · "
-                    f"{event['completed_subjects']} / {event['total_subjects']} "
-                    "specimens written · "
-                    f"{elapsed / 60:.1f} min checking. Fixed learned state."
-                )
-            self._thread_pool.indicator.label.setText(self.status.text())
+                self.status.setText("Cancellation requested — waiting for backend shutdown.")
+            return
+        if event["event"] in {"qualification_phase", "qualification_progress"}:
+            activity, detail = _qualification_labels(event)
+            self._thread_pool.indicator.label.setText(activity)
+            self.status.setText(detail)
+            self.status.show()
             return
         if event["event"] == "integration_resolution_prepared":
             self._render(event["snapshot"])
@@ -4996,18 +5022,6 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                     )
                     + f" · {float(payload['elapsed_seconds']) / 60:.1f} min."
                 )
-            self._thread_pool.indicator.label.setText(self.status.text())
-        elif kind == "qualification_phase":
-            elapsed = event.get('qualification_elapsed_seconds')
-            self.status.setText(str(event['message']) +
-                (f' · {float(elapsed)/60:.1f} min checking.' if elapsed is not None else ''))
-            self._thread_pool.indicator.label.setText(self.status.text())
-        elif kind == "qualification_progress":
-            elapsed = float(event.get('qualification_elapsed_seconds', event['elapsed_seconds']))
-            self.status.setText("Checking the complete fitted field at "
-                f"{event['timepoints']} timepoints · "
-                f"{elapsed / 60:.1f} min checking. "
-                "No further fitting is running in this phase.")
             self._thread_pool.indicator.label.setText(self.status.text())
         elif kind == "candidate_completed":
             self._pilot_review_panel.clear()

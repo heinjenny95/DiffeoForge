@@ -14,6 +14,7 @@ import math
 import os
 import re
 import time
+from collections import Counter
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,6 +28,7 @@ ITERATIVE_PROBES = "iterative-local-v4"
 RESPONSE_PROBES = "response-local-v5"
 HISTORY_PROBES = "history-local-v6"
 WIDTH_PROBES = "width-local-v7"
+REPEATED_QC_REVIEW = "repeated-qc-v1"
 HISTORY_PROFILES = (HISTORY_PROBES, WIDTH_PROBES)
 RESPONSE_PROFILES = (RESPONSE_PROBES, *HISTORY_PROFILES)
 ITERATIVE_PROFILES = (ITERATIVE_PROBES, *RESPONSE_PROFILES)
@@ -152,6 +154,7 @@ def create_contract(
     separate_weights=False,
     execution_profile=None,
     global_limits=None,
+    review_policy=None,
 ):
     """Declare a NEW action, not a replacement contract for a prepared/running fit.
 
@@ -198,6 +201,11 @@ def create_contract(
         ):
             raise ValueError("Unsupported adaptive probe profile")
         contract["probe_profile"] = probe_profile
+    if review_policy is not None:
+        if (review_policy != REPEATED_QC_REVIEW or probe_profile != WIDTH_PROBES
+                or extension_of is not None):
+            raise ValueError("Unsupported adaptive review policy")
+        contract["review_policy"] = review_policy
     if type(separate_weights) is not bool or (separate_weights and not iterative_search(contract)):
         raise ValueError("Independent red weights require an iterative search")
     if iterative_search(contract):
@@ -251,6 +259,7 @@ def _contract(value):
                               separate_weights=value.get("separate_weights", False),
                               execution_profile=value.get("execution_profile"),
                               global_limits=value.get("global_limits"),
+                              review_policy=value.get("review_policy"),
                               residual_start=value.get("residual_start", False),
                               extension_of=value.get("extension_of"))
     if value != rebuilt or value["minimum_improvement"] >= 1:
@@ -588,6 +597,49 @@ def stagnation_evidence(state):
     return recent if all(_small_change(s, contract) for s in recent) else ()
 
 
+def repeated_qc_reason(state):
+    """Look for a repeated guard failure across three measured sibling settings."""
+    contract = state.contract
+    if contract.get("review_policy") != REPEATED_QC_REVIEW or len(state.stages) < 3:
+        return None
+    trials = state.stages[-3:]
+    first = trials[0]["plan"]
+    if first["seed"] != state.best_feasible:
+        return None  # The round produced a qualified improvement. Keep it eligible.
+    settings = set()
+    failures = Counter()
+    for stage in trials:
+        plan = stage["plan"]
+        if (stage["status"] != "completed" or plan["purpose"] not in _PROBES + EXTRA_PROBES
+                or plan["round_index"] != first["round_index"] or plan["seed"] != first["seed"]
+                or plan["iterations"] != first["iterations"]):
+            return None
+        row = stage["receipt"]
+        if not (row.get("native_accepted") and row["finite"] and row["iterations"]):
+            return None
+        settings.add((row["basis_sha256"], row["movement_width"],
+                      tuple(sorted(row["red_weights"].items()))))
+        # A failed summary flag alone cannot identify a shared cause.
+        failed = set(row.get("quality_warnings", ())) - {"numerical_selection_suitable"}
+        if row["outside_error"] > contract["outside_limit"]:
+            failed.add("outside_preserved")
+        if any(row["green_errors"][k] > v for k, v in contract["green_limits"].items()):
+            failed.add("explicit_fixed_preserved")
+        if any(row["global_tails"][k] > v for k, v in contract.get("global_limits", {}).items()):
+            failed.add("whole_surface")
+        failures.update(failed)
+    if len(settings) < 3 or len({width for _, width, _ in settings}) < 2:
+        return None
+    repeated = {key for key, count in failures.items() if count >= 2}
+    if "whole_surface" in repeated:
+        return "Whole-surface P95 or P99 increased in multiple comparisons."
+    if "no_new_intersection_flags" in repeated:
+        return "Multiple comparisons flagged new surface intersections."
+    if repeated:
+        return "Multiple comparisons failed the same surface check."
+    return None
+
+
 def next_decision(state):
     """One numerical experiment or a conservative stop; never an anatomical decision."""
     contract, stages = state.contract, state.stages
@@ -645,6 +697,9 @@ def next_decision(state):
         return stop("The additional same-objective continuation ended.")
     if _score(state.best_feasible, contract)[0] <= 1:
         return stop(reached)
+    reason = repeated_qc_reason(state)
+    if reason:
+        return stop(reason)
     if state.sequence + 2 > _MAX_EVENTS:
         return stop("No space for another complete stage in this journal. Review the saved fit.")
     search = search_enabled(contract)

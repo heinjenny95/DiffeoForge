@@ -3,11 +3,28 @@
 import copy
 import hashlib
 import json
+from collections import OrderedDict
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from diffeoforge.mesh import sha256_file
 
 MAX_FIELD_CHAIN = 12
+_SIBLING_PREFIXES = ContextVar("regional_sibling_prefixes", default=None)
+_MAX_PREFIXES = 16
+
+
+@contextmanager
+def sibling_prefix_cache():
+    """Keep only fixed surface-shot inventories until this adaptive dispatch returns."""
+    entries = OrderedDict()
+    token = _SIBLING_PREFIXES.set(entries)
+    try:
+        yield
+    finally:
+        entries.clear()
+        _SIBLING_PREFIXES.reset(token)
 
 
 def _cancellation(cancelled):
@@ -118,7 +135,7 @@ def _copy_native(entry, destination, cancelled):
 
 
 def _shoot(config, inputs, seed, destination, count, prefix, *, point_cloud, cache,
-           cancelled, event_callback):
+           cancelled, event_callback, residual_prefix=False):
     from diffeoforge import _regional_endpoint_cache
     from diffeoforge._qualification_cache import current_cache
     from diffeoforge.reference_fixed_shooting import shoot
@@ -138,6 +155,11 @@ def _shoot(config, inputs, seed, destination, count, prefix, *, point_cloud, cac
 
     key = identity() if cache is not None else None
     entry = cache.get(key) if key is not None else None
+    siblings = (_SIBLING_PREFIXES.get()
+                if key is not None and residual_prefix and not point_cloud else None)
+    sibling = siblings is not None and entry is None and key in siblings
+    if sibling:
+        entry = siblings[key]
     recovered = key is not None and entry is None
     if recovered:
         entry = _regional_endpoint_cache.restore(destination, key, seed)
@@ -157,10 +179,17 @@ def _shoot(config, inputs, seed, destination, count, prefix, *, point_cloud, cac
             raise ValueError("Fixed Shooting inputs changed during endpoint reuse")
         if recovered:
             current_cache().hits["shoot"] += 1
-        cache[key] = entry
+        if sibling:
+            siblings.move_to_end(key)
+            # Keep the original digests and bind retries to the verified local copy.
+            cache[key] = dict(copy.deepcopy(entry), directory=destination.resolve())
+            _regional_endpoint_cache.record(destination, key, seed, cache[key])
+        else:
+            cache[key] = entry
         return paths, protected, dict(version=key[0], source=str(entry["directory"]),
             identity=key[1], native_process_started=False,
-            scope="Byte-verified fixed Shooting artifact reuse, not a new native run")
+            scope=("Byte-verified fixed surface prefix from this adaptive run" if sibling else
+                   "Byte-verified fixed Shooting artifact reuse, not a new native run"))
     options = dict(surface_only=config["model"]["object_id"], precision="float64", use_rk2=True,
                    cancelled=cancelled, event_callback=event_callback)
     if point_cloud:
@@ -175,6 +204,10 @@ def _shoot(config, inputs, seed, destination, count, prefix, *, point_cloud, cac
             raise ValueError("Fixed Shooting inputs changed during evaluation")
         cache[key] = _snapshot_native(destination, paths, protected)
         _regional_endpoint_cache.record(destination, key, seed, cache[key])
+        if siblings is not None:
+            siblings[key] = copy.deepcopy(cache[key])
+            if len(siblings) > _MAX_PREFIXES:
+                siblings.popitem(last=False)
     return paths, protected, None
 
 
@@ -381,7 +414,8 @@ def evaluate(
         },
     )
     endpoints, protected, reuse = _shoot(config, inputs, seed, destination, count, prefix,
-        point_cloud=False, cache=_cache, cancelled=cancelled, event_callback=event_callback)
+        point_cloud=False, cache=_cache, cancelled=cancelled, event_callback=event_callback,
+        residual_prefix=bool(_seen))
     path = endpoints[inputs.subject_labels[0]]
     receipt = dict(
         version="regional-field-evaluation-v1",

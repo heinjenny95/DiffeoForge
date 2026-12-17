@@ -209,12 +209,16 @@ def summary(snapshot):
             old = _flat_settings(prior)
             repeated.update(flat & old)
             result["repeated"] = len(repeated)
-            if (pending and first in old and prior.best_feasible == prior.baseline
-                    and first == _settings(prior.stages[0]["binding"], prior.stages[0]["plan"])
-                    and all(policy._qualified_trial(s["receipt"], prior.contract)
-                            for s in prior.stages)
-                    and (not prior.remaining or (finish["reason"] == policy.STAGNATION
-                                                 and policy.stagnation_evidence(prior)))):
+            if (not pending or prior.best_feasible != prior.baseline
+                    or first != _settings(prior.stages[0]["binding"], prior.stages[0]["plan"])):
+                continue
+            qc = policy.repeated_qc_reason(prior)
+            qualified_repeat = (
+                first in old and all(policy._qualified_trial(s["receipt"], prior.contract)
+                                     for s in prior.stages)
+                and (not prior.remaining or (finish["reason"] == policy.STAGNATION
+                                             and policy.stagnation_evidence(prior))))
+            if (qc and finish["reason"] == qc) or qualified_repeat:
                 result["projected_repeat"] = True
                 result["starting_fit"] = state.baseline["reference"]
                 result["text"] = ("This search already ended without a retained gain. "

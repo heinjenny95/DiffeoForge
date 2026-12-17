@@ -277,7 +277,9 @@ def measure(config, fitted_path, *, source_path=None, baseline_path=None,
 def evaluate_and_measure(
     root, manifest, candidate, run, *, cancelled=lambda: False, event_callback=None
 ):
+    from diffeoforge._fixed_replay import qualification_replays
     from diffeoforge._qualification_cache import qualification_cache
+    from diffeoforge.mesh import reuse_vtk_snapshots
     from diffeoforge.mesh_filter_worker import mesh_filter_cancellation
 
     started = time.monotonic()
@@ -286,12 +288,16 @@ def evaluate_and_measure(
         if event_callback:
             event_callback(dict(event, qualification_elapsed_seconds=time.monotonic()-started))
 
-    with mesh_filter_cancellation(cancelled), qualification_cache(
-        root, run, candidate.candidate_id, progress if event_callback else None
+    callback = progress if event_callback else None
+    with (
+        qualification_replays(Path(root) / "regional-evaluations"),
+        reuse_vtk_snapshots(),
+        mesh_filter_cancellation(cancelled),
+        qualification_cache(root, run, candidate.candidate_id, callback),
     ):
         return _evaluate_and_measure(
             root, manifest, candidate, run, cancelled=cancelled,
-            event_callback=progress if event_callback else None
+            event_callback=callback
         )
 
 
@@ -316,8 +322,16 @@ def _evaluate_and_measure(
         Path(root) / "regional-evaluations" / (candidate.candidate_id + "-" + uuid4().hex[:8])
     )
     cache = {}
+
+    def report(step):
+        if event_callback:
+            return lambda event: event_callback(dict(event, check_step=step))
+        return None
+
+    timing = report("Checking time resolution")
+    comparing = report("Comparing the saved fit")
     receipt = evaluate(
-        run, destination, cancelled=cancelled, event_callback=event_callback, _cache=cache
+        run, destination, cancelled=cancelled, event_callback=timing, _cache=cache
     )
     config = load_config(candidate.config_path)
     from diffeoforge.config import validate_input_paths
@@ -339,7 +353,7 @@ def _evaluate_and_measure(
         count=37,
         _source=grid,
         cancelled=cancelled,
-        event_callback=event_callback,
+        event_callback=timing,
         _cache=cache,
     )
     comparisons = []
@@ -352,7 +366,7 @@ def _evaluate_and_measure(
                 count=count,
                 _source=grid,
                 cancelled=cancelled,
-                event_callback=event_callback,
+                event_callback=timing,
                 _cache=cache,
             )
         delta = movement(
@@ -383,7 +397,7 @@ def _evaluate_and_measure(
             count=coarse_count,
             _source=final_grid,
             cancelled=cancelled,
-            event_callback=event_callback,
+            event_callback=timing,
             _cache=cache,
         )
         delta = movement(
@@ -400,7 +414,7 @@ def _evaluate_and_measure(
                 count=count,
                 _source=final_grid,
                 cancelled=cancelled,
-                event_callback=event_callback,
+                event_callback=timing,
                 _cache=cache,
             )
             if coarse.get("material_lineage"):
@@ -422,7 +436,7 @@ def _evaluate_and_measure(
                 coarse = evaluate(
                     run, destination.with_name(destination.name + f'-spatial-t{count}-coarse'),
                     count=coarse['timepoints'], _source=finer_grid, _cache=cache,
-                    cancelled=cancelled, event_callback=event_callback)
+                    cancelled=cancelled, event_callback=timing)
             final_grid = finer_grid
             delta = movement(
                 Path(coarse["endpoint"]["path"]), Path(receipt["endpoint"]["path"]), diagonal
@@ -440,7 +454,7 @@ def _evaluate_and_measure(
             count=receipt["timepoints"],
             _source=grid,
             cancelled=cancelled,
-            event_callback=event_callback,
+            event_callback=comparing,
             _cache=cache,
         )
     automatic = None
@@ -455,7 +469,7 @@ def _evaluate_and_measure(
             automatic = evaluate(
                 auto_run['path'], destination.with_name(destination.name+'-automatic'),
                 count=receipt['timepoints'], _source=grid, _cache=cache,
-                cancelled=cancelled, event_callback=event_callback)
+                cancelled=cancelled, event_callback=comparing)
     source = receipt["prefix"]["endpoint"]["path"] if receipt["prefix"] else str(grid)
     from diffeoforge.reconstruction_material_lineage import from_evaluation
 
