@@ -631,7 +631,10 @@ def _next_action(directory, action, candidate_id=None, *, goal=None):
         raise ValueError("This is not an active guided comparison")
     if (snapshot.study_directory / "fit-search-latest.json").exists():
         raise ValueError("A newer prepared batch exists; reopen the current pilot")
-    if any(c.status not in {"completed", "failed", "interrupted"} for c in snapshot.candidates):
+    returning = (action == "adaptive_use_completed" and len(snapshot.candidates) == 1
+                 and snapshot.candidates[0].status == "pending")
+    if not returning and any(c.status not in {"completed", "failed", "interrupted"}
+                             for c in snapshot.candidates):
         raise ValueError("Complete or resolve the current batch before preparing more work")
     # Inspection and explicit selection must stay accessible. Every new batch
     # rechecks the live journal, so cached guidance cannot silently restore an
@@ -660,19 +663,21 @@ def _next_action(directory, action, candidate_id=None, *, goal=None):
         if action == "adaptive_use_completed":
             from diffeoforge.guided_feedback import select, selection
             from diffeoforge.pilot_completed_review import load
+            from diffeoforge.pilot_execution_recovery import writer
 
-            # The stopped child remains the history head. The reviewer must
-            # explicitly choose the verified, approved predecessor to advance.
+            # Keep the child in history. Hold the execution lease from the
+            # final eligibility check through publication of its successor.
             if (len(snapshot.candidates) != 1
                     or snapshot.candidates[0].candidate_id != candidate_id):
-                raise ValueError("Reopen the current stopped comparison.")
-            parent, candidate = load(directory, goal)
-            _approved_record(parent, candidate.candidate_id)
-            if selection(snapshot, candidate_id) != goal:
-                snapshot = select(directory, candidate_id, goal)
-            if selection(snapshot, candidate_id) != goal:
-                raise ValueError("The chosen starting fit changed. Review it again.")
-            return transition(snapshot, "confirm_start", candidate_id, goal=None)
+                raise ValueError("Reopen the current correction.")
+            with writer(snapshot.study_directory):
+                parent, candidate = load(directory, goal, _writing=True)
+                _approved_record(parent, candidate.candidate_id)
+                if not returning and selection(snapshot, candidate_id) != goal:
+                    snapshot = select(directory, candidate_id, goal)
+                if selection(snapshot, candidate_id) != goal:
+                    raise ValueError("The chosen starting fit changed. Review it again.")
+                return transition(snapshot, "confirm_start", candidate_id, goal=None)
         return transition(snapshot, action.removeprefix("adaptive_"), candidate_id, goal=goal)
     if info.get("coverage_extension") and action not in {"choose", "approve"}:
         raise ValueError(

@@ -1,5 +1,20 @@
 # Bounded adaptive correction
 
+## Review before running a correction in dev281
+
+**Review saved fit** opens the preceding fit when it supplied the exact
+starting field for a newly prepared correction. Check the original and the
+reconstruction together. **Suitable fit** records a visual decision for
+that earlier test. **Use approved Test …** then prepares the next pilot
+step without spending correction iterations. **Needs improvement** keeps
+the prepared correction available. The review leaves its areas unchanged.
+
+The pilot verifies the source, specimen, result, forward link and unused
+ledger before accepting this route. An attempted or reserved correction
+cannot use it. Preparing a successor holds the execution lease and leaves
+the unrun test in history. Numerical warnings remain visible and the
+common model still requires its own checks.
+
 ## Desktop review in dev280
 
 The desktop pilot waits after the first completed correction and its checks

@@ -97,3 +97,32 @@ def test_first_check_retry_promises_review_not_automatic_continuation(pilot):
     pilot.render()
     assert "stop for review" in pilot.window.start_button.toolTip()
     assert not pilot.invoked
+
+
+@pytest.mark.parametrize("decision", [None, False, True])
+def test_unstarted_correction_reopens_seed_independently_of_run(pilot, decision):
+    w = pilot.window
+    pilot.candidate.status = "pending"
+    pilot.candidate.metrics = None
+    ref = retained_reference(w.study_directory)
+    pilot.guidance.update(
+        proposals={}, bounded_adaptive=dict(bounded(), first_stage=True, stage_iterations=100),
+        completed_review=dict(reference=ref, identifier=pilot.candidate.candidate_id,
+                              trial_index=5, approved=decision, warnings=["surface warning"]))
+    w._open_completed_stage = pilot.inspected.append
+    pilot.render()
+    assert w.review_next_button.isVisible() and not pilot.invoked
+    assert "Review saved fit · Test 5" == w.review_next_button.text()
+    assert "stopped" not in w.status.text()
+    w.review_next_button.click()
+    assert pilot.inspected[0]["reference"] == ref and not pilot.invoked
+    assert pilot.inspected[0]["warnings"] == ["surface warning"]
+    if decision:
+        assert w.start_button.isHidden() and w.next_step_button.isVisible()
+        w.next_step_button.click()
+        assert pilot.invoked == [((), dict(
+            adaptive=False,
+            guided_action=("adaptive_use_completed", pilot.candidate.candidate_id, ref)))]
+    else:
+        assert w.start_button.isVisible() and w.start_button.isEnabled()
+        assert w.start_button.text() == "Run correction · ≤100 iterations, then review"

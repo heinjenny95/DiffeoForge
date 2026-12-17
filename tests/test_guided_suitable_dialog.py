@@ -300,9 +300,10 @@ def test_needs_improvement_keeps_visible_guided_recovery(panel):
     assert not panel.invoked
 
 
+@pytest.mark.parametrize("prepared_seed", [True, False])
 @pytest.mark.parametrize("invalid_faces", [0, 1])
 def test_actual_compact_viewer_keeps_visual_and_numerical_gates_distinct(
-    panel, tmp_path, monkeypatch, invalid_faces
+    panel, tmp_path, monkeypatch, invalid_faces, prepared_seed
 ):
     from test_fit_preference_dialog import wait
     from test_reference_calibration_dialog import _model
@@ -328,13 +329,20 @@ def test_actual_compact_viewer_keeps_visual_and_numerical_gates_distinct(
         reconstruction_sha256="0" * 64,
     )
     viewer = CalibrationCandidateViewerDialog(
-        tmp_path, candidate, pairs=(pair,), compact_review=True
+        tmp_path, candidate, pairs=(pair,), compact_review=True,
+        guided_feedback_context={"prepared_seed": True} if prepared_seed else None,
     )
     viewer.show()
     assert not viewer.complete_button.isEnabled()
     viewer._pair_loaded(0, (_model(original), _model(fitted)))
     wait(panel.app, lambda: viewer.canvas.comparison_ready)
+    if prepared_seed:
+        viewer.problem_regions["specimen.vtk"] = [{"purpose": "problem"}]
     viewer._update_review_progress()
+    if prepared_seed:
+        assert viewer.fail_button.text() == "Needs improvement"
+        assert all(b.isHidden() for b in (viewer.mark_region_button, viewer.clear_regions_button,
+                                          viewer.manage_regions_button))
     assert viewer.complete_button.text() == "Suitable fit"
     assert viewer.complete_button.isEnabled() is (invalid_faces == 0)
     if not invalid_faces:

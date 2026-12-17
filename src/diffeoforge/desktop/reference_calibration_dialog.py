@@ -649,6 +649,7 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
         self._read_only = read_only
         self._compact_review = compact_review
         self._common_review = (guided_feedback_context or {}).get("common_review")
+        self._review_prepared_seed = bool((guided_feedback_context or {}).get("prepared_seed"))
         self.fit_preferences = None
         self.guided_feedback = None
         self._guided_feedback_only = False
@@ -1728,9 +1729,13 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
                     "Select the starting fit in the comparison or hide the comparison."
                     if wrong_pair else self._correction_warning_text)
         self.mark_region_button.setEnabled(current_seen)
+        if self._review_prepared_seed:
+            # The successor already has sealed search areas. This review can
+            # change the visual decision, never the prepared correction.
+            self.mark_region_button.hide()
         count = len(self.problem_regions.get(pair.original_path.name, [])) if pair else 0
-        self.clear_regions_button.setVisible(count > 0)
-        self.manage_regions_button.setVisible(count > 0)
+        self.clear_regions_button.setVisible(count > 0 and not self._review_prepared_seed)
+        self.manage_regions_button.setVisible(count > 0 and not self._review_prepared_seed)
         self.region_summary.setVisible(count > 0)
         if self._common_review:
             area = "area" if count == 1 else "areas"
@@ -1742,7 +1747,9 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
             source = "detected" if detected else "marked"
             self.region_summary.setText(f"{count} {source} {'area' if count == 1 else 'areas'}")
         if self._compact_review and total == 1 and not self._read_only:
-            if self._common_review:
+            if self._review_prepared_seed:
+                label = "Needs improvement"
+            elif self._common_review:
                 comparing = self.saved_comparison and self.saved_comparison.toggle.isChecked()
                 label = "Still needs work → next step" if comparing else "Needs improvement"
             else:
@@ -5820,7 +5827,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             guided_info = guided_record(reviewed_snapshot) or {}
             context = prepared[4] if len(prepared) >= 5 else None
             if key[0] == "completed-stage":
-                context = {"adaptive_guidance": " ".join(key[4])}
+                context = {"adaptive_guidance": " ".join(key[4]),
+                           "prepared_seed": self._snapshot.candidates[0].status == "pending"}
             correction_ref = (context or {}).get("correction_reference")
             warnings = None
             if (correction_ref and key[0] == self.study_directory

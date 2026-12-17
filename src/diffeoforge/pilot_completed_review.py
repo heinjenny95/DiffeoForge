@@ -1,4 +1,4 @@
-"""Visual review of the completed stage just before a stopped adaptive probe.
+"""Visual review before an unstarted correction or after a stopped adaptive probe.
 
 The numerical recommendation, reserved effort and latest search pointer stay
 unchanged. A researcher may inspect a warning-bearing result without making
@@ -13,20 +13,73 @@ from diffeoforge import pilot_adaptive_native as native
 from diffeoforge import pilot_adaptive_run as adaptive
 from diffeoforge import reference_calibration_study as study
 from diffeoforge import reference_guided_pilot as guided
+from diffeoforge.mesh import sha256_file
 from diffeoforge.pilot_execution_recovery import LOCK, writer
 from diffeoforge.reference_qualification_resume import pending
+
+
+def _prepared_source(snapshot, mark, events, *, preview):
+    """Only the exact immediate seed of a fresh correction can be re-rated."""
+    root = snapshot.study_directory
+    current = snapshot.candidates[0]
+    if (current.attempts or snapshot.plan.pilot_subject_count != 1
+            or [e["event"] for e in events] != ["study_created", "stage_prepared"]
+            or pending(snapshot)):
+        return None
+    ledger, state, context = adaptive._context(mark)
+    ref = context["seed_reference"]
+    info = guided.record(snapshot)
+    if (state.stages or state.active or state.held or state.spent
+            or state.contract.get("extension_of") or root.parent != ledger.parent
+            or context["initial_previous_directory"] != ref["directory"]
+            or info["phase"] != "refine" or not info["history"]):
+        return None
+    parent_root = Path(ref["directory"])
+    previous = dict(directory=ref["directory"], manifest_sha256=ref["manifest_sha256"])
+    pointer = parent_root / "fit-search-latest.json"
+    if (parent_root == root or parent_root.is_symlink() or parent_root.resolve() != parent_root
+            or (parent_root / LOCK).exists() or (parent_root / LOCK).is_symlink()
+            or (parent_root / "guided-transition-active.lock").exists()
+            or pointer.is_symlink() or info["strategy"].get("previous") != previous
+            or info["history"] != context["history"]
+            or any(info["history"][-1].get(k) != v for k, v in previous.items())
+            or mark["seed_reference"] != ref or mark["plan"]["seed"] != state.baseline
+            or state.baseline["reference"] != ref
+            or study._read_json(pointer, "prepared successor") != dict(
+                directory=str(root), manifest_sha256=sha256_file(root / study.STUDY_MANIFEST))):
+        return None
+    parent = adaptive._snapshot(ref)
+    earlier = guided.record(parent)
+    candidate = next(c for c in parent.candidates if c.candidate_id == ref["candidate_id"])
+    if (not earlier or parent.plan.pilot_subject_count != 1 or candidate.status != "completed"
+            or not (earlier["origin"] == info["origin"] == context["source_directory"])
+            or not (earlier["target"] == info["target"] == ref["target"] == context["target"])
+            or earlier["screen_trials_spent"] != context["spent"]
+            or context["spent"] + 1 != info["screen_trials_spent"]
+            or current.candidate_id != ref["candidate_id"]):
+        return None
+    if not preview:
+        field = native.inspect_start(parent, candidate.candidate_id,
+                                     context["strategy"]["regional_recipe"])
+        if (field["reference"] != ref or field["field_sha256"] != state.contract["seed_sha256"]
+                or field["native_receipt_sha256"] != state.baseline["native_receipt_sha256"]):
+            raise ValueError("The saved starting field or its native checks changed.")
+    # The baseline receipt measures a starting point, not the parent's quality.
+    return parent, candidate, ref, None
 
 
 def _verified(snapshot, *, writing=False, preview=False):
     root = snapshot.study_directory
     mark = adaptive.marker(snapshot.attachment_comparison)
     if (not mark or len(snapshot.candidates) != 1
-            or snapshot.candidates[0].status not in {"interrupted", "failed"}
+            or snapshot.candidates[0].status not in {"interrupted", "failed", "pending"}
             or adaptive._has_successor(root)
             or (not writing and ((root / LOCK).exists() or (root / LOCK).is_symlink()))):
         return None
     current = snapshot.candidates[0]
     events = study._load_events(root)
+    if current.status == "pending":
+        return _prepared_source(snapshot, mark, events, preview=preview)
     finish = adaptive._current_finish(events)
     if not finish or pending(snapshot):
         return None
@@ -105,9 +158,9 @@ def target(snapshot):
         return None
     parent, candidate, ref, receipt = result
     warnings = list(guided_feedback.correction_warning_reasons(candidate))
-    if receipt.get("global_regression"):
+    if receipt and receipt.get("global_regression"):
         warnings.append("Whole-surface P95 or P99 increased.")
-    if not warnings and not receipt["accepted"]:
+    if receipt and not warnings and not receipt["accepted"]:
         warnings.append("The saved fit did not pass its numerical selection checks.")
     return dict(reference=ref, identifier=snapshot.candidates[0].candidate_id,
                 trial_index=guided.record(parent)["screen_trials_spent"],
@@ -116,12 +169,12 @@ def target(snapshot):
 
 
 def load(directory, expected_reference, *, _writing=False):
-    """Revalidate the latest stopped action and the exact field to display."""
+    """Revalidate the latest action and the exact field to display."""
     with study.calibration_verification_scope():
         current = study.load_reference_calibration_study(directory)
         result = _verified(current, writing=_writing)
         if not result or result[2] != expected_reference:
-            raise ValueError("Reopen the latest stopped test and inspect its completed fit.")
+            raise ValueError("Reopen the latest test and inspect its saved fit.")
         return result[:2]
 
 

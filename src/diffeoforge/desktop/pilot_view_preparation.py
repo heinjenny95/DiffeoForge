@@ -169,12 +169,13 @@ def _guidance(snapshot, manifest, *, local_worker=False):
         restart = _interrupted_offer(snapshot, info, result, busy=locked or local_worker)
         if restart:
             result["interrupted_correction"] = restart
-        if (result["bounded_adaptive"] and result["bounded_adaptive"]["closed"]
-                and len(snapshot.candidates) == 1
-                and snapshot.candidates[0].status in {"interrupted", "failed"}
+        adaptive = result["bounded_adaptive"]
+        status = snapshot.candidates[0].status if len(snapshot.candidates) == 1 else None
+        if (adaptive and ((adaptive["closed"] and status in {"interrupted", "failed"})
+                          or (adaptive.get("first_stage") and status == "pending"))
                 and not (locked or local_worker or qualification or restart
                          or context.get("common_stage_failures")
-                         or result["bounded_adaptive"].get("resume_checks"))):
+                         or adaptive.get("resume_checks"))):
             from diffeoforge.pilot_completed_review import target
 
             result["completed_review"] = target(snapshot)

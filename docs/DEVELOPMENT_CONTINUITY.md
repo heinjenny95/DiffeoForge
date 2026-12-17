@@ -1,5 +1,13 @@
 # Development continuity
 
+## dev281 — review a saved fit before running its correction
+
+The [desktop review path](BOUNDED_ADAPTIVE_CORRECTION.md#review-before-running-a-correction-in-dev281)
+now covers the immediate source of an unstarted adaptive correction. The
+pilot can advance from a reviewed, suitable source without running the
+prepared correction. Keep numerical warnings, visual decisions and shared
+model coverage separate. The successor stays in the recorded history.
+
 ## dev280 — review before further pilot comparisons
 
 The [desktop review point](BOUNDED_ADAPTIVE_CORRECTION.md#desktop-review-in-dev280)

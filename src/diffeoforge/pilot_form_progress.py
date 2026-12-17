@@ -471,7 +471,7 @@ def transition(snapshot, identifier, *, model=False, starting_fit=False, common_
                         "search_family", "common_model_step", "control_capacity_request",
                         "common_diagnosis_test", "common_basis_step", "common_capacity_request",
                         "common_candidate_step", "common_multiscale", "approved_projection",
-                        "adaptive_fit"):
+                        "adaptive_fit", "automatic_regions", "matched_manual_regions"):
                 strategy.pop(key, None)
             previous = dict(directory=str(snapshot.study_directory),
                 manifest_sha256=sha256_file(snapshot.study_directory / study.STUDY_MANIFEST))

@@ -301,12 +301,13 @@ def render(window, prepared):
 
 
 def _completed_review(window, snapshot, saved):
-    """Keep the preceding completed field distinct from a stopped comparison and its seed."""
+    """Keep the preceding completed field distinct from the current correction."""
     from diffeoforge.desktop.pilot_common_model import pin_action
     from diffeoforge.desktop.reference_calibration_dialog import _set_action_emphasis
 
     number = saved["trial_index"]
     approved = saved["approved"]
+    prepared = snapshot.candidates[0].status == "pending"
     window._guided_review_target = dict(
         kind="completed_stage", root=snapshot.study_directory, pending=approved is None,
         reference=saved["reference"], trial_index=number, warnings=saved["warnings"],
@@ -316,17 +317,22 @@ def _completed_review(window, snapshot, saved):
     button.setToolTip("Review the last completed fit against the original. No fit starts.")
     button.setEnabled(True)
     button.show()
+    if prepared:
+        button.setText(f"Review saved fit · Test {number}")
+        window.status.setText(f"Test {number} is saved. The new correction has not started.")
     if approved is True:
+        window.start_button.hide()
         window._guided_footer_action = None
         pin_action(window, snapshot, f"Use approved Test {number} · prepare next step",
                    "adaptive_use_completed", saved["identifier"],
                    "Prepare the next pilot step from your approved fit. No fit starts.",
                    goal=saved["reference"])
-        window.status.setText(f"Test {number} saved as suitable. The later test stays stopped.")
+        window.status.setText(f"Test {number} saved as suitable. No fit is running.")
     elif approved is None:
         _set_action_emphasis(window.next_step_button, False)
-        window.status.setText(f"The comparison stopped. Test {number} is ready for review."
-                              + (" Check the surface warnings." if saved["warnings"] else ""))
+        if not prepared:
+            window.status.setText(f"The comparison stopped. Test {number} is ready for review."
+                                  + (" Check the surface warnings." if saved["warnings"] else ""))
 
 
 def _area_offer(snapshot, guidance, info, *, matched=False):
@@ -578,6 +584,8 @@ def _render(window, prepared):
                        else "Prepare the common fit.")
     title = QLabel(
         "Which method fit this specimen better?" if method_choice
+        else "Saved fit and prepared correction" if (
+            guidance.get("completed_review") and snapshot.candidates[0].status == "pending")
         else "Stopped comparison" if guidance.get("completed_review")
         else "Review completed fit" if (bounded_action and bounded_action.get("review_pause")
                                         and not snapshot.visual_reviews and not running)
@@ -913,7 +921,7 @@ def _render(window, prepared):
             f"Run {action_name} · ≤{bounded_action['total']} total iterations")
         if can_run and bounded_action.get("first_stage"):
             window.start_button.setText(
-                f"Run first fit · ≤{bounded_action['stage_iterations']} iterations, then review")
+                f"Run correction · ≤{bounded_action['stage_iterations']} iterations, then review")
     elif regional_trial and can_run and not (resume_checks or common_flow or retry_blocked):
         window.start_button.setText(
             "Run local continuation" if checkpoint_continuation else

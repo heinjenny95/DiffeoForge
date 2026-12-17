@@ -101,6 +101,130 @@ def review_payload(approved=True):
                 display_scopes={TARGET: "preview"})
 
 
+@pytest.fixture
+def prepared(action, monkeypatch):
+    """A different correction action has been prepared, with no ledger reservations."""
+    base = action.base
+    root = base.study_directory
+    study._append_event(root, "study_created", {"fixture": True})
+    for row in action.marks:
+        row.update(version=pilot_regions.EDIT_VERSION, source_sha256="b" * 64,
+                   space="original_mesh_coordinates")
+    previous = dict(directory=str(root), manifest_sha256=action.seed["manifest_sha256"])
+    action.arguments["history"] = [dict(previous, outcome="adaptive_recover_start")]
+    action.arguments["strategy"]["previous"] = previous
+    child = adaptive.prepare(action.arguments)
+    study._append_event(child.study_directory, "stage_prepared", {"stage_id": "attachment"})
+    guided.record(child).update(origin=str(root), phase="refine")
+    base.attachment_comparison.update(
+        guided=dict(origin=str(root), phase="refine", target=TARGET, screen_trials_spent=2),
+        methods={ID: "varifold"}, regional_objective=True)
+    for snapshot in (base, child):
+        snapshot.plan.pilot_subject_count = 1
+        snapshot.plan.selected_pilot_subjects = (SimpleNamespace(filename=TARGET, sha256="b"*64),)
+        snapshot.current_stage = SimpleNamespace(order=1, stage_id="attachment", candidates=(
+            SimpleNamespace(candidate_id=ID, values=base.plan.effective_values),))
+    base.region_edits = {}
+    base.problem_regions = {}
+    c = base.candidates[0]
+    c.label = "Varifold"
+    c.config_path = root / "study.json"
+    c.run_directory = root / "runs" / "test"
+    c.run_directory.mkdir(parents=True)
+    for name in ("manifest", "result", "output-inventory"):
+        (c.run_directory / (name + ".json")).write_text("{}")
+    c.metrics = dict(completed=True, invalid_face_count=0, subject_reconstruction_count=1,
+                     attachment_comparison=dict(subjects={TARGET: dict(regional_quality=dict(
+                         numerical_selection_suitable=False, no_new_intersection_flags=False))}))
+
+    def read(directory):
+        row = action.states[Path(directory)]
+        if row is base:
+            row.visual_reviews = study._load_candidate_reviews(
+                study._read_review_journal(root), "attachment", row.candidates)
+        return row
+
+    monkeypatch.setattr(study, "load_reference_calibration_study", read)
+    monkeypatch.setattr(guided_feedback, "reference", lambda s, i, *args: adaptive._reference(s, i))
+    study.record_reference_calibration_candidate_review(root, **review_payload(False))
+    return child
+
+
+def test_return_before_run_requires_fresh_approval_and_never_reserves_work(
+        prepared, action, monkeypatch):
+    from diffeoforge import pilot_form_progress
+
+    root = prepared.study_directory
+    previous = action.base.study_directory
+    mark = adaptive.marker(prepared.attachment_comparison)
+    head = adaptive._context(mark)[1].head
+    events = study._load_events(root)
+    pointer = (previous / "fit-search-latest.json").read_bytes()
+    offer = completed.target(prepared)
+    assert offer["trial_index"] == 2 and offer["approved"] is False
+    assert "intersection" in offer["warnings"][0]
+    assert completed.load(root, action.seed)[0] is action.base
+    with pytest.raises(ValueError, match="explicitly approve"):
+        guided.next_action(root, "adaptive_use_completed", ID, goal=action.seed)
+    with pytest.raises(ValueError, match="current batch"):
+        guided.next_action(root, "adaptive_confirm", ID)
+    completed.save(root, action.seed, review_payload())
+    assert completed.target(prepared)["approved"] is True
+    assert [r["approved"] for r in study._read_review_journal(previous)] == [False, True]
+    assert not study._read_review_journal(root)
+
+    def prepare(current, key, *, starting_fit):
+        assert starting_fit and key == ID and current is prepared
+        assert (root / LOCK).exists() and (root / "guided-transition-active.lock").exists()
+        assert pilot_form_progress._reviewed_source(current, key, True)[0] is action.base
+        return "next"
+
+    monkeypatch.setattr(pilot_form_progress, "transition", prepare)
+    assert guided.next_action(root, "adaptive_use_completed", ID, goal=action.seed) == "next"
+    assert study._load_events(root) == events and not action.launches
+    assert (previous / "fit-search-latest.json").read_bytes() == pointer
+    assert adaptive._context(mark)[1].head == head
+    assert not (root / LOCK).exists() and not (root / "guided-transition-active.lock").exists()
+
+
+@pytest.mark.parametrize("change", ["started", "attempt", "reserved", "field", "other",
+                                    "successor", "pointer", "busy", "target", "review"])
+def test_pending_return_rechecks_the_exact_unstarted_correction(
+        prepared, action, change, monkeypatch):
+    root = prepared.study_directory
+    ref = completed.target(prepared)["reference"]
+    if change == "started":
+        study._append_event(root, "candidate_started", {"candidate_id": ID})
+    elif change == "attempt":
+        prepared.candidates[0].attempts = 1
+    elif change == "reserved":
+        adaptive.authorize_launch(root, study._verify_manifest(root), ID)
+    elif change == "field":
+        altered = dict(action.field(action.base, ID), field_sha256="0" * 64)
+        monkeypatch.setattr(native, "inspect_start", lambda *_: altered)
+    elif change == "other":
+        ref = dict(ref, candidate_id="another")
+    elif change == "successor":
+        (root / "fit-search-latest.json").write_text("{}")
+    elif change == "pointer":
+        (action.base.study_directory / "fit-search-latest.json").write_text("{}")
+    elif change == "busy":
+        (root / LOCK).mkdir()
+    elif change == "target":
+        guided.record(prepared)["target"] = "another.vtk"
+    elif change == "review":
+        completed.save(root, ref, review_payload())
+        completed.save(root, ref, review_payload(False))
+    before = study._read_review_journal(action.base.study_directory)
+    if change != "review":
+        with pytest.raises((ValueError, study.ReferenceCalibrationStudyError)):
+            completed.save(root, ref, review_payload())
+    with pytest.raises((ValueError, study.ReferenceCalibrationStudyError)):
+        guided.next_action(root, "adaptive_use_completed", ID, goal=ref)
+    assert study._read_review_journal(action.base.study_directory) == before
+    assert not action.launches
+
+
 @pytest.mark.parametrize("stopped_after_completed", ["failed", "interrupted"], indirect=True)
 @pytest.mark.parametrize("approved", [True, False])
 def test_review_changes_only_the_completed_child_journal(action, stopped_after_completed, approved):
