@@ -1,5 +1,8 @@
 # Private unpublished run discovery
 
+> **Archived experiment.** DiffeoForge retired the Modern engine in v256.
+> This guide describes earlier builds. See the [current desktop guide](USER_GUIDE.md).
+
 Status: **read-only engineering safety contract; no automatic reconciliation**
 
 A hard process termination or power loss can prevent Python cleanup and leave a

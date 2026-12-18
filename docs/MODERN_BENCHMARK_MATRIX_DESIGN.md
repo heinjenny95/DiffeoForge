@@ -1,5 +1,8 @@
 # Prospective multi-tile benchmark matrix design
 
+> **Archived experiment.** DiffeoForge retired the Modern engine in v256.
+> This guide describes earlier builds. See the [current desktop guide](USER_GUIDE.md).
+
 This protocol freezes a full-factorial benchmark plan before results exist. It
 solves the reproducibility problem of comparing several tile shapes without
 maintaining nearly identical YAML files. Creating the design inspects and hashes

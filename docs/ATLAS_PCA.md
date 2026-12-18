@@ -1,6 +1,7 @@
 # PCA of atlas-derived subject features
 
-Status: **tested experimental analysis product in the modern workflow; not scientifically validated**
+The current atlas workflow uses [Deformetrica momenta](REFERENCE_PCA.md).
+The analysis requires independent scientific validation.
 
 Core PCA is tracked by
 [scientific-change issue #19](https://github.com/heinjenny95/DiffeoForge/issues/19);
@@ -53,11 +54,10 @@ components, enforce the sign convention, and verify deterministic non-mutating
 behavior. Invalid shapes, dtypes, labels, component counts, non-finite values,
 and zero total variance fail explicitly.
 
-An integration test optimizes momenta for three synthetic surface targets and
-passes the detached subject momenta directly into `momenta_pca`. The
-[modern atlas bundle](MODERN_ATLAS_BUNDLE.md) now persists the same declared
-feature order as a JSON summary plus CSV scores, loadings, and mean vector and
-tests those files against the in-memory PCA arrays.
+The [Deformetrica reference importer](REFERENCE_PCA.md) strictly reads the
+engine's estimated momenta header and subject blocks, binds specimen order to
+the immutable run manifest, copies the raw parameter files, writes the same
+open PCA tables and plots, and recomputes them during bundle verification.
 
 The bundle writes dependency-light static SVGs for the scree plot and the two
 standard subject-score views: PC1 versus PC2 and PC2 versus PC3. Every score
@@ -78,19 +78,16 @@ momenta and both directions of selected nonzero components. For component
 mean ± k * sqrt(explained_variance_i) * component_loading_i
 ```
 
-where `k` is the explicit `analysis.deformation_standard_deviations` setting.
-The selected component count is `analysis.deformation_components`; `null`
-means all retained components. `modern-init` chooses the first three (or fewer
-when the cohort permits fewer) as a visible, editable starting value to avoid
-hundreds of unnecessary mesh products in a large cohort. The bundle records
-the equation, effective settings, feature order, sign convention, written
-paths, and any numerical zero-variance components skipped.
+Choose the amplitude `k` and the number of components explicitly in the
+[Deformetrica Shooting design](REFERENCE_PCA.md#prospective-pc-deformation-shooting).
+The design records the selected endpoints before execution. Archived
+[Modern bundles](MODERN_ATLAS_BUNDLE.md) retain their original settings,
+feature order and sign convention.
 
 ## Remaining gates
 
-The experimental [modern workflow](MODERN_WORKFLOW.md) invokes, visualizes, and
-records this PCA automatically. Before it becomes a validated scientific
-product, DiffeoForge still needs missing-subject handling, loading-focused
+The Deformetrica desktop computes PCA after the required quality review.
+Scientific validation still requires missing-subject handling, loading-focused
 views, mesh rendering/quality evidence, and validation on predeclared
 biological data. The paper must state the feature space, centering, component
 retention, deformation amplitude, scaling/alignment policy, and treatment of
