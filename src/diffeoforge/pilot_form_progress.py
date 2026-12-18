@@ -305,9 +305,11 @@ def proposal(snapshot, identifier, context, *, model=False, starting_fit=False, 
     if value["stage"] == "model" and target and preview_common:
         from diffeoforge.pilot_common_model import preview
 
-        choice = preview(snapshot, context, target, value=value)
+        choice = preview(snapshot, context, target, value=value, adopting=revise)
         result["common_reuse"] = choice
-        if choice["mode"] in {"fresh", "fresh_capacity", "capacity", "accepted_warm"}:
+        if (choice.get("capacity_request") or {}).get("bounded"):
+            result.update(label=choice["label"], transfer_note=choice["reason"])
+        elif choice["mode"] in {"fresh", "fresh_capacity", "capacity", "accepted_warm"}:
             result["transfer_note"] = choice.get("start_description") or choice["reason"]
         # Inspection, adoption and specialized experiments must keep their actual action.
         if choice["mode"] == "project_approved":
@@ -371,10 +373,13 @@ def transfer_marker(snapshot, target, approved_reference=None):
     return None
 
 
-def advances_another_individual(snapshot, identifier, proposed):
-    """An approved review advances a different specimen on the shared starting basis."""
+def advances_another_specimen(snapshot, identifier, proposed):
+    """Local seed conflicts stay with their specimen, including at the last review."""
     info = guided.record(snapshot)
-    return bool(proposed and proposed.get("available") and proposed.get("action") == "next_form"
+    return bool(proposed and proposed.get("available") and not proposed.get("joint")
+                and proposed.get("action") in {"next_form", "form_model_check"}
+                and (proposed.get("common_reuse") or {}).get("target", proposed.get("target"))
+                == proposed.get("target")
                 and proposed.get("target") and proposed["target"] != info["target"]
                 and snapshot.visual_reviews.get(identifier) is True and not is_common_check(info))
 
@@ -455,8 +460,8 @@ def transition(snapshot, identifier, *, model=False, starting_fit=False, common_
             proposed = dict(target=common_target, marker=value, common=common, joint=False,
                             action="form_model_check")
         value = proposed["marker"]
-        if (not (model or starting_fit or revise or defer_common or common_target is not None)
-                and not advances_another_individual(snapshot, identifier, proposed)):
+        if (not (starting_fit or revise or defer_common or common_target is not None)
+                and not advances_another_specimen(snapshot, identifier, proposed)):
             from diffeoforge.guided_feedback import require_starting_fit_choice
 
             require_starting_fit_choice(snapshot, identifier)
@@ -488,7 +493,7 @@ def transition(snapshot, identifier, *, model=False, starting_fit=False, common_
             if value["stage"] == "model" and proposed["target"]:
                 from diffeoforge.pilot_common_model import apply_plan
 
-                plan = apply_plan(snapshot, proposed, plan, context)
+                plan = apply_plan(snapshot, proposed, plan, context, adopting=revise)
     if plan is None:
         study._append_event(snapshot.study_directory, "guided_form_reviews_saved", dict(
             form_progress=value, anatomical_approval_created=False, optimizer_started=False))

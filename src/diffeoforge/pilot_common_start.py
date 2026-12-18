@@ -61,11 +61,16 @@ def prepare(snapshot, value):
                       protocol=_protocol(chosen["parent"], chosen["row"]["candidate_id"]))
     selected_count = chosen["controls"] if chosen else controls["count"]
     from diffeoforge.pilot_common_capacity import demand
+    from diffeoforge.pilot_control_capacity import MAX_CONTROLS
 
     counts = demand(result)
+    reason = (
+        f"The largest individual fit used {max(counts.values()):,} controls across its "
+        f"fields. A separate shared fit can test up to {MAX_CONTROLS:,} controls. "
+        "Each specimen still needs a review with the same settings."
+        if max(counts.values()) > MAX_CONTROLS else
+        "The shared basis must meet the largest accepted complete-field control "
+        "demand, including local additions. A separate capacity candidate is prepared "
+        "first if necessary; no smaller common basis is assumed sufficient.")
     return result, dict(controls=selected_count, required_controls=max(counts.values()),
-        reference=result["protocol"]["reference"],
-        demand=counts,
-        reason="The shared basis must meet the largest accepted complete-field control "
-               "demand, including local additions. A separate capacity candidate is prepared "
-               "first if necessary; no smaller common basis is assumed sufficient.")
+        reference=result["protocol"]["reference"], demand=counts, reason=reason)

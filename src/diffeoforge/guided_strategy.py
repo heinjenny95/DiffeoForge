@@ -278,13 +278,13 @@ def _read_state(snapshot, *, _verified_batches=None):
                  or (info.get("strategy") or {}).get("form_progress")
                  or ((info.get("strategy") or {}).get("correction_policy") == guided.ATLAS_FIRST
                      and sum(v is True for v in snapshot.visual_reviews.values()) == 1))):
-        from diffeoforge.pilot_form_progress import advances_another_individual, preview
+        from diffeoforge.pilot_form_progress import advances_another_specimen, preview
 
         result["next_forms"] = {c.candidate_id: preview(snapshot, c.candidate_id, result)
                                 for c in snapshot.candidates
                                 if snapshot.visual_reviews.get(c.candidate_id) is True}
         pending = result.get("starting_fit_choice")
-        if pending and advances_another_individual(
+        if pending and advances_another_specimen(
                 snapshot, pending["identifier"], result["next_forms"].get(pending["identifier"])):
             result["optional_starting_fit_choice"] = pending
             result["starting_fit_choice"] = None
@@ -1260,7 +1260,8 @@ def transition(snapshot, action, identifier, *, goal=None):
         identifiers = ([identifier] if identifier is not None else
                        [candidate.candidate_id for candidate in snapshot.candidates])
         for current_id in identifiers:
-            require_starting_fit_choice(snapshot, current_id, next_individual=action == "next_form")
+            require_starting_fit_choice(snapshot, current_id,
+                                        next_individual=action in {"next_form", "form_model_check"})
     if action == "multiscale_detail":
         from diffeoforge.pilot_multiscale_study import prepare_detail
 

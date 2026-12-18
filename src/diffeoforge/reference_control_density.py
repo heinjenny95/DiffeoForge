@@ -69,6 +69,10 @@ def _regular_grid(points, spacing):
     return np.column_stack([a.ravel() for a in np.meshgrid(*axes)])
 
 
+class InsufficientLattice(ValueError):
+    """The candidate lattice has too few sufficiently separated sites."""
+
+
 def _augment(existing, grid, spacing, target_count=None):
     # Avoid almost coincident basis points. Original coordinates and order are
     # untouched; each new lattice is already internally spaced by `spacing`.
@@ -82,11 +86,13 @@ def _augment(existing, grid, spacing, target_count=None):
         nearest.append(minimum[valid])
     added = np.concatenate(retained, axis=0)
     if not len(added):
-        raise ValueError("The proposed finer grid adds no distinct control points")
+        raise InsufficientLattice("The proposed finer grid adds no distinct control points")
     if target_count is not None:
         count = target_count - len(existing)
-        if count <= 0 or count > len(added):
+        if count <= 0:
             raise ValueError("The finer lattice cannot supply the declared density")
+        if count > len(added):
+            raise InsufficientLattice("The finer lattice cannot supply the declared density")
         # Deterministic farthest-first coverage selects a bounded number of
         # lattice points, keeping the existing basis and all earlier additions.
         minimum = np.concatenate(nearest)

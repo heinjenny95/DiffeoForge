@@ -63,6 +63,43 @@ def test_native_basis_adds_the_whole_demand_without_the_old_fifty_percent_ceilin
         extend(old, .2, target_count=2001)
 
 
+def test_sparse_lattice_can_fill_a_bounded_shared_basis_without_crowding():
+    from diffeoforge.guided_density import extend
+    from diffeoforge.reference_control_density import InsufficientLattice, _augment
+    from diffeoforge.reference_fit_search import control_grid
+
+    bounds = (0., 2., 0., 1., 0., .7)
+    original, _ = control_grid(bounds, target=300)
+    candidates, _ = control_grid(bounds, target=2000)
+    with pytest.raises(InsufficientLattice):
+        _augment(original, candidates, .16, target_count=2000)
+    dense = extend(original, .16, target_count=2000)
+    assert dense.shape == (2000, 3) and np.array_equal(dense[:len(original)], original)
+    assert np.array_equal(extend(original, .16, target_count=2000), dense)
+    assert np.array_equal(extend(original, .16, target_count=480),
+                          _augment(original, candidates, .16, target_count=480))
+    for i in range(len(original), len(dense)):
+        assert np.min(np.linalg.norm(dense[i] - dense[:i], axis=1)) >= .25 * .16
+    dense[-1] = -1.
+    assert np.all(extend(original, .16, target_count=2000)[-1] >= 0.)
+    with pytest.raises(InsufficientLattice):
+        extend(original, 10., target_count=2000)
+
+
+def test_impossible_grid_is_reported_before_preparation_without_changing_spacing(monkeypatch):
+    ref = dict(directory='fit', candidate_id='fit',
+               values=dict(initial_control_point_spacing=10.))
+    value = dict(protocol=dict(reference=ref), reviews=[dict(ref, filename='a.vtk')])
+    monkeypatch.setattr(capacity, 'describe', lambda *args, **kwargs: dict(
+        current_controls=2, target_count=2000, protocol=value['protocol'], available=True))
+    monkeypatch.setattr(capacity, 'points', lambda _: np.array([[0., 0., 0.], [1., 1., 1.]]))
+    blocked = capacity.choice(value, 'a.vtk')
+    assert blocked['mode'] == 'stalled' and not blocked['available']
+    assert blocked['retained_reference']['target'] == 'a.vtk'
+    assert 'sufficiently separated' in blocked['reason']
+    assert ref['values']['initial_control_point_spacing'] == 10.
+
+
 def test_fresh_capacity_is_shared_after_explicit_adoption_and_keeps_each_saved_field(
         tmp_path, monkeypatch):
     from test_guided_pilot import approve, run_batch
@@ -164,8 +201,66 @@ def test_fresh_capacity_is_shared_after_explicit_adoption_and_keeps_each_saved_f
     tampered['target_count'] -= 1
     with pytest.raises(ValueError, match='bound accepted'):
         capacity.validate(tampered, value)
-    monkeypatch.setattr(capacity, 'demand', lambda v: {hardest: 2100})
-    blocked = capacity.choice(value, hardest)
-    assert blocked['proposed_controls'] == 2100 and not blocked['available']
-    with pytest.raises(ValueError, match='exceeds the 2,000-control pilot guard'):
-        capacity.apply(dict(strategy={}), blocked)
+    assert request['version'] == capacity.VERSION and 'bounded' not in request
+
+
+def test_oversized_composed_request_prepares_once_then_requires_review_and_adoption(
+        tmp_path, monkeypatch):
+    from test_guided_pilot import approve, run_batch
+    from test_reviewed_start_progress import selected_local_after_common_failure
+
+    from diffeoforge import guided_strategy, pilot_common_projection, pilot_form_progress
+    from diffeoforge import reference_calibration_study as study
+    from diffeoforge import reference_guided_pilot as guided
+
+    local, current = selected_local_after_common_failure(tmp_path, monkeypatch)
+    value = pilot_form_progress.marker(current)
+    hardest = guided.record(local)['target']
+    # Emulate only the total across multiple approved residual fields.
+    monkeypatch.setattr(capacity, 'demand', lambda v: {
+        r['filename']: 2400 if r['filename'] == hardest else 200 for r in v['reviews']})
+    choice = guided_strategy.state(current)['common_recovery']
+    assert choice['mode'] == 'capacity' and choice['available']
+    request = choice['capacity_request']
+    assert request['bounded'] and request['version'] == capacity.BOUNDED_VERSION
+    assert request['required_controls'] == 2400 and request['target_count'] == 2000
+    assert '2,400' in choice['reason'] and '2,000' in choice['reason']
+    for edited in (dict(request, target_count=2400), dict(request, target_count=1999),
+                   dict(request, required_controls=2000), dict(request, bounded=False)):
+        with pytest.raises(ValueError, match='bound accepted'):
+            capacity.validate(edited, value)
+    child = guided.next_action(current.study_directory, 'adaptive_common_continue',
+                               'guided-varifold')
+    child = study.load_reference_calibration_study(child.study_directory)
+    assert child.attachment_comparison['controls']['count'] == 2000
+    assert child.attachment_comparison['iterations'] == 120
+    assert not child.visual_reviews and not child.candidates[0].attempts
+    assert guided_strategy.state(child)['common_recovery']['mode'] == 'prepared'
+    complete = run_batch(child, monkeypatch, capped=True)
+    assert guided_strategy.state(complete)['common_recovery']['mode'] == 'review'
+    accepted = approve(complete)
+    # The next specimen may itself have a composed fit. Explicit adoption must
+    # prepare a check on the new basis before any transfer can refer to it.
+    original_offer = pilot_common_projection.offer
+
+    def offer(snapshot, *args, **kwargs):
+        if snapshot.study_directory == accepted.study_directory and kwargs.get('target') != hardest:
+            pytest.fail('A transfer cannot bind a pending basis revision')
+        return original_offer(snapshot, *args, **kwargs)
+
+    monkeypatch.setattr(pilot_common_projection, 'offer', offer)
+    assert guided_strategy.state(accepted)['common_recovery']['mode'] == 'adopt'
+    assert pilot_form_progress.marker(accepted) == value
+    next_check = guided.next_action(accepted.study_directory, 'adaptive_adopt_common_model',
+                                    'guided-varifold')
+    revised = pilot_form_progress.marker(next_check)
+    assert revised['reviews'] == value['reviews']
+    assert next_check.attachment_comparison['controls']['sha256'] == (
+        accepted.attachment_comparison['controls']['sha256'])
+    assert guided.record(next_check)['target'] != hardest
+    assert not next_check.visual_reviews and not next_check.candidates[0].attempts
+    stalled = capacity.choice(revised, hardest, grow=True,
+                              reference=revised['protocol']['reference'])
+    assert stalled['mode'] == 'stalled' and not stalled['available']
+    with pytest.raises(ValueError, match='already at the 2,000-point'):
+        capacity.apply(dict(strategy={}), stalled)

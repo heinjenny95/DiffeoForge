@@ -648,7 +648,8 @@ def _next_action(directory, action, candidate_id=None, *, goal=None):
                        [candidate.candidate_id for candidate in snapshot.candidates])
         for identifier in identifiers:
             require_starting_fit_choice(snapshot, identifier,
-                                        next_individual=local_action == "next_form")
+                                        next_individual=local_action in {
+                                            "next_form", "form_model_check"})
     if action == "finish_joint":
         return finish_joint(snapshot, candidate_id)
     if action == "adaptive_extend_bounded":

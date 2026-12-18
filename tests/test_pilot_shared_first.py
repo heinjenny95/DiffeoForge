@@ -238,7 +238,7 @@ def test_first_approved_projection_opens_its_bounded_workspace(panel, monkeypatc
         available=True, target="specimen.vtk", label=label, action="form_model_check",
         shapes=1, checked=0, total=3, common_reuse=choice)}
     panel.render()
-    assert panel.window.next_step_button.text() == label
+    assert panel.window.next_step_button.text() == "Open shared model check"
     opened = []
     monkeypatch.setattr(
         common_projection_dialog, "open_projection", lambda *args: opened.append(args))

@@ -185,7 +185,7 @@ def test_verified_projection_requires_separate_original_and_review(tmp_path, mon
                 can_fit_original=False,
                 projection_retention=dict(status="regression"),
             ),
-            "lost anatomy",
+            "Surface distances increased",
         ),
         (
             dict(original="completed", original_retention=dict(status="unmeasured")),

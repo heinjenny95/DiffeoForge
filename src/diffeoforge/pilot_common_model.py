@@ -104,7 +104,7 @@ def _saved(snapshot, target, protocol):
     return result
 
 
-def preview(snapshot, context, target, *, value=None):
+def preview(snapshot, context, target, *, value=None, adopting=False):
     from diffeoforge.pilot_common_diagnosis import accepted_reference
     from diffeoforge.pilot_form_progress import marker
     from diffeoforge.pilot_multiscale_choice import choice
@@ -114,7 +114,10 @@ def preview(snapshot, context, target, *, value=None):
         return None
     from diffeoforge.pilot_common_projection import default_directory, offer, status
 
-    transfer = offer(snapshot, target=target, value=value)
+    # A transfer is a separate action bound to the *saved* basis. During an
+    # explicit adoption the new basis does not exist in the ledger yet. Prepare
+    # the next direct shared check, never a transfer against the old protocol.
+    transfer = None if adopting else offer(snapshot, target=target, value=value)
     if transfer:
         path = default_directory(snapshot, transfer)
         evidence = status(path) if path.exists() else {}
@@ -140,12 +143,12 @@ def preview(snapshot, context, target, *, value=None):
             phase = "original" if finished else "projection"
             retained = evidence.get(phase + "_retention", {}).get("status")
             if retained == "regression":
-                why = "The transfer lost anatomy relative to the approved individual fit."
+                why = "Surface distances increased compared with the approved individual fit."
             elif retained == "unmeasured":
                 why = "The transfer could not verify all reviewed anatomy."
             else:
                 why = "The transfer failed numerical checks."
-        result = dict(result, transfer_experiment=transfer,
+        result = dict(result, transfer_experiment=transfer, transfer_issue=why,
                       reason=why + " " + result.get("reason", "Inspect the saved evidence."))
     ref = (result or {}).get("review_reference") or (result or {}).get("reference")
     if ref and result["mode"] in {
@@ -274,7 +277,7 @@ def _preview(snapshot, context, target, *, value=None):
     if shortfall or recommendation and recommendation["kind"] == "capacity":
         choice = capacity_choice(value, target, grow=not shortfall, reference=ref,
                                  diagnosis=diagnosis)
-        if not shortfall and choice["available"]:
+        if not shortfall and choice["available"] and not choice["capacity_request"].get("bounded"):
             choice.update(reason=recommendation["reason"], expected=recommendation["expected"])
         return choice
     if recommendation and recommendation["kind"] == "detail":
@@ -391,9 +394,10 @@ def _capacity_status(tested, target, diagnosis=None, *, snapshot=None, value=Non
                "and common-model approvals stay saved under their original protocol.")
 
 
-def apply_plan(snapshot, proposed, plan, context):
+def apply_plan(snapshot, proposed, plan, context, *, adopting=False):
     """Prepare the selected common test without transferring anatomical approval."""
-    choice = preview(snapshot, context, proposed["target"], value=proposed["marker"])
+    choice = preview(snapshot, context, proposed["target"], value=proposed["marker"],
+                     adopting=adopting)
     if not choice or choice["mode"] == "fresh":
         return plan
     if choice["mode"] == "broad_detail":

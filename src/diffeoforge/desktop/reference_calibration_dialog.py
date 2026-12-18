@@ -337,6 +337,8 @@ class _CalibrationStageWorker(QRunnable):
         self.runner = runner
         self.previous_final_fit_ids: frozenset[str] | None = None
         self.guided_action = guided_action
+        self.shared_run = None
+        self.shared_notice = None
         self.review_required = False
         self.continuation = continuation
         self.specimen_fit = specimen_fit
@@ -381,7 +383,8 @@ class _CalibrationStageWorker(QRunnable):
             if self._finished:
                 return False
         if (self.finish_candidate_id is not None or self.stage_selection_id is not None
-                or self.provisional_override_id is not None or self.guided_action is not None):
+                or self.provisional_override_id is not None
+                or (self.guided_action is not None and not self.shared_run)):
             return False  # Atomic completion verifies/saves evidence; no engine is running.
         return self.runner.request_cancel()
 
@@ -401,6 +404,7 @@ class _CalibrationStageWorker(QRunnable):
                 from diffeoforge.reference_guided_pilot import next_action, upgrade
 
                 action, identifier, goal = self.guided_action
+                origin = self.runner.study_directory
                 if action == "resume_recovered_fit_checks":
                     from diffeoforge.pilot_execution_recovery import resume_checks
 
@@ -410,6 +414,21 @@ class _CalibrationStageWorker(QRunnable):
                               next_action(self.runner.study_directory, action, identifier,
                                           goal=goal))
                 self.runner.study_directory = result.study_directory
+                if self.shared_run:
+                    from diffeoforge.desktop.pilot_shared_steps import matches_preparation
+
+                    if self.runner._cancel_requested:
+                        self.shared_notice = "Stopped before fitting. The shared fit is ready."
+                    elif (action not in {"adaptive_form_model_check", "adaptive_common_continue"}
+                          or not matches_preparation(result, self.shared_run, origin)):
+                        self.shared_notice = ("The prepared settings changed. "
+                                              "Check them before starting the fit.")
+                    else:
+                        emit(dict(event="shared_fit_prepared", snapshot=result))
+                        if not self.runner._cancel_requested:
+                            result = self.runner.run_current_stage(event_callback=emit)
+                        else:
+                            self.shared_notice = "Stopped before fitting. The shared fit is ready."
             elif self.stage_selection_id is not None:
                 result, _assessment = record_reference_calibration_stage_review(
                     self.runner.study_directory, visual_approvals=self.visual_approvals,
@@ -2691,6 +2710,9 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self._clear_content()
         running = self._worker is not None or self._restoring_search
         self.pilot_title.setText("Pilot")
+        from diffeoforge.desktop.pilot_shared_steps import reset_steps
+
+        reset_steps(self)
         from diffeoforge.reference_guided_pilot import record as guided_record
 
         stages_completed = sum(c.status == "completed" for c in self._snapshot.candidates)
@@ -2715,8 +2737,16 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                         == self._snapshot.study_directory):
                     progress["inherited_detection"] = True
             render(self, prepared)
+            stopped = getattr(self, "_shared_stop", None)
+            if stopped and stopped[0] is self._snapshot:
+                self.status.setText(stopped[1])
+                self.status.show()
             if self._mark_error_action:
                 self._offer_mark_recovery()
+            if running and getattr(
+                    getattr(self._worker, "runner", None), "_cancel_requested", False):
+                self.cancel_button.setEnabled(False)
+                self.status.setText("Cancellation requested. Stopping the pilot safely.")
             return
         context = prepared.manifest
         directory = context["inputs"].get("full_cohort", {}).get("directory")
@@ -3689,7 +3719,18 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                         choice = getattr(self, "_guided_footer_time", None)
                         if choice is not None:
                             goal = choice.request(goal)
-                    self._start_pilot(adaptive=False, guided_action=(action, identifier, goal))
+                    shared_run = getattr(self, "_shared_run", None)
+                    if shared_run and shared_run[1] is guided_action:
+                        view = self._prepared_view
+                        if (not view or view.snapshot is not shared_run[0]
+                                or self._snapshot is not view.snapshot
+                                or self._pilot_route[3] is not self.next_step_button
+                                or not self.next_step_button.isEnabled()):
+                            return
+                        self._start_pilot(adaptive=False, guided_action=(action, identifier, goal),
+                                          shared_run=shared_run[2])
+                    else:
+                        self._start_pilot(adaptive=False, guided_action=(action, identifier, goal))
             return
         continuation = getattr(self, "_final_continuation_button", None)
         if continuation is not None:
@@ -4631,6 +4672,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         stage_selection_id: str | None = None,
         provisional_override_id: str | None = None,
         guided_action: tuple[str, str | None, str | dict | None] | None = None,
+        shared_run: dict | None = None,
     ) -> None:
         if self._restoring_search or self._view_loading or self._review_saving:
             raise ValueError("Wait until the saved search has finished loading")
@@ -4701,6 +4743,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 candidate.candidate_id for candidate in self._snapshot.candidates
                 if candidate.status == "completed"
             )
+        worker.shared_run = shared_run
+        self._shared_stop = None
         worker.signals.event.connect(self._event)
         worker.signals.succeeded.connect(self._succeeded)
         worker.signals.failed.connect(self._failed)
@@ -4731,14 +4775,17 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self.selection_combo.setEnabled(False)
         self.start_button.setEnabled(False)
         _set_action_emphasis(self.start_button, False)
-        self.cancel_button.setEnabled(finish_candidate_id is None and guided_action is None)
-        self.cancel_button.setVisible(finish_candidate_id is None and guided_action is None)
+        cancellable = finish_candidate_id is None and (guided_action is None or bool(shared_run))
+        self.cancel_button.setEnabled(cancellable)
+        self.cancel_button.setVisible(cancellable)
         self.cancel_button.setObjectName("danger")
         self.cancel_button.style().unpolish(self.cancel_button)
         self.cancel_button.style().polish(self.cancel_button)
         self.status.setText(
             "Verifying saved pilot and preparing full atlas setup… No atlas starts now."
             if finish_candidate_id
+            else f"Preparing {shared_run['request']['target_count']:,} shared controls…"
+            if shared_run
             else "Recording provisional selection and preserving the saved fit… No fit is running."
             if provisional_candidate_id
             else "Verifying the saved fit and preparing the +300 continuation…"
@@ -4766,7 +4813,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self._notification_keys.clear()
         self._notice_after_view = None
         self._thread_pool.start(worker)
-        if finish_candidate_id:
+        if finish_candidate_id or shared_run:
             self._thread_pool.indicator.label.setText(self.status.text())
 
     @Slot()
@@ -4779,6 +4826,32 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
     def _event(self, event: Mapping[str, object]) -> None:
         if not self._current_worker_signal():
             return
+        if event["event"] in {"shared_fit_prepared", "attachment_comparison_started"}:
+            from diffeoforge.pilot_form_progress import is_common_check
+
+            snapshot = event["snapshot"]
+            info = (snapshot.attachment_comparison or {}).get("guided") or {}
+            prepared = event["event"] == "shared_fit_prepared"
+            if prepared or (len(snapshot.candidates) == 1 and is_common_check(info)):
+                # The runner also announces this single fit as an attachment comparison.
+                # Do not reload its evidence or replace the live progress a second time.
+                if (not prepared and getattr(self._worker, "shared_run", None)
+                        and self.study_directory == snapshot.study_directory):
+                    return
+                self.study_directory = snapshot.study_directory
+                if prepared:
+                    self._visually_reviewed_candidates.clear()
+                    self._visually_approved_candidates.clear()
+                self._render(snapshot)
+                if getattr(getattr(self._worker, "runner", None), "_cancel_requested", False):
+                    self.cancel_button.setEnabled(False)
+                    self.status.setText("Cancellation requested. Stopping the pilot safely.")
+                elif prepared or (info.get("strategy") or {}).get("common_capacity_request"):
+                    self.status.setText("Fitting the original with shared settings…")
+                else:
+                    self.status.setText("Running the shared fit…")
+                self._thread_pool.indicator.label.setText(self.status.text())
+                return
         if event["event"] == "bounded_adaptive_progress":
             self._bounded_adaptive_progress = dict(event)
             if event.get("snapshot") is not None:
@@ -5079,6 +5152,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             return
         finishing = getattr(self._worker, "finish_candidate_id", None) is not None
         action = getattr(self._worker, "guided_action", None)
+        if getattr(self._worker, "shared_notice", None):
+            self._shared_stop = (snapshot, self._worker.shared_notice)
         notice = {}
         if getattr(self._worker, "review_required", False):
             notice["review_required"] = True

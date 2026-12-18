@@ -1,5 +1,17 @@
 # Development continuity
 
+## dev285 — shared model calibration
+
+The pilot distinguishes individual approvals, checks with one shared model,
+the joint pilot and atlas setup. After the last individual review, a local
+starting-fit choice for that form no longer blocks a verified check on a
+different specimen. A new [bounded shared trial](PILOT_ACCEPTED_COMMON_DIAGNOSIS.md)
+can test a single field at the existing control limit when the sum of controls
+across individual corrections exceeds it. A new two-step check fits the
+original automatically only after the first fit passes its checks. Cancellation,
+reopening and recovery do not authorize a new fit. Suitability and model
+adoption still require explicit decisions. No native budget or QC gate changed.
+
 ## dev284 — shorter checks between pilot trials
 
 Regional qualification can [reuse WSL startup and verified fixed

@@ -1,7 +1,7 @@
 """Recovery of interrupted transfers from the normal pilot window, without a backend."""
 
 import pytest
-from PySide6.QtWidgets import QApplication, QMessageBox
+from PySide6.QtWidgets import QApplication, QLabel, QMessageBox
 from test_runs import abandon_prepared_run, write_run_config
 
 from diffeoforge import pilot_common_projection as transfer
@@ -123,7 +123,7 @@ def test_transfer_recovery_requires_confirmation_and_only_refreshes(tmp_path, mo
         app.processEvents()
 
 
-def test_common_fit_stays_in_pilot_with_separate_prepare_run_and_cancel(tmp_path, monkeypatch):
+def test_common_fit_stays_in_pilot_with_one_start_and_cancel(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
     from test_reference_calibration_dialog import _model
@@ -151,11 +151,15 @@ def test_common_fit_stays_in_pilot_with_separate_prepare_run_and_cancel(tmp_path
     app.processEvents()
     try:
         old_title = pilot.pilot_title.text()
+        pilot._shared_counts = (4, 0, 4)
         pilot._guided_footer_action = (tmp_path, "project_approved", choice)
         pilot._perform_final_next_step()
         page = pilot._projection_page
         assert page.window() is pilot and page.isVisible() and not pilot._pilot_body.isVisible()
-        assert pilot.pilot_title.text() == "Common fit" and pilot.full_screen_button.isVisible()
+        assert pilot.pilot_title.text() == "Shared model calibration"
+        assert "4/4" in page.details_pane.findChild(QLabel, "pilotStep-individual").text()
+        assert "0/4" in page.details_pane.findChild(QLabel, "pilotStep-shared").text()
+        assert pilot.full_screen_button.isVisible()
         assert page.operation == "status" and page.progress_bar.isVisible()
         page._loaded("status", {})
         assert operations[-1][0] == "approved" and page.next_action == "prepare"
@@ -175,9 +179,8 @@ def test_common_fit_stays_in_pilot_with_separate_prepare_run_and_cancel(tmp_path
         assert key == "prepare" and page.runner is None
         page._loaded(key, prepare())
         assert prepared == [(snapshot, choice, page.directory)]
-        page._loaded("status", {"projection": "pending"})
-        assert page.runner is None and page.primary.text().startswith("Run transfer")
-        page.primary.click()
+        page._loaded("status", {"projection": "pending", "original": "pending"})
+        assert page.runner is not None
         assert operations[-1][0] == "projection"
         assert page.elapsed.isVisible() and page.progress_bar.isVisible()
         pilot.reject()
@@ -204,7 +207,7 @@ def test_common_fit_stays_in_pilot_with_separate_prepare_run_and_cancel(tmp_path
         assert page.next_action == "original" and page.runner is None
         assert page.preview_stage == "projection" and not page.canvas.isVisible()
         page._preview_ready("projection", models)
-        assert "Saved transfer" in page.reconstruction.text()
+        assert "Shared starting shape" in page.reconstruction.text()
         saved = dict(projection="completed", original="completed",
                      original_retention={"status": "comparable"},
                      original_numerical={"passed": True})

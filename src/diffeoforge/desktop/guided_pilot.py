@@ -288,6 +288,7 @@ def show_adjustments(window, identifier):
 def render(window, prepared):
     from diffeoforge.desktop.pilot_cohort_comparison import present as show_cohort
     from diffeoforge.desktop.pilot_routing import present
+    from diffeoforge.desktop.pilot_shared_steps import guide_action
 
     window._pilot_route = None
     window._pilot_adjustment = None
@@ -297,6 +298,7 @@ def render(window, prepared):
         _completed_review(window, prepared.snapshot, prepared.guidance["completed_review"])
         preferred_retry = False
     present(window, prepared, preferred_retry=bool(preferred_retry))
+    guide_action(window, prepared)
     show_cohort(window, prepared.guidance)
 
 
@@ -449,7 +451,9 @@ def _show_matched_preparation(window, prepared, offer):
 
 def _render(window, prepared):
     from diffeoforge.desktop.pilot_common_model import pin_action, pin_recovery, pin_revision
+    from diffeoforge.desktop.pilot_shared_steps import capacity_text, show_steps
     from diffeoforge.desktop.reference_calibration_dialog import _set_action_emphasis
+    from diffeoforge.pilot_form_progress import is_common_check
 
     snapshot = prepared.snapshot
     window._method_comparison_view = None
@@ -491,6 +495,7 @@ def _render(window, prepared):
     density_pair = snapshot.attachment_comparison.get("early_density_comparison")
     common_flow = (
         info["phase"] == "joint"
+        or is_common_check(info)
         or info.get("goal") in {
             "shared_check", "form_model_check", "common_continue", "common_multiscale",
         }
@@ -579,6 +584,17 @@ def _render(window, prepared):
     )
     next_forms = guidance.get("next_forms", {})
     valid_next = next((row for row in next_forms.values() if row.get("available")), None)
+    following = valid_next or next((row for row in next_forms.values()
+                                    if row.get("action") == "form_model_check"), None)
+    progress_summary = following or guidance.get("form_progress_summary")
+    reuse = (following or {}).get("common_reuse") or guidance.get("common_recovery") or {}
+    next_shared = bool(following and following.get("action") == "form_model_check"
+                       and not following.get("joint") and not approved_common_revision)
+    shared = bool(is_common_check(info) or next_shared or (following or {}).get("joint")
+                  or info.get("goal") == "shared_check" or guidance.get("common_recovery"))
+    show_steps(window, info, progress_summary, shared=shared)
+    capacity = reuse.get("capacity_request") if next_shared else None
+    prepared_controls = strategy.get("common_capacity_request")
     accepted_to_common = bool(regional_accepted and valid_next
                               and valid_next.get("action") == "form_model_check")
     common_step = None
@@ -589,7 +605,17 @@ def _render(window, prepared):
                        else "Prepare the common fit.")
     saved_seed = (guidance.get("completed_review") or {}).get("initial_source")
     title = QLabel(
-        "Which method fit this specimen better?" if method_choice
+        "Check all pilot specimens together" if (valid_next or {}).get("joint")
+        else "Try a denser shared model" if capacity and reuse.get("available")
+        else "Review the shared fit" if next_shared and reuse.get("mode") in {"review", "feedback"}
+        else "Check the approved shape" if next_shared and reuse.get("mode") == "project_approved"
+        else "Shared fit needs attention" if next_shared and not valid_next
+        else "Review the shared fit" if shared and review and review["pending"] and not running
+        and not (guard_failures or common_failure or checks_pending or info["phase"] == "joint")
+        else f"Shared fit · {prepared_controls['target_count']:,} controls"
+        if prepared_controls and not (approved_common_revision or common_failure or checks_pending
+                                      or guard_failures or starting_choice)
+        else "Which method fit this specimen better?" if method_choice
         else "Saved fit and prepared correction" if (
             guidance.get("completed_review") and snapshot.candidates[0].status == "pending")
         else "Cancelled correction" if saved_seed
@@ -634,6 +660,9 @@ def _render(window, prepared):
     explanation = QLabel(
         f"One joint fit of all {snapshot.plan.pilot_subject_count} selected specimens."
         if info["phase"] == "joint"
+        else f"{guidance['total']} pilot specimens" if (valid_next or {}).get("joint")
+        else str(reuse.get("target") or following["target"])
+        if next_shared and (reuse.get("target") or following.get("target"))
         else f"{info['target']} · 1 specimen from the {guidance['total']} selected"
         if common_flow
         else f"{info['target']} · Test {info['screen_trials_spent']}"
@@ -645,8 +674,21 @@ def _render(window, prepared):
         f"{info['screen_trials_spent']} tests prepared so far."
     )
     explanation.setObjectName("pilotScope")
+    explanation.setTextFormat(Qt.TextFormat.PlainText)
     explanation.setWordWrap(True)
     window.content_layout.addWidget(explanation)
+    if capacity:
+        note = QLabel(capacity_text(capacity) if reuse["available"] else reuse["reason"])
+        note.setWordWrap(True)
+        note.setObjectName("sharedCapacityPlan")
+        window.content_layout.addWidget(note)
+        if reuse.get("transfer_experiment"):
+            from diffeoforge.desktop.common_projection_dialog import open_projection
+
+            inspect_transfer = QPushButton("Inspect previous shared fit")
+            experiment = reuse["transfer_experiment"]
+            inspect_transfer.clicked.connect(lambda: open_projection(window, snapshot, experiment))
+            window.content_layout.addWidget(inspect_transfer, 0, Qt.AlignmentFlag.AlignLeft)
     start_note = guidance.get("prepared_start_note")
     if start_note:
         note = QLabel(start_note)
@@ -667,7 +709,18 @@ def _render(window, prepared):
         basis_note.setWordWrap(True)
         window.content_layout.addWidget(InfoDisclosure("Template and control points", basis_note))
     effort_layout = window.content_layout
-    if accepted_to_common and bounded_action:
+    previous_individual = bool(accepted_to_common and len(snapshot.candidates) == 1
+                               and not (review and review["pending"]) and not starting_choice)
+    if previous_individual:
+        history = QWidget()
+        effort_layout = QVBoxLayout(history)
+        history_toggle = InfoDisclosure(
+            f"Previous individual fit · Test {info['screen_trials_spent']}", history)
+        previous_name = QLabel(info["target"])
+        previous_name.setTextFormat(Qt.TextFormat.PlainText)
+        previous_name.setWordWrap(True)
+        effort_layout.addWidget(previous_name)
+    elif accepted_to_common and bounded_action:
         previous_effort = QWidget()
         effort_layout = QVBoxLayout(previous_effort)
         window.content_layout.addWidget(InfoDisclosure(
@@ -737,7 +790,7 @@ def _render(window, prepared):
         note = QLabel(text)
         note.setObjectName("singleRegionalEffort")
         note.setWordWrap(True)
-        window.content_layout.addWidget(note)
+        effort_layout.addWidget(note)
     if (starting_choice or optional_choice) and not running:
         from diffeoforge.desktop.guided_feedback import render_starting_choice
 
@@ -751,9 +804,8 @@ def _render(window, prepared):
             notice = QLabel("Checks to review · " + " ".join(optional_choice["reasons"]))
             notice.setObjectName("regionalCheckWarning")
             notice.setWordWrap(True)
-            window.content_layout.addWidget(notice)
-            window.content_layout.addWidget(InfoDisclosure("Correct this specimen further",
-                                                          choice_card))
+            effort_layout.addWidget(notice)
+            effort_layout.addWidget(InfoDisclosure("Correct this specimen further", choice_card))
         else:
             window.content_layout.addWidget(choice_card)
     if review and review["pending"] and review["kind"] != "guard_stop" and not starting_choice:
@@ -771,7 +823,6 @@ def _render(window, prepared):
         effort_layout.addWidget(scope)
     correction_details = _show_area_scope(
         effort_layout, info, bounded_action, inherited=inherited)
-    progress_summary = valid_next or guidance.get("form_progress_summary")
     if progress_summary:
         multiscale = (info.get("strategy") or {}).get("common_multiscale")
         progress_value = (info.get("strategy") or {}).get("form_progress") or {}
@@ -789,23 +840,27 @@ def _render(window, prepared):
         progress_note.setWordWrap(True)
         progress_layout = (correction_details if bounded_action and not common_flow
                            else window.content_layout)
-        progress_layout.addWidget(progress_note)
+        if shared and hasattr(window, "details_pane") and not (multiscale and not adopted):
+            progress_note.deleteLater()
+        else:
+            progress_layout.addWidget(progress_note)
         start_description = (progress_summary.get("common_reuse") or {}).get("start_description")
         descriptions = (progress_summary.get("transfer_note"), start_description)
-        for description in dict.fromkeys(descriptions):
+        if next_shared:
+            details = [text for text in dict.fromkeys(descriptions) if text and text != start_note]
+            if details:
+                window.content_layout.addWidget(InfoDisclosure("Starting fit and settings",
+                                                                "\n".join(details)))
+        for description in (() if next_shared else dict.fromkeys(descriptions)):
             if not description or description == start_note:
                 continue
             note = QLabel(description)
             note.setWordWrap(True)
             window.content_layout.addWidget(note)
-        if not start_description and progress_summary.get("common_start"):
+        if not start_description and progress_summary.get("common_start") and not capacity:
             start = progress_summary["common_start"]
-            note = QLabel(f"Common-model starting basis: {start['controls']} controls. "
-                          f"Accepted complete-field demand: {start['required_controls']}. "
-                          "If needed, the larger common basis is tested first on the form "
-                          "with the highest demand. "
-                          "Accepted individual "
-                          "fits and previous decisions remain saved.")
+            note = QLabel(f"Starting model · {start['controls']} controls. "
+                          + start.get("reason", "Individual fits and decisions stay saved."))
             note.setWordWrap(True)
             window.content_layout.addWidget(InfoDisclosure("Common control-point basis", note))
     if info.get("goal") == "shared_check" and not start_note:
@@ -876,6 +931,11 @@ def _render(window, prepared):
     window.review_next_button.setText(review["label"] if review else "Review result")
     window.review_next_button.setVisible(bool(review) and not running)
     window.review_next_button.setEnabled(bool(review) and not running)
+    if previous_individual and review and review["kind"] == "current" and not running:
+        reopen = QPushButton("Reopen approved individual fit")
+        reopen.clicked.connect(window.review_next_button.click)
+        effort_layout.addWidget(reopen)
+        window.review_next_button.hide()
     window.review_next_button.setToolTip(
         review["explanation"] if review else "No completed result is ready for review.")
     _set_action_emphasis(window.review_next_button,
@@ -889,7 +949,7 @@ def _render(window, prepared):
     resume_checks = (not bounded_action and bool(pending)
                      and all(c.candidate_id in checks_pending for c in pending))
     retry_blocked = any(c.candidate_id in guard_failures for c in pending)
-    window.progress.setVisible(running or bool(completed))
+    window.progress.setVisible(running or (bool(completed) and not shared))
     window.progress.setRange(0, len(snapshot.candidates))
     window.progress.setValue(len(completed))
     window.progress.setFormat(f"{len(completed)} of {len(snapshot.candidates)} trials completed")
@@ -917,7 +977,12 @@ def _render(window, prepared):
         if len(snapshot.candidates) == 2
         else "Run prepared test · 1 trial on 1 specimen"
     )
-    if common_flow and not common_failure and info["phase"] != "joint" and info.get("target"):
+    if (shared and not common_failure and not retry_blocked and not resume_checks
+            and len(pending) == 1 and pending[0].status == "pending"
+            and info["phase"] != "joint" and info.get("goal") != "common_multiscale"
+            and type(iterations) is int and iterations > 0):
+        window.start_button.setText(f"Run shared fit · up to {iterations} iterations")
+    elif common_flow and not common_failure and info["phase"] != "joint" and info.get("target"):
         window.start_button.setText(f"{window.start_button.text()} · {info['target']}")
     can_run = bool(pending) and not failure_inspection
     if bounded_action:
@@ -962,7 +1027,9 @@ def _render(window, prepared):
         for value in guidance.get("feedback", {}).values()
     )
     window.status.setText(
-        "Computing the confirmed batch…"
+        "Fitting the original with shared settings…"
+        if running and (info.get("strategy") or {}).get("common_capacity_request")
+        else "Computing the confirmed batch…"
         if running
         else common_failure["message"]
         if common_failure
@@ -1764,14 +1831,18 @@ def _render(window, prepared):
                               "its own check.")
                 note.setWordWrap(True)
                 layout.addWidget(note)
-                optional = QWidget()
-                optional_layout = QVBoxLayout(optional)
-                _recovery(window, snapshot, candidate, optional_layout, guidance, optional=True)
-                disclosure = InfoDisclosure("Optional further refinement", optional)
-                _set_action_emphasis(disclosure.toggle_button, False)
-                disclosure.toggle_button.setToolTip(
-                    "Show optional adjustments. Opening these controls starts no fit.")
-                layout.addWidget(disclosure)
+                # A local seed conflict deliberately has no prepared adjustments.
+                # Its inspected choices remain in the earlier-fit disclosure above.
+                if (candidate.candidate_id in guidance.get("proposals", {})
+                        or guidance.get("working_proposals", {}).get(candidate.candidate_id)):
+                    optional = QWidget()
+                    optional_layout = QVBoxLayout(optional)
+                    _recovery(window, snapshot, candidate, optional_layout, guidance, optional=True)
+                    disclosure = InfoDisclosure("Optional further refinement", optional)
+                    _set_action_emphasis(disclosure.toggle_button, False)
+                    disclosure.toggle_button.setToolTip(
+                        "Show optional adjustments. Opening these controls starts no fit.")
+                    layout.addWidget(disclosure)
             if (decision is True and info["phase"] != "joint" and not regional
                     and candidate.candidate_id not in next_forms):
                 remaining = remaining_forms(snapshot, candidate.candidate_id, context=guidance)
@@ -1791,13 +1862,18 @@ def _render(window, prepared):
                     confirm.setProperty("pilotConfirmCandidate", candidate.candidate_id)
         if accepted_to_common:
             if quality and quality.get("numerical_selection_suitable") is False:
-                warning = QLabel("The individual fit has numerical warnings. "
-                                 "Open its results below to see the checks.")
+                warning = QLabel(f"Previous individual fit · {info['target']} · "
+                                 f"Test {info['screen_trials_spent']} has numerical warnings.")
+                warning.setTextFormat(Qt.TextFormat.PlainText)
                 warning.setObjectName("statusWarning")
                 warning.setWordWrap(True)
                 window.content_layout.addWidget(warning)
-            window.content_layout.addWidget(InfoDisclosure(
-                f"Individual fit results · Test {info['screen_trials_spent']}", card))
+            if previous_individual:
+                effort_layout.addWidget(card)
+                window.content_layout.addWidget(history_toggle)
+            else:
+                window.content_layout.addWidget(InfoDisclosure(
+                    f"Individual fit results · Test {info['screen_trials_spent']}", card))
         else:
             window.content_layout.addWidget(card)
     if running or not completed:

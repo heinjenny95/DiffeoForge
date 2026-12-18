@@ -372,7 +372,7 @@ def test_worker_notice_waits_for_matching_usable_view(
     assert notices == ([expected] if expected else [])
 
 
-def test_transfer_preparation_alerts_only_once_on_verified_run_choice(app, monkeypatch, tmp_path):
+def test_shared_fit_alerts_at_review_and_skips_automatic_steps(app, monkeypatch, tmp_path):
     from diffeoforge import pilot_common_projection as transfer
     from diffeoforge.desktop import common_projection_dialog as common
 
@@ -387,9 +387,21 @@ def test_transfer_preparation_alerts_only_once_on_verified_run_choice(app, monke
         assert dialog.operation == "prepare"
         dialog._loaded("prepare", None)
         assert not notices
+        dialog._loaded("status", dict(projection="pending", original="pending"))
+        assert dialog.operation == "projection" and not notices
+        dialog._loaded("projection", None)
+        dialog._loaded("status", dict(
+            projection="completed", original="pending", can_fit_original=True,
+            projection_retention={"status": "comparable"}, projection_numerical={"passed": True},
+        ))
+        assert dialog.operation == "original" and not notices
+        dialog._loaded("original", None)
         for _ in range(2):
-            dialog._loaded("status", {"projection": "pending"})
-        assert notices == ["Transfer ready"]
-        assert dialog.next_action == "projection"
+            dialog._loaded("status", dict(
+                projection="completed", original="completed",
+                original_retention={"status": "comparable"}, original_numerical={"passed": True},
+            ))
+        assert notices == ["Common-fit step finished"]
+        assert dialog.next_action == "review"
     finally:
         dialog.close()

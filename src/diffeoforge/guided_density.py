@@ -1,9 +1,12 @@
 """A bounded nested basis test, retaining the saved singleton's initial field."""
 
 import math
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
+
+from diffeoforge.pilot_control_capacity import MAX_CONTROLS
 
 
 def controls_for(record, candidate_id):
@@ -32,17 +35,55 @@ def refinement_for(record, candidate_id):
                 reason="Same frozen basis and retained initial field as the density comparison.")
 
 
+def _reserve_grid(grid, spacing, count):
+    """Sample a denser candidate lattice inside the same box, keeping separation."""
+    lo, hi = grid.min(0), grid.max(0)
+    span = hi - lo
+    # Start with the widest legal range per axis. At each step split the
+    # coarsest axis that still allows >= 1/4 spacing between all new sites.
+    shape = np.ones(3, dtype=int)
+    while math.prod(shape) < 2 * count:
+        eligible = span / shape > spacing * .25
+        if not eligible.any():
+            break
+        steps = span / np.maximum(shape - 1, 1)
+        shape[np.argmax(np.where(eligible, steps, -1.))] += 1
+    axes = [np.linspace(a, b, int(n)) if n > 1 else np.array([(a + b) / 2])
+            for a, b, n in zip(lo, hi, shape, strict=True)]
+    return np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1).reshape(-1, 3)
+
+
 def extend(points, spacing, *, target_count=None):
+    count = math.ceil(len(points) * 1.5) if target_count is None else target_count
+    if type(count) is not int or not len(points) < count <= MAX_CONTROLS:
+        raise ValueError("This basis is already too large for the bounded pilot density test")
+    if (points.shape != (len(points), 3) or points.dtype.kind not in "iuf"
+            or not math.isfinite(spacing) or spacing <= 0):
+        raise ValueError("Invalid control coordinates or spacing for a nested basis")
+    # Cache only the pure lattice calculation on exact inputs. The caller still
+    # reads and checks every bound file, and always receives an independent copy.
+    return _lattice(points.tobytes(), points.dtype.str, spacing, count,
+                    target_count is not None).copy()
+
+
+@lru_cache(maxsize=8)
+def _lattice(raw, dtype, spacing, count, shared):
+    from diffeoforge.reference_control_density import InsufficientLattice, _augment
     from diffeoforge.reference_fit_search import control_grid
 
-    count = math.ceil(len(points) * 1.5) if target_count is None else target_count
-    if type(count) is not int or not len(points) < count <= 2000:
-        raise ValueError("This basis is already too large for the bounded pilot density test")
+    points = np.frombuffer(raw, dtype=dtype).reshape(-1, 3)
     bounds = tuple(v for pair in zip(points.min(0), points.max(0), strict=True) for v in pair)
-    grid, _ = control_grid(bounds, target=2000)
-    from diffeoforge.reference_control_density import _augment
+    grid, _ = control_grid(bounds, target=MAX_CONTROLS)
 
-    return _augment(points, grid, spacing, target_count=count)
+    try:
+        return _augment(points, grid, spacing, target_count=count)
+    except InsufficientLattice:
+        if not shared:
+            raise
+        # control_grid's target is an upper bound, not an exact size. Keep
+        # all successful legacy bases byte-identical. Only the candidate pool
+        # grows here; the actual model is still bounded to the requested count.
+        return _augment(points, _reserve_grid(grid, spacing, count), spacing, target_count=count)
 
 
 def copy_basis(root, record):
@@ -85,7 +126,7 @@ def _extended(root, record, points, spacing):
         basis = verify_reference(reference)
         row = controls_for(basis.attachment_comparison, reference["candidate_id"])
         result = np.loadtxt(study._safe_study_path(basis.study_directory, row["copy"]), ndmin=2)
-        if (not len(points) < len(result) <= 2000
+        if (not len(points) < len(result) <= MAX_CONTROLS
                 or not np.array_equal(result[:len(points)], points)):
             raise ValueError("Shared basis must exactly embed this form's saved controls")
         return result

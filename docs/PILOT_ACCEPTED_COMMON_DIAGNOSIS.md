@@ -98,7 +98,7 @@ recorded objective progress provides limited supporting evidence; an accepted
 protected local correction instead motivates a capacity contrast. These are
 testable hypotheses, not unique causal diagnoses or anatomical decisions.
 
-The complete accepted field's recorded control budget is a floor for the shared
+The largest recorded control count in the individual fits guides the shared
 capacity test. Preserved prefixes and added local residual fields are counted
 together; a later refinement of the same field is not counted twice. All accepted
 single shapes contribute, and the highest-demand form is tested first. Local
@@ -107,10 +107,25 @@ directly into the shared model. This is a capacity policy, not proof that a coun
 is a mathematically necessary or sufficient model size.
 
 When a shared field already exists, the capacity contrast retains every old
-control and momentum and appends zero-momentum controls. Its count reaches at
-least the recorded accepted demand; a later capacity contrast can increase by
-50%. A missing shared field starts directly on the larger candidate basis.
-The 2,000-control guard is explicit; an over-budget demand is not silently reduced.
+control and momentum and appends zero-momentum controls. A later capacity
+contrast can increase the requested count by 50%. A missing shared field
+starts directly on the larger candidate basis.
+
+From dev285, a request above the 2,000-control guard can lead to one explicitly
+labelled test at the limit. The record distinguishes the individual count,
+requested count and actual trial size. A larger control count accumulated
+across successive local deformations does not establish a lower bound for
+a single shared field. If the original candidate lattice is too sparse, the
+pilot samples a denser lattice in the same box and uses the existing separation
+and farthest-first selection rules. If the trial cannot fit, or the current
+grid is already at the guard, the pilot stops proposing that increase.
+Existing viable grids retain their point order and coordinates. The separate
+multiscale coverage requirements still apply to broad/detail trials.
+
+**Run shared fit** prepares the displayed control-point trial and runs it
+only when the verified successor matches the specimen, previous study, seed,
+control request and iteration budget. A cancelled preparation may leave a
+prepared trial to review. Opening it does not start the optimizer.
 Kernel, attachment, precision, tolerance,
 integration, solver and other numerical settings remain fixed. The allowance is
 120 steps, with fresh optimizer history and explicit cumulative effort. At most
@@ -285,9 +300,11 @@ When an approved individual surface comes from a sequence of local deformations,
 the pilot can test whether a single field on the shared controls reproduces it.
 The first native registration targets the approved surface. The pilot compares
 its endpoint with the original using the whole shape and the saved regions.
-A passing transfer makes a separate registration to the original available.
-Each registration has its own explicit start, fresh optimizer history and a
-maximum of 120 iterations. Using the second result as a common fit requires its
+**Run shared check** starts a two-step check. Only a fresh first registration
+that passes both numerical and surface-retention checks can start the second
+registration to the original automatically. Cancellation, recovery and reopening
+require an explicit start to proceed. Each registration starts fresh optimizer
+history and has a maximum of 120 iterations. Using the second result as a common fit requires its
 numerical checks, the retention comparison and an explicit visual approval.
 
 **Trace approved anatomy across stages** opens linked views of the approved
