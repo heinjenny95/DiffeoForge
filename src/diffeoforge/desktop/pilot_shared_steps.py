@@ -159,6 +159,20 @@ def guide_action(window, view):
             note = summary["message"] + " Check the next specimen or review this fit."
         elif keep or summary.get("recommend"):
             note = summary["message"]
+        if keep and action == "adaptive_form_model_check":
+            review = window._guided_review_target or {}
+            reopen = window.review_next_button
+            if (review.get("deferred") and review["reference"] == plan["inspect"]
+                    and reopen.isEnabled() and not reopen.isHidden()):
+                from diffeoforge.desktop.reference_calibration_dialog import _set_action_emphasis
+                from diffeoforge.pilot_next_step import Decision
+
+                # Returning from a negative comparison should lead to the
+                # actual anatomical decision, not back to the same table.
+                note += " Review the saved fit to decide whether it is suitable."
+                _set_action_emphasis(button, False)
+                _set_action_emphasis(reopen, True)
+                window._pilot_route = (snapshot, footer, Decision("review", note), reopen)
         window.status.setText(note)
         button.setToolTip(plan["change"] + " · Individual fits stay saved.")
         window.status.show()
@@ -200,7 +214,14 @@ def compare_before_change(window, kwargs):
     if not action or not view or not view.guidance:
         return False
     plan = view.guidance.get("paired_screen")
-    if not plan or action[:2] != (plan["action"], plan["identifier"]):
+    if not plan:
+        return False
+    if (plan["action"] == "adaptive_form_model_check"
+            and action == ("adaptive_common_continue", plan["identifier"], plan["target"])):
+        # A secondary action for the same deferred target needs the same screen.
+        action = (plan["action"], plan["identifier"], None)
+        kwargs = dict(kwargs, guided_action=action)
+    if action[:2] != (plan["action"], plan["identifier"]):
         return False
     from diffeoforge.desktop.pilot_cohort_dialog import open_cohort
 
@@ -222,7 +243,10 @@ def compare_before_change(window, kwargs):
         nonlocal dispatched
         if current():
             dispatched = True
-            window._open_guided_saved_fit(plan["inspect"])
+            if plan["action"] == "adaptive_form_model_check":
+                window._open_common_saved_fit(plan["inspect"])
+            else:
+                window._open_guided_saved_fit(plan["inspect"])
 
     if current() and action[2] in (None, plan["target"]):
         open_cohort(window, plan, prepare, inspect)

@@ -359,3 +359,12 @@ remains open. A joint pilot still requires every shared check. An earlier
 completed, unsuccessful transfer from the same candidate family prevents
 another transfer detour on unchanged anatomy. Existing prepared transfers
 remain available.
+
+When the pilot returns to a deferred specimen, **Review deferred fit**
+opens its saved result for another anatomical decision. The previous
+specimen's approval stays under **Previous shared fit**. For a proposed
+change to surface width or noise on the same grid, the comparison uses
+the starting fields from the deferred review. Later fits on other
+specimens do not replace those fields. A saved comparison can be reviewed
+again if its inputs match. A recommendation to keep the current settings
+leaves the deferred specimen open until you decide how to proceed.

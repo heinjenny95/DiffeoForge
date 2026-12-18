@@ -1,7 +1,37 @@
 """One explicit review destination, independent from selected repair/history fits."""
 
 
+def _deferred_review(snapshot, guidance, info):
+    """Revisit the actual rejected result, even if a different fit would seed the trial."""
+    from diffeoforge.pilot_form_progress import is_common_check
+
+    if not guidance.get("next_forms") or not is_common_check(info) or len(snapshot.candidates) != 1:
+        return None
+    current = snapshot.candidates[0]
+    identifier = current.candidate_id
+    if (current.status != "completed" or snapshot.visual_reviews.get(identifier) is not True
+            or guidance.get("common_revision", {}).get(identifier)):
+        return None
+    following = guidance.get("next_forms", {}).get(identifier) or {}
+    choice = following.get("common_reuse") or {}
+    ref = choice.get("review_reference")
+    target = choice.get("target")
+    if (following.get("action") != "form_model_check" or following.get("joint")
+            or choice.get("mode") not in {"candidate_refine", "stalled"}
+            or not target or target == info["target"] or target != following.get("target")
+            or not ref or ref.get("target") != target):
+        return None
+    number = choice.get("test_number")
+    attempt = f" · Test {number}" if number is not None else ""
+    return dict(root=snapshot.study_directory, kind="common", reference=ref, pending=False,
+                deferred=True, label=f"Review deferred fit{attempt} · {target}",
+                explanation="Review the saved shared fit without starting a new fit.")
+
+
 def choose(snapshot, guidance, info, *, automatic=None):
+    deferred = _deferred_review(snapshot, guidance, info)
+    if deferred:
+        return deferred
     reuse = next((row["common_reuse"] for row in guidance.get("next_forms", {}).values()
                   if row.get("available")
                   and (row.get("common_reuse") or {}).get("mode") in {"review", "feedback"}),

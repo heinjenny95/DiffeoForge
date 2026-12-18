@@ -198,7 +198,9 @@ def _guidance(snapshot, manifest, *, local_worker=False):
 
             prepare(snapshot, result)
             if not context.get("common_stage_failures") and (
-                    result.get("common_revision") or
+                    result.get("common_revision") or any(
+                        (f.get("common_reuse") or {}).get("mode") == "candidate_refine"
+                        for f in (result.get("next_forms") or {}).values() if f) or
                     (result.get("common_recovery") or {}).get("mode") == "candidate_refine"):
                 from diffeoforge.pilot_cohort_screen import display_summary, offer
 

@@ -90,7 +90,28 @@ def offer(snapshot, guidance):
     revision = (guidance.get("common_revision") or {}).get(identifier)
     choice = guidance.get("common_recovery") or {}
     adopt = bool(revision and snapshot.visual_reviews.get(identifier) is True)
+    following = (guidance.get("next_forms") or {}).get(identifier) or {}
+    deferred = (not adopt and snapshot.visual_reviews.get(identifier) is True
+                and following.get("available") and following.get("action") == "form_model_check"
+                and not following.get("joint") and following.get("target") in order
+                and following["target"] != target)
     source = snapshot
+    if deferred:
+        target = following["target"]
+        choice = following.get("common_reuse") or {}
+        previous = choice.get("review_reference")
+        if (choice.get("mode") != "candidate_refine" or choice.get("target") != target
+                or not previous or previous["target"] != target
+                or not any(h["directory"] == previous["directory"]
+                           and h["manifest_sha256"] == previous["manifest_sha256"]
+                           for h in info["history"])):
+            return None
+        # Reconstruct the original experiment at the deferred review. Later
+        # approvals affect coverage, never the starting fields of either arm.
+        source = verify_reference(previous)
+        if (guided.record(source)["origin"] != info["origin"]
+                or guided.record(source)["target"] != target):
+            return None
     if adopt:
         candidate = reference(snapshot, identifier)
         # Compare from prior fields, never give the proposed protocol a head start
@@ -106,9 +127,9 @@ def offer(snapshot, guidance):
         inspect = candidate
     elif (choice.get("mode") == "candidate_refine" and choice.get("available")
           and choice["target"] == target and choice["kind"] in ("detail", "weight")
-          and snapshot.visual_reviews.get(identifier) is False):
+          and source.visual_reviews.get(choice["review_reference"]["candidate_id"]) is False):
         seed = choice["reference"]
-        if (seed["method"] != current["method"]
+        if (seed["target"] != target or seed["method"] != current["method"]
                 or _basis(verify_reference(seed), seed["candidate_id"]) != _basis(
                     verify_reference(current), current["candidate_id"])):
             return None
@@ -140,6 +161,8 @@ def offer(snapshot, guidance):
             pair.append(dict(key=key, args=args, region_hash=_canonical_hash(marks), saved=exists))
         pairs.append(pair)
     operation = "adaptive_adopt_common_model" if adopt else "adaptive_common_continue"
+    if deferred:
+        operation = "adaptive_form_model_check"
     checked = guidance["form_progress_summary"]["checked"]
     return dict(directory=str(snapshot.study_directory),
                 signature=_signature_for_root(snapshot.study_directory),

@@ -6,9 +6,11 @@ from test_guided_suitable_dialog import panel as panel
 from test_pilot_common_candidate import rejected_capacity
 from test_pilot_region_feedback import reject
 
+from diffeoforge import guided_feedback, pilot_common_candidate, pilot_common_model
 from diffeoforge import guided_strategy as strategy
-from diffeoforge import pilot_common_model
+from diffeoforge import pilot_common_diagnosis as diagnosis
 from diffeoforge import pilot_form_progress as progress
+from diffeoforge import reference_calibration_study as study
 from diffeoforge import reference_guided_pilot as guided
 from diffeoforge.guided_feedback import reference
 
@@ -26,6 +28,10 @@ def test_untouched_shared_check_keeps_basis_and_never_cycles(tmp_path, monkeypat
     order = guided.record(current)["pilot_order"]
     reviewed = guided.record(approved)["target"]
     rejected = guided.record(current)["target"]
+    individual = diagnosis.accepted_reference(marker, rejected)
+    current = guided_feedback.save_feedback(current.study_directory, ID, dict(
+        comparison=individual, outcome="worse", inspected_subjects=[rejected],
+        display_scopes={rejected: "original_proxy"}, comparison_displayed=True))
     untouched = next(name for name in order if name not in {reviewed, rejected})
     proposal = strategy.state(current)["defer_common"]
     assert proposal["available"] and proposal["keep_settings"]
@@ -57,6 +63,48 @@ def test_untouched_shared_check_keeps_basis_and_never_cycles(tmp_path, monkeypat
     remaining = strategy.state(accepted)["next_forms"][ID]
     assert remaining["target"] == rejected and not remaining["joint"]
     assert remaining["marker"] == marker and remaining["checked"] == 2
+    # A local mismatch justifies one different surface width on the rejected specimen.
+    monkeypatch.setattr(diagnosis, "diagnose", lambda *_: dict(
+        gap=True, whole_gap=False, trend="plateau", warnings=[], accepted=individual,
+        accepted_controls=200, current_controls=200, marked_progress=False,
+        local_losses=[dict(region="mark:0:original_to_fit_p95")]))
+    action = "adaptive_form_model_check"
+    # A previous build failed verification after writing a prepared sibling,
+    # before publishing its pointer. It must neither block nor become the retry.
+    before = set(tmp_path.glob("guided-pilot-*/study.json"))
+    with monkeypatch.context() as legacy:
+        legacy.setattr(pilot_common_model, "matches_review_handoff",
+                       lambda child, prev: child["approved"] == guided.record(prev)["approved"])
+        with pytest.raises(ValueError, match="Common-candidate refinement"):
+            guided.next_action(accepted.study_directory, action, ID)
+    orphan, = set(tmp_path.glob("guided-pilot-*/study.json")) - before
+    assert study.latest_reference_calibration_search_extension_directory(
+        accepted.study_directory) == accepted.study_directory
+    successor = guided.next_action(accepted.study_directory, action, ID)
+    assert successor.study_directory != orphan.parent
+    assert study.latest_reference_calibration_search_extension_directory(
+        accepted.study_directory) == successor.study_directory
+    restored = study.load_reference_calibration_study(successor.study_directory)
+    step = guided.record(restored)["strategy"]["common_candidate_step"]
+    assert step["reference"] == reference(current, ID) and step["kind"] == "detail"
+    assert guided.record(restored)["approved"] == [
+        *guided.record(accepted)["approved"], guided._approved_record(accepted, ID)]
+    assert not restored.visual_reviews and restored.candidates[0].attempts == 0
+    assert progress.marker(restored) == marker and orphan.is_file()
+    with study.calibration_verification_scope():
+        manifest = study._verify_manifest(restored.study_directory)
+        saved = guided.record(restored)
+        first_row, new_row = saved["approved"]
+        assert not pilot_common_model.matches_review_handoff(saved, last)
+        same = dict(saved, target=untouched)
+        assert not pilot_common_model.matches_review_handoff(same, accepted)
+        assert pilot_common_model.matches_review_handoff(dict(same, approved=[first_row]), accepted)
+        forged = dict(new_row, binding=dict(new_row["binding"], result_sha256="0" * 64))
+        for rows in ([first_row], [first_row, forged], [new_row], [new_row, first_row],
+                     [first_row, new_row, first_row]):
+            with pytest.raises(ValueError, match="Common-candidate refinement"):
+                pilot_common_candidate.verify(dict(saved, approved=rows),
+                    restored.attachment_comparison, manifest, restored.study_directory)
 
 
 def test_next_same_settings_is_only_a_secondary_action(panel):

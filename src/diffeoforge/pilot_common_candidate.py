@@ -204,7 +204,7 @@ def verify(info, record, manifest, root):
     from diffeoforge.guided_progress import iteration_limited
     from diffeoforge.guided_refinement import load_field
     from diffeoforge.mesh import sha256_file
-    from diffeoforge.pilot_common_model import physics
+    from diffeoforge.pilot_common_model import matches_review_handoff, physics
     from diffeoforge.pilot_common_review import seed_outcome
     from diffeoforge.pilot_iteration_accounting import branch_total
 
@@ -266,9 +266,8 @@ def verify(info, record, manifest, root):
             or marker["previous_iterations"] != branch_total(seed, candidate)
             or info["target"] != marker["capacity_origin"]["target"]
             or any(guided.record(p)["origin"] != info["origin"] for p in (origin, seed))
-            or value != guided.record(parent)["strategy"]["form_progress"]
             or value["protocol"] != marker["protocol"]
-            or info["approved"] != guided.record(parent)["approved"]
+            or not matches_review_handoff(info, parent)
             or record.get("regional_objective")
             or record["controls"]["sha256"] != controls_for(
                 origin.attachment_comparison, marker["capacity_origin"]["candidate_id"])["sha256"]

@@ -590,6 +590,7 @@ def _render(window, prepared):
     reuse = (following or {}).get("common_reuse") or guidance.get("common_recovery") or {}
     next_shared = bool(following and following.get("action") == "form_model_check"
                        and not following.get("joint") and not approved_common_revision)
+    revisiting = bool(next_shared and review and review.get("deferred") and not running)
     shared = bool(is_common_check(info) or next_shared or (following or {}).get("joint")
                   or info.get("goal") == "shared_check" or guidance.get("common_recovery"))
     show_steps(window, info, progress_summary, shared=shared)
@@ -606,6 +607,7 @@ def _render(window, prepared):
     saved_seed = (guidance.get("completed_review") or {}).get("initial_source")
     title = QLabel(
         "Check all pilot specimens together" if (valid_next or {}).get("joint")
+        else "Deferred shared fit" if revisiting
         else "Try a denser shared model" if capacity and reuse.get("available")
         else "Review the shared fit" if next_shared and reuse.get("mode") in {"review", "feedback"}
         else "Check the approved shape" if next_shared and reuse.get("mode") == "project_approved"
@@ -661,6 +663,8 @@ def _render(window, prepared):
         f"One joint fit of all {snapshot.plan.pilot_subject_count} selected specimens."
         if info["phase"] == "joint"
         else f"{guidance['total']} pilot specimens" if (valid_next or {}).get("joint")
+        else f"{reuse['target']} · Test {reuse['test_number']} · Needs improvement"
+        if revisiting and reuse.get("test_number") is not None
         else str(reuse.get("target") or following["target"])
         if next_shared and (reuse.get("target") or following.get("target"))
         else f"{info['target']} · 1 specimen from the {guidance['total']} selected"
@@ -677,6 +681,13 @@ def _render(window, prepared):
     explanation.setTextFormat(Qt.TextFormat.PlainText)
     explanation.setWordWrap(True)
     window.content_layout.addWidget(explanation)
+    if revisiting:
+        paired = guidance.get("paired_screen")
+        if (paired and paired["target"] == reuse["target"]
+                and (paired.get("summary") or {}).get("rows")):
+            from diffeoforge.desktop.pilot_shared_steps import comparison_label
+
+            window.content_layout.addWidget(comparison_label(paired))
     if capacity:
         note = QLabel(capacity_text(capacity) if reuse["available"] else reuse["reason"])
         note.setWordWrap(True)
@@ -690,7 +701,7 @@ def _render(window, prepared):
             inspect_transfer.clicked.connect(lambda: open_projection(window, snapshot, experiment))
             window.content_layout.addWidget(inspect_transfer, 0, Qt.AlignmentFlag.AlignLeft)
     start_note = guidance.get("prepared_start_note")
-    if start_note:
+    if start_note and not revisiting:
         note = QLabel(start_note)
         note.setTextFormat(Qt.TextFormat.PlainText)
         note.setWordWrap(True)
@@ -1045,6 +1056,7 @@ def _render(window, prepared):
         if bounded_action and checks_pending
         else f"Test {info['screen_trials_spent']} is saved as suitable. {common_step}"
         if common_step
+        else reuse.get("reason") or "Review the deferred fit." if revisiting
         else valid_next.get("transfer_note") or "Suitable fit saved. Prepare the next check."
         if valid_next
         else "This trial stopped before completion. You can retry it from the saved pilot."
@@ -1506,6 +1518,16 @@ def _render(window, prepared):
         card.setProperty("pilotCandidate", candidate.candidate_id)
         layout = QVBoxLayout(card)
         layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+        if revisiting:
+            previous = QLabel(info["target"])
+            previous.setTextFormat(Qt.TextFormat.PlainText)
+            previous.setWordWrap(True)
+            layout.addWidget(previous)
+            if start_note:
+                note = QLabel(start_note)
+                note.setTextFormat(Qt.TextFormat.PlainText)
+                note.setWordWrap(True)
+                layout.addWidget(note)
         candidate_label = candidate.label
         if stopped_probe or (bounded_action and bounded_action.get("search")):
             method = snapshot.attachment_comparison["methods"][candidate.candidate_id]
@@ -1716,7 +1738,7 @@ def _render(window, prepared):
             following = next_forms.get(candidate.candidate_id)
             revision = guidance.get("common_revision", {}).get(candidate.candidate_id)
             paired = guidance.get("paired_screen")
-            if paired and (paired.get("summary") or {}).get("rows"):
+            if paired and not revisiting and (paired.get("summary") or {}).get("rows"):
                 from diffeoforge.desktop.pilot_shared_steps import comparison_label
 
                 layout.addWidget(comparison_label(paired))
@@ -1734,7 +1756,7 @@ def _render(window, prepared):
                 from diffeoforge.desktop.pilot_common_model import revision as render_revision
 
                 render_revision(window, layout, candidate.candidate_id, revision)
-            if (following and not following.get("available")
+            if (following and not revisiting and not following.get("available")
                     and not (revision and (following.get("common_reuse") or {}).get("mode")
                              == "adopt")):
                 reason = QLabel("Next form could not be prepared: " + following["reason"])
@@ -1889,7 +1911,10 @@ def _render(window, prepared):
                 )
                 if not common_flow:
                     confirm.setProperty("pilotConfirmCandidate", candidate.candidate_id)
-        if accepted_to_common:
+        if revisiting:
+            window.content_layout.addWidget(InfoDisclosure(
+                f"Previous shared fit · Test {info['screen_trials_spent']}", card))
+        elif accepted_to_common:
             if quality and quality.get("numerical_selection_suitable") is False:
                 warning = QLabel(f"Previous individual fit · {info['target']} · "
                                  f"Test {info['screen_trials_spent']} has numerical warnings.")

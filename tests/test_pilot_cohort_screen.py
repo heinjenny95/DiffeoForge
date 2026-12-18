@@ -120,6 +120,66 @@ def test_match_both_starts_reuse_same_experiments_at_adoption(case, monkeypatch)
     assert screen.offer(snap, guidance) is None
 
 
+def test_return_to_deferred_check_uses_original_matched_starts_and_latest_coverage(
+        case, monkeypatch):
+    previous, guidance, initial = case
+    latest = deepcopy(previous)
+    latest.visual_reviews["method"] = True
+    review = dict(guidance["common_recovery"]["reference"],
+                  directory="previous", manifest_sha256="hash")
+    history = [dict(directory="previous", manifest_sha256="hash")]
+    latest.attachment_comparison["guided"].update(target="b.vtk", history=history)
+    choice = dict(guidance["common_recovery"], review_reference=review)
+    following = dict(action="form_model_check", available=True, target="a.vtk",
+                     common_reuse=choice)
+    context = dict(form_progress_summary=dict(checked=1), next_forms={"method": following})
+    starts = []
+
+    def seeds(snapshot, *args):
+        starts.append(snapshot)
+        return {}
+
+    monkeypatch.setattr(screen, "_seeds", seeds)
+    resumed = screen.offer(latest, context)
+    assert starts == [previous] and resumed["pairs"] == initial["pairs"]
+    assert resumed["checked"] == 1 and resumed["inspect"] == review
+    assert resumed["action"] == "adaptive_form_model_check" and not resumed["adopt"]
+    assert resumed["target"] == "a.vtk" and latest.visual_reviews["method"] is True
+    assert screen.offer(latest, guidance) is None
+    previous.visual_reviews["method"] = True
+    assert screen.offer(latest, context) is None
+    previous.visual_reviews["method"] = False
+    for key in ("directory", "manifest_sha256", "target"):
+        choice["review_reference"] = dict(review, **{key: "changed"})
+        assert screen.offer(latest, context) is None
+
+
+@pytest.mark.parametrize("secondary", [False, True])
+def test_deferred_comparison_opens_actual_review_before_dispatch(case, monkeypatch, secondary):
+    from diffeoforge.desktop import pilot_cohort_dialog as dialog
+    from diffeoforge.desktop.pilot_shared_steps import compare_before_change
+
+    snapshot, _, original = case
+    plan = dict(original, action="adaptive_form_model_check", ready=True)
+    view = SimpleNamespace(snapshot=snapshot, guidance={"paired_screen": plan})
+    calls = []
+    window = SimpleNamespace(
+        _prepared_view=view, _snapshot=snapshot, study_directory=snapshot.study_directory,
+        _worker=None, _view_loading=False, _view_closed=False, _review_saving=False,
+        _restoring_search=False, _open_common_saved_fit=calls.append,
+        _start_pilot=lambda **kw: calls.append(kw))
+    expected = (plan["action"], plan["identifier"], None)
+    action = ("adaptive_common_continue", "method", "a.vtk") if secondary else expected
+    monkeypatch.setattr(dialog, "open_cohort", lambda w, p, commit, inspect: inspect())
+    assert compare_before_change(window, dict(guided_action=action))
+    assert calls == [plan["inspect"]]
+    monkeypatch.setattr(dialog, "open_cohort", lambda w, p, commit, inspect: commit())
+    assert compare_before_change(window, dict(guided_action=action))
+    assert calls[1:] == [dict(guided_action=expected, checked_screen=plan)]
+    window._view_loading = True
+    assert compare_before_change(window, dict(guided_action=action)) and len(calls) == 2
+
+
 def test_veto_pauses_before_next_specimen_and_resume_is_explicit(case, monkeypatch):
     _, _, plan = case
     calls = []

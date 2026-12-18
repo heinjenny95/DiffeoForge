@@ -57,17 +57,21 @@ def optimization_context(snapshot, context, references):
     return result
 
 
+def _reviewed_common_fit(snapshot, identifier):
+    from diffeoforge.pilot_multiscale_study import marker as multiscale_marker
+
+    multiscale = multiscale_marker(snapshot.attachment_comparison)
+    return (snapshot.visual_reviews.get(identifier) is True
+            and not (multiscale and multiscale["stage"] == "capture"))
+
+
 def approvals(snapshot, context, value):
     from diffeoforge.pilot_form_progress import compatible
 
     rows = [*guided.record(snapshot)["approved"],
             *(case["approval"] for case in context["cases"] if case.get("approval"))]
     for candidate in snapshot.candidates:
-        from diffeoforge.pilot_multiscale_study import marker as multiscale_marker
-
-        multiscale = multiscale_marker(snapshot.attachment_comparison)
-        if (snapshot.visual_reviews.get(candidate.candidate_id) is True
-                and not (multiscale and multiscale["stage"] == "capture")):
+        if _reviewed_common_fit(snapshot, candidate.candidate_id):
             rows.append(guided._approved_record(snapshot, candidate.candidate_id))
     return list({row["filename"]: row for row in rows
                  if compatible(row, value["protocol"])}.values())
@@ -509,6 +513,30 @@ def _diagnostic_tests(snapshot, target, value):
     return result
 
 
+def matches_review_handoff(info, parent):
+    """Keep the original ledger and any newly approved specimen we just left."""
+    from diffeoforge.pilot_form_progress import compatible, is_common_check
+
+    prior = guided.record(parent)
+    value = info["strategy"]["form_progress"]
+    if value != (prior.get("strategy") or {}).get("form_progress"):
+        return False
+    expected = prior["approved"]
+    # A same-specimen refinement carries the saved rows unchanged. After a
+    # deferral, the previous study may have gained its own review *after*
+    # its immutable manifest was written. Bind exactly this one extra row.
+    if (prior["target"] != info["target"] and prior["origin"] == info["origin"]
+            and value["stage"] == "model" and is_common_check(prior)
+            and parent.plan.pilot_subject_count == 1 and len(parent.candidates) == 1
+            and not any(r["filename"] == prior["target"] for r in expected)):
+        cid = parent.candidates[0].candidate_id
+        if _reviewed_common_fit(parent, cid):
+            row = guided._approved_record(parent, cid)
+            if row["filename"] == prior["target"] and compatible(row, value["protocol"]):
+                expected = [*expected, row]
+    return info["approved"] == expected
+
+
 def verify_diagnostic(info, record, manifest, root):
     from diffeoforge.guided_feedback import verify_reference
 
@@ -540,9 +568,8 @@ def verify_diagnostic(info, record, manifest, root):
             or record.get("refinement", {}).get("reference") != marker["seed"]):
         raise ValueError("Accepted-shape comparison must preserve its bound source and allowance")
     previous = info["strategy"]["previous"]
-    parent = guided.record(study.load_reference_calibration_study(Path(previous["directory"])))
-    parent_marker = (parent.get("strategy") or {}).get("form_progress")
-    if value != parent_marker or info["approved"] != parent["approved"]:
+    parent = study.load_reference_calibration_study(Path(previous["directory"]))
+    if not matches_review_handoff(info, parent):
         raise ValueError("Common diagnostic test changed saved approvals or protocol")
     current_config = physics(load_config(study._safe_study_path(
         root, manifest["source_config"]["copy"])))

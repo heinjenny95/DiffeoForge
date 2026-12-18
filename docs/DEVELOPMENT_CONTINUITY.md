@@ -1,5 +1,15 @@
 # Development continuity
 
+## dev287 — return to a deferred shared fit
+
+When the next check returns to a different specimen, the pilot now shows
+the deferred result and keeps the most recent approval under its own name.
+The [shared comparison](PILOT_ACCEPTED_COMMON_DIAGNOSIS.md#comparing-shared-settings)
+uses the original matched starting fields. Preparing a refinement carries
+the verified compatible review made after the last trial was prepared.
+The field, protocol, earlier approvals and iteration budget remain bound.
+Reopening a check never grants approval or starts a computation.
+
 ## dev286 — compare shared settings across the pilot
 
 The [shared comparison](PILOT_ACCEPTED_COMMON_DIAGNOSIS.md#comparing-shared-settings)
