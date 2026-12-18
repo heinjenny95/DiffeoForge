@@ -111,6 +111,20 @@ def capacity_text(request):
             "Review the result before changing any shared settings.")
 
 
+def comparison_label(plan):
+    """Keep the difference between short probes and the actual fit visible."""
+    row = plan["summary"]["rows"][0]
+    parts = []
+    for key, name in (("approved", "Approved individual"), ("current", "Current"),
+                      ("trial", "Proposed")):
+        value = row[key]
+        parts.append(f"{name} {value:.3f}%" if value is not None else f"{name} —")
+    label = QLabel("Short comparison · P95 of original diagonal\n" + "    ".join(parts))
+    label.setWordWrap(True)
+    label.setToolTip(row["detail"])
+    return label
+
+
 def guide_action(window, view):
     """Explain only the verified primary action. Never promote a fallback over a review."""
     window._shared_run = None
@@ -127,6 +141,28 @@ def guide_action(window, view):
     if decision.role != "next" or not footer or button is not window.next_step_button:
         return
     _, action, identifier = footer
+    plan = view.guidance.get("paired_screen")
+    if plan and action == "adaptive_defer_common" and plan.get("summary"):
+        window.status.setText(plan["summary"]["message"] + " This fit stays open.")
+        window.status.show()
+        return
+    if plan and (action, identifier) == (plan["action"], plan["identifier"]):
+        summary = plan.get("summary") or {}
+        button.setText("Review shared comparison" if plan["ready"] or summary.get("paused") else
+                       "Resume shared comparison" if plan["remaining"] < 2 * len(plan["targets"])
+                       else f"Compare settings on {len(plan['targets'])} specimens")
+        note = ("Review the saved comparison before changing shared settings."
+                if plan["ready"] else
+                "Check how the change affects every specimen before changing the shared model.")
+        keep = (summary.get("paused") or summary.get("complete") and not summary["recommend"])
+        if keep and (view.guidance.get("defer_common") or {}).get("keep_settings"):
+            note = summary["message"] + " Check the next specimen or review this fit."
+        elif keep or summary.get("recommend"):
+            note = summary["message"]
+        window.status.setText(note)
+        button.setToolTip(plan["change"] + " · Individual fits stay saved.")
+        window.status.show()
+        return
     if action == "project_approved":
         button.setText("Open shared model check")
         window.status.setText("Check whether one set of atlas settings can reproduce "
@@ -155,3 +191,45 @@ def guide_action(window, view):
         reason + " Your individual fit stays saved." if reason else
         "Test a denser model on the original. Your individual fit stays saved.")
     window.status.show()
+
+
+def compare_before_change(window, kwargs):
+    """Intercept both the fixed footer and secondary buttons for this exact offer."""
+    action = kwargs.get("guided_action")
+    view = getattr(window, "_prepared_view", None)
+    if not action or not view or not view.guidance:
+        return False
+    plan = view.guidance.get("paired_screen")
+    if not plan or action[:2] != (plan["action"], plan["identifier"]):
+        return False
+    from diffeoforge.desktop.pilot_cohort_dialog import open_cohort
+
+    def current():
+        return (window._prepared_view is view and window._snapshot is view.snapshot
+                and window.study_directory == view.snapshot.study_directory
+                and not (window._worker or window._review_saving or window._view_loading
+                         or window._restoring_search or window._view_closed))
+
+    dispatched = False
+
+    def prepare():
+        nonlocal dispatched
+        if current():
+            dispatched = True
+            window._start_pilot(**kwargs, checked_screen=plan)
+
+    def inspect():
+        nonlocal dispatched
+        if current():
+            dispatched = True
+            window._open_guided_saved_fit(plan["inspect"])
+
+    if current() and action[2] in (None, plan["target"]):
+        open_cohort(window, plan, prepare, inspect)
+        if not dispatched and not plan["ready"] and current():
+            from diffeoforge.pilot_cohort_screen import _root, probe
+
+            if any(not e["saved"] and probe.ready(_root(e["key"]))
+                   for pair in plan["pairs"] for e in pair):
+                window._render()
+    return True

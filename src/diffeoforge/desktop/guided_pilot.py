@@ -695,7 +695,10 @@ def _render(window, prepared):
         note.setTextFormat(Qt.TextFormat.PlainText)
         note.setWordWrap(True)
         note.setObjectName("preparedSpecimenStart")
-        window.content_layout.addWidget(note)
+        if guidance.get("paired_screen"):
+            window.content_layout.addWidget(InfoDisclosure("Starting fit and controls", note))
+        else:
+            window.content_layout.addWidget(note)
     if (strategy.get("correction_policy") == ATLAS_FIRST and info["phase"] == "screen"
             and not (method_choice or automatic or matched)):
         from diffeoforge.regional_pilot import MINIMUM_NEW_NATIVE_TIMEPOINTS
@@ -1110,12 +1113,22 @@ def _render(window, prepared):
     defer_label = "Review next specimen · " + (deferred.get("target") or "")
     defer_reason = ("This shared-settings check stays open. Prepare the individual fit for "
                     f"{deferred.get('target')}, then return to the shared checks.")
-    if (deferred.get("available") and not running and not unresolved and not common_failure
-            and not starting_choice
-            and (guidance.get("common_recovery") or {}).get("mode") == "stalled"):
+    keep_settings = deferred.get("keep_settings", False)
+    if keep_settings:
+        defer_label = "Check next specimen · keep settings"
+        defer_reason = (f"Prepare one common fit for {deferred['target']} with the same settings. "
+                        "This fit stays unresolved. Choose Run separately.")
+    comparison = (guidance.get("paired_screen") or {}).get("summary") or {}
+    keep_advised = keep_settings and (comparison.get("paused") or
+                                      comparison.get("complete") and not comparison["recommend"])
+    stalled = (guidance.get("common_recovery") or {}).get("mode") == "stalled"
+    if (deferred.get("available") and not running and not unresolved
+            and not common_failure and not starting_choice
+            and (keep_advised or (not keep_settings and stalled))):
         if pin_action(window, snapshot, defer_label, "adaptive_defer_common",
-                      snapshot.candidates[0].candidate_id, defer_reason):
-            window.status.setText(defer_reason)
+                      snapshot.candidates[0].candidate_id, defer_reason,
+                      goal=deferred["target"] if keep_settings else None):
+            window.status.setText(comparison["message"] if keep_advised else defer_reason)
     marked_direction = bool(direction and direction["mode"] == "trial" and not common_flow
                             and direction["request"]["goal"] == "regional")
     offers = guidance.get("density_comparisons", {})
@@ -1702,10 +1715,20 @@ def _render(window, prepared):
 
             following = next_forms.get(candidate.candidate_id)
             revision = guidance.get("common_revision", {}).get(candidate.candidate_id)
+            paired = guidance.get("paired_screen")
+            if paired and (paired.get("summary") or {}).get("rows"):
+                from diffeoforge.desktop.pilot_shared_steps import comparison_label
+
+                layout.addWidget(comparison_label(paired))
+                if (window._guided_footer_action and
+                        window._guided_footer_action[1] == "adaptive_defer_common"):
+                    action(layout, "Review shared comparison", "common_continue",
+                           candidate.candidate_id, goal=paired["target"])
             if (deferred.get("available") and not starting_choice and not common_failure
                     and not (window._guided_footer_action and
                              window._guided_footer_action[1] == "adaptive_defer_common")):
-                button = action(layout, defer_label, "defer_common", candidate.candidate_id)
+                button = action(layout, defer_label, "defer_common", candidate.candidate_id,
+                                goal=deferred["target"] if keep_settings else None)
                 button.setToolTip(defer_reason)
             if revision:
                 from diffeoforge.desktop.pilot_common_model import revision as render_revision
@@ -1718,9 +1741,14 @@ def _render(window, prepared):
                 reason.setWordWrap(True)
                 reason.setObjectName("statusWarning")
                 layout.addWidget(reason)
-            accepted_fit(window, candidate.candidate_id, layout,
-                         guidance.get("accepted_fits", {}).get(candidate.candidate_id)
-                         if decision is not True and not starting_choice else None)
+            accepted = (guidance.get("accepted_fits", {}).get(candidate.candidate_id)
+                        if decision is not True and not starting_choice else None)
+            if paired and accepted:
+                options = QWidget()
+                accepted_fit(window, candidate.candidate_id, QVBoxLayout(options), accepted)
+                layout.addWidget(InfoDisclosure("Approved individual fit", options))
+            else:
+                accepted_fit(window, candidate.candidate_id, layout, accepted)
             if decision is True and snapshot.attachment_comparison.get("regional_objective"):
                 check = guidance.get("shared_model_checks", {}).get(candidate.candidate_id)
                 if check and check["available"]:
@@ -1790,12 +1818,13 @@ def _render(window, prepared):
 
                 history_body = QWidget()
                 history_layout = QVBoxLayout(history_body)
-                feedback_layout = history_layout if decision is True else layout
+                collapse_history = decision is True or bool(paired)
+                feedback_layout = history_layout if collapse_history else layout
                 render_feedback(window, snapshot, candidate.candidate_id, feedback_layout, feedback)
                 if not separate_start:
                     render_starting_fits(window, snapshot, candidate.candidate_id,
                                          feedback_layout, feedback)
-                if decision is True:
+                if collapse_history:
                     layout.addWidget(InfoDisclosure(
                         "Earlier fits and optional feedback", history_body))
                 else:
@@ -1950,7 +1979,13 @@ def _recovery(window, snapshot, candidate, layout, guidance, *, optional=False,
     if common and not optional:
         from diffeoforge.desktop.pilot_common_model import recovery
 
-        recovery(window, layout, identifier, common)
+        paired = guidance.get("paired_screen")
+        if paired and common["mode"] == "candidate_refine":
+            details = QWidget()
+            recovery(window, QVBoxLayout(details), identifier, common, paired=paired)
+            layout.addWidget(InfoDisclosure("Previous transfer and surface checks", details))
+        else:
+            recovery(window, layout, identifier, common)
         panel = QWidget()
         inner = QVBoxLayout(panel)
         _recovery(window, snapshot, candidate, inner, guidance, optional=True)

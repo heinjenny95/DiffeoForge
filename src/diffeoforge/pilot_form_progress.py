@@ -183,6 +183,59 @@ def uses_starting_progress(snapshot, identifier):
                 or strategy.get("correction_policy") == guided.ATLAS_FIRST)
 
 
+def _next_untried(snapshot, identifier, context, saved):
+    """Offer one untouched comparison on the current grid, never a retry or revision."""
+    from diffeoforge.guided_feedback import reference
+    from diffeoforge.pilot_common_capacity import describe
+    from diffeoforge.pilot_common_model import approvals
+    from diffeoforge.pilot_common_projection import default_directory
+    from diffeoforge.pilot_multiscale_study import adopted_family
+    from diffeoforge.pilot_multiscale_study import marker as multiscale_marker
+
+    info = guided.record(snapshot)
+    order, protocol = info["pilot_order"], saved["protocol"]
+    recovery = context.get("common_recovery") or {}
+    if (recovery.get("mode") == "project_approved"
+            and default_directory(snapshot, recovery).exists()):
+        raise ValueError("Finish the pending transfer before preparing another check.")
+    if ({r["filename"] for r in saved["reviews"]} != set(order)
+            or len(snapshot.candidates) != 1 or multiscale_marker(snapshot.attachment_comparison)
+            or adopted_family(saved) or describe(saved)["available"]
+            or not compatible(reference(snapshot, identifier), protocol)):
+        raise ValueError("This fit cannot advance with unchanged shared settings.")
+    common = approvals(snapshot, context, saved)
+    tried = {info["target"], *(r["filename"] for r in common)}
+    # Approvals alone would cycle among rejected specimens. Count failed and
+    # incomplete attempts too, but never confuse a different grid with this one.
+    for entry in info["history"]:
+        root = Path(entry["directory"])
+        if sha256_file(root / study.STUDY_MANIFEST) != entry["manifest_sha256"]:
+            raise ValueError("Saved pilot history changed")
+        parent = study.load_reference_calibration_study(root)
+        other = guided.record(parent)
+        if other["origin"] != info["origin"]:
+            raise ValueError("Saved pilot history belongs to another source cohort")
+        if (other["target"] in tried or other["phase"] == "joint"
+                or parent.attachment_comparison.get("regional_objective")):
+            continue
+        for item in parent.current_stage.candidates:
+            method = parent.attachment_comparison["methods"][item.candidate_id]
+            row = dict(directory=str(root), candidate_id=item.candidate_id,
+                       method=method, values=item.values)
+            if (method == protocol["reference"]["method"]
+                    and item.values == protocol["reference"]["values"]
+                    and compatible(row, protocol)):
+                tried.add(other["target"])
+                break
+    pos = order.index(info["target"])
+    target = next((name for name in [*order[pos + 1:], *order[:pos]] if name not in tried), None)
+    if target is None:
+        raise ValueError("No untested specimens remain. Review the unresolved fits.")
+    return dict(available=True, action="form_model_check", keep_settings=True, marker=saved,
+                target=target, joint=False, common=common, shapes=len(order),
+                checked=len(common), total=len(order))
+
+
 def proposal(snapshot, identifier, context, *, model=False, starting_fit=False, revise=False,
              preview_common=True, defer_common=False):
     info = guided.record(snapshot)
@@ -238,7 +291,7 @@ def proposal(snapshot, identifier, context, *, model=False, starting_fit=False, 
     # An old mixed-stage study can already have a checked common candidate.
     # Keep its result, but resume the individual sequence for unseen specimens.
     if defer_common and all_reviewed:
-        raise ValueError("Every selected specimen already has an individual review.")
+        return _next_untried(snapshot, identifier, context, saved)
     if not all_reviewed and (not model or revise):
         value["stage"] = "forms"
     elif model or shared_grid:
@@ -433,7 +486,7 @@ def verify(info, record, manifest, root):
 
 
 def transition(snapshot, identifier, *, model=False, starting_fit=False, common_target=None,
-               revise=False, defer_common=False):
+               revise=False, defer_common=False, defer_target=None):
     from diffeoforge.guided_strategy import state
 
     with study.calibration_verification_scope():
@@ -460,6 +513,9 @@ def transition(snapshot, identifier, *, model=False, starting_fit=False, common_
             proposed = dict(target=common_target, marker=value, common=common, joint=False,
                             action="form_model_check")
         value = proposed["marker"]
+        if defer_target is not None and (not proposed.get("keep_settings")
+                                         or proposed["target"] != defer_target):
+            raise ValueError("The next specimen changed. Review the current pilot first.")
         if (not (starting_fit or revise or defer_common or common_target is not None)
                 and not advances_another_specimen(snapshot, identifier, proposed)):
             from diffeoforge.guided_feedback import require_starting_fit_choice
@@ -490,7 +546,8 @@ def transition(snapshot, identifier, *, model=False, starting_fit=False, common_
                          dict(previous, outcome=decision)],
                 spent=info["screen_trials_spent"], strategy=strategy,
                 goal=None if proposed["joint"] else proposed["action"], feedback=None)
-            if value["stage"] == "model" and proposed["target"]:
+            if (value["stage"] == "model" and proposed["target"]
+                    and not proposed.get("keep_settings")):
                 from diffeoforge.pilot_common_model import apply_plan
 
                 plan = apply_plan(snapshot, proposed, plan, context, adopting=revise)

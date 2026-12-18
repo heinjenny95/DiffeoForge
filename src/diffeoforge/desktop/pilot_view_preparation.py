@@ -197,6 +197,21 @@ def _guidance(snapshot, manifest, *, local_worker=False):
             from diffeoforge.pilot_next_step import prepare
 
             prepare(snapshot, result)
+            if not context.get("common_stage_failures") and (
+                    result.get("common_revision") or
+                    (result.get("common_recovery") or {}).get("mode") == "candidate_refine"):
+                from diffeoforge.pilot_cohort_screen import display_summary, offer
+
+                plan = offer(snapshot, result)
+                if plan:
+                    if all(e["saved"] for e in plan["pairs"][0]):
+                        try:
+                            plan["summary"] = display_summary(plan, partial=True)
+                        except (OSError, KeyError, TypeError, ValueError):
+                            # Keep inspection available. Explicit verification reports the
+                            # problem and never reruns a previously saved probe.
+                            pass
+                    result["paired_screen"] = plan
             if verified_batches and (comparison := compare_cohort(snapshot, verified_batches)):
                 result["cohort_comparison"] = comparison
         return result

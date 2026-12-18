@@ -406,7 +406,7 @@ def status(directory):
     return result
 
 
-def _evidence(root, run, stage, d):
+def _evidence(root, run, stage, d, *, budget=BUDGET):
     import numpy as np
 
     from diffeoforge.guided_refinement import load_field
@@ -432,7 +432,7 @@ def _evidence(root, run, stage, d):
         or not np.allclose(field.control_points, grid, atol=5.000001e-7, rtol=0)
         or field.momenta.shape != (1, len(grid), 3)
         or not np.isfinite(field.momenta).all()
-        or report.max_iterations != BUDGET
+        or report.max_iterations != budget
     ):
         raise ValueError(
             "The native result did not preserve its declared target, controls or budget"

@@ -104,6 +104,36 @@ def _saved(snapshot, target, protocol):
     return result
 
 
+def _candidate_already_transferred(snapshot, transfer, value):
+    """Keep a rejected same-grid refinement in its bounded candidate family.
+
+    Candidate verification binds the target and frozen controls to the origin.
+    A prior transfer can prevent another detour, never initialize or approve a fit.
+    """
+    from diffeoforge.guided_feedback import verify_reference
+    from diffeoforge.pilot_common_projection import contract, default_directory, offer, status
+
+    info = guided.record(snapshot)
+    step = (info.get("strategy") or {}).get("common_candidate_step")
+    if not step or info["target"] != transfer["target"]:
+        return False
+    origin = step["capacity_origin"]
+    parent = verify_reference(origin)
+    prior = offer(parent, target=transfer["target"], value=value,
+                  approved_reference=transfer["approved_reference"])
+    if (not prior or prior["basis_reference"] != origin
+            or prior["approved_regions_sha256"] != transfer["approved_regions_sha256"]):
+        return False
+    path = default_directory(parent, prior)
+    if not path.exists():
+        return False
+    if contract(path)["choice"] != prior:
+        raise ValueError("The previous common transfer belongs to a different candidate.")
+    evidence = status(path)
+    return (evidence["projection"] == "completed"
+            and (not evidence["can_fit_original"] or evidence["original"] == "completed"))
+
+
 def preview(snapshot, context, target, *, value=None, adopting=False):
     from diffeoforge.pilot_common_diagnosis import accepted_reference
     from diffeoforge.pilot_form_progress import marker
@@ -120,6 +150,9 @@ def preview(snapshot, context, target, *, value=None, adopting=False):
     transfer = None if adopting else offer(snapshot, target=target, value=value)
     if transfer:
         path = default_directory(snapshot, transfer)
+        if not path.exists() and _candidate_already_transferred(snapshot, transfer, value):
+            transfer = None
+    if transfer:
         evidence = status(path) if path.exists() else {}
         finished = (evidence.get("original") == "completed" and (
             evidence.get("approved") is False

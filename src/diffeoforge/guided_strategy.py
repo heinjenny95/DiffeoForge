@@ -312,7 +312,6 @@ def _read_state(snapshot, *, _verified_batches=None):
 
         result["common_revision"] = {}
         if (progress["stage"] == "model" and is_common_check(info)
-                and result["form_progress_summary"]["shapes"] < result["total"]
                 and len(snapshot.candidates) == 1):
             item = snapshot.candidates[0]
             if (item.status == "completed"
@@ -1280,7 +1279,7 @@ def transition(snapshot, action, identifier, *, goal=None):
     if action == "defer_common":
         from diffeoforge.pilot_form_progress import transition as next_form
 
-        return next_form(snapshot, identifier, defer_common=True)
+        return next_form(snapshot, identifier, defer_common=True, defer_target=goal)
     if action == "confirm_start":
         from diffeoforge.pilot_form_progress import transition as next_form
         from diffeoforge.pilot_form_progress import uses_starting_progress

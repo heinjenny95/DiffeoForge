@@ -323,3 +323,39 @@ in shape. Anatomical correspondence still requires visual or independent evidenc
 The final atlas trace is available for specimens with a verified link from the
 atlas back to the pilot and its saved approval. Opening or closing the trace
 reads the saved evidence and records no anatomical decision.
+
+## Comparing shared settings
+
+With all individual shapes approved, a proposed change to attachment width
+or noise on the same control grid can be checked across the pilot. The
+dialog identifies the change and the maximum effort before starting. The
+specimen that prompted the change comes first. Each pair fits the original
+specimen twice for up to 12 iterations per setting. The two fits use the
+same grid and template and start from the same inspected field for that
+specimen when compatible, otherwise both start from zero. Each starts a new
+optimizer history. The short fits are separate diagnostics. Their effort
+does not extend the budget of a prepared fit.
+
+The table gives the higher of two whole-surface P95 measurements for the
+approved individual shape and both short fits. The units are percentages
+of the original diagonal. Decisions use both samples, including P99, saved
+areas and applicable material checks. A recommendation needs a measured
+gain on the target, complete evidence for the entire pilot, and no detected
+loss against either the current settings or approved anatomy. A failed
+numerical check vetoes the proposal. Improving one area cannot cancel a
+loss on a different specimen.
+
+An adverse result pauses the comparison before new fits on the remaining
+specimens. Continuing is optional. Reopening verifies saved evidence and
+starts no fits. A complete comparison can inform a manual choice after
+explicit confirmation. Preparing a full fit and adopting reviewed settings
+are distinct actions. Short fits cannot guarantee the result at convergence
+or confer anatomical approval. A change of grid or deformation model still
+requires the dedicated shared-model checks.
+
+**Check next specimen · keep settings** prepares an untested specimen on
+the current model, once per specimen on these settings. The rejected check
+remains open. A joint pilot still requires every shared check. An earlier
+completed, unsuccessful transfer from the same candidate family prevents
+another transfer detour on unchanged anatomy. Existing prepared transfers
+remain available.

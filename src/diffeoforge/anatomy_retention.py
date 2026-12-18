@@ -221,7 +221,7 @@ def _interpret(stages, rows, warnings, regions):
 
 
 def assess_stages(target, original, regions, stages, *, lineages=None, cancelled=None,
-                  progress=None):
+                  progress=None, _approved_distances=None):
     """Compare every verified full surface with the same original and review marks."""
     regions = tuple(pilot_regions.validate({target: regions}, {target: original.sha256})[target]
                     if regions else ())
@@ -263,8 +263,19 @@ def assess_stages(target, original, regions, stages, *, lineages=None, cancelled
                 else:
                     fitted = _load(stage.surface)
                     _check_cancelled(cancelled)
-                    distances, notes = _distances(original_mesh, fitted, original.sha256, regions,
-                                                  lineage)
+                    if stage.key == "approved" and _approved_distances is not None:
+                        from diffeoforge.reference_calibration import _canonical_hash
+
+                        # The paired diagnostic keeps the exact verified lineage alive.
+                        # Both surface loaders above still check their bytes on every arm.
+                        ref = (target, original.sha256, key, _canonical_hash(regions))
+                        if ref not in _approved_distances:
+                            _approved_distances[ref] = _distances(
+                                original_mesh, fitted, original.sha256, regions, lineage)
+                        distances, notes = _approved_distances[ref]
+                    else:
+                        distances, notes = _distances(original_mesh, fitted, original.sha256,
+                                                      regions, lineage)
                     cached[key] = distances, notes, fitted if fixed_areas else None
                 values, notes, fitted = cached[key]
                 if fixed_areas:
@@ -296,7 +307,16 @@ def compare_approved_endpoint(approved_reference, path, sha256, *, regions=None,
     """Review a proposed transfer endpoint before a new fit to the original can be offered."""
     from diffeoforge.anatomy_retention_sources import approved_source
 
-    original, approved, saved_marks, lineage = approved_source(approved_reference, cancelled)
+    return _compare_approved_source(
+        approved_reference, path, sha256, source=approved_source(approved_reference, cancelled),
+        regions=regions, cancelled=cancelled, stage=stage,
+        material_template_sha256=material_template_sha256)
+
+
+def _compare_approved_source(approved_reference, path, sha256, *, source, regions, cancelled,
+                             stage, material_template_sha256, approved_distances=None):
+    """Evaluate an endpoint from an operation-local verified approval."""
+    original, approved, saved_marks, lineage = source
     stages = {"projection": ("transfer", "Projected starting field"),
               "original": ("common", "After fitting the original")}
     if stage not in stages:
@@ -309,7 +329,8 @@ def compare_approved_endpoint(approved_reference, path, sha256, *, regions=None,
                          material_template=template)
     report = assess_stages(approved_reference["target"], original,
                            saved_marks if regions is None else regions, (approved, fit),
-                           lineages={"approved": lineage}, cancelled=cancelled)
+                           lineages={"approved": lineage}, cancelled=cancelled,
+                           _approved_distances=approved_distances)
     rows = [r for r in report.rows if r.stage_key == key]
     by_key = {(r.stage_key, r.area, r.metric): r for r in rows}
     changes = {r.change for r in rows if not _empty_original_patch(r, report.regions, by_key)}

@@ -338,6 +338,7 @@ class _CalibrationStageWorker(QRunnable):
         self.previous_final_fit_ids: frozenset[str] | None = None
         self.guided_action = guided_action
         self.shared_run = None
+        self.checked_screen = None
         self.shared_notice = None
         self.review_required = False
         self.continuation = continuation
@@ -405,6 +406,10 @@ class _CalibrationStageWorker(QRunnable):
 
                 action, identifier, goal = self.guided_action
                 origin = self.runner.study_directory
+                if self.checked_screen is not None:
+                    from diffeoforge.pilot_cohort_screen import verify_decision
+
+                    verify_decision(self.checked_screen, origin, self.guided_action)
                 if action == "resume_recovered_fit_checks":
                     from diffeoforge.pilot_execution_recovery import resume_checks
 
@@ -4632,6 +4637,10 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 or getattr(self, "_projection_page", None) is not None):
             return  # Repeated clicks must not replace a still-active worker.
         try:
+            from diffeoforge.desktop.pilot_shared_steps import compare_before_change
+
+            if "checked_screen" not in kwargs and compare_before_change(self, kwargs):
+                return
             self._dispatch_pilot(**kwargs)
         except Exception as error:
             self._worker = None
@@ -4673,6 +4682,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         provisional_override_id: str | None = None,
         guided_action: tuple[str, str | None, str | dict | None] | None = None,
         shared_run: dict | None = None,
+        checked_screen: dict | None = None,
     ) -> None:
         if self._restoring_search or self._view_loading or self._review_saving:
             raise ValueError("Wait until the saved search has finished loading")
@@ -4744,6 +4754,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 if candidate.status == "completed"
             )
         worker.shared_run = shared_run
+        worker.checked_screen = checked_screen
         self._shared_stop = None
         worker.signals.event.connect(self._event)
         worker.signals.succeeded.connect(self._succeeded)

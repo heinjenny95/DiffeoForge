@@ -1,5 +1,16 @@
 # Development continuity
 
+## dev286 — compare shared settings across the pilot
+
+The [shared comparison](PILOT_ACCEPTED_COMMON_DIAGNOSIS.md#comparing-shared-settings)
+pairs short fits to the same originals before a same-grid change to surface
+width or noise. It pauses on evidence against a change and reuses completed
+pairs. Only a separate decision can prepare a full trial or adopt reviewed
+settings. With all individual shapes reviewed, a rejected common check can
+stay open while the next untested specimen is prepared on the same settings.
+Repeated refinements keep their bounded trial history. No short comparison
+substitutes for an anatomical review or a completed common fit.
+
 ## dev285 — shared model calibration
 
 The pilot distinguishes individual approvals, checks with one shared model,

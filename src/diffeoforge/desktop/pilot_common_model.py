@@ -96,7 +96,7 @@ def dispatch(window, following, identifier, *, starting=False):
             identifier, None))
 
 
-def recovery(window, layout, identifier, choice):
+def recovery(window, layout, identifier, choice, *, paired=None):
     """Preparation and inspection only; native execution keeps its normal button."""
     pinned = getattr(window, "_guided_footer_action", None)
     if choice["mode"] == "project_approved":
@@ -115,8 +115,9 @@ def recovery(window, layout, identifier, choice):
         inspect = QPushButton("Inspect the previous anatomy transfer")
         inspect.clicked.connect(lambda: open_projection(window, window.snapshot, experiment))
         layout.addWidget(inspect)
-    if not pinned or pinned[1] not in {"adaptive_common_continue", "adaptive_multiscale_detail",
-                                      "common_retained", "fit_direction_inputs"}:
+    if not paired and (not pinned or pinned[1] not in {
+            "adaptive_common_continue", "adaptive_multiscale_detail",
+            "common_retained", "fit_direction_inputs"}):
         reason = QLabel(_explanation(choice))
         reason.setWordWrap(True)
         layout.addWidget(reason)
@@ -171,6 +172,9 @@ def recovery(window, layout, identifier, choice):
             and pinned[1:] == (action, identifier)):
         return
     if choice["available"]:
+        if (paired and pinned and pinned[1] == "adaptive_defer_common"
+                and (paired.get("summary") or {}).get("rows")):
+            return  # The comparison is already next to the measured distances.
         button = QPushButton(choice["label"])
         button.setObjectName("primary")
         button.clicked.connect(lambda: window._open_common_saved_fit(choice["reference"])
