@@ -90,11 +90,14 @@ EXECUTION_CHECKPOINT_PATH = Path("output") / "deformetrica-state.p"
 RESUMABLE_STATES = frozenset({"failed", "interrupted"})
 REFERENCE_DEFORMETRICA_VERSION = "4.3.0"
 NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][-+]?\d+)?"
+_LOG_NUMBER = rf"({NUMBER})(?![\w.+-])"
 CONVERGENCE_RE = re.compile(
-    rf"Log-likelihood\s*=\s*({NUMBER}).*?attachment\s*=\s*({NUMBER})"
-    rf".*?regularity\s*=\s*({NUMBER})"
+    rf"Log-likelihood\s*=\s*{_LOG_NUMBER}.*?attachment\s*=\s*{_LOG_NUMBER}"
+    rf".*?regularity\s*=\s*{_LOG_NUMBER}"
 )
 ITERATION_RE = re.compile(r"-+\s*Iteration:\s*(\d+)\s*-+")
+_NATIVE_TIMESTAMP = re.compile(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d")
+_PAIRED_LOG_HEADER = "# DiffeoForge paired convergence v1\n"
 REFERENCE_ACTIVITY_INTERVAL_SECONDS = 180.0
 REFERENCE_RESOURCE_INTERVAL_SECONDS = 30.0
 
@@ -945,6 +948,7 @@ def _verify_prepared_run_contents(
         run_path / "result.json",
         run_path / "output-inventory.json",
         run_path / "logs" / "deformetrica.log",
+        run_path / "logs" / "process-output.log",
     ):
         if forbidden.exists():
             raise ConfigurationError(f"Execution artifact already exists: {forbidden}")
@@ -1174,31 +1178,105 @@ def _require_current_cpu_command(
         )
 
 
-def _convergence_rows(log_path: Path) -> list[list[float | int]]:
-    rows: list[list[float | int]] = []
-    seen_rows: set[tuple[int, float, float, float]] = set()
-    current_iteration: int | None = None
-    with log_path.open("r", encoding="utf-8", errors="replace") as handle:
-        for line in handle:
-            iteration_match = ITERATION_RE.search(line)
-            if iteration_match:
-                current_iteration = int(iteration_match.group(1))
-            match = CONVERGENCE_RE.search(line)
-            if match:
-                row = (
-                    current_iteration if current_iteration is not None else len(rows),
-                    float(match.group(1)),
-                    float(match.group(2)),
-                    float(match.group(3)),
+class _ConvergenceStream:
+    """Pair lines within one source, then merge complete optimizer observations."""
+
+    def __init__(self) -> None:
+        self.pending: dict[str, tuple[int, str]] = {}
+        self.seen: dict[int, tuple[str, tuple[float, float, float]]] = {}
+        self.last_by_source: dict[str, int] = {}
+        self.latest = -1
+        self.late: dict[int, str] = {}
+
+    def observe(self, source: str, line: str) -> tuple[str, ...] | None:
+        """Return a new live pair, an empty tuple to suppress, or None for other text."""
+        header = ITERATION_RE.search(line)
+        metric = CONVERGENCE_RE.search(line)
+        if metric is None and re.search(r"Log-likelihood\s*=", line):
+            # A malformed measurement consumes its header, never a later orphan.
+            self.pending.pop(source, None)
+            return ()
+        if header:
+            text = line if metric is None else line[:metric.start()].rstrip() + "\n"
+            self.pending[source] = (int(header[1]), text)
+            if metric is None:
+                return ()
+            line = line[metric.start():]
+        if metric is None:
+            return None
+        pending = self.pending.pop(source, None)
+        if pending is None:
+            return ()
+        iteration, text = pending
+        values = (float(metric[1]), float(metric[2]), float(metric[3]))
+        previous_iteration = self.last_by_source.get(source, -1)
+        self.last_by_source[source] = max(iteration, previous_iteration)
+        if iteration in self.seen:
+            previous, prior = self.seen[iteration]
+            if prior != values:
+                raise ConfigurationError(
+                    f"Conflicting convergence measurements at iteration {iteration} "
+                    f"(log-likelihood, attachment, regularity) from {previous} {prior} "
+                    f"and {source} {values}."
                 )
-                # Deformetrica can emit the same state both to stdout and to its
-                # timestamped native log. Preserve one exact observation while
-                # leaving genuinely different repeated states visible for review.
-                if row in seen_rows:
-                    continue
-                seen_rows.add(row)
-                rows.append(list(row))
-    return rows
+            return ()
+        if iteration < previous_iteration:
+            raise ConfigurationError(
+                f"Convergence restarted at iteration {iteration} in {source}. "
+                "Separate optimizer histories cannot be combined."
+            )
+        self.seen[iteration] = source, values
+        if iteration < self.latest:
+            # A delayed second source filled a gap. Do not rewind the live display.
+            self.late[iteration] = text + line
+            return ()
+        self.latest = iteration
+        return text, line
+
+    def backfill(self, log_path: Path) -> None:
+        """Insert late pairs into the derived history before terminal verification."""
+        if not self.late:
+            return
+        pending = sorted(self.late, reverse=True)
+        temporary = log_path.with_name(f".{log_path.name}.tmp-{uuid4().hex}")
+        try:
+            with (
+                log_path.open(encoding="utf-8") as original,
+                temporary.open("x", encoding="utf-8", newline="\n") as merged,
+            ):
+                for line in original:
+                    header = ITERATION_RE.search(line)
+                    if header:
+                        while pending and pending[-1] < int(header[1]):
+                            merged.write(self.late[pending.pop()])
+                    merged.write(line)
+                merged.flush()
+                os.fsync(merged.fileno())
+            temporary.replace(log_path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def _convergence_rows(log_path: Path) -> list[list[float | int]]:
+    stream = _ConvergenceStream()
+    unnumbered = []
+    with log_path.open("r", encoding="utf-8", errors="replace") as handle:
+        if handle.readline() == _PAIRED_LOG_HEADER:
+            # The adapter already paired these lines using actual source paths.
+            for line in handle:
+                stream.observe("paired log", line)
+            return [[i, *values] for i, (_, values) in stream.seen.items()]
+        handle.seek(0)
+        for line in handle:
+            # Older merged logs distinguish native file lines only by timestamp.
+            source = "native log" if _NATIVE_TIMESTAMP.match(line) else "process output"
+            stream.observe(source, line)
+            if not stream.seen and not stream.pending and (match := CONVERGENCE_RE.search(line)):
+                unnumbered.append([len(unnumbered), *map(float, match.groups())])
+    if not stream.seen and not stream.pending:
+        # Preserve recovery of legacy logs containing no iteration markers at all.
+        return unnumbered
+    return [[i, *stream.seen[i][1]] for i in sorted(stream.seen)]
 
 
 def parse_convergence(log_path: Path, csv_path: Path) -> int:
@@ -1629,6 +1707,8 @@ def execute_run(
 
     return_code = 1
     execution_error: str | None = None
+    convergence = _ConvergenceStream()
+    convergence_error: str | None = None
     interrupted = False
     process: subprocess.Popen[str] | None = None
     try:
@@ -1648,7 +1728,14 @@ def execute_run(
             process_group_creationflags = subprocess.CREATE_NEW_PROCESS_GROUP
         else:
             process_group_options = {"start_new_session": True}
-        with log_path.open("x", encoding="utf-8", newline="\n") as log_handle:
+        with (
+            log_path.open("x", encoding="utf-8", newline="\n") as log_handle,
+            (log_path.parent / "process-output.log").open(
+                "x", encoding="utf-8", newline="\n"
+            ) as process_log,
+        ):
+            log_handle.write(_PAIRED_LOG_HEADER)
+            log_handle.flush()
             process = subprocess.Popen(
                 list(command.argv),
                 cwd=_backend_process_working_directory(
@@ -1702,46 +1789,61 @@ def execute_run(
             last_resource_emit = start_time
 
             def dispatch_line(line: str, source: str) -> None:
-                nonlocal latest_message, latest_source
-                observed_at = time.monotonic()
-                while recent_lines and observed_at - recent_lines[0][0] > 3.0:
-                    recent_lines.popleft()
-                duplicate = any(
-                    previous_line == line and previous_source != source
-                    for _seen_at, previous_line, previous_source in recent_lines
-                )
-                recent_lines.append((observed_at, line, source))
+                nonlocal latest_message, latest_source, convergence_error
+                if source == "process output":
+                    process_log.write(line)
+                    process_log.flush()
+                    print(line, end="", flush=True)
+                if not line.endswith("\n"):
+                    line += "\n"
+                try:
+                    publish = convergence.observe(source, line)
+                except ConfigurationError as error:
+                    # Preserve both raw sources and let the backend finish. Report the
+                    # contradiction as a terminal failure before any downstream import.
+                    convergence_error = convergence_error or str(error)
+                    line = f"DiffeoForge: {error}\n"
+                    publish = (line,)
+                if publish is None:
+                    # Ordinary messages retain the short cross-source echo filter.
+                    # An identical objective can legitimately recur at another step.
+                    observed_at = time.monotonic()
+                    while recent_lines and observed_at - recent_lines[0][0] > 3.0:
+                        recent_lines.popleft()
+                    duplicate = any(
+                        previous_line == line and previous_source != source
+                        for _seen_at, previous_line, previous_source in recent_lines
+                    )
+                    recent_lines.append((observed_at, line, source))
+                    publish = () if duplicate else (line,)
+                if not publish:
+                    return
                 stripped = line.strip()
                 if stripped:
                     latest_message = stripped[-400:]
                     latest_source = source
-                if duplicate:
-                    return
-                log_handle.write(line)
+                log_handle.writelines(publish)
                 log_handle.flush()
-                if source == "process output":
-                    print(line, end="", flush=True)
                 if line_callback is not None:
-                    line_callback(line)
+                    for message in publish:
+                        line_callback(message)
 
-            def observe_native_logs() -> None:
+            def observe_native_logs(*, final: bool = False) -> None:
                 output_directory = run_path / "output"
                 for native_log in sorted(output_directory.glob("*_info.log")):
                     if not native_log.is_file() or native_log.is_symlink():
                         continue
                     offset = native_offsets.get(native_log, 0)
-                    with native_log.open(
-                        "r",
-                        encoding="utf-8",
-                        errors="replace",
-                    ) as native_handle:
+                    with native_log.open("rb") as native_handle:
                         native_handle.seek(offset)
-                        for native_line in native_handle:
-                            dispatch_line(
-                                native_line,
-                                f"output/{native_log.name}",
-                            )
-                        native_offsets[native_log] = native_handle.tell()
+                        for raw in native_handle:
+                            if not final and not raw.endswith(b"\n"):
+                                # The writer may have stopped mid-number or mid-UTF-8 character.
+                                break
+                            line = raw.decode("utf-8", errors="replace").removesuffix("\r\n")
+                            dispatch_line(line, f"output/{native_log.name}")
+                            offset += len(raw)
+                        native_offsets[native_log] = offset
 
             while True:
                 while True:
@@ -1786,7 +1888,7 @@ def execute_run(
                     )
                     last_activity_emit = now
                 if process.poll() is not None and stdout_eof and output_queue.empty():
-                    observe_native_logs()
+                    observe_native_logs(final=True)
                     break
                 time.sleep(0.25)
             output_reader.join(timeout=2)
@@ -1844,7 +1946,12 @@ def execute_run(
         interrupted = True
         execution_error = "Backend process reported KeyboardInterrupt"
     convergence_rows = 0
+    if convergence_error:
+        execution_error = (
+            f"{execution_error} {convergence_error}" if execution_error else convergence_error
+        )
     if log_path.is_file():
+        convergence.backfill(log_path)
         convergence_rows = parse_convergence(
             log_path,
             run_path / "logs" / "convergence.csv",
