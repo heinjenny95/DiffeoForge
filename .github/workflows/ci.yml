@@ -49,6 +49,12 @@ jobs:
       - name: Verify wheel contents
         run: python tools/verify_wheel.py dist/*.whl
 
+      - name: Test the installed CLI without extras
+        run: |
+          python -m venv "$RUNNER_TEMP/base"
+          "$RUNNER_TEMP/base/bin/python" -m pip install dist/*.whl
+          "$RUNNER_TEMP/base/bin/python" -I tests/test_base_cli.py
+
   desktop:
     name: Deformetrica desktop (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
