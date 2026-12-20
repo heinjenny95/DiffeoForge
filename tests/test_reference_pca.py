@@ -90,6 +90,7 @@ def _completed_reference_run(
     tmp_path: Path,
     *,
     linear_momenta: bool = False,
+    second_control_x: float = 1.0,
     launcher: dict[str, str] | None = None,
     three_components: bool = False,
     use_rk2: bool | None = None,
@@ -134,7 +135,7 @@ def _completed_reference_run(
         encoding="utf-8",
     )
     controls_path = output / "DeterministicAtlas__EstimatedParameters__ControlPoints.txt"
-    controls_path.write_text("0 0 0\n1 0.5 -0.25\n", encoding="utf-8")
+    controls_path.write_text(f"0 0 0\n{second_control_x:g} 0.5 -0.25\n", encoding="utf-8")
     surface_source = (
         Path(__file__).parents[1] / "examples" / "synthetic" / "meshes" / "template.vtk"
     )
@@ -709,6 +710,56 @@ def test_reference_pca_bundle_is_source_bound_recomputed_and_nonreplacing(
     cartesian_bundle = verify_reference_pca_bundle(cartesian, source_run=run)
     assert cartesian_bundle.manifest["pca"]["method_id"] == CARTESIAN_REFERENCE_PCA_METHOD_ID
     assert cartesian_bundle.manifest["pca"]["method_parameters"] == {}
+
+
+@pytest.mark.parametrize("version", ["0.3", "0.4"])
+@pytest.mark.parametrize(
+    "method_id", [CARTESIAN_REFERENCE_PCA_METHOD_ID, LDDMM_REFERENCE_PCA_METHOD_ID],
+)
+@pytest.mark.parametrize("parameter", ["momenta", "control_points"])
+def test_reference_pca_rejects_resealed_parameters_from_another_run(
+    tmp_path: Path, version: str, method_id: str, parameter: str,
+) -> None:
+    run = _completed_reference_run(tmp_path / "original")
+    other_run = _completed_reference_run(
+        tmp_path / "other",
+        linear_momenta=parameter == "momenta",
+        second_control_x=2.0 if parameter == "control_points" else 1.0,
+    )
+    cohort = None
+    if version == "0.4":
+        excluded = load_reference_momenta(run).subject_labels[-1]
+        cohort = {"decisions": {excluded: "fail"}, "review_sha256": "a" * 64}
+    original = write_reference_pca_bundle(
+        run, tmp_path / "original-pca", method_id=method_id, qc_cohort=cohort,
+    )
+    verified = verify_reference_pca_bundle(original, source_run=run)
+    assert verified.manifest["bundle_version"] == version
+
+    # Keep every derived artifact consistent with the alternative raw parameters.
+    other = write_reference_pca_bundle(
+        other_run, tmp_path / "other-pca", method_id=method_id, qc_cohort=cohort,
+    )
+    manifest_path = other / REFERENCE_PCA_MANIFEST
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    changed = {
+        key for key in ("momenta", "control_points")
+        if manifest["inputs"][key]["sha256"] != verified.manifest["inputs"][key]["sha256"]
+    }
+    assert changed == {parameter}
+    manifest["source_run"] = verified.manifest["source_run"]
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    (other / REFERENCE_PCA_SIDECAR).write_text(sha256_file(manifest_path) + "\n", encoding="ascii")
+
+    verify_reference_pca_bundle(other)
+    with pytest.raises(ReferencePCAError, match=f"Copied PCA {parameter} differs"):
+        verify_reference_pca_bundle(other, source_run=run)
+
+    # A raw copy changed without updating the inventory also fails standalone verification.
+    copied_path = manifest["inputs"][parameter]["copied_path"]
+    shutil.copyfile(original / copied_path, other / copied_path)
+    with pytest.raises(ReferencePCAError, match="artifact (size|SHA-256) differs"):
+        verify_reference_pca_bundle(other)
 
 
 def test_reviewed_reference_pca_refits_only_retained_subject_rows(tmp_path: Path) -> None:
@@ -1671,7 +1722,10 @@ def test_reference_pca_deformation_execution_publishes_verified_endpoints(
         "container": {"type": "container", "engine": "docker", "image": "synthetic"},
     }
     if launcher_type != "native":
-        tmp_path = tmp_path / ("nested-project-" * 8) / ("saved-run-" * 6)
+        # Exercise a long path even when pytest uses a short temporary root.
+        tmp_path = tmp_path / ("nested-project-" * 8)
+        while len(str(tmp_path)) <= 260:
+            tmp_path /= "saved-run-" * 3
         assert len(str(tmp_path)) > 260
     if launcher_type == "wsl":
         monkeypatch.setattr(reference_backend, "os", SimpleNamespace(name="nt"))

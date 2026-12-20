@@ -1036,7 +1036,7 @@ def _verify_source_binding(manifest: Mapping[str, Any], inputs: ReferenceMomenta
         raise ReferencePCAError("PCA bundle source-run hashes differ from the current run")
     if tuple(manifest["inputs"]["subject_labels"]) != inputs.subject_labels:
         raise ReferencePCAError("PCA bundle subject order differs from the source run")
-    if manifest["bundle_version"] == QC_REFERENCE_PCA_BUNDLE_VERSION:
+    if manifest["bundle_version"] in {"0.3", QC_REFERENCE_PCA_BUNDLE_VERSION}:
         for name, record in (
             ("momenta", inputs.momenta_record), ("control_points", inputs.control_points_record),
         ):
