@@ -3,6 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+import diffeoforge.analysis.shape_space as shape_space
 from diffeoforge.analysis.pca import principal_component_analysis
 from diffeoforge.analysis.shape_space import (
     DIFFUSION_MAP_METHOD,
@@ -100,6 +101,135 @@ def test_lddmm_metric_pca_is_metric_orthonormal_and_shootable() -> None:
         atol=1e-11,
     )
     assert result.reconstruct_training_data().shape == (4, 6)
+
+
+@pytest.mark.parametrize("retained", [None, 2])
+def test_lddmm_sample_gram_matches_dense_reference(retained, monkeypatch) -> None:
+    rng = np.random.default_rng(116)
+    controls = rng.normal(size=(11, 3))
+    momenta = rng.normal(size=(8, 11, 3))
+    metric = np.kron(gaussian_control_point_kernel(controls, 1.25), np.eye(3))
+    dense = metric_principal_component_analysis(
+        momenta.reshape(8, -1), metric, n_components=retained,
+        feature_space="dense test", method="dense",
+    )
+    monkeypatch.setattr(shape_space, "_MAX_DIAGNOSTIC_KERNEL_ELEMENTS", 25)
+    actual = lddmm_metric_momenta_pca(
+        momenta, controls, deformation_kernel_width=1.25, n_components=retained,
+    )
+    for key in ("singular_values", "explained_variance", "explained_variance_ratio"):
+        np.testing.assert_allclose(getattr(actual, key), getattr(dense, key), rtol=1e-11)
+    assert actual.total_variance == pytest.approx(dense.total_variance, rel=1e-12)
+    signs = np.sign(np.diag(actual.scores.T @ dense.scores))
+    held_out = rng.normal(size=(3, 33))
+    np.testing.assert_allclose(
+        actual.transform(held_out) * signs, dense.transform(held_out), atol=1e-11,
+    )
+    np.testing.assert_allclose(
+        actual.reconstruct_training_data(), dense.reconstruct_training_data(), atol=1e-11,
+    )
+    np.testing.assert_allclose(
+        _squared_distances(actual.scores), _squared_distances(dense.scores), atol=1e-10,
+    )
+    np.testing.assert_allclose(
+        actual.components @ metric @ actual.components.T,
+        np.eye(actual.number_of_components), atol=1e-11,
+    )
+    if retained is None:
+        np.testing.assert_allclose(
+            _squared_distances(actual.scores),
+            lddmm_momenta_squared_distances(momenta, controls, deformation_kernel_width=1.25),
+            atol=1e-10,
+        )
+
+
+def test_lddmm_ties_and_rank_deficiency_preserve_the_metric_subspace() -> None:
+    controls = np.zeros((1, 3))
+    samples = np.array([[1., 0, 0], [-1., 0, 0], [0, 1., 0], [0, -1., 0]])
+    result = lddmm_metric_momenta_pca(samples[:, None], controls, deformation_kernel_width=1)
+    assert result.tied_component_groups == ((0, 1),)
+    assert result.numerical_rank == 2
+    assert result.zero_variance_components == (2,)
+    np.testing.assert_allclose(
+        result.components[:2].T @ result.components[:2], np.diag([1, 1, 0]), atol=1e-12,
+    )
+    np.testing.assert_allclose(result.components @ result.components.T, np.eye(3), atol=1e-12)
+    np.testing.assert_allclose(result.reconstruct_training_data(), samples, atol=1e-12)
+    np.testing.assert_allclose(result.transform(samples), result.scores, atol=1e-12)
+    with pytest.raises(ValueError, match="positive total sample variance"):
+        lddmm_metric_momenta_pca(
+            np.full((7, 1, 3), 0.1), controls, deformation_kernel_width=1,
+        )
+
+
+def test_lddmm_small_independent_axis_survives_gram_roundoff() -> None:
+    # Squaring the condition number in an unscaled Gram matrix can erase PC2.
+    samples = np.array([[1., 0, 0], [-1., 0, 0], [0, 1.e-9, 0], [0, -1.e-9, 0]])
+    result = lddmm_metric_momenta_pca(
+        samples[:, None], np.zeros((1, 3)), deformation_kernel_width=1,
+    )
+    assert result.numerical_rank == 2
+    np.testing.assert_allclose(result.singular_values[:2], np.sqrt(2) * np.array([1., 1.e-9]))
+    np.testing.assert_allclose(result.transform(samples), result.scores, atol=1e-14)
+    np.testing.assert_allclose(result.reconstruct_training_data(), samples, atol=1e-14)
+
+
+def test_lddmm_coincident_controls_recover_minimum_norm_directions() -> None:
+    controls = np.zeros((2, 3))
+    data = np.random.default_rng(42).normal(size=(6, 2, 3))
+    result = lddmm_metric_momenta_pca(data, controls, deformation_kernel_width=1)
+    dense = metric_principal_component_analysis(
+        data.reshape(6, -1), np.kron(np.ones((2, 2)), np.eye(3)),
+        method="dense", feature_space="dense test",
+    )
+    assert result.numerical_rank == result.number_of_components == 3
+    np.testing.assert_allclose(result.transform(data.reshape(6, -1)), result.scores, atol=1e-12)
+    np.testing.assert_allclose(
+        result.reconstruct_training_data(), dense.reconstruct_training_data(), atol=1e-12,
+    )
+
+
+def test_lddmm_large_grid_uses_bounded_kernel_blocks(monkeypatch) -> None:
+    def forbidden(*args, **kwargs):
+        pytest.fail("unexpected dense control-point or Kronecker matrix")
+
+    monkeypatch.setattr(shape_space, "gaussian_control_point_kernel", forbidden)
+    monkeypatch.setattr(np, "kron", forbidden)
+    block_sizes = []
+    original = shape_space._gaussian_block
+
+    def measure(left, right, width):
+        block_sizes.append(len(left) * len(right))
+        return original(left, right, width)
+
+    monkeypatch.setattr(shape_space, "_gaussian_block", measure)
+    n = 2049
+    controls = np.column_stack((np.arange(n, dtype=float), np.zeros((n, 2))))
+    momenta = np.random.default_rng(25).normal(size=(4, n, 3))
+    result = lddmm_metric_momenta_pca(momenta, controls, deformation_kernel_width=1)
+    assert sum(block_sizes) == n * n
+    assert max(block_sizes) <= shape_space._MAX_DIAGNOSTIC_KERNEL_ELEMENTS
+    np.testing.assert_allclose(result.reconstruct_training_data(), momenta.reshape(4, -1),
+                               atol=1e-11)
+
+
+def test_lddmm_guard_rejects_oversized_sample_gram_before_computation(monkeypatch) -> None:
+    def forbidden(*args, **kwargs):
+        pytest.fail("input mask or kernel allocation before memory check")
+
+    monkeypatch.setattr(shape_space, "_momenta_and_controls", forbidden)
+    with pytest.raises(ValueError, match="estimated .* MiB"):
+        lddmm_metric_momenta_pca(
+            np.broadcast_to(0., (5000, 2000, 3)), np.zeros((2000, 3)), deformation_kernel_width=1,
+        )
+    with pytest.raises(ValueError, match="estimated .* MiB"):
+        shape_space._legacy_lddmm_metric_momenta_pca(
+            np.zeros((2, 10000, 3)), np.zeros((10000, 3)), deformation_kernel_width=1,
+        )
+    with pytest.raises(ValueError, match="estimated .* MiB"):
+        lddmm_momenta_squared_distances(
+            np.zeros((50000, 1, 3)), np.zeros((1, 3)), deformation_kernel_width=1,
+        )
 
 
 def test_lddmm_pairwise_distances_match_direct_kernel_quadratic_form() -> None:

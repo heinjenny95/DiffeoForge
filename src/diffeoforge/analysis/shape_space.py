@@ -14,13 +14,12 @@ from numbers import Integral, Real
 import numpy as np
 
 from diffeoforge._atlas_distance_metric import (
+    _MAX_DIAGNOSTIC_KERNEL_ELEMENTS,
     _momenta_and_controls,
     _positive_real,
     _readonly,
+    _squared_distances_from_gram,
     gaussian_control_point_kernel,
-)
-from diffeoforge._atlas_distance_metric import (
-    lddmm_momenta_squared_distances as lddmm_momenta_squared_distances,
 )
 from diffeoforge.analysis.pca import PCAResult, principal_component_analysis
 
@@ -29,6 +28,8 @@ RBF_KERNEL_PCA_METHOD = "generic RBF kernel PCA"
 TANGENT_PCOA_METHOD = "LDDMM tangent-distance principal coordinates analysis"
 ISOMAP_METHOD = "Isomap of declared pairwise distances"
 DIFFUSION_MAP_METHOD = "diffusion map of declared pairwise distances"
+_PCA_MEMORY_LIMIT_BYTES = 1 << 30
+_MOMENTA_FEATURE_SPACE = "subject_initial_momenta_lddmm_deformation_metric"
 
 
 def _component_count(value: int | None, maximum: int) -> int:
@@ -131,6 +132,89 @@ def metric_principal_component_analysis(
     )
 
 
+def _check_lddmm_memory(
+    samples: int, points: int, retained: int, *, legacy: bool = False, bundle: bool = False,
+) -> None:
+    """Conservative workspace estimate, including copies and LAPACK scratch space."""
+    features = 3 * points
+    # QR, kernel products and their packed copies, output pairs (including
+    # immutable copies), small eigensystems and Gaussian tile. Distances
+    # (retained == 0) require a sample-square output even for one point.
+    dimension = samples if retained == 0 else min(samples - 1, features)
+    elements = (
+        7 * samples * features + 6 * retained * features + 14 * dimension**2
+        + 5 * min(points**2, _MAX_DIAGNOSTIC_KERNEL_ELEMENTS)
+    )
+    if legacy:
+        # Original feature metric, eigenvectors, roots, products and eigensolver.
+        elements += 9 * features**2
+    estimated = 8 * elements + 160 * features
+    if bundle:
+        # Simultaneous parsed and recomputed CSVs, labels and the original fit.
+        estimated += 512 * features + 224 * retained * (features + samples)
+    if estimated > _PCA_MEMORY_LIMIT_BYTES:
+        raise ValueError(
+            f"LDDMM PCA for {samples} samples and {points} control points has an "
+            f"estimated peak of {math.ceil(estimated / 2**20)} MiB, exceeding the "
+            f"{_PCA_MEMORY_LIMIT_BYTES / 2**20:g} MiB memory limit"
+        )
+
+
+def _checked_fields(
+    momenta: np.ndarray, controls: np.ndarray, *, n_components: int | None = None,
+    distances: bool = False, legacy: bool = False,
+) -> tuple[np.ndarray, np.ndarray]:
+    # Even the finiteness mask can be large on a strided or broadcast input.
+    if isinstance(momenta, np.ndarray) and momenta.ndim == 3 and momenta.shape[2] == 3:
+        samples, points, _ = momenta.shape
+        if samples >= 2 and points > 0:
+            maximum = min(samples - 1, 3 * points)
+            retained = 0 if distances else _component_count(n_components, maximum)
+            _check_lddmm_memory(samples, points, retained, legacy=legacy)
+    return _momenta_and_controls(momenta, controls)
+
+
+def _gaussian_block(left: np.ndarray, right: np.ndarray, width: float) -> np.ndarray:
+    delta = left[:, None, :] - right[None, :, :]
+    delta /= width
+    squared = np.einsum("ijk,ijk->ij", delta, delta)
+    np.negative(squared, out=squared)
+    return np.exp(squared, out=squared)
+
+
+def _kernel_product(fields: np.ndarray, controls: np.ndarray, width: float) -> np.ndarray:
+    """Apply K to all subjects and axes, bounding both dimensions of every tile."""
+    samples, points, _ = fields.shape
+    packed = np.ascontiguousarray(fields.transpose(1, 0, 2)).reshape(points, -1)
+    result = np.zeros_like(packed)
+    columns = min(points, _MAX_DIAGNOSTIC_KERNEL_ELEMENTS)
+    rows = max(1, _MAX_DIAGNOSTIC_KERNEL_ELEMENTS // columns)
+    for i in range(0, points, rows):
+        left = slice(i, i + rows)
+        for j in range(0, points, columns):
+            right = slice(j, j + columns)
+            result[left] += _gaussian_block(controls[left], controls[right], width) @ packed[right]
+    return result.reshape(points, samples, 3).transpose(1, 0, 2).reshape(samples, -1)
+
+
+def lddmm_momenta_squared_distances(
+    momenta: np.ndarray, control_points: np.ndarray, *, deformation_kernel_width: float,
+) -> np.ndarray:
+    """Use the same bounded kernel product for shape-space comparisons as for PCA."""
+    values, controls = _checked_fields(momenta, control_points, distances=True)
+    width = _positive_real("kernel_width", deformation_kernel_width)
+    weighted = _kernel_product(values, controls, width)
+    return _squared_distances_from_gram(values.reshape(len(values), -1) @ weighted.T)
+
+
+def _momenta_feature_labels(points: int) -> tuple[str, ...]:
+    return tuple(
+        f"momenta:control_point_{point:04d}:{axis}"
+        for point in range(points)
+        for axis in ("x", "y", "z")
+    )
+
+
 def lddmm_metric_momenta_pca(
     momenta: np.ndarray,
     control_points: np.ndarray,
@@ -140,23 +224,96 @@ def lddmm_metric_momenta_pca(
     subject_labels: tuple[str, ...] | list[str] | None = None,
     tie_tolerance: float = 1e-12,
 ) -> PCAResult:
-    """Fit tangent-momenta PCA using the atlas deformation-kernel inner product."""
+    """Fit PCA in the span of sample differences without forming the feature metric."""
+    values, controls = _checked_fields(momenta, control_points, n_components=n_components)
+    width = _positive_real("kernel_width", deformation_kernel_width)
+    samples, points, _ = values.shape
 
-    values, controls = _momenta_and_controls(momenta, control_points)
+    # Work relative to the first sample. Even identical non-binary values then
+    # have exactly zero variance. Coincident controls have identical kernel rows:
+    # add their momenta and split reconstructed displacements equally below.
+    differences = values[1:] - values[0]
+    unique, inverse, counts = np.unique(controls, axis=0, return_inverse=True, return_counts=True)
+    if len(unique) < points:
+        grouped = np.zeros((len(unique), samples - 1, 3))
+        np.add.at(grouped, inverse.ravel(), differences.transpose(1, 0, 2))
+        differences = grouped.transpose(1, 0, 2)
+        controls = unique
+
+    # X = R.T @ Q.T. Build the Gram matrix Q.T @ M @ Q of orthonormalized
+    # sample differences. Factoring out R before applying the metric avoids
+    # squaring the condition number of X and losing weak independent axes.
+    basis, coordinates = np.linalg.qr(differences.reshape(samples - 1, -1).T, mode="reduced")
+    weighted = _kernel_product(basis.T.reshape(-1, len(controls), 3), controls, width)
+    gram = weighted @ basis
+    reduced = metric_principal_component_analysis(
+        np.vstack((np.zeros(basis.shape[1]), coordinates.T)),
+        (gram + gram.T) * 0.5,
+        n_components=n_components,
+        feature_space=_MOMENTA_FEATURE_SPACE,
+        method=LDDMM_METRIC_PCA_METHOD,
+        sample_labels=subject_labels,
+        tie_tolerance=tie_tolerance,
+    )
+    # In original coordinates a row C reconstructs via C Q.T, while its
+    # metric adjoint C Q.T M projects new momenta, including held-out samples.
+    components = reduced.components @ basis.T
+    projection = reduced.components @ weighted
+    if len(unique) < points:
+        groups = inverse.ravel()
+        components = components.reshape(len(components), -1, 3) / counts[None, :, None]
+        components = components[:, groups, :].reshape(len(components), -1)
+        projection = projection.reshape(len(projection), -1, 3)[:, groups, :].reshape(
+            len(projection), -1,
+        )
+    scores = reduced.scores.copy()
+    for index, component in enumerate(components):
+        if component[np.argmax(np.abs(component))] < 0:
+            components[index] *= -1
+            projection[index] *= -1
+            scores[:, index] *= -1
+    return PCAResult(
+        mean=values.mean(axis=0).reshape(-1),
+        components=components,
+        projection_components=projection,
+        scores=scores,
+        singular_values=reduced.singular_values,
+        explained_variance=reduced.explained_variance,
+        explained_variance_ratio=reduced.explained_variance_ratio,
+        total_variance=reduced.total_variance,
+        feature_space=_MOMENTA_FEATURE_SPACE,
+        feature_labels=_momenta_feature_labels(points),
+        sample_labels=reduced.sample_labels,
+        numerical_rank=reduced.numerical_rank,
+        method=LDDMM_METRIC_PCA_METHOD,
+        tied_component_groups=reduced.tied_component_groups,
+        zero_variance_components=reduced.zero_variance_components,
+    )
+
+
+def _legacy_lddmm_metric_momenta_pca(
+    momenta: np.ndarray,
+    control_points: np.ndarray,
+    *,
+    deformation_kernel_width: float,
+    n_components: int | None = None,
+    subject_labels: tuple[str, ...] | list[str] | None = None,
+    tie_tolerance: float = 1e-12,
+) -> PCAResult:
+    """Reproduce the original signs and null axes of pre-Gram bundles only."""
+
+    values, controls = _checked_fields(
+        momenta, control_points, n_components=n_components, legacy=True,
+    )
     kernel = gaussian_control_point_kernel(controls, deformation_kernel_width)
     metric = np.kron(kernel, np.eye(3, dtype=np.float64))
-    feature_labels = tuple(
-        f"momenta:control_point_{point:04d}:{axis}"
-        for point in range(values.shape[1])
-        for axis in ("x", "y", "z")
-    )
     return metric_principal_component_analysis(
         values.reshape(values.shape[0], -1),
         np.asarray(metric, dtype=np.float64),
         n_components=n_components,
-        feature_space="subject_initial_momenta_lddmm_deformation_metric",
+        feature_space=_MOMENTA_FEATURE_SPACE,
         method=LDDMM_METRIC_PCA_METHOD,
-        feature_labels=feature_labels,
+        feature_labels=_momenta_feature_labels(values.shape[1]),
         sample_labels=subject_labels,
         tie_tolerance=tie_tolerance,
     )

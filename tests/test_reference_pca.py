@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 import yaml
 
+import diffeoforge.analysis.shape_space as shape_space
 import diffeoforge.backends.deformetrica_reference as reference_backend
 import diffeoforge.reference_calibration_metrics as calibration_metrics_module
 import diffeoforge.reference_pca as reference_pca_module
@@ -674,6 +675,38 @@ def test_control_points_must_match_momenta_count(tmp_path: Path) -> None:
         read_deformetrica_control_points(source, expected_count=2)
 
 
+def test_lddmm_memory_guard_leaves_no_partial_bundle(tmp_path, monkeypatch) -> None:
+    run = _completed_reference_run(tmp_path)
+    target = tmp_path / "too-large"
+    monkeypatch.setattr(shape_space, "_PCA_MEMORY_LIMIT_BYTES", 1)
+    with pytest.raises(ReferencePCAError, match="estimated .* MiB"):
+        write_reference_pca_bundle(run, target)
+    assert not target.exists()
+    assert not list(tmp_path.glob(".too-large.tmp-*"))
+
+
+def test_legacy_lddmm_bundle_verifies_with_its_original_null_axes(tmp_path, monkeypatch):
+    run = _completed_reference_run(tmp_path, linear_momenta=True)
+    original = reference_pca_module._reference_pca
+
+    def write_legacy(*args, **kwargs):
+        pca, parameters = original(*args, **kwargs)
+        parameters.pop("solver")
+        return pca, parameters
+
+    with monkeypatch.context() as legacy:
+        legacy.setattr(reference_pca_module, "_reference_pca", write_legacy)
+        legacy.setattr(
+            reference_pca_module, "lddmm_metric_momenta_pca",
+            shape_space._legacy_lddmm_metric_momenta_pca,
+        )
+        path = write_reference_pca_bundle(run, tmp_path / "legacy")
+    bundle = verify_reference_pca_bundle(path, source_run=run)
+    assert bundle.pca.numerical_rank == 1
+    assert bundle.pca.zero_variance_components
+    assert "solver" not in bundle.manifest["pca"]["method_parameters"]
+
+
 def test_reference_pca_bundle_is_source_bound_recomputed_and_nonreplacing(
     tmp_path: Path,
 ) -> None:
@@ -696,6 +729,7 @@ def test_reference_pca_bundle_is_source_bound_recomputed_and_nonreplacing(
     assert bundle.manifest["bundle_version"] == "0.3"
     assert bundle.manifest["pca"]["method_id"] == LDDMM_REFERENCE_PCA_METHOD_ID
     assert bundle.manifest["pca"]["method_parameters"]["deformation_kernel_width"] > 0
+    assert bundle.manifest["pca"]["method_parameters"]["solver"] == "sample_gram_v1"
     assert bundle.manifest["optimization"]["reported_stop_signal"] == "tolerance_threshold"
 
     with pytest.raises(FileExistsError, match="already exists"):

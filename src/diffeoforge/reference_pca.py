@@ -8,10 +8,11 @@ import math
 import re
 import shutil
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib.resources import files
+from itertools import chain
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -36,6 +37,9 @@ from diffeoforge.analysis.reference_convergence_visualization import (
 )
 from diffeoforge.analysis.shape_space import (
     LDDMM_METRIC_PCA_METHOD,
+    _check_lddmm_memory,
+    _component_count,
+    _legacy_lddmm_metric_momenta_pca,
     lddmm_metric_momenta_pca,
 )
 from diffeoforge.config import ConfigurationError
@@ -69,6 +73,7 @@ CARTESIAN_PCA_METHOD = "centered linear PCA by deterministic float64 SVD"
 _RECOMPUTED_CSV_RTOL = 1e-10
 _RECOMPUTED_CSV_ATOL = 1e-12
 LDDMM_KERNEL_CONVENTION = "exp(-squared_distance / width^2) tensor I3"
+_LDDMM_SOLVER = "sample_gram_v1"
 SCIENTIFIC_BOUNDARY = (
     "PCA is computed from Deformetrica subject initial momenta in the exact stored "
     "control-point/Cartesian order. The default uses the fitted deformation-kernel tangent "
@@ -169,6 +174,7 @@ def _schema(version: str) -> dict[str, Any]:
                     "exclusiveMinimum": 0,
                 },
                 "kernel_convention": {"const": LDDMM_KERNEL_CONVENTION},
+                "solver": {"const": _LDDMM_SOLVER},
                 "control_points_sha256": {"$ref": "#/$defs/sha256"},
             },
         }
@@ -464,7 +470,7 @@ def _write_json_exclusive(path: Path, value: object) -> None:
         handle.write("\n")
 
 
-def _write_csv_exclusive(path: Path, rows: Sequence[Sequence[str]]) -> None:
+def _write_csv_exclusive(path: Path, rows: Iterable[Sequence[str]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("x", encoding="utf-8", newline="") as handle:
         csv.writer(handle, lineterminator="\n").writerows(rows)
@@ -491,22 +497,23 @@ def _source_artifact(
 
 
 def _parameter_tables(root: Path, inputs: ReferenceMomentaInput) -> None:
-    control_rows = [["control_point", "x", "y", "z"]] + [
+    control_rows = (
         [str(index), *(pca_float(value) for value in point)]
         for index, point in enumerate(inputs.control_points)
-    ]
-    _write_csv_exclusive(root / "parameters" / "control-points.csv", control_rows)
-    momenta_rows: list[list[str]] = [["subject_label", "control_point", "x", "y", "z"]]
-    for label, subject_momenta in zip(
-        inputs.subject_labels,
-        inputs.momenta,
-        strict=True,
-    ):
-        momenta_rows.extend(
-            [pca_csv_label(label), str(index), *(pca_float(value) for value in point)]
-            for index, point in enumerate(subject_momenta)
-        )
-    _write_csv_exclusive(root / "parameters" / "momenta.csv", momenta_rows)
+    )
+    _write_csv_exclusive(
+        root / "parameters" / "control-points.csv",
+        chain([["control_point", "x", "y", "z"]], control_rows),
+    )
+    momenta_rows = (
+        [pca_csv_label(label), str(index), *(pca_float(value) for value in point)]
+        for label, subject_momenta in zip(inputs.subject_labels, inputs.momenta, strict=True)
+        for index, point in enumerate(subject_momenta)
+    )
+    _write_csv_exclusive(
+        root / "parameters" / "momenta.csv",
+        chain([["subject_label", "control_point", "x", "y", "z"]], momenta_rows),
+    )
 
 
 def _source_run_document(inputs: ReferenceMomentaInput) -> dict[str, object]:
@@ -658,19 +665,25 @@ def _reference_pca(
 ) -> tuple[PCAResult, dict[str, object]]:
     labels = inputs.subject_labels
     momenta = inputs.momenta
+    if method_id == LDDMM_REFERENCE_PCA_METHOD_ID:
+        samples = len(labels) if cohort_rows is None else len(cohort_rows)
+        points = inputs.control_point_count
+        retained = _component_count(pca_components, min(samples - 1, 3 * points))
+        _check_lddmm_memory(samples, points, retained, bundle=True)
     if cohort_rows is not None:
         labels = tuple(labels[i] for i in cohort_rows)
         momenta = momenta[cohort_rows]
     if method_id == LDDMM_REFERENCE_PCA_METHOD_ID:
         width = _deformation_kernel_width(inputs)
         pca = lddmm_metric_momenta_pca(
-            np.array(momenta, dtype=np.float64, copy=True),
-            np.array(inputs.control_points, dtype=np.float64, copy=True),
+            momenta,
+            inputs.control_points,
             deformation_kernel_width=width,
             n_components=pca_components,
             subject_labels=labels,
         )
         parameters: dict[str, object] = {
+            "solver": _LDDMM_SOLVER,
             "deformation_kernel_width": width,
             "kernel_convention": LDDMM_KERNEL_CONVENTION,
             "control_points_sha256": str(inputs.control_points_record["sha256"]),
@@ -1329,15 +1342,23 @@ def _verify_reference_pca_bundle(
                     "kernel_convention": LDDMM_KERNEL_CONVENTION,
                     "control_points_sha256": str(input_document["control_points"]["sha256"]),
                 }
+                # Legacy bundles bind the dense solver's particular basis even
+                # in tied or zero-variance subspaces. Never relax CSV checks.
+                legacy = "solver" not in method_parameters
+                if not legacy:
+                    expected_parameters["solver"] = _LDDMM_SOLVER
                 if method_parameters != expected_parameters:
                     raise ReferencePCAError(
                         "PCA deformation metric parameters differ from copied controls"
                     )
-                pca = lddmm_metric_momenta_pca(
-                    np.array(momenta, dtype=np.float64, copy=True),
-                    np.array(control_points, dtype=np.float64, copy=True),
+                retained = int(manifest["pca"]["components"])
+                _check_lddmm_memory(*momenta.shape[:2], retained, legacy=legacy, bundle=True)
+                solver = _legacy_lddmm_metric_momenta_pca if legacy else lddmm_metric_momenta_pca
+                pca = solver(
+                    momenta,
+                    control_points,
                     deformation_kernel_width=float(method_parameters["deformation_kernel_width"]),
-                    n_components=int(manifest["pca"]["components"]),
+                    n_components=retained,
                     subject_labels=labels,
                 )
             elif method_id == CARTESIAN_REFERENCE_PCA_METHOD_ID:
