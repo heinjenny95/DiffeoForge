@@ -10,6 +10,7 @@ import pytest
 import yaml
 from test_adaptive_surface_precision import action
 from test_reference_finite_accepted_guard import config_fixture, render
+from wsl_preview import simulate_wsl_preview
 
 from diffeoforge import pilot_adaptive_fit as policy
 from diffeoforge import reference_surface_gather as surface
@@ -28,7 +29,7 @@ def _module(path="fused_varifold.py", source=fused.SOURCE):
     ("current", fused.CURRENT_PROFILE, fused.CURRENT_SOURCE),
     ("varifold", fused.PROFILE, fused.SOURCE),
 ], ids=["current", "varifold"])
-def test_binding_and_legacy_render(tmp_path, method, profile, payload):
+def test_binding_and_legacy_render(tmp_path, monkeypatch, method, profile, payload):
     config = config_fixture(tmp_path)
     config["runtime"].update(device="cuda", kernel_backend="keops",
                              launcher=dict(type="wsl", distribution="Ubuntu",
@@ -54,8 +55,10 @@ def test_binding_and_legacy_render(tmp_path, method, profile, payload):
 
     path = tmp_path / "adaptive.yaml"
     path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    simulate_wsl_preview(monkeypatch, tmp_path)
     run = prepare_run(path, run_id="adaptive")
     manifest = verify_prepared_run(run)
+    assert manifest["command_preview"]["argv"][0] == "wsl.exe"
     engine = run / "engine"
     asset = engine / "fused_varifold.py"
     assert asset.read_bytes() == payload

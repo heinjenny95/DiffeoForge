@@ -17,14 +17,15 @@ pytest.importorskip("imageio_ffmpeg")
 from diffeoforge import oriented_media as oriented
 from diffeoforge.desktop.mesh_view import preset_views
 from diffeoforge.mesh import sha256_file, write_vtk_polydata
-from diffeoforge.pca_media import _record, _render_media, verify_media
-from diffeoforge.reference_pca_deformations import DEFAULT_RESULT_DIRECTORY
+from diffeoforge.pca_media import MEDIA_VERSION, _record, _render_media, verify_media
+from diffeoforge.reference_pca import DEFAULT_REFERENCE_PCA_DIRECTORY, REFERENCE_PCA_MANIFEST
+from diffeoforge.reference_pca_deformations import DEFAULT_RESULT_DIRECTORY, RESULT_NAME
 from diffeoforge.reference_pca_samples import observed_axis_endpoints
 
 
 def seal(root, run, sources, pca):
     data = {
-        "version": "2",
+        "version": MEDIA_VERSION,
         "status": "complete",
         "source_run": str(run),
         "sources": sources,
@@ -105,8 +106,20 @@ def synthetic_media(tmp_path):
         config=None,
         sample_source=base,
     )
-    seal(base, run, reconstructions + endpoints, pca)
-    return run, base, endpoint_root, endpoints, pca
+    bundle_manifest = run / DEFAULT_REFERENCE_PCA_DIRECTORY / REFERENCE_PCA_MANIFEST
+    bundle_manifest.parent.mkdir(parents=True)
+    bundle_manifest.write_text(json.dumps({"specimen_labels": pca.sample_labels}))
+    result_manifest = endpoint_root / RESULT_NAME
+    result_manifest.write_text(json.dumps({
+        "result_version": "0.2",
+        "endpoints": [
+            {**record, "path": Path(record["path"]).relative_to(endpoint_root).as_posix()}
+            for record in endpoints
+        ],
+    }))
+    manifests = [_record(bundle_manifest), _record(result_manifest)]
+    seal(base, run, manifests + reconstructions + endpoints, pca)
+    return run, base, pca
 
 
 def test_every_medium_rerenders_without_native_execution_or_changed_scores(tmp_path, monkeypatch):
@@ -117,21 +130,20 @@ def test_every_medium_rerenders_without_native_execution_or_changed_scores(tmp_p
         "native_axis_samples",
         lambda *a, **kw: pytest.fail("Orientation must never execute Shooting"),
     )
-    run, base, endpoint_root, endpoints, pca = synthetic_media(tmp_path)
+    run, base, pca = synthetic_media(tmp_path)
     before = {p: sha256_file(p) for p in tmp_path.rglob("*") if p.is_file()}
-    monkeypatch.setattr(
-        oriented, "verify_reference_pca_bundle", lambda *a, **kw: SimpleNamespace(pca=pca)
-    )
-    result = {
-        "result_version": "0.2",
-        "endpoints": [
-            {**record, "path": Path(record["path"]).relative_to(endpoint_root).as_posix()}
-            for record in endpoints
-        ],
-    }
-    monkeypatch.setattr(
-        oriented, "verify_reference_pca_deformation_result", lambda *a, **kw: result
-    )
+
+    def verify_bundle(path, *, source_run):
+        assert path == run / DEFAULT_REFERENCE_PCA_DIRECTORY and source_run == run
+        return SimpleNamespace(pca=pca)
+
+    def verify_result(path, *, source_run, source_pca_bundle):
+        assert path == run / DEFAULT_RESULT_DIRECTORY and source_run == run
+        assert source_pca_bundle == run / DEFAULT_REFERENCE_PCA_DIRECTORY
+        return json.loads((path / RESULT_NAME).read_text())
+
+    monkeypatch.setattr(oriented, "verify_reference_pca_bundle", verify_bundle)
+    monkeypatch.setattr(oriented, "verify_reference_pca_deformation_result", verify_result)
     target = oriented.prepare_oriented_media(base, preset_views()[2][1], "Chosen surface")
     data = verify_media(target, source_run=run)
     assert data["mesh_view"]["scope"] == "all visualizations"

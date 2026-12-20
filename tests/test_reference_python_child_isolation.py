@@ -18,7 +18,7 @@ from diffeoforge.config import ConfigurationError, load_config, validate_schema
 from diffeoforge.mesh import sha256_file
 from diffeoforge.pilot_adaptive_fit import VERSION as BOUNDED_VERSION
 
-# Exact old rendered bytes, recorded from qualified source 946249e before this fix.
+# Exact Windows bytes, recorded from qualified source 946249e before this fix.
 LEGACY_HASHES = {
     "regional": {
         "cpu_surface_gather.py": "f083c6d12a3dbff5d1cbdaf4f96cf6968fdb8825a6da8670bc6d2c61e7009362",
@@ -54,6 +54,25 @@ LEGACY_HASHES = {
     },
 }
 
+# The legacy XML writer uses native newlines. Only CRLF -> LF differs on POSIX.
+# Pin the raw bytes on each host so a change in line endings still fails the test.
+LEGACY_LF_XML = {
+    "regional": {
+        "data_set.xml": "897886761ec18ae1ecb03386c1ee7e7ba5770f28a4b898c2844bb022e203ccb4",
+        "model.xml": "f62e610083aa4290ce87780c56284cb55be2ea56620dfeb3aed747889c84d159",
+        "optimization_parameters.xml": (
+            "a28569d8dacb6f8784ee7b37b9f410d2c81d0cc33d2a156d1d80a765cb553343"
+        ),
+    },
+    "ordinary": {
+        "data_set.xml": "a93731b63c6f211e17d82cfc37fbe9ea24e5982969099c69e41938949d726ca7",
+        "model.xml": "e96a4333c5563e4242e4bff8d72ce4fa69d0363bb920dfefd872b163a3e911d4",
+        "optimization_parameters.xml": (
+            "a28569d8dacb6f8784ee7b37b9f410d2c81d0cc33d2a156d1d80a765cb553343"
+        ),
+    },
+}
+
 
 def bounded_record():
     return dict(guided=dict(strategy=dict(adaptive_fit=dict(version=BOUNDED_VERSION))))
@@ -69,7 +88,10 @@ def test_absent_marker_keeps_all_legacy_render_bytes(kind, tmp_path):
     guard.mark_new_configuration(config)
     assert isolation.declaration(config) is None
     actual = {name: hashlib.sha256(raw).hexdigest() for name, raw in render(config).items()}
-    assert actual == LEGACY_HASHES[kind]
+    expected = LEGACY_HASHES[kind].copy()
+    if os.linesep == "\n":
+        expected.update(LEGACY_LF_XML[kind])
+    assert actual == expected
 
 
 def test_only_new_bounded_regional_creation_adds_marker_and_only_parent_tail_changes(tmp_path):

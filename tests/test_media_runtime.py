@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import ast
 import importlib.metadata
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -40,9 +42,23 @@ def test_frozen_media_smoke_is_part_of_the_build_gate():
     root = Path(__file__).parents[1]
     spec = (root / "distribution/windows/DiffeoForge.spec").read_text()
     build = (root / "distribution/windows/build-evidence.ps1").read_text()
-    assert 'copy_metadata("imageio")' in spec
-    assert 'copy_metadata("imageio-ffmpeg")' in spec
-    assert "datas=schema_data + third_party_data + media_metadata" in spec
+    assignments = {
+        target.id: node.value
+        for node in ast.parse(spec).body if isinstance(node, ast.Assign)
+        for target in node.targets if isinstance(target, ast.Name)
+    }
+    metadata = {
+        ast.literal_eval(call.args[0])
+        for call in ast.walk(assignments["media_metadata"])
+        if isinstance(call, ast.Call) and ast.unparse(call.func) == "copy_metadata"
+    }
+    assert {"imageio", "imageio-ffmpeg"} <= metadata
+    desktop = assignments["desktop_analysis"]
+    datas = next(kw.value for kw in desktop.keywords if kw.arg == "datas")
+    assert {"schema_data", "third_party_data", "media_metadata"} <= {
+        name.id for name in ast.walk(datas) if isinstance(name, ast.Name)
+    }
+    assert "desktop_analysis.datas" in [ast.unparse(arg) for arg in assignments["bundle"].args]
     assert '-ArgumentList "--smoke-media"' in build
     assert 'if ($mediaProcess.ExitCode -ne 0)' in build
     assert '"backends": ["QtAgg", "Agg", "PDF", "SVG"]' in spec
@@ -115,33 +131,51 @@ def test_worker_runtime_failure_or_cancellation_precedes_native_work(tmp_path, m
     assert not list(tmp_path.iterdir())
 
 
-def test_retry_reuses_existing_native_endpoints(tmp_path, monkeypatch):
+@pytest.mark.parametrize("reviewed", [False, True], ids=["default", "qc-cohort"])
+def test_retry_reuses_existing_native_endpoints(tmp_path, monkeypatch, reviewed):
     pytest.importorskip("PySide6")
     from diffeoforge import media_runtime, pca_media
     from diffeoforge.desktop import widgets
+    from diffeoforge.reference_pca import ReferencePCABundle
 
     run = tmp_path / "run"
-    (run / "analysis" / widgets.DEFAULT_REFERENCE_PCA_DEFORMATION_DESIGN_DIRECTORY).mkdir(
-        parents=True
-    )
-    (run / widgets.DEFAULT_REFERENCE_PCA_DEFORMATION_RESULT_DIRECTORY).mkdir(parents=True)
+    if reviewed:
+        bundle = run / "analysis" / "reviewed-pca"
+        design = bundle.with_name("reviewed-pca-deformations")
+        result = bundle.with_name("reviewed-pca-deformations-result")
+    else:
+        bundle = run / widgets.DEFAULT_REFERENCE_PCA_DIRECTORY
+        design = run / "analysis" / widgets.DEFAULT_REFERENCE_PCA_DEFORMATION_DESIGN_DIRECTORY
+        result = run / widgets.DEFAULT_REFERENCE_PCA_DEFORMATION_RESULT_DIRECTORY
+    design.mkdir(parents=True)
+    result.mkdir()
+    manifest = {"qc_cohort": {}} if reviewed else {}
+    pca = SimpleNamespace(number_of_components=3)
+    verify_bundle = Mock(return_value=ReferencePCABundle(bundle, manifest, pca))
+    verify_design, verify_result = Mock(), Mock()
     monkeypatch.setattr(media_runtime, "verify_media_runtime", lambda: None)
-    monkeypatch.setattr(
-        widgets, "verify_reference_pca_bundle",
-        lambda *a, **k: SimpleNamespace(pca=SimpleNamespace(number_of_components=3)),
-    )
-    monkeypatch.setattr(widgets, "verify_reference_pca_deformation_design", lambda *a, **k: None)
-    monkeypatch.setattr(widgets, "verify_reference_pca_deformation_result", lambda *a, **k: None)
+    monkeypatch.setattr(widgets, "verify_reference_pca_bundle", verify_bundle)
+    monkeypatch.setattr(widgets, "verify_reference_pca_deformation_design", verify_design)
+    monkeypatch.setattr(widgets, "verify_reference_pca_deformation_result", verify_result)
     monkeypatch.setattr(
         widgets, "execute_reference_pca_deformation_design",
         lambda *a, **k: pytest.fail("Retry must not repeat existing native Shooting"),
     )
     media = tmp_path / "media"
-    monkeypatch.setattr(pca_media, "prepare_reference_media", lambda *a, **k: media)
+    prepare = Mock(return_value=media)
+    monkeypatch.setattr(pca_media, "prepare_reference_media", prepare)
     succeeded, failed = [], []
-    worker = widgets._ReferencePCADeformationWorker(run)
+    worker = widgets._ReferencePCADeformationWorker(
+        run, bundle_directory=bundle if reviewed else None,
+    )
     worker.signals.succeeded.connect(succeeded.append)
     worker.signals.failed.connect(failed.append)
     worker.run()
     assert failed == []
     assert succeeded == [media]
+    verify_bundle.assert_called_once_with(bundle, source_run=run)
+    verify_design.assert_called_once_with(design, source_run=run, source_pca_bundle=bundle)
+    verify_result.assert_called_once_with(result, source_run=run, source_pca_bundle=bundle)
+    prepare.assert_called_once()
+    assert prepare.call_args.kwargs["bundle_directory"] == bundle
+    assert prepare.call_args.kwargs["deformation_directory"] == result

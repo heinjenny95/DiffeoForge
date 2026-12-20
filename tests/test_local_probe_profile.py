@@ -11,6 +11,7 @@ import pytest
 import yaml
 from test_adaptive_surface_precision import action
 from test_reference_finite_accepted_guard import config_fixture, render
+from wsl_preview import simulate_wsl_preview
 
 from diffeoforge import pilot_adaptive_fit as policy
 from diffeoforge import reference_surface_gather as surface
@@ -66,8 +67,10 @@ def test_local_hook_runs_only_on_sealed_material_and_keeps_real_export(tmp_path,
     config = _config(tmp_path)
     path = tmp_path / "local.yaml"
     path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    simulate_wsl_preview(monkeypatch, tmp_path)
     run = prepare_run(path, run_id="local")
     manifest = verify_prepared_run(run)
+    assert manifest["command_preview"]["argv"][0] == "wsl.exe"
     engine = run / "engine"
     asset = engine / "fused_varifold.py"
     assert asset.read_bytes() == fused.LOCAL_SOURCE
