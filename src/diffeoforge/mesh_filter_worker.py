@@ -14,6 +14,8 @@ from pathlib import Path
 
 import numpy as np
 
+from diffeoforge.subprocess_policy import hidden_windows_process_kwargs
+
 _CANCELLATION = ContextVar("mesh_filter_cancellation", default=None)
 _MAX_FILTERS = 8
 _BATCH_BYTES = 64 * 1024 * 1024
@@ -74,7 +76,7 @@ def run_mesh_filter(operation: str, *, timeout: float = 300, cancelled=None, **a
                     stdout=subprocess.DEVNULL,
                     stderr=error,
                     text=True,
-                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+                    **hidden_windows_process_kwargs(),
                 )
                 if job is not None:
                     job.assign(process)

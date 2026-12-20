@@ -10,6 +10,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
 
+from diffeoforge.subprocess_policy import hidden_windows_process_kwargs
+
 # Exact Windows publisher build b10566 and official Qwen GGUF weights.
 _EXECUTABLE = "llama-completion.exe"
 _MODELS = {
@@ -184,7 +186,8 @@ def generate(message, history, guidance, *, marking=False, contextual=False):
                 str(prompt_path),
             ], cwd=folder, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                stderr=subprocess.DEVNULL, timeout=22, check=True, encoding="utf-8",
-               creationflags=subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS)
+               **hidden_windows_process_kwargs(
+                   creationflags=subprocess.BELOW_NORMAL_PRIORITY_CLASS))
         data = json.loads(result.stdout.strip().removesuffix(" [end of text]").strip())
         if isinstance(data, dict) and data.keys() == {"answer"}:
             return _answer(data["answer"], guidance, marking=marking, message=message,

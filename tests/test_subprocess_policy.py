@@ -6,6 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -20,7 +21,8 @@ class _StartupInfo:
         self.wShowWindow = -1
 
 
-def test_hidden_windows_process_kwargs_combine_flags_and_hide_window(monkeypatch) -> None:
+@pytest.fixture
+def windows_policy(monkeypatch) -> None:
     monkeypatch.setattr(subprocess_policy, "os", SimpleNamespace(name="nt"))
     monkeypatch.setattr(
         subprocess_policy.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False
@@ -33,11 +35,40 @@ def test_hidden_windows_process_kwargs_combine_flags_and_hide_window(monkeypatch
         subprocess_policy.subprocess, "STARTUPINFO", _StartupInfo, raising=False
     )
 
-    options = subprocess_policy.hidden_windows_process_kwargs(creationflags=0x00000200)
 
-    assert options["creationflags"] == 0x08000200
+def _assert_hidden(options, extra_flags=0):
+    assert options["creationflags"] == 0x08000000 | extra_flags
     assert options["startupinfo"].dwFlags & 0x00000001
     assert options["startupinfo"].wShowWindow == 0
+
+
+def test_hidden_windows_process_kwargs_combine_flags_and_hide_window(windows_policy) -> None:
+    options = subprocess_policy.hidden_windows_process_kwargs(creationflags=0x00000200)
+    _assert_hidden(options, 0x00000200)
+
+
+def test_mesh_filter_launch_is_hidden(windows_policy, monkeypatch) -> None:
+    from diffeoforge import mesh_filter_worker
+
+    launch = Mock(side_effect=OSError("synthetic launch failure"))
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    with pytest.raises(OSError, match="synthetic launch failure"):
+        mesh_filter_worker.run_mesh_filter("distances")
+    _assert_hidden(launch.call_args.kwargs)
+
+
+def test_assistant_launch_is_hidden_and_below_normal_priority(
+    windows_policy, monkeypatch, tmp_path
+) -> None:
+    from diffeoforge import pilot_assistant_model as assistant
+
+    monkeypatch.setattr(assistant, "_home", lambda: tmp_path)
+    monkeypatch.setattr(assistant, "_verified_model", lambda root: root / "model.gguf")
+    monkeypatch.setattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0x00004000, raising=False)
+    launch = Mock(side_effect=OSError("synthetic launch failure"))
+    monkeypatch.setattr(subprocess, "run", launch)
+    assert assistant.generate("How do I review this fit?", (), "") is None
+    _assert_hidden(launch.call_args.kwargs, subprocess.BELOW_NORMAL_PRIORITY_CLASS)
 
 
 def test_hidden_windows_process_kwargs_are_empty_off_windows(monkeypatch) -> None:
