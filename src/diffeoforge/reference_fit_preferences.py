@@ -81,7 +81,9 @@ def comparison_choices(directory):
     if state["current"] != directory.relative_to(root).as_posix():
         raise ValueError("This checkpoint is no longer current")
     snapshot = study.load_reference_calibration_study(directory)
-    current = next(c for c in snapshot.candidates if c.status == "completed")
+    current = next((c for c in snapshot.candidates if c.status == "completed"), None)
+    if current is None:
+        raise ValueError("Complete the current specimen fit before comparing attempts")
     current_record = fit_record(snapshot, current.candidate_id)
     choices = []
     for relative in reversed(state.get("trials", [])):

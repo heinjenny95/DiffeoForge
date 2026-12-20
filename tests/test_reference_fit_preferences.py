@@ -1,7 +1,11 @@
 from pathlib import Path
 
 import pytest
-from test_reference_calibration_study import _review_ready_stage
+from test_reference_calibration_study import (
+    _CompletedController,
+    _FailedController,
+    _review_ready_stage,
+)
 from test_reference_progressive_fit import mock_singleton
 from test_reference_sequential_fit import _measured, _reject
 
@@ -65,12 +69,32 @@ def test_worse_or_same_preserves_best_field_without_approval(tmp_path, monkeypat
     assert all(sha256_file(p) == digest for p, digest in before.items())
     assert sequence._basis(sequence._values(successor, cid)) == good["basis"]
     # Reopen the sequence and request another attempt: the last (worse) trial is not the seed.
-    reopened = study.ReferenceCalibrationStudyRunner(successor.study_directory)
+    reopened = study.ReferenceCalibrationStudyRunner(
+        successor.study_directory, controller_factory=_CompletedController
+    )
     again = sequence.run_specimen_sequence(reopened, action=("improve", cid, 0))
+    assert again.candidates[0].status == "completed", again.candidates[0].error
     assert study._verify_manifest(again.study_directory)["fit_search"]["warm_seed"][
         "source_study"
     ] == str(first.study_directory)
     assert preferences.comparison_choices(again.study_directory)["best"] == good
+
+
+@pytest.mark.parametrize("status", ["pending", "failed"])
+def test_comparison_requires_a_completed_current_fit(tmp_path, monkeypatch, status):
+    initial, _ = _review_ready_stage(tmp_path, monkeypatch)
+    runner = study.ReferenceCalibrationStudyRunner(
+        initial.study_directory, controller_factory=_FailedController
+    )
+    if status == "pending":
+        runner.request_cancel()
+    trial = sequence.run_specimen_sequence(runner)
+    assert trial.candidates[0].status == status
+    root = Path(sequence.sequence_info(trial.study_directory)["root"])
+    before = (root / sequence.STATE).read_bytes()
+    with pytest.raises(ValueError, match="Complete the current specimen fit"):
+        preferences.comparison_choices(trial.study_directory)
+    assert (root / sequence.STATE).read_bytes() == before
 
 
 def test_better_promotes_current_and_resets_local_proposals(tmp_path, monkeypatch):
