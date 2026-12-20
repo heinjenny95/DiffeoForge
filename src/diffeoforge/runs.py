@@ -250,7 +250,9 @@ def _write_text_exclusive(path: Path, value: str) -> None:
 
 
 def _append_event(path: Path, event: Mapping[str, Any]) -> None:
-    record = {"timestamp": utc_now(), **event}
+    record = dict(event)
+    if "timestamp" not in record:
+        record["timestamp"] = utc_now()
     with path.open("a", encoding="utf-8", newline="\n") as handle:
         handle.write(json.dumps(record, ensure_ascii=False, sort_keys=True))
         handle.write("\n")
@@ -1700,6 +1702,7 @@ def execute_run(
         event_path,
         {
             "event": "started",
+            "timestamp": started_at,
             "command": command.as_manifest(),
             "backend_environment": environment_probe,
         },
