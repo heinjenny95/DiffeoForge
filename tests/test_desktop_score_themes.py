@@ -2,6 +2,7 @@
 
 import hashlib
 import threading
+import time
 from concurrent.futures import Future
 from dataclasses import replace
 from types import SimpleNamespace
@@ -12,7 +13,6 @@ import pytest
 pytest.importorskip("PySide6")
 from PySide6.QtCore import QSettings, Qt
 from PySide6.QtGui import QColor, QImage
-from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -127,10 +127,10 @@ def test_pc_shapes_switch_theme_without_rerendering_the_centered_row(workspace, 
     window.show()
     controller.apply(Appearance("dark"))
     view.load(tmp_path, records, 1, False)
-    for _ in range(500):
-        if view.ready:
-            break
-        QTest.qWait(10)
+    deadline = time.monotonic() + 5.0
+    while not view.ready and time.monotonic() < deadline:
+        app.processEvents()
+        time.sleep(0.01)
     assert view.ready
     counts = [frame.render_count for frame in view._frames]
     for frame in view._frames:
