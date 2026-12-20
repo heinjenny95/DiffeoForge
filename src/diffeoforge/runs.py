@@ -408,19 +408,23 @@ def publish_directory_exclusive(source: Path, destination: Path) -> None:
     """Atomically publish one directory without replacing an appearing destination."""
 
     if os.name == "nt":
-        try:
-            os.rename(source, destination)
-        except FileExistsError as error:
-            raise ConfigurationError(
-                f"Run directory appeared before atomic publication: {destination}"
-            ) from error
-        except PermissionError as error:
-            if destination.exists():
+        # A recently closed handle may briefly prevent a directory rename.
+        # Keep Windows' no-replace semantics on every attempt, including races.
+        delays = iter((0.01, 0.02, 0.04))
+        while True:
+            try:
+                os.rename(source, destination)
+                return
+            except (FileExistsError, PermissionError) as error:
+                if isinstance(error, PermissionError) and not destination.exists():
+                    delay = next(delays, None)
+                    if delay is None or getattr(error, "winerror", None) not in {5, 32, 33}:
+                        raise
+                    time.sleep(delay)
+                    continue
                 raise ConfigurationError(
                     f"Run directory appeared before atomic publication: {destination}"
                 ) from error
-            raise
-        return
 
     if sys.platform.startswith("linux"):
         renameat2 = getattr(ctypes.CDLL(None, use_errno=True), "renameat2", None)

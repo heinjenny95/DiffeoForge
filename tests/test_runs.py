@@ -5,6 +5,7 @@ import pickle
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -31,6 +32,51 @@ from diffeoforge.runs import (
     run_status,
     verify_prepared_run,
 )
+
+
+@pytest.mark.parametrize("event", ["transient", "persistent", "collision", "other"])
+def test_windows_directory_publication_preserves_exclusivity(tmp_path, monkeypatch, event):
+    source, target = tmp_path / "prepared", tmp_path / "run"
+    source.mkdir()
+    (source / "manifest").write_bytes(b"prepared")
+    attempts, delays = [], []
+
+    def rename(current, destination):
+        assert (current, destination) == (source, target)
+        attempts.append(current)
+        if target.exists():
+            raise FileExistsError("someone published first")
+        if event == "transient" and len(attempts) > 1:
+            return source.rename(target)
+        error = PermissionError("access denied")
+        error.winerror = 1314 if event == "other" else 5
+        raise error
+
+    def sleep(delay):
+        delays.append(delay)
+        if event == "collision":
+            target.mkdir()
+            (target / "manifest").write_bytes(b"existing")
+
+    monkeypatch.setattr(runs, "os", SimpleNamespace(name="nt", rename=rename))
+    monkeypatch.setattr(runs, "time", SimpleNamespace(sleep=sleep))
+    if event == "transient":
+        runs.publish_directory_exclusive(source, target)
+        assert len(attempts) == 2 and not source.exists()
+        assert (target / "manifest").read_bytes() == b"prepared"
+    else:
+        expected = ConfigurationError if event == "collision" else PermissionError
+        with pytest.raises(expected):
+            runs.publish_directory_exclusive(source, target)
+        assert (source / "manifest").read_bytes() == b"prepared"
+        if event == "collision":
+            assert (target / "manifest").read_bytes() == b"existing"
+            assert len(attempts) == 2
+        else:
+            assert not target.exists()
+            assert len(attempts) == (4 if event == "persistent" else 1)
+    assert len(delays) == len(attempts) - 1
+    assert sum(delays) < 0.1
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows preparation metadata")
