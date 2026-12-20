@@ -47,9 +47,9 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e ".[dev,desktop,modern-engine,sbom-builder]"
+          python -m pip install -e ".[dev,desktop,sbom-builder]"
           python -m pip install -r distribution/windows/freeze-requirements.txt
-          python -c "import platform, PyInstaller, torch; assert platform.python_version_tuple()[:2] == ('3', '12'); assert PyInstaller.__version__ == '6.21.0'; assert torch.version.cuda is None"
+          python -c "import platform, PyInstaller; assert platform.python_version_tuple()[:2] == ('3', '12'); assert PyInstaller.__version__ == '6.21.0'"
 
       - name: Build exact frozen bundle and six-file evidence
         shell: pwsh

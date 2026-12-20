@@ -10,8 +10,8 @@ working-directory conventions, notebooks, and undocumented hardware choices.
 An atlas can appear to succeed without leaving a complete record of which
 files, defaults, software versions, or computational backend produced it.
 
-DiffeoForge aims to provide a transparent workflow around atlas estimation and,
-after independent validation, a modern numerical implementation.
+DiffeoForge aims to provide a transparent workflow around Deformetrica atlas
+estimation, from mesh preparation through verified results and PCA.
 
 ## Target users
 

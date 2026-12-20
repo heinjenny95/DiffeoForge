@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import json
 import math
-from pathlib import Path
 
 import pytest
 
@@ -253,58 +251,3 @@ def test_invalid_momenta_and_labels_fail_explicitly() -> None:
         momenta_pca(nonfinite)
     with pytest.raises(ValueError, match="unique"):
         momenta_pca(valid, control_point_labels=["same", "same"])
-
-
-def test_momenta_pca_accepts_detached_optimizer_output() -> None:
-    torch = pytest.importorskip("torch")
-    engine = pytest.importorskip("diffeoforge.engine")
-    fixture_path = (
-        Path(__file__).parents[1]
-        / "reference"
-        / "modern-engine-v0.2"
-        / "deformetrica-4.3.0-objective.json"
-    )
-    values = json.loads(fixture_path.read_text(encoding="utf-8"))["inputs"]
-
-    def tensor(value):
-        return torch.tensor(value, dtype=torch.float64)
-
-    template = tensor(values["template_vertices"])
-    target = tensor(values["target_vertices"])
-    triangles = torch.tensor(values["triangles"], dtype=torch.int64)
-    control_points = tensor(values["control_points"])
-    offsets = (
-        tensor([0.0, 0.0, 0.0]),
-        tensor([0.01, -0.02, 0.015]),
-        tensor([-0.015, 0.01, -0.005]),
-    )
-    targets = tuple((target + offset, triangles) for offset in offsets)
-    initial_momenta = torch.zeros((3, *control_points.shape), dtype=torch.float64)
-    optimized = engine.optimize_momenta(
-        template,
-        triangles,
-        targets,
-        control_points,
-        initial_momenta,
-        deformation_kernel_width=values["deformation_width"],
-        attachment_kernel_width=values["attachment_width"],
-        noise_variance=values["noise_variance"],
-        number_of_time_points=values["number_of_time_points"],
-        max_iterations=2,
-    )
-    momenta = optimized.momenta.numpy()
-
-    result = momenta_pca(
-        momenta,
-        subject_labels=["target-a", "target-b", "target-c"],
-        control_point_labels=["cp-0", "cp-1", "cp-2"],
-    )
-
-    assert result.number_of_components == 2
-    assert result.feature_space == "subject_initial_momenta_cartesian"
-    np.testing.assert_allclose(
-        result.reconstruct_training_data(),
-        momenta.reshape(3, -1),
-        rtol=1e-12,
-        atol=1e-12,
-    )

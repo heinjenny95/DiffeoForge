@@ -1,5 +1,8 @@
 # Experimental momenta-only optimizer
 
+> **Archived experiment.** DiffeoForge retired the Modern engine in v256.
+> This guide describes earlier builds. See the [current desktop guide](USER_GUIDE.md).
+
 Status: **correctness prototype; not a complete atlas estimator**
 
 Tracked by [scientific-change issue #16](https://github.com/heinjenny95/DiffeoForge/issues/16).

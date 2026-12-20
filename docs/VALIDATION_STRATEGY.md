@@ -2,8 +2,8 @@
 
 Status: **draft**
 
-The modern backend must not be accepted because its outputs look plausible.
-Validation is divided into four layers, each with explicit evidence.
+A visually plausible fit alone cannot establish numerical or biological
+validity. Each of the four layers below requires independent evidence.
 
 ## 1. Software correctness
 

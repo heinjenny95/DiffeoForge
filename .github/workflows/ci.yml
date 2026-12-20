@@ -11,6 +11,12 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      QT_QPA_PLATFORM: offscreen
     strategy:
       fail-fast: false
       matrix:
@@ -26,16 +32,19 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
 
+      - name: Set up Linux rendering and multimedia
+        run: bash .github/scripts/setup-linux-qt.sh
+
       - name: Install package and development tools
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e ".[dev,sbom-builder]"
+          python -m pip install -e ".[analysis,desktop,dev,sbom-builder]" pymeshlab pytest-xdist
 
       - name: Lint
         run: ruff check .
 
       - name: Test
-        run: pytest
+        run: pytest -n 4 --dist loadfile
 
       - name: Build distributions
         run: python -m build
@@ -43,48 +52,28 @@ jobs:
       - name: Verify wheel contents
         run: python tools/verify_wheel.py dist/*.whl
 
-  modern-engine:
-    name: Modern engine (${{ matrix.os }})
+      - name: Test the installed CLI without extras
+        run: |
+          python -m venv "$RUNNER_TEMP/base"
+          "$RUNNER_TEMP/base/bin/python" -m pip install dist/*.whl
+          "$RUNNER_TEMP/base/bin/python" -I tests/test_base_cli.py
+
+      - name: Check startup without the optional desktop dependencies
+        run: |
+          "$RUNNER_TEMP/base/bin/python" -m pip install pytest
+          "$RUNNER_TEMP/base/bin/python" -m pytest tests/test_desktop_app.py::test_desktop_module_reports_a_clear_optional_dependency_error
+
+  desktop:
+    name: Deformetrica desktop (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-
-      - name: Set up Python
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
-        with:
-          python-version: "3.12"
-          cache: pip
-
-      - name: Install modern engine and test tools
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e ".[dev,modern-engine]"
-
-      - name: Test modern engine
-        run: >-
-          pytest tests/test_modern_engine.py tests/test_atlas_objective.py
-          tests/test_blockwise_engine.py
-          tests/test_momenta_optimizer.py tests/test_atlas_optimizer.py
-          tests/test_procrustes.py tests/test_pca.py
-          tests/test_pca_visualization.py tests/test_modern_bundle.py
-          tests/test_modern_workflow.py tests/test_mesh_quality.py
-          tests/test_modern_workload.py tests/test_modern_progress.py
-          tests/test_modern_benchmark.py tests/test_desktop_project_setup.py
-          tests/test_desktop_project_review.py tests/test_desktop_worker.py
-          tests/test_desktop_worker_controller.py tests/test_desktop_reviewed_run.py
-          tests/test_desktop_result_review.py
-
-  desktop:
-    name: Desktop smoke (Windows)
-    runs-on: windows-latest
+        os: [windows-2025, ubuntu-24.04, macos-15, macos-15-intel]
     env:
       QT_QPA_PLATFORM: offscreen
+      PYTHONUTF8: "1"
 
     steps:
       - name: Check out repository
@@ -96,17 +85,50 @@ jobs:
           python-version: "3.12"
           cache: pip
 
-      - name: Install desktop and test tools
+      - name: Set up Linux rendering and multimedia
+        if: runner.os == 'Linux'
+        run: bash .github/scripts/setup-linux-qt.sh
+
+      - name: Install macOS rendering build prerequisites
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          # Reuse the runner's Cairo installation. Upgrades can trigger a
+          # full source build of its dependency tree on Intel runners.
+          if ! command -v pkg-config >/dev/null; then
+            brew install pkgconf
+          fi
+          if ! pkg-config --exists cairo; then
+            brew install cairo
+          fi
+          pkg-config --modversion cairo
+
+      - name: Install desktop-only wheel and test tools
+        shell: bash
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e ".[dev,desktop]"
+          python -m pip install build pytest
+          python -m build --wheel
+          python tools/verify_wheel.py dist/*.whl
+          python -c "import glob,subprocess,sys; wheels=glob.glob('dist/*.whl'); assert len(wheels)==1; subprocess.run([sys.executable,'-m','pip','install',wheels[0]+'[desktop]'],check=True)"
+          python -c "import importlib.util; assert importlib.util.find_spec('torch') is None"
 
-      - name: Test desktop setup, review, compute, and result screens
+      - name: Test desktop setup, review, viewer and worker lifecycle
         run: >-
-          pytest tests/test_desktop_app.py tests/test_desktop_project_setup.py
-          tests/test_desktop_project_review.py tests/test_desktop_reviewed_run.py
-          tests/test_desktop_worker_controller.py tests/test_windows_parent_death.py
+          pytest tests/test_desktop_app.py tests/test_desktop_activity.py tests/test_desktop_project_setup.py
+          tests/test_desktop_project_review.py
+          tests/test_desktop_reference_worker_controller.py tests/test_windows_parent_death.py
+          tests/test_desktop_reference_execution_worker.py
+          tests/test_desktop_reference_execution_controller.py
           tests/test_desktop_reference_preparation_request.py
           tests/test_desktop_reference_preparation_worker_protocol.py
           tests/test_desktop_reference_preparation_worker_harness.py
           tests/test_desktop_reference_preparation_worker_controller.py
+          tests/test_desktop_optional_engine.py tests/test_desktop_worker.py
+          tests/test_desktop_result_review.py tests/test_desktop_mesh_preview.py
+          tests/test_display_proxy.py tests/test_desktop_surface_rendering.py
+          tests/test_gpa_frame_sync.py tests/test_landmark_frame_sync.py
+          tests/test_landmark_proxy_picking.py tests/test_landmark_rotation.py
+          tests/test_desktop_landmark_editor.py tests/test_validation_progress.py
+          tests/test_reference_validation.py::test_validation_dialog_shows_first_iteration_activity_and_live_eta

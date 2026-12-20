@@ -21,14 +21,20 @@ def test_desktop_contract_freezes_safe_first_distribution_boundary() -> None:
         "requires_preinstalled_python": False,
         "default_network_access": False,
     }
-    variants = {variant["id"]: variant for variant in contract["variants"]}
-    assert variants["windows-cpu"]["bundled"] is True
-    assert variants["windows-cpu"]["release_order"] == 1
-    assert variants["windows-nvidia"]["release_order"] > 1
-    assert variants["deformetrica-reference"]["bundled"] is False
+    (reference,) = contract["variants"]
+    assert reference["id"] == "deformetrica-reference"
+    assert reference["engine"] == "deformetrica_4_3_external"
+    assert reference["release_order"] == 0
+    assert reference["bundled"] is False
+    assert reference["scientific_claim_requires_separate_validation"] is True
+    assert "modern_worker" not in contract["process_boundaries"]
+    assert "isolated process" in contract["process_boundaries"]["mesh_worker"]
     assert "engine execution unauthorized" in contract["process_boundaries"][
         "reference_preparation_worker"
     ]
+    assert "supervised external Deformetrica execution" in contract[
+        "process_boundaries"
+    ]["reference_execution_worker"]
     assert contract["data_ownership"]["uninstall_preserves_projects"] is True
 
 
