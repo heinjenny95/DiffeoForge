@@ -377,19 +377,24 @@ def _verified_bundle(run, *, require_cap, expected_scope, regional):
 
 def _snapshot_folder(guard, declared):
     """Confine a native Windows/WSL pointer to its SAME existing guarded folder."""
-    text = str(declared).replace("\\", "/").rstrip("/")
+    windows = isinstance(guard, PureWindowsPath)
+    text = str(declared)
+    if windows:
+        text = text.replace("\\", "/")
+    text = text.rstrip("/")
     name = text.rsplit("/", 1)[-1]
     if not re.fullmatch(r"best-[0-9]{4,}", name):
         raise ValueError("Accepted snapshot name is outside the guarded schema")
     folder = (guard / name).resolve()
-    expected = str(folder).replace("\\", "/")
-    aliases = {expected.casefold()}
-    windows = PureWindowsPath(expected)
-    if re.fullmatch(r"[A-Za-z]:", windows.drive):
+    expected = folder.as_posix()
+    if windows:
+        expected, text = expected.casefold(), text.casefold()
+    aliases = {expected}
+    if windows and re.fullmatch(r"[A-Za-z]:", folder.drive):
         aliases.add(
-            ("/mnt/" + windows.drive[0].lower() + "/" + "/".join(windows.parts[1:])).casefold()
+            ("/mnt/" + folder.drive[0] + "/" + "/".join(folder.parts[1:])).casefold()
         )
-    if folder.parent != guard.resolve() or text.casefold() not in aliases:
+    if folder.parent != guard.resolve() or text not in aliases:
         raise ValueError("Accepted snapshot leaves the guarded run")
     return folder
 

@@ -6,7 +6,7 @@ import json
 import pickle
 import shutil
 import xml.etree.ElementTree as ET
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import SimpleNamespace
 
 import numpy as np
@@ -831,15 +831,45 @@ def test_honest_native_cap_return_is_accepted_without_an_OptimizeResult(case):
         continuation.bundle(case.run)
 
 
+@pytest.mark.parametrize(
+    "path_type, root, alias",
+    [
+        (PureWindowsPath, "C:/Run/Guard", "/mnt/c/run/guard/best-0002"),
+        (PurePosixPath, "/Run/Guard", "/run/guard/best-0002"),
+    ],
+)
+def test_snapshot_alias_case_follows_the_host_path_flavor(path_type, root, alias):
+    class ResolvedPath(path_type):
+        # Use already resolved paths to exercise both host formats on every platform.
+        def resolve(self):
+            return self
+
+    guard = ResolvedPath(root)
+    expected = guard / "best-0002"
+    assert continuation._snapshot_folder(guard, str(expected)) == expected
+    with pytest.raises(ValueError, match="outside the guarded schema"):
+        continuation._snapshot_folder(guard, str(guard / "BEST-0002"))
+    if path_type is PureWindowsPath:
+        assert continuation._snapshot_folder(guard, alias) == expected
+    else:
+        with pytest.raises(ValueError, match="leaves the guarded run"):
+            continuation._snapshot_folder(guard, alias)
+
+
 def test_native_WSL_pointer_alias_is_confined_to_the_same_guarded_folder(case):
     path = case.run / "output/numerical-guard/best-latest.json"
     pointer = json.loads(path.read_text())
-    from pathlib import PureWindowsPath
-
-    windows = PureWindowsPath(pointer["directory"])
-    pointer["directory"] = "/mnt/" + windows.drive[0].lower() + "/" + "/".join(windows.parts[1:])
-    write_json(path, pointer)
+    native = Path(pointer["directory"])
     assert continuation.bundle(case.run)
+    if native.drive.endswith(":"):
+        pointer["directory"] = f"/mnt/{native.drive[0].lower()}/" + "/".join(native.parts[1:])
+        write_json(path, pointer)
+        assert continuation.bundle(case.run)
+    elif isinstance(native, PurePosixPath):
+        pointer["directory"] = str(native.parent.with_name("Numerical-guard") / native.name)
+        write_json(path, pointer)
+        with pytest.raises(ValueError, match="leaves the guarded run"):
+            continuation.bundle(case.run)
     pointer["directory"] = "/mnt/c/unrelated/best-0002"
     write_json(path, pointer)
     with pytest.raises(ValueError, match="leaves the guarded run"):
