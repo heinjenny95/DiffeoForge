@@ -543,6 +543,7 @@ def write_vtk_polydata(
     triangles: Sequence[Sequence[Integral]],
     *,
     title: str = "DiffeoForge surface",
+    reverse_winding: bool = False,
 ) -> Path:
     """Write deterministic, exclusive ASCII legacy VTK triangular PolyData.
 
@@ -604,6 +605,8 @@ def write_vtk_polydata(
             handle.write("\n")
         handle.write(f"POLYGONS {len(triangles)} {len(triangles) * 4}\n")
         for a, b, c in triangles:
+            if reverse_winding:
+                b, c = c, b
             handle.write(f"3 {int(a)} {int(b)} {int(c)}\n")
     return destination
 

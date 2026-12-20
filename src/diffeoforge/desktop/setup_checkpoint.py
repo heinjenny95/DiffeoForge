@@ -127,6 +127,7 @@ def restore_setup_checkpoint(
         and preview.allow_reflection == form["allow_reflection"]
         and preview.tolerance == form["tolerance"]
         and preview.max_iterations == form["max_iterations"]
+        and preview.has_current_fingerprint()
     ):
         preview = None
     reviewed = (

@@ -9,8 +9,9 @@ import pytest
 
 from diffeoforge.analysis.landmarks import LANDMARK_COLUMNS
 from diffeoforge.analysis.mesh_scaling import MeshScalingMode, mesh_scale_metrics
+from diffeoforge.analysis.procrustes import SimilarityTransform
 from diffeoforge.config import ConfigurationError
-from diffeoforge.mesh import read_vtk_polydata, sha256_file
+from diffeoforge.mesh import read_vtk_polydata, sha256_file, write_vtk_polydata
 from diffeoforge.preprocessing import (
     prepare_landmark_aligned_inputs,
     preview_landmark_alignment,
@@ -174,6 +175,124 @@ def test_procrustes_preprocessing_is_engine_independent_and_preserves_raw_meshes
     assert evidence["scaling_sensitivity"]["csv_sha256"] == sha256_file(
         sensitivity_path
     )
+
+
+@pytest.fixture
+def tetrahedra(tmp_path: Path) -> Path:
+    """Same outward-facing tetrahedron in three frames, one left-handed."""
+    vertices = np.array([[0., 0., 0.], [1., 0., 0.], [0., 2., 0.], [0., 0., 3.]])
+    triangles = ((0, 2, 1), (0, 1, 3), (1, 2, 3), (2, 0, 3))
+    rotated = vertices @ np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1]]) + [4, 2, -1]
+    with (tmp_path / "landmarks.csv").open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(LANDMARK_COLUMNS)
+        for name, points, faces in (
+            ("template.vtk", vertices, triangles),
+            ("rotated.vtk", rotated, triangles),
+            ("mirror.vtk", vertices * [-1, 1, 1], [(a, c, b) for a, b, c in triangles]),
+        ):
+            write_vtk_polydata(tmp_path / name, points, faces)
+            for index, point in enumerate(points):
+                writer.writerow((name, f"LM{index}", *point))
+    return tmp_path
+
+
+def test_nearly_singular_rotation_is_rejected_before_export() -> None:
+    with pytest.raises(ValueError, match="orthogonal"):
+        SimilarityTransform(centroid=np.zeros(3), scale=1.0, rotation=np.diag([1., 1., 1e-14]))
+
+
+@pytest.mark.parametrize("allow_reflection", [False, True])
+def test_alignment_preserves_surface_orientation(tetrahedra: Path, allow_reflection: bool) -> None:
+    landmarks = tetrahedra / "landmarks.csv"
+    originals = {path: path.read_bytes() for path in tetrahedra.glob("*.vtk")}
+    project = tetrahedra / "project"
+    cohort = prepare_landmark_aligned_inputs(
+        tetrahedra, project_directory=project, landmarks_file=landmarks,
+        allow_reflection=allow_reflection,
+    )
+    template = read_vtk_polydata(cohort.template)
+    reference = np.asarray(template.vertices)[np.asarray(template.triangles)]
+    for path in (cohort.template, *cohort.subjects):
+        source = tetrahedra / path.name
+        assert source.read_bytes() == (cohort.raw_directory / path.name).read_bytes() == (
+            originals[source]
+        )
+        aligned = read_vtk_polydata(path)
+        faces = np.asarray(aligned.vertices)[np.asarray(aligned.triangles)]
+        # Positive signed volume for this closed, outward-oriented mesh.
+        assert np.linalg.det(faces).sum() / 6 > 0
+        if not allow_reflection or path.name != "mirror.vtk":
+            assert aligned.triangles == read_vtk_polydata(source).triangles
+        else:
+            assert np.allclose(faces, reference, atol=1e-12, rtol=0)
+            # Squared Current distance with a unit-width Gaussian on face centers.
+            pair = np.concatenate((faces, reference))
+            centers = pair.mean(axis=1)
+            normals = np.cross(pair[:, 1] - pair[:, 0], pair[:, 2] - pair[:, 0]) / 2
+            normals[len(faces):] *= -1
+            distances = np.sum((centers[:, None] - centers[None, :]) ** 2, axis=2)
+            assert np.sum(np.exp(-distances) * (normals @ normals.T)) == pytest.approx(
+                0.0, abs=1e-12
+            )
+    assert prepare_landmark_aligned_inputs(
+        tetrahedra, project_directory=project, landmarks_file=landmarks,
+        allow_reflection=allow_reflection,
+    ) == cohort
+
+
+def test_old_reflection_publication_and_preview_are_not_reused(
+    tetrahedra: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = tetrahedra / "project"
+    landmarks = tetrahedra / "landmarks.csv"
+
+    def old_writer(path, vertices, triangles, *, title, reverse_winding=False):
+        return write_vtk_polydata(path, vertices, triangles, title=title)
+
+    # Recreate the old fingerprint and inverted output, including matching file hashes.
+    with monkeypatch.context() as legacy:
+        legacy.setattr("diffeoforge.preprocessing.REFLECTION_WINDING", None)
+        legacy.setattr("diffeoforge.preprocessing.write_vtk_polydata", old_writer)
+        preview = preview_landmark_alignment(
+            tetrahedra, landmarks_file=landmarks, allow_reflection=True
+        )
+        old = prepare_landmark_aligned_inputs(
+            tetrahedra, project_directory=project, landmarks_file=landmarks, allow_reflection=True
+        )
+    evidence = json.loads(old.evidence.read_bytes())
+    evidence.pop("reflection_winding", None)
+    old.evidence.write_text(json.dumps(evidence), encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="preview"):
+        prepare_landmark_aligned_inputs(
+            tetrahedra, project_directory=project, landmarks_file=landmarks, allow_reflection=True,
+            approved_preview=preview, expected_fingerprint=preview.fingerprint,
+        )
+    rebuilt = prepare_landmark_aligned_inputs(
+        tetrahedra, project_directory=project, landmarks_file=landmarks, allow_reflection=True
+    )
+    assert rebuilt.fingerprint != old.fingerprint
+    assert rebuilt.directory != old.directory
+    assert json.loads(old.evidence.read_bytes()) == evidence
+    mirrored = read_vtk_polydata(rebuilt.aligned_directory / "mirror.vtk")
+    assert mirrored.triangles == read_vtk_polydata(rebuilt.template).triangles
+
+
+def test_approved_preview_rejects_malformed_cached_reflection_settings(tetrahedra: Path) -> None:
+    project = tetrahedra / "project"
+    landmarks = tetrahedra / "landmarks.csv"
+    preview = preview_landmark_alignment(tetrahedra, landmarks_file=landmarks)
+    cohort = prepare_landmark_aligned_inputs(
+        tetrahedra, project_directory=project, landmarks_file=landmarks, approved_preview=preview
+    )
+    evidence = json.loads(cohort.evidence.read_bytes())
+    evidence["settings"] = None
+    cohort.evidence.write_text(json.dumps(evidence), encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="settings"):
+        prepare_landmark_aligned_inputs(
+            tetrahedra, project_directory=project, landmarks_file=landmarks,
+            approved_preview=preview,
+        )
 
 
 def test_procrustes_preview_is_read_only_and_binds_later_publication(

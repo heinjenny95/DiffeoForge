@@ -63,7 +63,7 @@ def _form(project, paths, landmarks, preview):
     }
 
 
-def _prepared(cohort):
+def _prepared(cohort, *, allow_reflection=False):
     project, paths, landmarks = cohort
     report = inspect_mesh_input_cohort(
         paths, landmark_csv=landmarks, cache_project=project,
@@ -72,7 +72,7 @@ def _prepared(cohort):
     preview = preview_landmark_alignment(
         paths[0].parent, template=paths[0], subject_pattern="subject-*.vtk",
         landmarks_file=landmarks, source_metadata=report.metadata,
-        source_scale_metrics=report.mesh_scale_metrics,
+        source_scale_metrics=report.mesh_scale_metrics, allow_reflection=allow_reflection,
     )
     return report, preview, _form(project, paths, landmarks, preview)
 
@@ -144,6 +144,23 @@ def test_approved_gpa_survives_restart_and_app_version_change(cohort, monkeypatc
     assert restored.preview.fingerprint == preview.fingerprint
     assert restored.reviewed_fingerprint == preview.fingerprint and restored.approved
     assert not restored.preview.alignment.mean_shape.flags.writeable
+
+
+@pytest.mark.parametrize("allow_reflection", [False, True])
+def test_changed_winding_policy_only_invalidates_reflection_previews(
+    cohort, monkeypatch, allow_reflection,
+):
+    project, paths, landmarks = cohort
+    with monkeypatch.context() as legacy:
+        legacy.setattr("diffeoforge.preprocessing.REFLECTION_WINDING", None)
+        report, preview, form = _prepared(cohort, allow_reflection=allow_reflection)
+        save_setup_checkpoint(project, form, report, preview, preview.fingerprint, True)
+    monkeypatch.setattr("diffeoforge.preprocessing.fit_landmark_guided_alignment", forbid)
+    restored = restore_setup_checkpoint(project, form, paths, landmarks)
+    assert restored.preflight == report
+    assert (restored.preview is None) == allow_reflection
+    assert (restored.reviewed_fingerprint is None) == allow_reflection
+    assert restored.approved is not allow_reflection
 
 
 @pytest.mark.parametrize("change", ["landmarks", "settings"])

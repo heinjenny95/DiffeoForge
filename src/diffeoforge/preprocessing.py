@@ -52,6 +52,7 @@ from diffeoforge.surface_io import (
 )
 
 PREPROCESSING_VERSION = "0.3"
+REFLECTION_WINDING = "preserve"
 CONVERSION_VERSION = "format-only-v1"
 DEFAULT_PROCRUSTES_TOLERANCE = 1e-10
 DEFAULT_PROCRUSTES_MAX_ITERATIONS = 100
@@ -139,6 +140,33 @@ class LandmarkAlignmentPreview:
     @property
     def scaling_label(self) -> str:
         return scaling_mode_label(self.scaling_mode)
+
+    @property
+    def settings(self) -> dict[str, object]:
+        return {
+            "scaling_mode": self.scaling_mode.value,
+            "scaling_label": self.scaling_label,
+            "target_size": self.target_size,
+            "scale_to_unit_centroid_size": self.scale_to_unit_centroid_size,
+            "allow_reflection": self.allow_reflection,
+            "tolerance": self.tolerance,
+            "max_iterations": self.max_iterations,
+        }
+
+    def has_current_fingerprint(self) -> bool:
+        """Check a saved approval against the current export policy without rerunning GPA."""
+        try:
+            return self.fingerprint == alignment_fingerprint(
+                landmark_sha256=self.landmark_sha256,
+                landmark_labels=self.landmark_labels,
+                meshes=_alignment_sources(
+                    self.source_paths, self.source_metadata, self.aligned_filenames
+                ),
+                settings=self.settings,
+                reflection_winding=REFLECTION_WINDING if self.allow_reflection else None,
+            )
+        except (AttributeError, TypeError, ValueError):
+            return False
 
     @property
     def post_vertex_centroid_sizes(self) -> tuple[float, ...]:
@@ -554,6 +582,44 @@ def prepare_existing_aligned_inputs(
             shutil.rmtree(staging, ignore_errors=True)
 
 
+def alignment_fingerprint(
+    *,
+    landmark_sha256: str,
+    landmark_labels: Sequence[str],
+    meshes: Sequence[dict[str, str]],
+    settings: dict[str, object],
+    reflection_winding: str | None = None,
+) -> str:
+    """Bind the export policy without invalidating reflection-disabled cohorts."""
+    binding = {
+        "preprocessing_version": PREPROCESSING_VERSION,
+        "landmark_sha256": landmark_sha256,
+        "landmark_labels": landmark_labels,
+        "meshes": meshes,
+        "settings": {key: value for key, value in settings.items() if key != "scaling_label"},
+    }
+    if reflection_winding is not None:
+        binding["reflection_winding"] = reflection_winding
+    return _canonical_hash(binding)
+
+
+def _alignment_sources(
+    paths: Sequence[Path],
+    metadata: Sequence[SurfaceMeshMetadata],
+    aligned_names: Sequence[str],
+) -> tuple[dict[str, str], ...]:
+    return tuple(
+        {
+            "source_filename": path.name,
+            "source_sha256": item.sha256,
+            "source_format": item.source_format,
+            "source_encoding": item.encoding,
+            "aligned_filename": aligned_name,
+        }
+        for path, item, aligned_name in zip(paths, metadata, aligned_names, strict=True)
+    )
+
+
 def preview_landmark_alignment(
     mesh_directory: Path | str,
     *,
@@ -672,21 +738,6 @@ def preview_landmark_alignment(
         raise ConfigurationError(
             "A mesh or landmark file changed while the Procrustes preview was computed"
         )
-    source_records = tuple(
-        {
-            "source_filename": path.name,
-            "source_sha256": metadata.sha256,
-            "source_format": metadata.source_format,
-            "source_encoding": metadata.encoding,
-            "aligned_filename": aligned_filename,
-        }
-        for path, metadata, aligned_filename in zip(
-            source_paths,
-            resolved_metadata,
-            aligned_filenames,
-            strict=True,
-        )
-    )
     settings = {
         "scaling_mode": selected_scaling_mode.value,
         "target_size": normalized_target_size,
@@ -695,14 +746,12 @@ def preview_landmark_alignment(
         "tolerance": float(tolerance),
         "max_iterations": int(max_iterations),
     }
-    fingerprint = _canonical_hash(
-        {
-            "preprocessing_version": PREPROCESSING_VERSION,
-            "landmark_sha256": landmark_hash,
-            "landmark_labels": labels,
-            "meshes": source_records,
-            "settings": settings,
-        }
+    fingerprint = alignment_fingerprint(
+        landmark_sha256=landmark_hash,
+        landmark_labels=labels,
+        meshes=_alignment_sources(source_paths, resolved_metadata, aligned_filenames),
+        settings=settings,
+        reflection_winding=REFLECTION_WINDING if allow_reflection else None,
     )
     return LandmarkAlignmentPreview(
         mesh_directory=directory,
@@ -742,10 +791,19 @@ def _load_existing(
         raise ConfigurationError(
             f"Existing aligned-input evidence cannot be verified: {evidence_path}: {error}"
         ) from error
-    if evidence.get("preprocessing_version") != PREPROCESSING_VERSION:
+    if (
+        not isinstance(evidence, dict)
+        or evidence.get("preprocessing_version") != PREPROCESSING_VERSION
+    ):
         raise ConfigurationError("Existing aligned-input evidence uses an unsupported version")
     if evidence.get("fingerprint") != fingerprint:
         raise ConfigurationError("Existing aligned-input directory has a different fingerprint")
+    settings = evidence.get("settings")
+    if not isinstance(settings, dict) or not isinstance(settings.get("allow_reflection"), bool):
+        raise ConfigurationError("Existing aligned-input evidence has invalid reflection settings")
+    winding = REFLECTION_WINDING if settings["allow_reflection"] else None
+    if evidence.get("reflection_winding") != winding:
+        raise ConfigurationError("Existing aligned inputs use an outdated reflection policy")
     records = evidence.get("meshes")
     if (
         not isinstance(records, list)
@@ -835,6 +893,7 @@ def _reuse_aligned_inputs(project, directory, landmarks, template, pattern, sett
     landmark_hash = sha256_file(landmarks)
     labels, _ = read_landmark_csv(landmarks, tuple(p.name for p in paths))
     names = tuple(canonical_vtk_filename(p) for p in paths)
+    winding = REFLECTION_WINDING if settings["allow_reflection"] else None
     candidates = (
         [preprocessing / f"aligned-{expected_fingerprint[:16]}"]
         if expected_fingerprint else sorted(preprocessing.glob("aligned-*"))
@@ -848,6 +907,7 @@ def _reuse_aligned_inputs(project, directory, landmarks, template, pattern, sett
             evidence = json.loads((destination / "procrustes.json").read_text(encoding="utf-8"))
             records = evidence["meshes"]
             if (evidence["preprocessing_version"] != PREPROCESSING_VERSION
+                    or evidence.get("reflection_winding") != winding
                     or {k: v for k, v in evidence["settings"].items()
                         if k != "scaling_label"} != settings
                     or evidence["landmark_source_sha256"] != landmark_hash
@@ -865,17 +925,16 @@ def _reuse_aligned_inputs(project, directory, landmarks, template, pattern, sett
                 })
             if len(source_records) != len(paths):
                 continue
-            fingerprint = _canonical_hash({
-                "preprocessing_version": PREPROCESSING_VERSION,
-                "landmark_sha256": landmark_hash, "landmark_labels": labels,
-                "meshes": tuple(source_records), "settings": settings,
-            })
+            fingerprint = alignment_fingerprint(
+                landmark_sha256=landmark_hash, landmark_labels=labels,
+                meshes=source_records, settings=settings, reflection_winding=winding,
+            )
             if (evidence["fingerprint"] != fingerprint
                     or destination.name != f"aligned-{fingerprint[:16]}"
                     or expected_fingerprint and expected_fingerprint != fingerprint
                     or evidence.get("converged") is not True):
                 raise ConfigurationError("Existing aligned-input fingerprint is inconsistent")
-        except (OSError, ValueError, KeyError, TypeError) as error:
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
             raise ConfigurationError(f"Could not verify aligned-input evidence: {error}") from error
         cohort = _load_existing(destination, fingerprint=fingerprint,
                                 source_names=tuple(p.name for p in paths), aligned_names=names)
@@ -968,6 +1027,7 @@ def prepare_landmark_aligned_inputs(
             or preview.allow_reflection != allow_reflection
             or preview.tolerance != float(tolerance)
             or preview.max_iterations != max_iterations
+            or not preview.has_current_fingerprint()
         ):
             raise ConfigurationError(
                 "The approved preview (Procrustes) does not match the requested inputs "
@@ -1003,15 +1063,7 @@ def prepare_landmark_aligned_inputs(
             strict=True,
         )
     )
-    settings = {
-        "scaling_mode": preview.scaling_mode.value,
-        "scaling_label": preview.scaling_label,
-        "target_size": preview.target_size,
-        "scale_to_unit_centroid_size": preview.scale_to_unit_centroid_size,
-        "allow_reflection": allow_reflection,
-        "tolerance": float(tolerance),
-        "max_iterations": int(max_iterations),
-    }
+    settings = preview.settings
     fingerprint = preview.fingerprint
     # A new project can reuse an exact, freshly verified publication from a
     # previous selected project. Copy evidence/bytes, never share mutable files.
@@ -1160,11 +1212,14 @@ def prepare_landmark_aligned_inputs(
                 source_scale.area_weighted_rms_radius * transform.scale
             )
             aligned_path = aligned_directory / aligned_filename
+            # SimilarityTransform enforces positive scale and an orthogonal matrix.
+            # An improper rotation reverses each face normal unless we reverse its winding.
             write_vtk_polydata(
                 aligned_path,
                 aligned_vertices,
                 geometry.triangles,
                 title=f"DiffeoForge Procrustes aligned mesh {index:04d}",
+                reverse_winding=bool(np.linalg.det(transform.rotation) < 0),
             )
             mesh_evidence.append(
                 {
@@ -1236,6 +1291,8 @@ def prepare_landmark_aligned_inputs(
             "scaling_sensitivity": sensitivity_report,
             "meshes": mesh_evidence,
         }
+        if allow_reflection:
+            evidence["reflection_winding"] = REFLECTION_WINDING
         evidence_path = temporary / "procrustes.json"
         with evidence_path.open("x", encoding="utf-8", newline="\n") as handle:
             json.dump(
