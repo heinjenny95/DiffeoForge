@@ -59,7 +59,9 @@ def coverage_suggestion(recommendation, *, required=(), declarations=(), budget=
         if len(chosen) >= minimum and nearest_distance.max() <= threshold:
             break
         chosen.append(subject)
-        np.minimum(nearest_distance, distances[:, subject.source_subject_index], out=nearest_distance)
+        np.minimum(
+            nearest_distance, distances[:, subject.source_subject_index], out=nearest_distance
+        )
     selected = [s.source_subject_index for s in chosen]
     omitted = []
     for subject in order[len(chosen) :]:

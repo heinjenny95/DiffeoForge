@@ -706,9 +706,12 @@ def _saved_successor(directory, pointer):
         child = study._read_json(manifest_path, "saved guided successor")
         guided = (child.get("attachment_comparison") or {}).get("guided") or {}
         previous = (guided.get("strategy") or {}).get("previous") or {}
-        if (guided.get("origin") != origin or not previous.get("directory")
-                or Path(previous["directory"]).resolve() != directory
-                or previous.get("manifest_sha256") != sha256_file(directory / study.STUDY_MANIFEST)):
+        if (
+            guided.get("origin") != origin
+            or not previous.get("directory")
+            or Path(previous["directory"]).resolve() != directory
+            or previous.get("manifest_sha256") != sha256_file(directory / study.STUDY_MANIFEST)
+        ):
             raise ValueError("Saved guided successor does not identify this pilot and previous fit")
     return target
 

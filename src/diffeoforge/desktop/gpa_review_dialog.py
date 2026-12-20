@@ -121,7 +121,9 @@ class GpaAlignmentReviewDialog(QDialog):
         if preview is not None:
             worst_button = QPushButton("Highest residual")
             worst_button.setObjectName("secondary")
-            worst_button.setToolTip("Select the specimen with the largest squared landmark residual.")
+            worst_button.setToolTip(
+                "Select the specimen with the largest squared landmark residual."
+            )
             worst_button.clicked.connect(self._select_highest_residual)
             controls.addWidget(worst_button)
         controls.addWidget(QLabel("View"))
@@ -228,9 +230,13 @@ class GpaAlignmentReviewDialog(QDialog):
         preview = self.preview
         if preview is None:
             mesh = self.visual.meshes[index]
-            self._detail_loader.request_operation(index, lambda: load_existing_alignment_detail(mesh))
+            self._detail_loader.request_operation(
+                index, lambda: load_existing_alignment_detail(mesh)
+            )
         else:
-            self._detail_loader.request_operation(index, lambda: load_gpa_aligned_detail(preview, index))
+            self._detail_loader.request_operation(
+                index, lambda: load_gpa_aligned_detail(preview, index)
+            )
 
     @Slot(object, object)
     def _original_loaded(self, index: object, detail: object) -> None:

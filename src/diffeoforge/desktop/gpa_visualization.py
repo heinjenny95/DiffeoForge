@@ -375,7 +375,9 @@ def _build_alignment_visual(
         sources = [(mesh.path, mesh.sha256) for mesh in wireframes]
         for path, expected_sha256 in sources:
             if sha256_file(Path(path)) != expected_sha256:
-                raise MeshPreviewError(f"Mesh changed while its alignment review was loading: {path}")
+                raise MeshPreviewError(
+                    f"Mesh changed while its alignment review was loading: {path}"
+                )
         fingerprint = hashlib.sha256(
             json.dumps(("existing-alignment-review-v1", sources)).encode("utf-8")
         ).hexdigest()

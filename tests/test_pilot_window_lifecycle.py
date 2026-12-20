@@ -9,6 +9,7 @@ def test_early_finish_activity_explains_export_instead_of_more_optimization(tmp_
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
     from test_reference_calibration_study import _project
+
     from diffeoforge.desktop.reference_calibration_dialog import ReferenceCalibrationDialog
     from diffeoforge.reference_calibration_study import create_reference_calibration_study
 

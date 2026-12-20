@@ -105,7 +105,9 @@ def test_only_new_protected_capture_preparation_extends_partial_material(tmp_pat
     assert len(old['material_selection']['source_faces']) < 12
     assert len(current['material_selection']['source_faces']) == 12
     assert current['material_selection']['inferred_patches'][0]['partial_brush_extended']
-    assert not np.isin(faces[current['material_selection']['source_faces']], current['fixed_vertex_ids']).any()
+    assert not np.isin(
+        faces[current['material_selection']['source_faces']], current['fixed_vertex_ids']
+    ).any()
     assert (tmp_path/'legacy/regional-plan.json').read_bytes() == old_bytes
 
 
