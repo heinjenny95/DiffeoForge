@@ -5,12 +5,14 @@ import json
 from pathlib import Path
 
 import pytest
+import yaml
 
 from diffeoforge.analysis.landmarks import LANDMARK_COLUMNS
 from diffeoforge.desktop.project_review import review_project
 from diffeoforge.desktop.project_setup import (
     DesktopEngine,
     ProjectSetupRequest,
+    ProjectSetupResult,
     create_project,
 )
 from diffeoforge.desktop.worker_protocol import sha256_file
@@ -117,8 +119,6 @@ def test_reference_review_exposes_data_assisted_evidence(tmp_path: Path) -> None
 
 
 def test_reference_review_shows_verified_seed_count_before_execution(tmp_path: Path) -> None:
-    import yaml
-
     setup = create_project(ProjectSetupRequest(
         mesh_directory=MESH_DIRECTORY, project_directory=tmp_path / "count",
         units="millimeter", engine=DesktopEngine.DEFORMETRICA_REFERENCE,
@@ -137,8 +137,6 @@ def test_reference_review_shows_verified_seed_count_before_execution(tmp_path: P
 
 
 def test_reference_grid_count_is_labelled_estimate_and_refreshes_with_spacing(tmp_path: Path):
-    import yaml
-
     setup = create_project(ProjectSetupRequest(
         mesh_directory=MESH_DIRECTORY, project_directory=tmp_path / "estimate",
         units="millimeter", engine=DesktopEngine.DEFORMETRICA_REFERENCE,
@@ -157,8 +155,12 @@ def test_reference_grid_count_is_labelled_estimate_and_refreshes_with_spacing(tm
     assert first.config_sha256 != second.config_sha256
 
 
-def test_reference_review_verifies_and_exposes_procrustes_evidence(tmp_path: Path) -> None:
-    setup = create_project(
+def _create_aligned_project(tmp_path: Path, monkeypatch) -> ProjectSetupResult:
+    monkeypatch.setattr(
+        "diffeoforge.desktop.project_setup.select_preferred_reference_launcher",
+        lambda: {"type": "native", "executable": "deformetrica"},
+    )
+    return create_project(
         ProjectSetupRequest(
             mesh_directory=MESH_DIRECTORY,
             project_directory=tmp_path / "aligned reference review",
@@ -172,8 +174,38 @@ def test_reference_review_verifies_and_exposes_procrustes_evidence(tmp_path: Pat
         )
     )
 
-    review = review_project(setup.config_path, setup.engine)
 
+@pytest.fixture
+def aligned_project(tmp_path: Path, monkeypatch) -> ProjectSetupResult:
+    return _create_aligned_project(tmp_path, monkeypatch)
+
+
+def test_legacy_reflections_require_regeneration_only_if_applied(tmp_path, monkeypatch):
+    with monkeypatch.context() as legacy:
+        legacy.setattr("diffeoforge.preprocessing.REFLECTION_WINDING", None)
+        setup = _create_aligned_project(tmp_path, legacy)
+    path = setup.preprocessing_report_path
+    config = yaml.safe_load(setup.config_path.read_text(encoding="utf-8"))
+    evidence = json.loads(path.read_bytes())
+    evidence.pop("reflection_winding", None)
+    for record in evidence["meshes"]:
+        record["transform"]["rotation"] = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+
+    def review():
+        path.write_text(json.dumps(evidence), encoding="utf-8")
+        config["preprocessing"]["procrustes"]["evidence_sha256"] = sha256_file(path)
+        setup.config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
+        return review_project(setup.config_path, setup.engine)
+
+    assert review().subject_count == 5
+    evidence["meshes"][0]["transform"]["rotation"][0][0] = -1
+    with pytest.raises(RuntimeError, match="recreate the reflected alignment"):
+        review()
+
+
+def test_reference_review_verifies_and_exposes_procrustes_evidence(aligned_project) -> None:
+    setup = aligned_project
+    review = review_project(setup.config_path, setup.engine)
     values = {item.label: item.value for item in review.parameters}
     assert values["Landmark alignment"] == (
         "generalized Procrustes · 3 landmarks · 6 meshes"
@@ -182,10 +214,70 @@ def test_reference_review_verifies_and_exposes_procrustes_evidence(tmp_path: Pat
     assert "reflections yes" in values["Procrustes settings"]
     assert "max. 250 iterations" in values["Procrustes settings"]
 
+
+@pytest.mark.parametrize(("change", "message"), [
+    ("removed", "missing"),
+    ("path", "evidence path"),
+    ("checksum", "checksum"),
+    ("fingerprint", "fingerprint"),
+    ("settings", "allow_reflection"),
+    ("malformed", "cannot be verified"),
+    ("nonconverged", "converged"),
+    ("mesh", "aligned mesh no longer matches"),
+    ("cohort", "different mesh cohort"),
+    ("metadata", "fingerprint"),
+])
+def test_review_rejects_unbound_gpa_evidence(aligned_project, change, message) -> None:
+    setup = aligned_project
+    config = yaml.safe_load(setup.config_path.read_text(encoding="utf-8"))
+    declaration = config["preprocessing"]["procrustes"]
     evidence_path = setup.preprocessing_report_path
     assert evidence_path is not None
     evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
-    evidence["meshes"][0]["aligned_sha256"] = "0" * 64
-    evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
-    with pytest.raises(RuntimeError, match="aligned mesh no longer matches"):
+    if change == "removed":
+        evidence_path.unlink()
+    elif change == "path":
+        declaration["evidence_file"] = "wrong-location/procrustes.json"
+    elif change == "checksum":
+        evidence_path.write_bytes(evidence_path.read_bytes() + b"\n")
+    elif change == "fingerprint":
+        # Preserve the directory prefix so a prefix-only comparison cannot catch this.
+        original = declaration["fingerprint"]
+        declaration["fingerprint"] = original[:-1] + ("1" if original[-1] == "0" else "0")
+    elif change == "settings":
+        declaration["allow_reflection"] = False
+    else:
+        if change == "mesh":
+            evidence["meshes"][0]["aligned_sha256"] = "0" * 64
+        elif change == "nonconverged":
+            evidence["converged"] = False
+        elif change == "cohort":
+            evidence["meshes"].pop()
+        elif change == "metadata":
+            evidence["landmark_labels"][0] = "changed"
+        evidence_path.write_text(
+            "{" if change == "malformed" else json.dumps(evidence), encoding="utf-8"
+        )
+        # Exercise inner consistency checks even when the file checksum is up to date.
+        declaration["evidence_sha256"] = sha256_file(evidence_path)
+    setup.config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    before = setup.report_path.read_bytes()
+    with pytest.raises(RuntimeError, match=message):
         review_project(setup.config_path, setup.engine)
+    assert setup.report_path.read_bytes() == before
+
+
+def test_selected_atlas_keeps_gpa_paths_relative_to_original_project(aligned_project) -> None:
+    setup = aligned_project
+    config = yaml.safe_load(setup.config_path.read_text(encoding="utf-8"))
+    config["input"].update(
+        directory=str(setup.template_path.parent), template=str(setup.template_path)
+    )
+    selected = setup.config_path.parent / "study" / "selected" / "atlas-calibrated.yaml"
+    selected.parent.mkdir(parents=True)
+    selected.write_text(yaml.safe_dump(config), encoding="utf-8")
+    review = review_project(selected, setup.engine)
+    assert any(item.label == "Landmark alignment" for item in review.parameters)
+    setup.preprocessing_report_path.unlink()
+    with pytest.raises(RuntimeError, match="missing"):
+        review_project(selected, setup.engine)

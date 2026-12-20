@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-import json
 import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from diffeoforge.config import ConfigurationError
+from diffeoforge.desktop.alignment_evidence import verified_procrustes_evidence
 from diffeoforge.desktop.project_setup import DesktopEngine, verified_surface_conversion_evidence
 from diffeoforge.desktop.reference_production_readiness import (
     ReferenceProductionReadiness,
@@ -18,7 +19,6 @@ from diffeoforge.desktop.reference_runtime_estimate import (
     estimate_reference_runtime,
 )
 from diffeoforge.desktop.worker_protocol import sha256_file
-from diffeoforge.mesh_scaling_contract import scaling_mode_label
 from diffeoforge.report import (
     collect_preflight,
     default_preflight_report_path,
@@ -124,128 +124,24 @@ def _reference_alignment_items(preflight) -> tuple[ReviewItem, ...]:
             "Verified VTK copies and their source checksums are recorded with the project.",
         ),)
 
-    directory = preflight.inputs.input_directory
-    evidence_path = directory / "procrustes.json"
-    if not evidence_path.exists() and directory.name == "aligned-vtk":
-        evidence_path = directory.parent / "procrustes.json"
-    if not evidence_path.exists():
-        return ()
     try:
-        evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
-        version = evidence.get("preprocessing_version")
-        settings = evidence["settings"]
-        records = evidence["meshes"]
-        labels = evidence["landmark_labels"]
-        fingerprint = evidence["fingerprint"]
-        expected_names = (
-            (preflight.inputs.cohort_template or preflight.inputs.template).name,
-            *(path.name for path in preflight.inputs.subjects),
+        alignment = verified_procrustes_evidence(
+            preflight.config_path, preflight.config, preflight.inputs,
         )
-        if version not in {"0.1", "0.2", "0.3"}:
-            raise ValueError("unsupported preprocessing evidence version")
-        if evidence.get("method") != "generalized_procrustes":
-            raise ValueError("unexpected alignment method")
-        if evidence.get("converged") is not True:
-            raise ValueError("alignment is not recorded as converged")
-        if not isinstance(fingerprint, str) or len(fingerprint) != 64:
-            raise ValueError("invalid alignment fingerprint")
-        root = directory if version == "0.1" else directory.parent
-        if version in {"0.2", "0.3"} and (
-            (root / "raw").is_symlink() or (root / "aligned-vtk").is_symlink()
-        ):
-            raise ValueError("alignment raw or aligned directory is a symbolic link")
-        prefix = root.name.removeprefix("aligned-")
-        if root.name.startswith("aligned-") and not fingerprint.startswith(prefix):
-            raise ValueError("alignment directory does not match its fingerprint")
-        if not isinstance(records, list) or tuple(
-            record.get("filename") for record in records
-        ) != expected_names:
-            raise ValueError("alignment evidence lists a different mesh cohort")
-        for record in records:
-            aligned_path = (
-                directory / record["filename"]
-                if version == "0.1"
-                else root / "aligned-vtk" / record["filename"]
-            )
-            if version in {"0.2", "0.3"} and record.get("aligned_path") != (
-                f"aligned-vtk/{record['filename']}"
-            ):
-                raise ValueError("aligned mesh path does not match its canonical filename")
-            if (
-                not aligned_path.is_file()
-                or aligned_path.is_symlink()
-                or sha256_file(aligned_path) != record.get("aligned_sha256")
-            ):
-                raise ValueError(f"aligned mesh no longer matches: {aligned_path.name}")
-            if version in {"0.2", "0.3"}:
-                source_filename = record.get("source_filename")
-                if (
-                    not isinstance(source_filename, str)
-                    or not source_filename
-                    or Path(source_filename).name != source_filename
-                    or record.get("raw_copy_path") != f"raw/{source_filename}"
-                ):
-                    raise ValueError("raw mesh path or source filename is unsafe")
-                raw_path = root / "raw" / source_filename
-                if (
-                    not raw_path.is_file()
-                    or raw_path.is_symlink()
-                    or sha256_file(raw_path) != record.get("raw_copy_sha256")
-                    or record.get("raw_copy_sha256") != record.get("source_sha256")
-                ):
-                    raise ValueError(
-                        f"raw mesh copy no longer matches: {record.get('source_filename')}"
-                    )
-        landmark_copy = root / "landmarks.csv"
-        if (
-            not landmark_copy.is_file()
-            or landmark_copy.is_symlink()
-            or sha256_file(landmark_copy) != evidence.get("landmark_copy_sha256")
-        ):
-            raise ValueError("landmark copy no longer matches its evidence")
-        if not isinstance(labels, list) or len(labels) < 3:
-            raise ValueError("fewer than three landmark labels are recorded")
-        scale = settings["scale_to_unit_centroid_size"]
-        reflection = settings["allow_reflection"]
-        tolerance = settings["tolerance"]
-        max_iterations = settings["max_iterations"]
-        if not isinstance(scale, bool) or not isinstance(reflection, bool):
-            raise ValueError("invalid Procrustes boolean settings")
-        if isinstance(tolerance, bool) or float(tolerance) <= 0:
-            raise ValueError("invalid Procrustes tolerance")
-        if (
-            isinstance(max_iterations, bool)
-            or not isinstance(max_iterations, int)
-            or max_iterations < 1
-        ):
-            raise ValueError("invalid Procrustes iteration limit")
-        scaling_label = (
-            scaling_mode_label(settings["scaling_mode"])
-            if version == "0.3"
-            else (
-                "legacy landmark-centroid-size similarity scaling"
-                if scale
-                else "legacy size-preserving landmark GPA"
-            )
-        )
-        target_size = float(settings.get("target_size", 1.0))
-        if not math.isfinite(target_size) or target_size <= 0:
-            raise ValueError("invalid Procrustes target size")
-        if version == "0.3":
-            sensitivity = evidence.get("scaling_sensitivity")
-            sensitivity_path = root / "scaling-sensitivity.csv"
-            if (
-                not isinstance(sensitivity, dict)
-                or sensitivity.get("csv_path") != sensitivity_path.name
-                or not sensitivity_path.is_file()
-                or sensitivity_path.is_symlink()
-                or sha256_file(sensitivity_path) != sensitivity.get("csv_sha256")
-            ):
-                raise ValueError("scaling-sensitivity evidence does not verify")
-    except (KeyError, OSError, TypeError, ValueError, json.JSONDecodeError) as error:
-        raise RuntimeError(
-            f"Landmark-alignment evidence cannot be verified: {evidence_path}: {error}"
-        ) from error
+    except ConfigurationError as error:
+        raise RuntimeError(str(error)) from error
+    if alignment is None:
+        return ()
+    evidence = alignment.data
+    settings = evidence["settings"]
+    version = evidence["preprocessing_version"]
+    labels = evidence["landmark_labels"]
+    records = evidence["meshes"]
+    scaling_label = alignment.scaling_label
+    target_size = float(settings.get("target_size", 1.0))
+    reflection = settings["allow_reflection"]
+    tolerance = settings["tolerance"]
+    max_iterations = settings["max_iterations"]
     return (
         ReviewItem(
             "Landmark alignment",
@@ -502,6 +398,7 @@ def _reference_review(config_path: Path, config_sha256: str) -> ProjectReviewRes
                 "candidate has been validated or approved.",
                 *(str(item) for item in calibration_plan["limitations"]),
             )
+    alignment_items = _reference_alignment_items(preflight)
     report_path = default_preflight_report_path(config_path)
     write_preflight_report(preflight, report_path, overwrite=report_path.exists())
 
@@ -659,7 +556,7 @@ def _reference_review(config_path: Path, config_sha256: str) -> ProjectReviewRes
             "Explicit acceleration and engine-execution settings for the external "
             "reference route.",
         ),
-        *_reference_alignment_items(preflight),
+        *alignment_items,
     )
     subject_points = [subject.points for subject in preflight.subjects]
     subject_faces = [subject.cells for subject in preflight.subjects]

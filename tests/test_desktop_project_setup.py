@@ -141,6 +141,30 @@ def test_existing_reference_project_reopens_without_recreating_inputs(tmp_path: 
     assert any("without recreating" in notice for notice in reopened.notices)
 
 
+def test_reopening_gpa_rechecks_evidence_instead_of_rediscovering_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "diffeoforge.desktop.project_setup.select_preferred_reference_launcher",
+        lambda: {"type": "native", "executable": "deformetrica"},
+    )
+    project = create_project(ProjectSetupRequest(
+        mesh_directory=MESH_DIRECTORY, project_directory=tmp_path / "aligned",
+        units="unitless", landmarks_file=_write_landmarks(tmp_path / "landmarks.csv"),
+    ))
+    evidence = project.preprocessing_report_path
+    assert evidence is not None
+    reopened = load_existing_reference_project(project.config_path)
+    assert reopened.preprocessing_report_path == evidence
+    original = evidence.read_bytes()
+    evidence.write_bytes(original + b"\n")
+    with pytest.raises(ConfigurationError, match="checksum"):
+        load_existing_reference_project(project.config_path)
+    evidence.unlink()
+    # A plausible-looking second copy beside the meshes cannot replace the bound report.
+    (project.template_path.parent / evidence.name).write_bytes(original)
+    with pytest.raises(ConfigurationError, match="missing"):
+        load_existing_reference_project(project.config_path)
+
+
 def test_reference_project_setup_persists_visible_parameter_selection(tmp_path: Path) -> None:
     ratios = {
         "attachment_kernel_width": 0.05,

@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from diffeoforge.preprocessing import LandmarkAlignmentPreview
 
 from diffeoforge.config import ConfigurationError, InputSummary, load_config, validate_input_paths
+from diffeoforge.desktop.alignment_evidence import verified_procrustes_evidence
 from diffeoforge.initialization import (
     SUPPORTED_UNITS,
     detect_template,
@@ -161,11 +162,9 @@ def load_existing_reference_project(config_path: Path | str) -> ProjectSetupResu
     report_path = report_candidate if report_candidate.is_file() else None
     preprocessing_report_path = verified_surface_conversion_evidence(config, inputs)
     if preprocessing_report_path is None:
-        evidence_candidate = inputs.input_directory / "procrustes.json"
-        if not evidence_candidate.is_file() and inputs.input_directory.name == "aligned-vtk":
-            evidence_candidate = inputs.input_directory.parent / "procrustes.json"
-        if evidence_candidate.is_file():
-            preprocessing_report_path = evidence_candidate
+        alignment = verified_procrustes_evidence(resolved, config, inputs)
+        if alignment is not None:
+            preprocessing_report_path = alignment.path
     return ProjectSetupResult(
         engine=DesktopEngine.DEFORMETRICA_REFERENCE,
         config_path=resolved,
