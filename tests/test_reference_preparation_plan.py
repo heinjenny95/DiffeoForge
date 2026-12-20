@@ -23,7 +23,7 @@ from diffeoforge.reference_preparation_plan import (
     render_reference_preparation_plan_html,
     write_reference_preparation_plan_report,
 )
-from diffeoforge.runs import prepare_run, verify_prepared_run
+from diffeoforge.runs import prepare_run, verify_prepared_run, verify_prepared_run_against_plan
 
 ROOT = Path(__file__).parents[1]
 WINDOWS_XML_HASHES = {
@@ -133,6 +133,27 @@ def test_reference_preparation_plan_matches_real_preparation_byte_for_byte(
         assert hashlib.sha256(payload).hexdigest() == planned["sha256"]
         if planned["kind"] == "generated":
             assert payload == planned["content_utf8"].encode("utf-8")
+
+
+def test_prepared_run_stays_bound_to_original_checkpoint_adapter(tmp_path, monkeypatch):
+    from diffeoforge import reference_checkpoint_schedule as schedule
+
+    config = _project(tmp_path) / "atlas.yaml"
+    original = plan_reference_preparation(config, run_id="adapter")
+    run = prepare_run(config, run_id="adapter")
+    before = _tree_inventory(run)
+
+    monkeypatch.setattr(schedule, "SITECUSTOMIZE", schedule.SITECUSTOMIZE + "\n# changed\n")
+    current = plan_reference_preparation(config, run_id="adapter", allow_existing_destination=True)
+    assert verify_prepared_run(run) == verify_prepared_run_against_plan(run, original)
+    with pytest.raises(ConfigurationError, match="protected_files"):
+        verify_prepared_run_against_plan(run, current)
+    assert _tree_inventory(run) == before
+
+    adapter = run / "engine/sitecustomize.py"
+    adapter.write_bytes(adapter.read_bytes() + b"# altered\n")
+    with pytest.raises(ConfigurationError, match="Protected artifact checksum mismatch"):
+        verify_prepared_run(run)
 
 
 def test_reference_plan_matches_explicit_control_point_preparation(

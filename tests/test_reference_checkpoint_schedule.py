@@ -1,8 +1,10 @@
 """Output suppression must preserve native checkpoint/final-export behavior."""
 
 import logging
+import os
 import pickle
 import sys
+import time
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -104,6 +106,55 @@ def test_interrupted_checkpoint_replacement_retains_previous_complete_state(monk
     with pytest.raises(OSError, match="disk failure"):
         estimator._dump_state_file()
     assert Path(estimator.state_file).read_bytes() == previous
+    assert not list(tmp_path.glob(".df-checkpoint-*"))
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows reader blocks file replacement")
+def test_checkpoint_replaces_after_windows_reader_closes(monkeypatch, tmp_path):
+    estimator = _adapter(monkeypatch, tmp_path)[0]()
+    estimator._dump_state_file()
+    target = Path(estimator.state_file)
+    estimator.current_iteration = 1
+    with target.open("rb") as reader:
+        monkeypatch.setattr(time, "sleep", lambda delay: reader.close())
+        estimator._dump_state_file()
+        assert reader.closed
+    assert pickle.loads(target.read_bytes())[0] == 1
+    assert estimator.state_file == str(target)
+    assert not list(tmp_path.glob(".df-checkpoint-*"))
+
+
+@pytest.mark.parametrize("winerror", [5, 32, 33, 1314, None])
+def test_checkpoint_retries_only_windows_lock_errors_and_preserves_state(
+    monkeypatch, tmp_path, winerror
+):
+    estimator = _adapter(monkeypatch, tmp_path)[0]()
+    estimator._dump_state_file()
+    target = Path(estimator.state_file)
+    previous = target.read_bytes()
+    estimator.current_iteration = 1
+    attempts, delays = [], []
+    error = PermissionError("access denied")
+    if winerror is not None:
+        error.winerror = winerror
+
+    def blocked(source, destination):
+        assert Path(destination) == target
+        assert target.read_bytes() == previous
+        attempts.append((source, Path(source).read_bytes()))
+        raise error
+
+    monkeypatch.setattr(os, "replace", blocked)
+    monkeypatch.setattr(time, "sleep", delays.append)
+    with pytest.raises(PermissionError) as caught:
+        estimator._dump_state_file()
+    assert caught.value is error
+    assert delays == ([0.01, 0.02, 0.04] if winerror in {5, 32, 33} else [])
+    assert len(attempts) == 1 + len(delays)
+    assert len(set(attempts)) == 1
+    assert pickle.loads(attempts[0][1])[0] == 1
+    assert estimator.state_file == str(target)
+    assert target.read_bytes() == previous
     assert not list(tmp_path.glob(".df-checkpoint-*"))
 
 

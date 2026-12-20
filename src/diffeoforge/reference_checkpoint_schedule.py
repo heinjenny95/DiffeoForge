@@ -26,6 +26,7 @@ SITECUSTOMIZE = '''
 import logging as _df_logging
 import os as _df_os
 import tempfile as _df_tempfile
+import time as _df_time
 from deformetrica.core.estimators.gradient_ascent import GradientAscent as _df_ga
 from deformetrica.core.model_tools.deformations.exponential import Exponential as _df_exp
 
@@ -62,7 +63,16 @@ def _df_install(estimator_type):
             original_dump(self, *args, **kwargs)
             with open(temporary, "r+b") as stream:
                 _df_os.fsync(stream.fileno())
-            _df_os.replace(temporary, target)
+            # A Windows reader can briefly block replacement of the prior checkpoint.
+            # Retry only the atomic rename of the same synchronized file.
+            for delay in (0.01, 0.02, 0.04, None):
+                try:
+                    _df_os.replace(temporary, target)
+                    break
+                except PermissionError as error:
+                    if delay is None or getattr(error, "winerror", None) not in {5, 32, 33}:
+                        raise
+                    _df_time.sleep(delay)
         finally:
             self.state_file = original_state_file
             if _df_os.path.exists(temporary):
