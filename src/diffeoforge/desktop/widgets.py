@@ -1014,6 +1014,7 @@ class _ReferenceParameterWorker(QRunnable):
         expected_shape_disparity: str,
         transforms: tuple[object, ...] | None,
         alignment_fingerprint: str | None,
+        approved_landmarks: tuple[Path, str] | None,
     ) -> None:
         super().__init__()
         self.mesh_paths = mesh_paths
@@ -1023,8 +1024,23 @@ class _ReferenceParameterWorker(QRunnable):
         self.expected_shape_disparity = expected_shape_disparity
         self.transforms = transforms
         self.alignment_fingerprint = alignment_fingerprint
+        self.approved_landmarks = approved_landmarks
+        self.landmarks_changed = False
         self.signals = _WorkerSignals()
         self.cancelled = threading.Event()
+
+    def _check_landmarks(self) -> None:
+        if self.approved_landmarks is None:
+            return
+        path, digest = self.approved_landmarks
+        try:
+            if sha256_file(path) == digest:
+                return
+        except OSError:
+            self.landmarks_changed = True
+            raise
+        self.landmarks_changed = True
+        raise ValueError("Landmarks changed since GPA approval. Review the alignment again.")
 
     def request_cancel(self) -> bool:
         if self.cancelled.is_set():
@@ -1037,6 +1053,7 @@ class _ReferenceParameterWorker(QRunnable):
         try:
             from PySide6.QtCore import QStandardPaths
 
+            self._check_landmarks()
             recommendation = recommend_reference_parameters(
                 self.mesh_paths,
                 alignment_basis=self.alignment_basis,
@@ -1053,6 +1070,7 @@ class _ReferenceParameterWorker(QRunnable):
                     (done, total, message)
                 ),
             )
+            self._check_landmarks()
         except (OSError, RuntimeError, TypeError, ValueError) as error:
             self.signals.failed.emit(str(error))
             return
@@ -4955,6 +4973,11 @@ class DiffeoForgeWindow(QMainWindow):
         self._input_preflight = report
         self._input_preflight_signature = completed_signature
         self._input_preflight_failed_signature = None
+        if (
+            self._procrustes_preview is not None
+            and report.landmark_sha256 != self._procrustes_preview.landmark_sha256
+        ):
+            self._invalidate_procrustes_preview()
         rendered = format_mesh_input_preflight(report)
         if report.blockers:
             self.input_preflight_status_label.setObjectName("statusError")
@@ -5082,6 +5105,14 @@ class DiffeoForgeWindow(QMainWindow):
             return
         self._complete_landmark_txt_import(selected_path)
 
+    def _activate_written_landmarks(self, path: Path) -> None:
+        # QLineEdit emits no textChanged signal when a writer reuses the same CSV.
+        if self.landmarks_edit.text() == str(path):
+            self._invalidate_input_preflight()
+            self._invalidate_procrustes_preview()
+        else:
+            self.landmarks_edit.setText(str(path))
+
     def _complete_landmark_txt_import(self, selected_directory: Path) -> None:
         try:
             cohort = self._current_surface_cohort()
@@ -5114,8 +5145,7 @@ class DiffeoForgeWindow(QMainWindow):
                 overwrite=overwrite,
             )
             self.landmark_count_spin.setValue(len(result.landmark_labels))
-            self.landmarks_edit.setText(str(result.csv_path))
-            self._invalidate_input_preflight()
+            self._activate_written_landmarks(result.csv_path)
             ignored = (
                 f"\n\nUnmatched TXT files ignored: {len(result.ignored_txt_files)}."
                 if result.ignored_txt_files
@@ -5168,8 +5198,7 @@ class DiffeoForgeWindow(QMainWindow):
                 overwrite=overwrite,
             )
             self.landmark_count_spin.setValue(len(result.landmark_labels))
-            self.landmarks_edit.setText(str(result.csv_path))
-            self._invalidate_input_preflight()
+            self._activate_written_landmarks(result.csv_path)
             ignored = (
                 f"\n\nUnmatched FCSV files ignored: {len(result.ignored_fcsv_files)}."
                 if result.ignored_fcsv_files
@@ -5223,8 +5252,7 @@ class DiffeoForgeWindow(QMainWindow):
                 overwrite=overwrite,
             )
             self.landmark_count_spin.setValue(len(result.landmark_labels))
-            self.landmarks_edit.setText(str(result.csv_path))
-            self._invalidate_input_preflight()
+            self._activate_written_landmarks(result.csv_path)
             ignored = (
                 f"\n\nUnmatched JSON files ignored: {len(result.ignored_json_files)}."
                 if result.ignored_json_files
@@ -5274,9 +5302,7 @@ class DiffeoForgeWindow(QMainWindow):
                 initial_landmark_count=len(session.labels), auto_advance_mesh=False,
                 correction=session)
             if dialog.exec() == QDialog.DialogCode.Accepted:
-                self.landmarks_edit.setText(str(dialog.output_path))
-                self._invalidate_input_preflight()
-                self._invalidate_procrustes_preview()
+                self._activate_written_landmarks(dialog.output_path)
                 self.status_label.setText(
                     "Corrected landmarks saved. Recheck GPA/alignment before preparing "
                     "the pilot. Previous landmark files and saved fits remain preserved.")
@@ -5322,8 +5348,7 @@ class DiffeoForgeWindow(QMainWindow):
             self.landmark_count_spin.setValue(len(dialog.labels))
             self.landmark_auto_advance_check.setChecked(dialog.auto_advance_mesh_check.isChecked())
             if result == QDialog.DialogCode.Accepted:
-                self.landmarks_edit.setText(str(dialog.output_path))
-                self._invalidate_input_preflight()
+                self._activate_written_landmarks(dialog.output_path)
         except (OSError, TypeError, ValueError, MeshPreviewError) as error:
             QMessageBox.warning(self, "Landmark placement unavailable", str(error))
 
@@ -6147,6 +6172,7 @@ class DiffeoForgeWindow(QMainWindow):
         except (OSError, TypeError, ValueError) as error:
             self._reference_parameter_analysis_failed(str(error))
             return
+        preview = self._procrustes_preview
         worker = _ReferenceParameterWorker(
             mesh_paths=paths,
             alignment_basis=alignment_basis,
@@ -6155,6 +6181,11 @@ class DiffeoForgeWindow(QMainWindow):
             expected_shape_disparity=str(self.reference_shape_disparity_combo.currentData()),
             transforms=transforms,
             alignment_fingerprint=alignment_fingerprint,
+            approved_landmarks=(
+                (preview.landmarks, preview.landmark_sha256)
+                if alignment_fingerprint is not None and preview is not None
+                else None
+            ),
         )
         worker.signals.succeeded.connect(self._reference_parameter_analysis_succeeded)
         worker.signals.failed.connect(self._reference_parameter_analysis_failed)
@@ -6295,7 +6326,11 @@ class DiffeoForgeWindow(QMainWindow):
 
     @Slot(str)
     def _reference_parameter_analysis_failed(self, message: str) -> None:
+        worker = self._worker
         self._worker = None
+        if isinstance(worker, _ReferenceParameterWorker) and worker.landmarks_changed:
+            self._invalidate_input_preflight()
+            self._invalidate_procrustes_preview()
         self._reference_recommendation = None
         self._reference_recommendation_paths = None
         self._reference_calibration_plan = None

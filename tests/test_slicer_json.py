@@ -298,7 +298,11 @@ def test_desktop_json_import_creates_and_selects_working_csv(tmp_path, monkeypat
         assert window.landmark_count_spin.value() == 3
         assert read_landmark_csv(output, ("first.ply", "second.ply"))[1].shape == (2, 3, 3)
         assert "Coordinate units: mm (UCUM)" in messages[0]
-        assert "GPA preview remains required" in messages[0]
+        assert "Declared coordinate system: LPS" in messages[0]
+        assert "no RAS/LPS or unit conversion" in messages[0]
+        assert "review GPA" in messages[0]
+        assert window._approved_procrustes_fingerprint() is None
+        assert not window.analyze_reference_parameters_button.isEnabled()
     finally:
         window.close()
         application.processEvents()
