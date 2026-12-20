@@ -15,7 +15,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal, NamedTuple
 
-from diffeoforge.config import ConfigurationError
+from diffeoforge.config import ConfigurationError, select_subject_files
 from diffeoforge.mesh import TriangleMesh, _read_vtk_polydata_bytes
 
 SUPPORTED_SURFACE_EXTENSIONS = (".vtk", ".ply", ".obj", ".stl")
@@ -59,6 +59,15 @@ def is_supported_surface_path(path: Path | str) -> bool:
     """Return whether *path* has one explicitly supported mesh extension."""
 
     return Path(path).suffix.casefold() in SUPPORTED_SURFACE_EXTENSIONS
+
+
+def surface_subjects(
+    directory: Path, pattern: str, template: Path | None
+) -> tuple[Path, ...]:
+    """Select original surfaces before any format conversion or landmark alignment."""
+    return select_subject_files(
+        directory, pattern, template=template, extensions=SUPPORTED_SURFACE_EXTENSIONS
+    )
 
 
 def canonical_vtk_filename(path: Path | str) -> str:

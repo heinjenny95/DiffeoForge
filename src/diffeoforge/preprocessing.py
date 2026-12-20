@@ -43,12 +43,12 @@ from diffeoforge.config import ConfigurationError
 from diffeoforge.initialization import detect_template, verify_alignment_sources
 from diffeoforge.mesh import sha256_file, write_vtk_polydata
 from diffeoforge.surface_io import (
-    SUPPORTED_SURFACE_EXTENSIONS,
     SurfaceMeshMetadata,
     canonical_vtk_filename,
     is_supported_surface_path,
     load_surface_mesh,
     read_surface_mesh,
+    surface_subjects,
 )
 
 PREPROCESSING_VERSION = "0.3"
@@ -322,22 +322,7 @@ def _select_inputs(
     subject_pattern: str,
 ) -> tuple[Path, tuple[Path, ...]]:
     template_path = _resolve_template(mesh_directory, template)
-    try:
-        candidates = tuple(
-            sorted(
-                path.resolve()
-                for path in mesh_directory.glob(subject_pattern)
-                if path.is_file()
-            )
-        )
-    except (OSError, ValueError) as error:
-        raise ConfigurationError(f"Invalid subject pattern {subject_pattern!r}: {error}") from error
-    subjects = tuple(
-        path
-        for path in candidates
-        if path != template_path
-        and path.suffix.casefold() in SUPPORTED_SURFACE_EXTENSIONS
-    )
+    subjects = surface_subjects(mesh_directory, subject_pattern, template_path)
     if len(subjects) < 2:
         raise ConfigurationError("Atlas estimation requires at least two subject meshes")
     cohort = (template_path, *subjects)
@@ -465,10 +450,6 @@ def prepare_existing_aligned_inputs(
     if not source_directory.is_dir():
         raise ConfigurationError(f"Mesh directory does not exist: {source_directory}")
     template_path, subjects = _select_inputs(source_directory, template, subject_pattern)
-    if any(not path.is_relative_to(source_directory) for path in subjects):
-        raise ConfigurationError(
-            "Subject pattern must not select files outside the input directory."
-        )
     source_paths = (template_path, *subjects)
     source_hashes = tuple(sha256_file(path) for path in source_paths)
     source_names = tuple(path.name for path in source_paths)

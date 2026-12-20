@@ -282,6 +282,7 @@ from diffeoforge.scientific_report import (
 from diffeoforge.surface_io import (
     SUPPORTED_SURFACE_EXTENSIONS,
     is_supported_surface_path,
+    surface_subjects,
 )
 
 _SURFACE_FILE_FILTER = (
@@ -5289,9 +5290,8 @@ class DiffeoForgeWindow(QMainWindow):
                         if self.template_edit.text().strip() else detect_template(mesh_directory))
             if template is None or not source.is_file():
                 raise ValueError("Select the existing landmark CSV and template mesh first.")
-            paths = (template, *tuple(p.resolve() for p in sorted(
-                mesh_directory.glob(self.pattern_edit.text().strip()))
-                if p.is_file() and p.resolve() != template and is_supported_surface_path(p)))
+            subjects = surface_subjects(mesh_directory, self.pattern_edit.text().strip(), template)
+            paths = (template, *subjects)
             picker = LandmarkCorrectionPicker(
                 source, paths, Path(self.project_edit.text().strip()), self)
             if picker.exec() != QDialog.DialogCode.Accepted:
@@ -5326,15 +5326,7 @@ class DiffeoForgeWindow(QMainWindow):
             )
             if template is None:
                 raise ValueError("Select an explicit template mesh first.")
-            subjects = tuple(
-                path.resolve()
-                for path in sorted(mesh_directory.glob(self.pattern_edit.text().strip()))
-                if (
-                    path.is_file()
-                    and path.resolve() != template
-                    and is_supported_surface_path(path)
-                )
-            )
+            subjects = surface_subjects(mesh_directory, self.pattern_edit.text().strip(), template)
             if not subjects:
                 raise ValueError("No subject meshes match the current file pattern.")
             dialog = LandmarkEditorDialog(
@@ -5518,18 +5510,7 @@ class DiffeoForgeWindow(QMainWindow):
         pattern = self.pattern_edit.text().strip()
         if not pattern:
             raise ValueError("Enter a subject file pattern.")
-        try:
-            subjects = tuple(
-                path.resolve()
-                for path in sorted(directory.glob(pattern))
-                if (
-                    path.is_file()
-                    and path.resolve() != template
-                    and is_supported_surface_path(path)
-                )
-            )
-        except (OSError, ValueError) as error:
-            raise ValueError(f"Invalid subject file pattern: {error}") from error
+        subjects = surface_subjects(directory, pattern, template)
         if len(subjects) < 2:
             raise ValueError(
                 "Parameter guidance requires at least two subject meshes in addition "

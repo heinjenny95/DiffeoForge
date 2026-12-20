@@ -479,6 +479,29 @@ def test_project_setup_handles_spaces_and_non_ascii_paths(tmp_path: Path) -> Non
     assert str(mesh_directory.resolve()) in result.report_path.read_text(encoding="utf-8")
 
 
+def test_project_setup_rejects_empty_subject_selection_before_cache_access(tmp_path, monkeypatch):
+    directory = tmp_path / "source"
+    directory.mkdir()
+    shutil.copyfile(MESH_DIRECTORY / "template.vtk", directory / "template.vtk")
+    (directory / "subject.vtk").mkdir()
+    (directory / "notes.txt").touch()
+    monkeypatch.setattr(
+        "diffeoforge.desktop.project_setup.select_preferred_reference_launcher",
+        lambda: {"type": "native", "executable": "deformetrica"},
+    )
+    monkeypatch.setattr(
+        "diffeoforge.mesh_inspection_cache.prime_vtk",
+        lambda *_: pytest.fail("An invalid cohort must not be cached"),
+    )
+    request = ProjectSetupRequest(
+        mesh_directory=directory, project_directory=tmp_path / "empty", units="unitless",
+        subject_pattern="*",
+    )
+    with pytest.raises(ConfigurationError, match="No subject VTK files"):
+        create_project(request)
+    assert not request.project_directory.exists()
+
+
 def test_project_setup_never_overwrites_an_existing_configuration(tmp_path: Path) -> None:
     project_directory = tmp_path / "owned"
     project_directory.mkdir()

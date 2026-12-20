@@ -40,7 +40,7 @@ from diffeoforge.report import (
     ensure_preflight_report_replaceable,
     write_preflight_report,
 )
-from diffeoforge.surface_io import is_supported_surface_path
+from diffeoforge.surface_io import surface_subjects
 
 
 class DesktopEngine(StrEnum):
@@ -601,19 +601,16 @@ def _create_reference_project(
         and gpu_probe.available
         else "cpu"
     )
-    from diffeoforge.mesh_inspection_cache import desktop_locations, prime_vtk
+    from diffeoforge.mesh_inspection_cache import desktop_locations
 
     shared, old_projects = desktop_locations()
-    prime_vtk(tuple(sorted(input_directory.glob(input_subject_pattern))),
-              (request.project_directory, shared, *old_projects))
-    if input_template is not None:
-        prime_vtk((Path(input_template),), (request.project_directory, shared, *old_projects))
     initialized = initialize_project(
         input_directory,
         units=request.units,
         config_path=config_path,
         template=input_template,
         subject_pattern=input_subject_pattern,
+        inspection_cache_roots=(request.project_directory, shared, *old_projects),
         project_name=effective_project_name,
         launcher=launcher,
         parameter_profile=request.reference_parameter_profile,
@@ -727,11 +724,7 @@ def create_project(
     convert_existing_alignment = False
     if normalized.landmarks_file is None:
         template = normalized.template or detect_template(normalized.mesh_directory)
-        selected = tuple(
-            path
-            for path in normalized.mesh_directory.glob(normalized.subject_pattern)
-            if path.is_file() and is_supported_surface_path(path)
-        )
+        selected = surface_subjects(normalized.mesh_directory, normalized.subject_pattern, template)
         if (
             (template is not None and template.suffix.casefold() != ".vtk")
             or any(path.suffix.casefold() != ".vtk" for path in selected)

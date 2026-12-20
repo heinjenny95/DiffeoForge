@@ -139,6 +139,30 @@ def _pilot_cohort_template(
     return original.resolve()
 
 
+def select_subject_files(
+    directory: Path,
+    pattern: str,
+    *,
+    template: Path | None,
+    extensions: tuple[str, ...],
+    cohort_template: Path | None = None,
+) -> tuple[Path, ...]:
+    """Resolve a mesh glob in stable order, excluding templates and non-file entries."""
+    try:
+        candidates = sorted(path.resolve() for path in directory.glob(pattern) if path.is_file())
+    except (OSError, ValueError, NotImplementedError) as error:
+        raise ConfigurationError(f"Invalid subject pattern {pattern!r}: {error}") from error
+    if any(not path.is_relative_to(directory) for path in candidates):
+        raise ConfigurationError(
+            "Subject pattern must not select files outside the input directory."
+        )
+    excluded = {template, cohort_template}
+    return tuple(
+        path for path in candidates
+        if path not in excluded and path.suffix.casefold() in extensions
+    )
+
+
 def validate_input_paths(
     config: Mapping[str, Any],
     config_path: Path | str,
@@ -183,25 +207,12 @@ def validate_input_paths(
             )
 
     pattern = input_config["subject_pattern"]
-    try:
-        candidates = sorted(
-            path.resolve() for path in input_directory.glob(pattern) if path.is_file()
-        )
-    except (OSError, ValueError) as error:
-        raise ConfigurationError(f"Invalid subject pattern {pattern!r}: {error}") from error
-
-    outside = [path for path in candidates if not path.is_relative_to(input_directory)]
-    if outside:
-        raise ConfigurationError(
-            "Subject pattern must not select files outside the input directory."
-        )
-
     cohort_template = _pilot_cohort_template(
         config, input_directory, template, initial_control_points
     )
-    subjects = tuple(
-        path for path in candidates
-        if path not in {template, cohort_template} and path.suffix.lower() == ".vtk"
+    subjects = select_subject_files(
+        input_directory, pattern, template=template, extensions=(".vtk",),
+        cohort_template=cohort_template,
     )
     if cohort_template is not None:
         plan = config["project"]["parameter_provenance"]["recommendation"]["calibration_plan"]

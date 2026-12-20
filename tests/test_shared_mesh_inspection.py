@@ -9,8 +9,11 @@ from test_preprocessing import MESH_DIRECTORY, _write_landmarks
 from diffeoforge import input_preflight as inputs
 from diffeoforge import mesh_inspection_cache as cache
 from diffeoforge import preprocessing
+from diffeoforge.config import load_config, validate_input_paths
+from diffeoforge.desktop.project_setup import ProjectSetupRequest, create_project
 from diffeoforge.mesh import sha256_file
 from diffeoforge.project_checkpoint import CheckpointUnavailable, checkpoint_directory
+from diffeoforge.surface_io import surface_subjects
 
 
 def cohort(tmp_path):
@@ -23,6 +26,51 @@ def cohort(tmp_path):
 
 def forbidden(*_a, **_kw):
     pytest.fail("A compatible saved check must not parse or inspect geometry")
+
+
+@pytest.mark.parametrize("pattern", ["*", "*.vtk", "subject*.vtk"])
+def test_desktop_and_cache_use_only_selected_mesh_files(tmp_path, monkeypatch, pattern):
+    directory = tmp_path / "source"
+    directory.mkdir()
+    (directory / "backup").mkdir()
+    (directory / "fake_mesh.vtk").mkdir()
+    (directory / "notes.txt").write_text("unrelated file", encoding="utf-8")
+    template = directory / "template.vtk"
+    first, second = directory / "subject_01.vtk", directory / "subject_02.vtk"
+    # Reverse insertion order. The template is included exactly once, even outside the glob.
+    for path in (second, first, template):
+        shutil.copyfile(MESH_DIRECTORY / path.name.replace("_", "-"), path)
+    expected = (template, first, second)
+    assert (template, *surface_subjects(directory, pattern, template)) == expected
+    primed = []
+    prime = cache.prime_vtk
+
+    def record(paths, roots):
+        primed.extend(paths)
+        prime(paths, roots)
+
+    monkeypatch.setattr(cache, "prime_vtk", record)
+    monkeypatch.setattr(
+        "diffeoforge.desktop.project_setup.select_preferred_reference_launcher",
+        lambda: {"type": "native", "executable": "deformetrica"},
+    )
+    result = create_project(ProjectSetupRequest(
+        mesh_directory=directory, project_directory=tmp_path / "project",
+        units="unitless", subject_pattern=pattern,
+        template=template if pattern == "subject*.vtk" else None,
+    ))
+    saved = validate_input_paths(load_config(result.config_path), result.config_path)
+    assert (saved.template, *saved.subjects) == expected
+    assert tuple(primed) == expected
+    assert result.subject_count == 2
+
+
+def test_surface_selection_rejects_files_outside_the_cohort(tmp_path):
+    directory = tmp_path / "source"
+    directory.mkdir()
+    (tmp_path / "external.vtk").write_bytes(b"not part of the cohort")
+    with pytest.raises(ValueError, match="outside the input directory"):
+        surface_subjects(directory, "../*.vtk", None)
 
 
 def test_new_project_and_copied_names_reuse_content_checks(tmp_path, monkeypatch):

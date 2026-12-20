@@ -196,6 +196,7 @@ def initialize_project(
     parameter_ratios: Mapping[str, float] | None = None,
     parameter_recommendation: Mapping[str, Any] | None = None,
     expected_vtk_sources: Sequence[tuple[str, str]] | None = None,
+    inspection_cache_roots: tuple[Path, ...] = (),
     preprocessing: Mapping[str, Any] | None = None,
     max_iterations: int | None = None,
     initial_step_size: float | None = None,
@@ -387,6 +388,10 @@ def initialize_project(
         }
     validate_schema(provisional)
     inputs = validate_input_paths(provisional, destination)
+    if inspection_cache_roots:
+        from diffeoforge.mesh_inspection_cache import prime_vtk
+
+        prime_vtk((inputs.template, *inputs.subjects), inspection_cache_roots)
     template_metadata, subjects = inspect_inputs(inputs)
     if expected_vtk_sources is not None:
         # inspect_inputs computes fresh hashes even when scalar mesh metadata is cached.
