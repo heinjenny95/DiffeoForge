@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-from diffeoforge.analysis.landmarks import write_landmark_csv
+from diffeoforge.analysis.landmarks import _landmark_candidates, write_landmark_csv
 from diffeoforge.config import ConfigurationError
 
 
@@ -149,9 +149,6 @@ def import_landmark_json_folder(
     is written until the entire cohort passes; original files remain untouched.
     """
 
-    source_directory = Path(json_directory).expanduser().resolve()
-    if not source_directory.is_dir():
-        raise ConfigurationError(f"Landmark JSON folder does not exist: {source_directory}")
     mesh_names = tuple(Path(mesh_file).name for mesh_file in mesh_files)
     if len(mesh_names) < 2:
         raise ConfigurationError("Landmark JSON import requires at least two meshes")
@@ -162,29 +159,7 @@ def import_landmark_json_folder(
         raise ConfigurationError(
             "Landmark JSON import requires unique mesh stems when compared case-insensitively"
         )
-    try:
-        candidates = tuple(
-            sorted(
-                (
-                    path.resolve()
-                    for path in source_directory.iterdir()
-                    if path.is_file() and path.suffix.casefold() == ".json"
-                ),
-                key=lambda path: path.name.casefold(),
-            )
-        )
-    except OSError as error:
-        raise ConfigurationError(
-            f"Could not inspect landmark JSON folder {source_directory}: {error}"
-        ) from error
-    output = Path(output_path).expanduser().resolve()
-    protected_sources = set(candidates) | {
-        Path(mesh_file).expanduser().resolve() for mesh_file in mesh_files
-    }
-    if output in protected_sources:
-        raise ConfigurationError(
-            f"Landmark CSV output must not replace a source JSON or mesh file: {output}"
-        )
+    candidates = _landmark_candidates(json_directory, "JSON")
     by_stem: dict[str, Path] = {}
     for candidate in candidates:
         name = candidate.name.casefold()
@@ -226,11 +201,12 @@ def import_landmark_json_folder(
             )
     labels = tuple(f"LM{index}" for index in range(1, count + 1))
     destination = write_landmark_csv(
-        output,
+        output_path,
         mesh_names,
         labels,
         np.stack([item.coordinates for item in parsed]),
         overwrite=overwrite,
+        protected_sources=(*candidates, *mesh_files),
     )
     selected_set = set(selected)
     return LandmarkJsonImportResult(

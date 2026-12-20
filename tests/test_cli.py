@@ -86,6 +86,21 @@ def test_package_module_can_be_imported_without_executing_cli(tmp_path: Path) ->
     assert result.stderr == ""
 
 
+def _check_import_force(capsys, args: list[str], output: Path, sources: tuple[Path, ...]) -> None:
+    canonical = output.read_bytes()
+    output.write_bytes(b"previous import")
+    assert main([*args, str(output)]) == 2
+    assert "will not be overwritten" in capsys.readouterr().err
+    assert output.read_bytes() == b"previous import"
+    assert main([*args, str(output), "--force"]) == 0
+    assert output.read_bytes() == canonical
+    for source in sources:
+        original = source.read_bytes()
+        assert main([*args, str(source), "--force"]) == 2
+        assert "must not replace a source" in capsys.readouterr().err
+        assert source.read_bytes() == original
+
+
 def test_landmark_txt_import_cli_creates_canonical_csv(capsys, tmp_path: Path) -> None:
     meshes = tmp_path / "meshes"
     txt = tmp_path / "txt"
@@ -101,17 +116,8 @@ def test_landmark_txt_import_cli_creates_canonical_csv(capsys, tmp_path: Path) -
         )
     output = tmp_path / "landmarks.csv"
 
-    return_code = main(
-        [
-            "landmarks-import-txt",
-            str(meshes),
-            str(txt),
-            "--mesh-pattern",
-            "*.ply",
-            "--output",
-            str(output),
-        ]
-    )
+    args = ["landmarks-import-txt", str(meshes), str(txt), "--mesh-pattern", "*.ply", "--output"]
+    return_code = main([*args, str(output)])
 
     captured = capsys.readouterr()
     labels, values = read_landmark_csv(output, ("first.ply", "second.ply"))
@@ -121,6 +127,7 @@ def test_landmark_txt_import_cli_creates_canonical_csv(capsys, tmp_path: Path) -
     assert values[1, 0].tolist() == [11.0, 2.0, 3.0]
     assert "Matched meshes/TXT files: 2" in captured.out
     assert "no unit conversion or sliding" in captured.out
+    _check_import_force(capsys, args, output, (txt / "first.txt", meshes / "second.ply"))
 
 
 def test_landmark_fcsv_import_cli_creates_canonical_csv(capsys, tmp_path: Path) -> None:
@@ -141,17 +148,10 @@ def test_landmark_fcsv_import_cli_creates_canonical_csv(capsys, tmp_path: Path) 
         )
     output = tmp_path / "landmarks.csv"
 
-    return_code = main(
-        [
-            "landmarks-import-fcsv",
-            str(meshes),
-            str(fcsv),
-            "--mesh-pattern",
-            "*.ply",
-            "--output",
-            str(output),
-        ]
-    )
+    args = [
+        "landmarks-import-fcsv", str(meshes), str(fcsv), "--mesh-pattern", "*.ply", "--output"
+    ]
+    return_code = main([*args, str(output)])
 
     captured = capsys.readouterr()
     labels, values = read_landmark_csv(output, ("first.ply", "second.ply"))
@@ -162,6 +162,7 @@ def test_landmark_fcsv_import_cli_creates_canonical_csv(capsys, tmp_path: Path) 
     assert "Matched meshes/FCSV files: 2" in captured.out
     assert "Declared coordinate system: LPS" in captured.out
     assert "no RAS/LPS conversion" in captured.out
+    _check_import_force(capsys, args, output, (fcsv / "first.fcsv", meshes / "second.ply"))
 
 
 def test_reference_calibration_plan_cli_exports_reproducible_methods_bundle(

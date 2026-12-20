@@ -5,6 +5,8 @@ from __future__ import annotations
 import csv
 import io
 import math
+import os
+import stat
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -320,6 +322,54 @@ def read_landmark_txt(path: Path | str) -> np.ndarray:
     return np.asarray(coordinates, dtype=np.float64)
 
 
+def _import_path_info(path: Path | str) -> tuple[Path, os.stat_result | None]:
+    """A working CSV may be new, and callers may supply mesh names just for matching."""
+
+    resolved = Path(path).expanduser().resolve()
+    try:
+        return resolved, resolved.stat()
+    except FileNotFoundError:
+        return resolved, None
+
+
+def _landmark_candidates(directory: Path | str, kind: str) -> tuple[Path, ...]:
+    """Include unmatched files in the inventory of protected originals."""
+
+    try:
+        folder = Path(directory).expanduser().resolve()
+        if not folder.is_dir():
+            raise ConfigurationError(f"Landmark {kind} folder does not exist: {folder}")
+        candidates = []
+        suffix = f".{kind.lower()}"
+        for path in folder.iterdir():
+            if path.suffix.casefold() != suffix:
+                continue
+            info = path.stat()
+            if stat.S_ISREG(info.st_mode):
+                candidates.append(path.resolve(strict=True))
+    except (OSError, RuntimeError) as error:
+        raise ConfigurationError(f"Could not inspect landmark {kind} paths: {error}") from error
+
+    return tuple(sorted(candidates, key=lambda path: path.name.casefold()))
+
+
+def _landmark_destination(path: Path | str, protected_sources: Sequence[Path | str]) -> Path:
+    """Resolve the destination once at write time and reject aliases of input files."""
+    try:
+        output, existing = _import_path_info(path)
+        for item in protected_sources:
+            source, info = _import_path_info(item)
+            if source == output or (
+                existing is not None and info is not None and os.path.samestat(existing, info)
+            ):
+                raise ConfigurationError(
+                    f"Landmark CSV output must not replace a source landmark or mesh file: {output}"
+                )
+    except (OSError, RuntimeError) as error:
+        raise ConfigurationError(f"Could not inspect landmark paths: {error}") from error
+    return output
+
+
 def import_landmark_txt_folder(
     txt_directory: Path | str,
     mesh_files: Sequence[Path | str],
@@ -334,10 +384,6 @@ def import_landmark_txt_folder(
     are reported but not interpreted. Landmark order is preserved and deterministic
     labels ``LM1`` through ``LMN`` are assigned because the tagged format has no labels.
     """
-
-    source_directory = Path(txt_directory).expanduser().resolve()
-    if not source_directory.is_dir():
-        raise ConfigurationError(f"Landmark TXT folder does not exist: {source_directory}")
 
     mesh_names = tuple(Path(mesh_file).name for mesh_file in mesh_files)
     if len(mesh_names) < 2:
@@ -354,22 +400,7 @@ def import_landmark_txt_folder(
             "Landmark TXT import requires unique mesh stems when compared case-insensitively"
         )
 
-    try:
-        txt_candidates = tuple(
-            sorted(
-                (
-                    path.resolve()
-                    for path in source_directory.iterdir()
-                    if path.is_file() and path.suffix.casefold() == ".txt"
-                ),
-                key=lambda path: path.name.casefold(),
-            )
-        )
-    except OSError as error:
-        raise ConfigurationError(
-            f"Could not inspect landmark TXT folder {source_directory}: {error}"
-        ) from error
-
+    txt_candidates = _landmark_candidates(txt_directory, "TXT")
     by_stem: dict[str, Path] = {}
     for candidate in txt_candidates:
         key = candidate.stem.casefold()
@@ -410,6 +441,7 @@ def import_landmark_txt_folder(
         labels,
         values,
         overwrite=overwrite,
+        protected_sources=(*txt_candidates, *mesh_files),
     )
     selected_set = set(selected_txt)
     return LandmarkTxtImportResult(
@@ -437,10 +469,6 @@ def import_landmark_fcsv_folder(
     preserved exactly and are never reflected or otherwise converted implicitly.
     """
 
-    source_directory = Path(fcsv_directory).expanduser().resolve()
-    if not source_directory.is_dir():
-        raise ConfigurationError(f"Landmark FCSV folder does not exist: {source_directory}")
-
     mesh_names = tuple(Path(mesh_file).name for mesh_file in mesh_files)
     if len(mesh_names) < 2:
         raise ConfigurationError("Landmark FCSV import requires at least two meshes")
@@ -456,22 +484,7 @@ def import_landmark_fcsv_folder(
             "Landmark FCSV import requires unique mesh stems when compared case-insensitively"
         )
 
-    try:
-        fcsv_candidates = tuple(
-            sorted(
-                (
-                    path.resolve()
-                    for path in source_directory.iterdir()
-                    if path.is_file() and path.suffix.casefold() == ".fcsv"
-                ),
-                key=lambda path: path.name.casefold(),
-            )
-        )
-    except OSError as error:
-        raise ConfigurationError(
-            f"Could not inspect landmark FCSV folder {source_directory}: {error}"
-        ) from error
-
+    fcsv_candidates = _landmark_candidates(fcsv_directory, "FCSV")
     by_stem: dict[str, Path] = {}
     for candidate in fcsv_candidates:
         key = candidate.stem.casefold()
@@ -523,6 +536,7 @@ def import_landmark_fcsv_folder(
         labels,
         values,
         overwrite=overwrite,
+        protected_sources=(*fcsv_candidates, *mesh_files),
     )
     selected_set = set(selected_fcsv)
     return LandmarkFcsvImportResult(
@@ -544,10 +558,10 @@ def write_landmark_csv(
     values: np.ndarray,
     *,
     overwrite: bool = False,
+    protected_sources: Sequence[Path | str] = (),
 ) -> Path:
     """Write one complete ordered landmark cohort through the atomic file boundary."""
 
-    destination = Path(path).expanduser().resolve()
     meshes = tuple(mesh_files)
     landmark_labels = tuple(labels)
     coordinates = np.asarray(values)
@@ -571,6 +585,7 @@ def write_landmark_csv(
     for mesh_index, mesh_file in enumerate(meshes):
         for landmark_index, label in enumerate(landmark_labels):
             writer.writerow((mesh_file, label, *coordinates[mesh_index, landmark_index].tolist()))
+    destination = _landmark_destination(path, protected_sources)
     try:
         write_text_safely(destination, stream.getvalue(), overwrite=overwrite)
     except FileExistsError as error:

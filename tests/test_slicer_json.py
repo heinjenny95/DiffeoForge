@@ -211,18 +211,26 @@ def test_json_folder_rejects_invalid_cohort(tmp_path, meshes):
         import_landmark_json_folder(tmp_path, meshes, tmp_path / "landmarks.csv")
 
 
-@pytest.mark.parametrize("target", ["json", "mesh"])
+@pytest.mark.parametrize("target", ["json", "mesh", "ignored", "hardlink", "symlink"])
 def test_json_import_never_overwrites_source_files_even_with_force(tmp_path, target):
     first = _write(tmp_path / "first.mrk.json")
     _write(tmp_path / "second.mrk.json")
+    ignored = tmp_path / "ignored.json"
+    ignored.write_bytes(b"unselected")
     meshes = (tmp_path / "first.ply", tmp_path / "second.ply")
     for mesh in meshes:
         mesh.write_bytes(b"source mesh")
-    output = first if target == "json" else meshes[0]
-    original = output.read_bytes()
+    output = tmp_path / "working.csv"
+    if target == "hardlink":
+        output.hardlink_to(ignored)
+    elif target == "symlink":
+        output.symlink_to(meshes[1])
+    else:
+        output = {"json": first, "mesh": meshes[0], "ignored": ignored}[target]
+    originals = {path: path.read_bytes() for path in tmp_path.iterdir()}
     with pytest.raises(ConfigurationError, match="must not replace a source"):
         import_landmark_json_folder(tmp_path, meshes, output, overwrite=True)
-    assert output.read_bytes() == original
+    assert all(path.read_bytes() == data for path, data in originals.items())
 
 
 def test_json_folder_accepts_equivalent_coded_units(tmp_path):
@@ -259,6 +267,11 @@ def test_json_cli_import_and_explicit_overwrite(tmp_path, capsys):
     assert "will not be overwritten" in capsys.readouterr().err
     assert main([*args, "--force"]) == 0
     assert read_landmark_csv(output, ("first.ply", "second.ply"))[1].shape == (2, 3, 3)
+    for source in (tmp_path / "first.mrk.json", tmp_path / "second.ply"):
+        original = source.read_bytes()
+        assert main([*args[:-1], str(source), "--force"]) == 2
+        assert "must not replace a source" in capsys.readouterr().err
+        assert source.read_bytes() == original
 
 
 @pytest.mark.parametrize("route", ["file", "folder"])

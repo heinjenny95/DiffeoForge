@@ -268,3 +268,87 @@ def test_landmark_fcsv_folder_import_rejects_mixed_coordinate_systems_without_ou
         )
 
     assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    ("suffix", "write_source", "import_folder"),
+    [
+        (".txt", _write_tagged_txt, import_landmark_txt_folder),
+        (".fcsv", _write_fcsv, import_landmark_fcsv_folder),
+    ],
+)
+@pytest.mark.parametrize("target", ["selected", "ignored", "mesh", "symlink", "hardlink"])
+def test_landmark_import_protects_all_originals_even_with_force(
+    tmp_path, monkeypatch, suffix, write_source, import_folder, target
+):
+    monkeypatch.chdir(tmp_path)
+    folder = Path("sources")
+    folder.mkdir()
+    meshes = (Path("first.ply"), Path("second.ply"))
+    points = ((1.0, 2.0, 3.0), (4.0, 5.0, 6.0), (7.0, 8.0, 9.0))
+    for mesh in meshes:
+        mesh.write_bytes(b"original mesh")
+        write_source(folder / mesh.with_suffix(suffix), points)
+    ignored = folder / f"unused{suffix}"
+    ignored.write_bytes(b"unselected landmark file")
+    selected = folder / f"second{suffix}"
+    output = Path("working.csv")
+    if target == "symlink":
+        output.symlink_to(selected)
+    elif target == "hardlink":
+        output.hardlink_to(meshes[0])
+    else:
+        output = {"selected": selected, "ignored": ignored, "mesh": meshes[1]}[target]
+    originals = {path: path.read_bytes() for path in (*folder.iterdir(), *meshes, output)}
+
+    with pytest.raises(ConfigurationError, match="must not replace a source"):
+        import_folder(folder, meshes, folder / ".." / output, overwrite=True)
+
+    assert all(path.read_bytes() == data for path, data in originals.items())
+
+
+def test_import_rechecks_output_if_a_link_appears_while_parsing(tmp_path, monkeypatch):
+    from diffeoforge.analysis import landmarks
+
+    points = ((1.0, 2.0, 3.0), (4.0, 5.0, 6.0), (7.0, 8.0, 9.0))
+    sources = [_write_tagged_txt(tmp_path / name, points) for name in ("a.txt", "b.txt")]
+    output = tmp_path / "working.csv"
+    original = sources[0].read_bytes()
+    read = landmarks.read_landmark_txt
+
+    def redirect(path):
+        if path == sources[-1]:
+            output.symlink_to(sources[0])
+        return read(path)
+
+    monkeypatch.setattr(landmarks, "read_landmark_txt", redirect)
+    with pytest.raises(ConfigurationError, match="must not replace a source"):
+        import_landmark_txt_folder(tmp_path, ("a.vtk", "b.vtk"), output, overwrite=True)
+    assert sources[0].read_bytes() == original
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_landmark_import_blocks_writes_when_mesh_identity_is_unreadable(
+    tmp_path, monkeypatch, existing
+):
+    sources = tmp_path / "sources"
+    sources.mkdir()
+    meshes = (tmp_path / "first.ply", tmp_path / "second.ply")
+    points = ((1.0, 2.0, 3.0), (4.0, 5.0, 6.0), (7.0, 8.0, 9.0))
+    for mesh in meshes:
+        mesh.write_bytes(b"mesh")
+        _write_tagged_txt(sources / mesh.with_suffix(".txt").name, points)
+    output = tmp_path / "working.csv"
+    if existing:
+        output.write_bytes(b"previous import")
+    original_stat = Path.stat
+
+    def deny_mesh_stat(path, *args, **kwargs):
+        if path == meshes[1]:
+            raise PermissionError("cannot inspect mesh")
+        return original_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", deny_mesh_stat)
+    with pytest.raises(ConfigurationError, match="cannot inspect mesh"):
+        import_landmark_txt_folder(sources, meshes, output, overwrite=True)
+    assert output.read_bytes() == b"previous import" if existing else not output.exists()
