@@ -11,10 +11,12 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 60
     env:
       OMP_NUM_THREADS: "1"
       MKL_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      QT_QPA_PLATFORM: offscreen
     strategy:
       fail-fast: false
       matrix:
@@ -30,18 +32,19 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
 
+      - name: Set up Linux rendering and multimedia
+        run: bash .github/scripts/setup-linux-qt.sh
+
       - name: Install package and development tools
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libcairo2-dev pkg-config
           python -m pip install --upgrade pip
-          python -m pip install -e ".[analysis,dev,sbom-builder]"
+          python -m pip install -e ".[analysis,desktop,dev,sbom-builder]" pymeshlab pytest-xdist
 
       - name: Lint
         run: ruff check .
 
       - name: Test
-        run: pytest
+        run: pytest -n 4 --dist loadfile
 
       - name: Build distributions
         run: python -m build
@@ -54,6 +57,11 @@ jobs:
           python -m venv "$RUNNER_TEMP/base"
           "$RUNNER_TEMP/base/bin/python" -m pip install dist/*.whl
           "$RUNNER_TEMP/base/bin/python" -I tests/test_base_cli.py
+
+      - name: Check startup without the optional desktop dependencies
+        run: |
+          "$RUNNER_TEMP/base/bin/python" -m pip install pytest
+          "$RUNNER_TEMP/base/bin/python" -m pytest tests/test_desktop_app.py::test_desktop_module_reports_a_clear_optional_dependency_error
 
   desktop:
     name: Deformetrica desktop (${{ matrix.os }})
@@ -77,15 +85,24 @@ jobs:
           python-version: "3.12"
           cache: pip
 
-      - name: Install Linux rendering build prerequisites
+      - name: Set up Linux rendering and multimedia
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libcairo2-dev pkg-config libegl1 libopengl0 libpulse0
+        run: bash .github/scripts/setup-linux-qt.sh
 
       - name: Install macOS rendering build prerequisites
         if: runner.os == 'macOS'
-        run: brew install cairo pkgconf
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          # Reuse the runner's Cairo installation. Upgrades can trigger a
+          # full source build of its dependency tree on Intel runners.
+          if ! command -v pkg-config >/dev/null; then
+            brew install pkgconf
+          fi
+          if ! pkg-config --exists cairo; then
+            brew install cairo
+          fi
+          pkg-config --modversion cairo
 
       - name: Install desktop-only wheel and test tools
         shell: bash
