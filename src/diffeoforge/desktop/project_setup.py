@@ -619,6 +619,10 @@ def _create_reference_project(
         parameter_profile=request.reference_parameter_profile,
         parameter_ratios=request.reference_parameter_ratios,
         parameter_recommendation=parameter_recommendation,
+        # Conversion already checked the originals before publishing the VTK copies.
+        expected_vtk_sources=(
+            request.existing_alignment_sources if converted is None else None
+        ),
         preprocessing=preprocessing_record,
         max_iterations=request.reference_max_iterations,
         initial_step_size=request.reference_initial_step_size,

@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 import shutil
 from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -347,6 +349,76 @@ def test_reference_project_setup_persists_data_assisted_provenance(
     assert provenance["profile"] == "data_assisted"
     assert provenance["ratios"] == recommendation.parameter_ratios
     assert provenance["recommendation"] == recommendation.provenance
+
+
+@pytest.mark.parametrize("change", ["template", "subject", "removed", "added", "renamed", "order"])
+def test_direct_vtk_setup_requires_the_exact_analyzed_cohort(tmp_path, monkeypatch, change):
+    monkeypatch.setattr(
+        "diffeoforge.desktop.project_setup.select_preferred_reference_launcher",
+        lambda: {"type": "native", "executable": "deformetrica"},
+    )
+    directory = shutil.copytree(MESH_DIRECTORY, tmp_path / "source")
+    template = directory / "template.vtk"
+    subjects = sorted(directory.glob("subject-*.vtk"))
+    recommendation = recommend_reference_parameters(
+        (template, *subjects),
+        alignment_basis="declared_gpa",
+        surface_detail_intent="balanced",
+        deformation_scale_intent="local",
+    )
+    sources = tuple((item.filename, item.sha256) for item in recommendation.observations)
+    request = ProjectSetupRequest(
+        mesh_directory=directory,
+        project_directory=tmp_path / "project",
+        units="unitless",
+        use_existing_alignment=True,
+        existing_alignment_sources=sources,
+        reference_parameter_profile="data_assisted",
+        reference_parameter_ratios=recommendation.parameter_ratios,
+        reference_parameter_recommendation=recommendation.provenance,
+    )
+    original = create_project(request)
+    assert original.subject_count == len(subjects)
+    assert original.preprocessing_report_path is None
+    before = {p: p.read_bytes() for p in (original.config_path, original.report_path)}
+    if change in {"template", "subject"}:
+        # A cached preflight and matching name, size and timestamp cannot establish identity.
+        path = template if change == "template" else subjects[-1]
+        stat = path.stat()
+        data = path.read_bytes()
+        changed = data.replace(b"0.000000000", b"0.000000001", 1)
+        assert data != changed and len(changed) == stat.st_size
+        path.write_bytes(changed)
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    elif change == "removed":
+        subjects[-1].unlink()
+    elif change == "added":
+        shutil.copyfile(subjects[-1], directory / "subject-06.vtk")
+    elif change == "renamed":
+        subjects[-1].rename(directory / "subject-06.vtk")
+    else:
+        request = replace(request, existing_alignment_sources=(sources[0], *reversed(sources[1:])))
+
+    with pytest.raises(ConfigurationError, match="changed after parameter analysis"):
+        create_project(replace(request, overwrite_existing_configuration=True, project_name="new"))
+    assert all(p.read_bytes() == data for p, data in before.items())
+
+
+def test_conversion_compares_original_sources_before_publishing_vtk(tmp_path):
+    paths, _ = _write_ply_cohort_with_landmarks(tmp_path / "ply", tmp_path / "landmarks.csv")
+    sources = tuple((path.name, sha256_file(path)) for path in paths)
+    request = ProjectSetupRequest(
+        mesh_directory=paths[0].parent,
+        project_directory=tmp_path / "project",
+        units="unitless",
+        subject_pattern="*.ply",
+        use_existing_alignment=True,
+        existing_alignment_sources=sources,
+    )
+    shutil.copyfile(paths[1], paths[2])
+    with pytest.raises(ConfigurationError, match="changed after parameter analysis"):
+        create_project(request)
+    assert not request.project_directory.exists()
 
 
 def test_reference_project_setup_rejects_tampered_calibration_plan(

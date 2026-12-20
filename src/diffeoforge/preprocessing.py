@@ -40,7 +40,7 @@ from diffeoforge.analysis.procrustes import (
 )
 from diffeoforge.atomic_io import replace_atomically
 from diffeoforge.config import ConfigurationError
-from diffeoforge.initialization import detect_template
+from diffeoforge.initialization import detect_template, verify_alignment_sources
 from diffeoforge.mesh import sha256_file, write_vtk_polydata
 from diffeoforge.surface_io import (
     SUPPORTED_SURFACE_EXTENSIONS,
@@ -472,10 +472,7 @@ def prepare_existing_aligned_inputs(
     source_paths = (template_path, *subjects)
     source_hashes = tuple(sha256_file(path) for path in source_paths)
     source_names = tuple(path.name for path in source_paths)
-    if expected_sources is not None and tuple(expected_sources) != tuple(
-        zip(source_names, source_hashes, strict=True)
-    ):
-        raise ConfigurationError("Mesh inputs changed after parameter analysis")
+    verify_alignment_sources(expected_sources, zip(source_names, source_hashes, strict=True))
     vtk_names = tuple(canonical_vtk_filename(path) for path in source_paths)
     fingerprint = _canonical_hash(_conversion_binding(source_names, source_hashes))
     root = Path(project_directory).expanduser().resolve() / "preprocessing"

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import io
 import os
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
@@ -168,6 +168,17 @@ def _header(config: Mapping[str, Any], derived_parameters: tuple[str, ...]) -> s
     return "\n".join(lines) + "\n"
 
 
+def verify_alignment_sources(
+    expected: Sequence[tuple[str, str]] | None,
+    actual: Iterable[tuple[str, str]],
+) -> None:
+    """Bind the template and every subject, in analysis order, to the reviewed inputs."""
+    if expected is not None and tuple(expected) != tuple(actual):
+        raise ConfigurationError(
+            "Mesh inputs changed after parameter analysis. Analyze the aligned meshes again."
+        )
+
+
 def initialize_project(
     mesh_directory: Path | str,
     *,
@@ -184,6 +195,7 @@ def initialize_project(
     parameter_profile: str = "recommended",
     parameter_ratios: Mapping[str, float] | None = None,
     parameter_recommendation: Mapping[str, Any] | None = None,
+    expected_vtk_sources: Sequence[tuple[str, str]] | None = None,
     preprocessing: Mapping[str, Any] | None = None,
     max_iterations: int | None = None,
     initial_step_size: float | None = None,
@@ -376,6 +388,12 @@ def initialize_project(
     validate_schema(provisional)
     inputs = validate_input_paths(provisional, destination)
     template_metadata, subjects = inspect_inputs(inputs)
+    if expected_vtk_sources is not None:
+        # inspect_inputs computes fresh hashes even when scalar mesh metadata is cached.
+        verify_alignment_sources(
+            expected_vtk_sources,
+            ((Path(mesh.path).name, mesh.sha256) for mesh in (template_metadata, *subjects)),
+        )
 
     derived: list[str] = []
     diagonal = template_metadata.bounding_box_diagonal
