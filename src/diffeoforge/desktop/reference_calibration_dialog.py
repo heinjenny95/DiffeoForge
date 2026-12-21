@@ -1996,6 +1996,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             self._thread_pool.indicator.bind_loader(loader, label)
         self._approval_checks: dict[str, QCheckBox] = {}
         self._review_buttons: dict[str, QPushButton] = {}
+        self._candidate_state_labels: dict[str, QLabel] = {}
         self._continuation_buttons: dict[str, QPushButton] = {}
         self._continuation_disclosures: dict[str, InfoDisclosure] = {}
         self._final_continuation_button: QPushButton | None = None
@@ -2514,6 +2515,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         clear(self.content_layout)
         self._approval_checks = {}
         self._review_buttons = {}
+        self._candidate_state_labels = {}
         self._continuation_buttons = {}
         self._continuation_disclosures = {}
         self._final_continuation_button = None
@@ -3231,7 +3233,6 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
 
             method_result = recommendation(self._snapshot)
             shortlist = set(method_result["best_candidates"].values())
-        self._candidate_state_labels = {}
         indexed_candidates = list(enumerate(self._snapshot.candidates, start=1))
         if method_comparison:
             indexed_candidates.sort(key=lambda pair: (

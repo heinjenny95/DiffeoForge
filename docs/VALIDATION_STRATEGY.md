@@ -26,6 +26,18 @@ parameters with the field path. The same rule applies to nested values in
 run manifests and result JSON. Existing validity limits on individual
 parameters still apply.
 
+Run `python -m pytest -q -k workflow_integration` in the desktop test environment
+to exercise the synthetic cross-stage checks.
+These checks follow an approved project through input damage and repair, resume
+an interrupted pilot, exercise competing desktop and CLI actions, and verify
+the atlas handoff, PCA, stability report and offline gallery. An included PCA
+row without an explicit visual decision remains unreviewed. A changed decision
+invalidates the report even when the PCA retains the same rows.
+
+The tests use synthetic controller outputs, Shooting endpoints and thumbnails.
+They establish evidence consistency and recovery behavior. Native optimizer,
+frozen application and installer checks require separate runs.
+
 ## 2. Numerical equivalence
 
 The frozen Deformetrica backend is the initial reference, not an unquestioned
