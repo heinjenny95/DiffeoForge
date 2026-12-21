@@ -289,10 +289,8 @@ def _cached_structural_quality(
     *, progress_callback: Callable[[PreflightInspectionProgress], None] | None = None,
     shared_cache: Path | str | None = None, cache_sources: tuple[Path, ...] = (),
 ) -> tuple[tuple[MeshMetadata, ...], tuple[PreflightMeshQuality, ...]]:
-    import hashlib
-
     from diffeoforge.mesh import inspect_vtk, sha256_file
-    from diffeoforge.mesh_quality import QUALITY_DEFINITIONS_VERSION
+    from diffeoforge.mesh_inspection_cache import vtk_key
     from diffeoforge.project_checkpoint import (
         CheckpointUnavailable,
         load_checkpoint,
@@ -309,13 +307,14 @@ def _cached_structural_quality(
         from diffeoforge.mesh_inspection_cache import vtk_check
 
         roots = (project, shared_cache, *cache_sources)
-        legacy = [vtk_check(path, sha256_file(path), roots) for _, path in paths]
+        legacy = [
+            vtk_check(path, sha256_file(path), roots, require_current=True) for _, path in paths
+        ]
         if project is not None and any(row is not None for row in legacy):
             for row in legacy:
                 if row is not None:
                     item, quality = row
-                    name = "vtk-1-" + hashlib.sha256(
-                        f"{item.sha256}:{QUALITY_DEFINITIONS_VERSION}".encode()).hexdigest()
+                    name = vtk_key(item.sha256)
                     for destination in (project, shared_cache):
                         try:
                             save_checkpoint(destination, name, (item, quality))
@@ -324,8 +323,7 @@ def _cached_structural_quality(
             result = _cached_structural_quality(inputs, project,
                                                 progress_callback=progress_callback)
             for item, observed in zip(*result, strict=True):
-                name = "vtk-1-" + hashlib.sha256(
-                    f"{item.sha256}:{QUALITY_DEFINITIONS_VERSION}".encode()).hexdigest()
+                name = vtk_key(item.sha256)
                 try:
                     save_checkpoint(shared_cache, name, (item, observed.result))
                 except (OSError, ValueError):
@@ -369,9 +367,7 @@ def _cached_structural_quality(
 
         observe("hashing")
         source_hash = sha256_file(path)
-        key = "vtk-1-" + hashlib.sha256(
-            f"{source_hash}:{QUALITY_DEFINITIONS_VERSION}".encode()
-        ).hexdigest()
+        key = vtk_key(source_hash)
         cached = None
         try:
             candidate = load_checkpoint(project, key) if project is not None else None

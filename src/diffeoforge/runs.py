@@ -55,7 +55,7 @@ from diffeoforge.config import (
     resolve_output_directory,
     validate_input_paths,
 )
-from diffeoforge.mesh import MeshMetadata, inspect_inputs, sha256_file
+from diffeoforge.mesh import MeshMetadata, inspect_inputs, inspect_vtk, sha256_file
 from diffeoforge.reference_atlas_stop import (
     ITERATION_TARGET,
     OPTIMIZER_CONVERGENCE,
@@ -574,7 +574,7 @@ def _prepare_run(
         ):
             if (Path(metadata.path).resolve() != path.resolve()
                     or metadata.bytes != path.stat().st_size
-                    or metadata.sha256 != sha256_file(path)):
+                    or metadata.sha256 != inspect_vtk(path).sha256):
                 raise ConfigurationError(f"Mesh changed since preparation preflight: {path}")
 
     from diffeoforge.reference_atlas_handoff import (
@@ -909,6 +909,20 @@ def _verify_protected_artifacts(
     run_directory: Path,
     manifest: Mapping[str, Any],
 ) -> None:
+    from diffeoforge.regional_fit import declaration, surface_names
+
+    surfaces = {row["staged_path"] for row in manifest.get("inputs", ())}
+    regional = declaration(manifest["effective_config"])
+    if regional:
+        # Verify the staged plan even when the working project has moved.
+        plan = _resolve_run_artifact(run_directory, "input/regional/plan.json", "Regional plan")
+        if not plan.is_file() or sha256_file(plan) != regional.get("sha256"):
+            raise ConfigurationError("Protected artifact checksum mismatch: regional plan")
+        try:
+            names = surface_names(_read_json_object(plan, "Regional plan"))
+        except (KeyError, TypeError) as error:
+            raise ConfigurationError("Invalid staged regional surface declaration") from error
+        surfaces.update(f"input/regional/{name}" for name in names)
     for artifact in manifest["protected_artifacts"]:
         candidate = _resolve_run_artifact(
             run_directory,
@@ -917,9 +931,17 @@ def _verify_protected_artifacts(
         )
         if not candidate.is_file():
             raise ConfigurationError(f"Protected artifact is missing: {candidate}")
+        if artifact["path"] in surfaces:
+            # A matching hash can also describe an older preparation whose
+            # validator checked only the declared polygon sizes.
+            inspect_vtk(candidate, expected_sha256=artifact["sha256"])
+            surfaces.remove(artifact["path"])
+            continue
         actual = sha256_file(candidate)
         if actual != artifact["sha256"]:
             raise ConfigurationError(f"Protected artifact checksum mismatch: {candidate}")
+    if surfaces:
+        raise ConfigurationError(f"Staged input missing from protected artifacts: {min(surfaces)}")
 
 
 def _verify_prepared_run_contents(
