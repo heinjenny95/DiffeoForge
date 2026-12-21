@@ -322,6 +322,7 @@ def _load_decisions(
     review: ModernResultReview,
     decision_review: Path | str | None,
     *,
+    expected_subjects: set[str],
     pca_cohort: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, str], tuple[str, Path, str] | None]:
     if decision_review is None:
@@ -335,7 +336,7 @@ def _load_decisions(
             return {}, None
         source = finalized.path
     else:
-        source = Path(decision_review).expanduser().resolve()
+        source = Path(decision_review).expanduser().absolute()
     if source.is_symlink() or not source.is_file():
         raise ScientificReportError(f"Decision review is missing or symbolic: {source}")
     try:
@@ -360,11 +361,15 @@ def _load_decisions(
             raise ScientificReportError("Decision review subject record is invalid")
         name = item.get("subject_name")
         decision = item.get("decision")
-        if not isinstance(name, str) or decision not in {"pass", "uncertain", "fail", "unreviewed"}:
+        if not isinstance(name, str) or decision not in ("pass", "uncertain", "fail", "unreviewed"):
             raise ScientificReportError("Decision review contains an invalid decision")
+        if name not in expected_subjects:
+            raise ScientificReportError(f"Decision review contains an unknown subject: {name}")
         if name in decisions:
             raise ScientificReportError("Decision review contains a duplicate subject")
         decisions[name] = str(decision)
+    if pca_cohort is not None and decisions != pca_cohort["decisions"]:
+        raise ScientificReportError("Decision review does not match the verified PCA cohort")
     return decisions, ("registration_qc_review", source, digest)
 
 
@@ -667,7 +672,6 @@ def _methods(
 def _claim_matrix(
     review: ModernResultReview,
     subjects: tuple[SubjectQC, ...],
-    decisions: Mapping[str, str],
     sensitivity: Mapping[str, Any] | None,
     template_robustness: Mapping[str, Any] | None,
     holdout: Mapping[str, Any] | None,
@@ -685,14 +689,14 @@ def _claim_matrix(
             review.optimizer_stop_interpretation
             or "The external engine completed; exact optimizer convergence is not established."
         )
-    reviewed = sum(value != "unreviewed" for value in decisions.values())
-    implausible = sum(value == "fail" for value in decisions.values())
-    uncertain = sum(value == "uncertain" for value in decisions.values())
+    reviewed = sum(item.researcher_decision != "unreviewed" for item in subjects)
+    implausible = sum(item.researcher_decision == "fail" for item in subjects)
+    uncertain = sum(item.researcher_decision == "uncertain" for item in subjects)
     registration_status: ClaimStatus = (
         "not_supported"
         if implausible
         else "supported"
-        if subjects and reviewed == len(subjects) and not uncertain
+        if subjects and all(item.researcher_decision == "pass" for item in subjects)
         else "partial"
     )
     sensitivity_status: ClaimStatus = "not_assessed"
@@ -833,8 +837,13 @@ def collect_scientific_atlas_report(
             pca_cohort = json.loads(manifest_bytes).get("qc_cohort")
         except (OSError, ValueError) as error:
             raise ScientificReportError("The verified PCA manifest is unreadable") from error
-    decisions, decision_source = _load_decisions(review, decision_review, pca_cohort=pca_cohort)
     residuals = _residuals(review)
+    expected_subjects = {name for name, _ in residuals}
+    if len(expected_subjects) != len(residuals):
+        raise ScientificReportError("The verified atlas contains duplicate subject identifiers")
+    decisions, decision_source = _load_decisions(
+        review, decision_review, expected_subjects=expected_subjects, pca_cohort=pca_cohort
+    )
     threshold = _inspection_threshold(tuple(value for _, value in residuals))
     ranked = sorted(residuals, key=lambda item: (-item[1], item[0].casefold()))
     subjects = tuple(
@@ -874,7 +883,6 @@ def collect_scientific_atlas_report(
     claims = _claim_matrix(
         review,
         subjects,
-        decisions,
         sensitivity,
         template_evidence,
         holdout,
