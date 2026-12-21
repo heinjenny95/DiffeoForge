@@ -113,7 +113,9 @@ def _fake_command(
     terminate_lines: bool = True,
     prefix_statements: tuple[str, ...] = (),
 ) -> tuple[str, ...]:
-    statements = ["import sys"]
+    # Match the harness handshake so the child cannot exit before the parent
+    # writes its request, even when the child is scheduled first.
+    statements = ["import sys", "sys.stdin.buffer.readline()"]
     statements.extend(prefix_statements)
     for line in lines:
         if terminate_lines:
