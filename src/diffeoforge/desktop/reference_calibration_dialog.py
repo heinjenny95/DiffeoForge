@@ -6145,6 +6145,12 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             if not record_review and not dialog.keep_as_plan_b and guided_decision is None:
                 return
             review = candidate_review_payload(dialog, candidate.candidate_id)
+            if record_review:
+                # The inspected fit may belong to a saved parent or a screening child.
+                # Do not use the foreground study or a fresh read from the save worker.
+                review["expected_revision"] = reviewed_snapshot.visual_review_revisions.get(
+                    candidate.candidate_id
+                )
             keep = dialog.keep_as_plan_b
             origin = self.study_directory
             correction = None
@@ -6153,13 +6159,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                     and not review["approved"] and not keep and not screen_parent):
                 correction = (correction_ref, review["problem_regions"][correction_ref["target"]])
 
-            def save():
-                if key[0] == "completed-stage":
-                    from diffeoforge.pilot_completed_review import save as save_completed
-
-                    if not record_review or guided_decision or preference or keep:
-                        raise ValueError("Choose a visual decision for the completed fit.")
-                    return save_completed(origin, key[2], review)
+            def save_feedback_and_preference():
                 if guided_decision is not None:
                     from diffeoforge.guided_feedback import save_feedback
 
@@ -6168,10 +6168,28 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                     from diffeoforge.reference_fit_preferences import save_inspection_preference
 
                     save_inspection_preference(root, preference)
-                if keep:
-                    return None
-                saved = (record_reference_calibration_candidate_review(root, **review)
-                         if record_review else load_reference_calibration_study(root))
+
+            def save():
+                if key[0] == "completed-stage":
+                    from diffeoforge.pilot_completed_review import save as save_completed
+
+                    if not record_review or guided_decision or preference or keep:
+                        raise ValueError("Choose a visual decision for the completed fit.")
+                    return save_completed(origin, key[2], review)
+                if keep or not record_review:
+                    save_feedback_and_preference()
+                    if keep:
+                        return None
+                    saved = load_reference_calibration_study(root)
+                else:
+                    # Check the displayed revision under the writer lock before
+                    # recording any feedback associated with this decision.
+                    before_publish = (save_feedback_and_preference
+                                      if guided_decision is not None or preference is not None
+                                      else None)
+                    saved = record_reference_calibration_candidate_review(
+                        root, before_publish=before_publish, **review
+                    )
                 if correction:
                     from diffeoforge.desktop.pilot_correction_shortcut import select_reviewed_fit
 

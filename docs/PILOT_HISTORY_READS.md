@@ -24,3 +24,17 @@ Mutation cases cover inputs, ancestor assets, journals, newly created visual
 reviews, configs, outputs and caller-owned returned metrics. Ordinary withdrawal,
 same-output retention and end-to-end completion tests remain required. No new
 optimizer, anatomical approval or scientific parameter is introduced.
+
+## Saving reviews from concurrent pilot windows
+
+The desktop keeps the revision of the candidate that was actually inspected.
+Saving locks the study directory across processes and checks the current
+candidate revision against the event and visual-review journals. Search
+extensions share the original study's visual-review journal. Decisions on
+different candidates can be saved independently. A repeat of the same
+decision leaves the chain unchanged.
+
+If another reviewer changed the same decision, reload the pilot and inspect
+the current evidence before revising it. Each journal update replaces the
+file atomically and preserves the earlier hash chain. A writer that exits
+before replacement leaves the prior journal readable.

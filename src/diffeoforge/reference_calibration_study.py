@@ -19,7 +19,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable, Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
@@ -67,6 +67,7 @@ STUDY_DIGEST = "study.sha256"
 STUDY_EVENTS = "events.jsonl"
 _REVIEW_LOCK = threading.RLock()
 _LOAD_CONTEXT = threading.local()
+_CURRENT_REVIEW = object()
 CALIBRATION_REPORT_JSON = "selected/pilot-calibration-report.json"
 CALIBRATION_REPORT_HTML = "selected/pilot-calibration-report.html"
 StudyEventCallback = Callable[[Mapping[str, object]], None]
@@ -74,6 +75,10 @@ StudyEventCallback = Callable[[Mapping[str, object]], None]
 
 class ReferenceCalibrationStudyError(ConfigurationError):
     """Raised when a calibration study is invalid or cannot progress."""
+
+
+class CandidateReviewConflict(ReferenceCalibrationStudyError):
+    """Another writer changed a viewed decision or the underlying fit."""
 
 
 class _Controller(Protocol):
@@ -205,6 +210,7 @@ class ReferenceCalibrationStudySnapshot:
     early_screening: Mapping[str, Any] = field(default_factory=dict)
     integration_tolerances: Mapping[str, float] = field(default_factory=dict)
     attachment_comparison: Mapping[str, Any] = field(default_factory=dict)
+    visual_review_revisions: Mapping[str, str] = field(default_factory=dict)
 
 
 def _normalized_search_extension_safety_limits(
@@ -379,17 +385,73 @@ def _load_events_unlocked(root: Path) -> tuple[dict[str, Any], ...]:
     return tuple(events)
 
 
-def _commit_stage_events(root, previous, additions):
-    """Append whole records atomically, retaining every byte of the verified prefix."""
+@contextmanager
+def _journal_writer(root):
+    """Lock a stable directory identity, never the journal replaced at publication."""
+    from diffeoforge.private_runs import _LeaseHeld
+
+    root = Path(root).resolve()
+    with _REVIEW_LOCK, ExitStack() as stack:
+        held = getattr(_LOAD_CONTEXT, "writers", ())
+        if root in held:
+            yield
+            return
+        if os.name == "nt":
+            from diffeoforge.run_ownership import _windows_lease
+
+            identity = root.stat()
+        else:
+            import fcntl
+
+            descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+            stack.callback(os.close, descriptor)
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                if os.name == "nt":
+                    stack.enter_context(_windows_lease(identity))
+                else:
+                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except (_LeaseHeld, BlockingIOError) as error:
+                if time.monotonic() >= deadline:
+                    raise ReferenceCalibrationStudyError(
+                        "Another process is saving this pilot. Reload and retry."
+                    ) from error
+                time.sleep(0.02)
+        _LOAD_CONTEXT.writers = (*held, root)
+        try:
+            yield
+        finally:
+            _LOAD_CONTEXT.writers = held
+
+
+@contextmanager
+def _review_writer(root):
+    """An extension owns its events and shares the first study's review chain."""
+    series_root, _ = _search_extension_series(root)
+    with _journal_writer(series_root), _journal_writer(root):
+        yield series_root
+
+
+def _publish_events(root, additions):
+    """Under the writer lock, retain the exact verified prefix, including line endings."""
     path = root / STUDY_EVENTS
-    with _REVIEW_LOCK:
-        if path.is_symlink() or previous != _load_events_unlocked(root):
+    if path.is_symlink():
+        raise ReferenceCalibrationStudyError("Redirected calibration event ledger")
+    prefix = path.read_bytes().decode("utf-8") if path.exists() else ""
+    if prefix and not prefix.endswith("\n"):
+        prefix += "\n"
+    suffix = "".join(_canonical_json(record) + "\n" for record in additions)
+    write_text_safely(path, prefix + suffix, overwrite=True)
+
+
+def _commit_stage_events(root, previous, additions):
+    """Publish a staged batch only against the chain used to construct it."""
+    with _journal_writer(root):
+        if previous != _load_events_unlocked(root):
             raise ReferenceCalibrationStudyError("Stage ledger changed during preparation")
-        prefix = path.read_bytes().decode("utf-8")
-        if not prefix.endswith("\n"):
-            prefix += "\n"
-        suffix = "".join(_canonical_json(record) + "\n" for record in additions)
-        write_text_safely(path, prefix + suffix, overwrite=True)
+        _publish_events(root, additions)
 
 
 @contextmanager
@@ -412,7 +474,7 @@ def _stage_publication(root, decision_hash):
 
 
 def _append_event(root: Path, event: str, payload: Mapping[str, object]) -> dict[str, Any]:
-    with _REVIEW_LOCK:
+    with _journal_writer(root):
         return _append_event_unlocked(root, event, payload)
 
 
@@ -430,19 +492,12 @@ def _append_event_unlocked(root: Path, event: str, payload: Mapping[str, object]
         from diffeoforge.reference_qualification_resume import validate_adaptive_start
 
         validate_adaptive_start(events, record)
-    path = root / STUDY_EVENTS
     try:
         batch = getattr(_LOAD_CONTEXT, "stage_batch", None)
         if batch is not None and batch[0] == root:
             batch[1].append(record)
             return record
-        if event == "stage_selected" and "imported_source_event_hash" not in payload:
-            _commit_stage_events(root, events, [record])
-            return record
-        with path.open("a", encoding="utf-8", newline="\n") as handle:
-            handle.write(_canonical_json(record) + "\n")
-            handle.flush()
-            os.fsync(handle.fileno())
+        _publish_events(root, [record])
     except OSError as error:
         raise ReferenceCalibrationStudyError(
             f"Could not append calibration event: {error}"
@@ -1823,6 +1878,40 @@ def _load_candidate_reviews(
     return decisions
 
 
+def _review_heads(events, stage_id):
+    """Use the completed attempt until a candidate has a review of its own."""
+    return {
+        event["candidate_id"]: event
+        for event in events
+        if event.get("stage_id") == stage_id
+        and event["event"] in {"candidate_completed", "candidate_visual_review"}
+    }
+
+
+def _review_revisions(events, stage_id, candidate_ids):
+    return {
+        key: record["event_hash"]
+        for key, record in _review_heads(events, stage_id).items()
+        if key in candidate_ids
+    }
+
+
+def _current_review(snapshot, series_root, candidate_id):
+    events = _load_events(snapshot.study_directory)
+    if any(
+        e["event"] in {"stage_prepared", "stage_selected", "study_completed"}
+        or (e.get("candidate_id") == candidate_id and e["event"] in {
+            "candidate_started", "candidate_failed", "candidate_interrupted",
+            "candidate_completed", "candidate_history_retained",
+        })
+        for e in events[getattr(snapshot, "event_count", len(events)):]
+    ):
+        raise CandidateReviewConflict("The pilot or fit changed. Reload before reviewing.")
+    records = _read_review_journal(series_root)
+    heads = _review_heads(events + records, snapshot.current_stage.stage_id)
+    return records, heads.get(candidate_id, {})
+
+
 def record_reference_calibration_candidate_review(
     study_directory: Path | str,
     *,
@@ -1835,10 +1924,20 @@ def record_reference_calibration_candidate_review(
     display_scopes: Mapping[str, str] | None = None,
     problem_regions: dict | None = None,
     cleared_region_subjects: tuple[str, ...] = (),
+    expected_revision: str | None | object = _CURRENT_REVIEW,
+    before_publish: Callable[[], None] | None = None,
 ) -> ReferenceCalibrationStudySnapshot:
-    """Persist an explicit complete visual decision before any stage selection."""
+    """Save against the inspected candidate revision, independent of other reviews.
+
+    Interactive callers supply the revision from the displayed snapshot. Direct
+    callers that omit it start from the snapshot verified at function entry.
+    """
     root = Path(study_directory).expanduser().resolve()
     snapshot = load_reference_calibration_study(root)
+    if expected_revision is _CURRENT_REVIEW:
+        expected_revision = getattr(snapshot, "visual_review_revisions", {}).get(
+            candidate_id, _CURRENT_REVIEW
+        )
     if snapshot.status == "preparation_pending":
         raise ReferenceCalibrationStudyError("Finish the recorded stage preparation before review")
     if snapshot.current_stage is None or (
@@ -1927,8 +2026,6 @@ def record_reference_calibration_candidate_review(
             or set(cleared_region_subjects) & set(regions)):
         raise ReferenceCalibrationStudyError(
             "Only explicitly cleared inspected areas may be removed")
-    from time import time_ns
-
     if snapshot.attachment_comparison.get("guided"):
         from diffeoforge.guided_feedback import region_state
 
@@ -1950,12 +2047,9 @@ def record_reference_calibration_candidate_review(
         "subject_decisions": decisions,
         "policy": "researcher_every_specimen_fit_v2",
         "problem_regions": regions,
-        "region_edit": dict(version=2, recorded_at=time_ns(),
-                            cleared=list(cleared_region_subjects)),
+        "region_edit": dict(version=2, cleared=sorted(cleared_region_subjects)),
     }
-    if display_scopes is None:
-        _append_event(root, "candidate_visual_review", payload)
-    else:
+    if display_scopes is not None:
         scopes = dict(display_scopes)
         if set(scopes) != reviewed or any(
             v not in {"preview", "original"} for v in scopes.values()
@@ -1963,14 +2057,40 @@ def record_reference_calibration_candidate_review(
             raise ReferenceCalibrationStudyError(
                 "Record the display scope of each inspected specimen"
             )
-        payload["source"].pop("config_sha256")
-        payload.update(policy="researcher_preview_bulk_v3", display_scopes=scopes)
-        series_root, _ = _search_extension_series(root)
+    with _review_writer(root) as series_root:
         path = series_root / "visual-reviews.json"
-        # Separate atomic journal: reviewing finished outputs never modifies a frozen
-        # parent event chain or competes with the engine's candidate checkpoints.
-        with _REVIEW_LOCK:
-            records = _read_review_journal(series_root)
+        records, latest = _current_review(snapshot, series_root, candidate_id)
+        # The series journal overlays the original ledger. A later original-scope
+        # decision must not be hidden behind a previously saved preview.
+        journal = display_scopes is not None or any(latest is r for r in records)
+        if journal:
+            if display_scopes is None:
+                scopes = {name: "original" for name in reviewed}
+            payload["source"].pop("config_sha256")
+            payload.update(policy="researcher_preview_bulk_v3", display_scopes=scopes)
+        repeated = (
+            latest.get("event") == "candidate_visual_review"
+            and all(latest.get(k) == v for k, v in payload.items() if k != "region_edit")
+            and latest.get("region_edit", {}).get("version") == 2
+            and sorted(latest["region_edit"]["cleared"]) == payload["region_edit"]["cleared"]
+        )
+        if (expected_revision is not _CURRENT_REVIEW
+                and expected_revision != latest.get("event_hash")
+                and (not repeated or before_publish is not None)):
+            raise CandidateReviewConflict(
+                f"The review for {candidate_id} changed. Reload the pilot and inspect it again."
+            )
+        if before_publish is not None:
+            # Guided opinions precede the QC decision but must never be written
+            # for a stale view. A fresh opinion may accompany unchanged QC.
+            before_publish()
+            records, after = _current_review(snapshot, series_root, candidate_id)
+            if after != latest:
+                raise CandidateReviewConflict("The review changed. Reload before reviewing.")
+        payload["region_edit"]["recorded_at"] = time.time_ns()
+        if not repeated and not journal:
+            _append_event(root, "candidate_visual_review", payload)
+        elif not repeated:
             record = dict(
                 payload,
                 event="candidate_visual_review",
@@ -1988,6 +2108,8 @@ def record_reference_calibration_candidate_review(
 
 def _read_review_journal(series_root: Path) -> tuple[dict[str, Any], ...]:
     path = series_root / "visual-reviews.json"
+    if path.is_symlink():
+        raise ReferenceCalibrationStudyError("Redirected pilot visual review journal")
     if not path.exists():
         return ()
     records = _read_json(path, "pilot visual review journal").get("records")
@@ -2374,6 +2496,7 @@ def _load_verified_calibration_study(
         early_screening=early_screening,
         integration_tolerances=tolerances,
         visual_reviews=visual_reviews,
+        visual_review_revisions=_review_revisions(review_events, stage.stage_id, candidate_ids),
         adaptive_search_status=next(
             (
                 event
@@ -4177,7 +4300,16 @@ def _select_and_prepare(
             raise ReferenceCalibrationStudyError("Pending final pilot decision differs")
         # Retry serialization using the same verified owner decision, never a new fit.
     else:
-        pending = _append_event(root, "stage_selected", selection_record)
+        with _review_writer(root) as series_root:
+            current = _load_events(root)
+            revisions = _review_revisions(
+                current + _read_review_journal(series_root),
+                snapshot.current_stage.stage_id, candidate_ids,
+            )
+            if (len(current) != snapshot.event_count
+                    or revisions != snapshot.visual_review_revisions):
+                raise CandidateReviewConflict("The stage evidence changed. Reload the pilot.")
+            pending = _append_event(root, "stage_selected", selection_record)
     manifest = _verify_manifest(root)
     selected_values, selected_candidates = _selected_state(_load_events(root))
     if snapshot.current_stage.order < len(snapshot.plan.stages):

@@ -556,6 +556,9 @@ class CommonProjectionDialog(QWidget):
         if review is None:
             self._refresh()
         else:
+            review["expected_revision"] = snapshot.visual_review_revisions.get(
+                candidate.candidate_id
+            )
             self._start(
                 "save",
                 "Saving your review of the original-target fit…",

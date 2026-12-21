@@ -88,7 +88,7 @@ def save(snapshot, identifier, goal):
         expected = offer(current, identifier, goal.get("reference"))
     if goal != dict(expected, decision=goal["decision"], display_scope=goal["display_scope"]):
         raise ValueError("The inspected inputs or pilot changed. Reopen the input check.")
-    with study._REVIEW_LOCK:
+    with study._journal_writer(root):
         if study._load_events(root)[-1]["event_hash"] != expected["previous_head"]:
             raise ValueError("The pilot changed. Reopen the input check.")
         study._append_event_unlocked(root, _EVENT, dict(
