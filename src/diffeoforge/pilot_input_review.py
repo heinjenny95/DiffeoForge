@@ -37,12 +37,15 @@ def _binding(snapshot, identifier, reference):
     marks = comparison_regions(snapshot, parent, reference)
     working = (guided_feedback.region_state(snapshot, identifier, target)
                if info.get("target") == target else None)
-    return dict(candidate_id=identifier, target=target,
+    binding = dict(candidate_id=identifier, target=target,
                 study_sha256=sha256_file(root / study.STUDY_MANIFEST),
                 candidate_binding=study._candidate_review_binding(owner),
                 reference_sha256=study._canonical_hash(reference),
                 marks_sha256=study._canonical_hash([marks, working]),
                 original_sha256=subject["sha256"], template_sha256=template["sha256"])
+    if identifier in snapshot.review_journal_hashes:
+        binding["review_journal_hash"] = snapshot.review_journal_hashes[identifier]
+    return binding
 
 
 def offer(snapshot, identifier, reference):
@@ -88,8 +91,12 @@ def save(snapshot, identifier, goal):
         expected = offer(current, identifier, goal.get("reference"))
     if goal != dict(expected, decision=goal["decision"], display_scope=goal["display_scope"]):
         raise ValueError("The inspected inputs or pilot changed. Reopen the input check.")
-    with study._journal_writer(root):
-        if study._load_events(root)[-1]["event_hash"] != expected["previous_head"]:
+    with study._review_writer(root) as series_root:
+        records = study._read_review_journal(series_root)
+        journal = study._review_heads(records, current.current_stage.stage_id)
+        if (study._load_events(root)[-1]["event_hash"] != expected["previous_head"]
+                or journal.get(identifier, {}).get("event_hash")
+                != expected["binding"].get("review_journal_hash")):
             raise ValueError("The pilot changed. Reopen the input check.")
         study._append_event_unlocked(root, _EVENT, dict(
             binding=expected["binding"], decision=goal["decision"],

@@ -21,6 +21,7 @@ def test_plan_b_survives_later_rejection_restore_and_requires_new_approval(tmp_p
     prior_approvals = sequence._read(root)["approved"]
     # Even an already recorded pass is not automatically reusable after restoration.
     _approve_for_test(current.study_directory, cid)
+    earlier = study.load_reference_calibration_study(current.study_directory)
     later = sequence.run_specimen_sequence(runner, action=("maybe", cid, 0))
     assert later.study_directory != current.study_directory
     assert sequence._read(root)["approved"] == prior_approvals
@@ -41,8 +42,19 @@ def test_plan_b_survives_later_rejection_restore_and_requires_new_approval(tmp_p
     assert sequence.sequence_progress(restored.study_directory)["fresh_review_required"]
     with pytest.raises(ValueError, match="explicitly approve"):
         sequence.run_specimen_sequence(runner, action=("advance", cid, 0))
-    _approve_for_test(restored.study_directory, cid)
+    names = tuple(s.filename for s in restored.plan.selected_pilot_subjects)
+    decision = dict(candidate_id=cid, approved=True, reviewed_subjects=names,
+                    subject_decisions={name: "pass" for name in names})
+    save = study.record_reference_calibration_candidate_review
+    with pytest.raises(study.CandidateReviewConflict):
+        save(restored.study_directory, **decision,
+             expected_revision=earlier.visual_review_revisions[cid])
+    assert sequence.sequence_progress(restored.study_directory)["fresh_review_required"]
+    fresh = save(restored.study_directory, **decision,
+                 expected_revision=restored.visual_review_revisions[cid])
     assert not sequence.sequence_progress(restored.study_directory)["fresh_review_required"]
+    _approve_for_test(restored.study_directory, cid)
+    assert study.load_reference_calibration_study(restored.study_directory) == fresh
 
 
 def test_maybe_does_not_record_qc_and_fallback_survives_failed_preparation(tmp_path, monkeypatch):

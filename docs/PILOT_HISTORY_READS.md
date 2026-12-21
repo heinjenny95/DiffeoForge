@@ -32,7 +32,10 @@ Saving locks the study directory across processes and checks the current
 candidate revision against the event and visual-review journals. Search
 extensions share the original study's visual-review journal. Decisions on
 different candidates can be saved independently. A repeat of the same
-decision leaves the chain unchanged.
+decision leaves the chain unchanged while the evidence is unchanged.
+Restoring Plan B or checking input alignment changes the review revision.
+The next explicit decision is recorded even if the verdict is the same.
+An older window cannot supply that new decision.
 
 If another reviewer changed the same decision, reload the pilot and inspect
 the current evidence before revising it. Each journal update replaces the

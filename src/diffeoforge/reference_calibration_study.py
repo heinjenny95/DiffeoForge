@@ -211,6 +211,7 @@ class ReferenceCalibrationStudySnapshot:
     integration_tolerances: Mapping[str, float] = field(default_factory=dict)
     attachment_comparison: Mapping[str, Any] = field(default_factory=dict)
     visual_review_revisions: Mapping[str, str] = field(default_factory=dict)
+    review_journal_hashes: Mapping[str, str] = field(default_factory=dict)
 
 
 def _normalized_search_extension_safety_limits(
@@ -1888,12 +1889,35 @@ def _review_heads(events, stage_id):
     }
 
 
-def _review_revisions(events, stage_id, candidate_ids):
-    return {
-        key: record["event_hash"]
-        for key, record in _review_heads(events, stage_id).items()
-        if key in candidate_ids
+def _review_state(root, events, records, stage_id, candidate_ids):
+    """Keep the saved decision separate from the revision a reviewer must see."""
+    journal = _review_heads(records, stage_id)
+    hashes = {
+        key: record["event_hash"] for key, record in journal.items() if key in candidate_ids
     }
+    heads = dict(journal)
+    revisions = dict(hashes)
+    # An intervening input inspection needs a new, explicit fit decision.
+    # Journal decisions are ordered against that inspection by its recorded hash.
+    for event in events:
+        if event["event"] == "guided_input_review":
+            binding = event.get("binding") or {}
+            key = binding.get("candidate_id")
+            if key in revisions and binding.get("review_journal_hash") == hashes.get(key):
+                revisions[key] = event["event_hash"]
+        elif (event.get("stage_id") == stage_id
+              and event["event"] in {"candidate_completed", "candidate_visual_review"}):
+            key = event["candidate_id"]
+            if key in candidate_ids and key not in journal:
+                heads[key] = event
+                revisions[key] = event["event_hash"]
+    if "fit-specimen" in revisions:
+        from diffeoforge.reference_sequential_fit import pending_review_revision
+
+        pending = pending_review_revision(root, "fit-specimen", events + records)
+        if pending:
+            revisions["fit-specimen"] = pending
+    return heads, revisions, hashes
 
 
 def _current_review(snapshot, series_root, candidate_id):
@@ -1908,8 +1932,10 @@ def _current_review(snapshot, series_root, candidate_id):
     ):
         raise CandidateReviewConflict("The pilot or fit changed. Reload before reviewing.")
     records = _read_review_journal(series_root)
-    heads = _review_heads(events + records, snapshot.current_stage.stage_id)
-    return records, heads.get(candidate_id, {})
+    heads, revisions, _ = _review_state(
+        snapshot.study_directory, events, records, snapshot.current_stage.stage_id, {candidate_id}
+    )
+    return records, heads.get(candidate_id, {}), revisions.get(candidate_id)
 
 
 def record_reference_calibration_candidate_review(
@@ -2059,7 +2085,7 @@ def record_reference_calibration_candidate_review(
             )
     with _review_writer(root) as series_root:
         path = series_root / "visual-reviews.json"
-        records, latest = _current_review(snapshot, series_root, candidate_id)
+        records, latest, revision = _current_review(snapshot, series_root, candidate_id)
         # The series journal overlays the original ledger. A later original-scope
         # decision must not be hidden behind a previously saved preview.
         journal = display_scopes is not None or any(latest is r for r in records)
@@ -2070,12 +2096,13 @@ def record_reference_calibration_candidate_review(
             payload.update(policy="researcher_preview_bulk_v3", display_scopes=scopes)
         repeated = (
             latest.get("event") == "candidate_visual_review"
+            and revision == latest["event_hash"]
             and all(latest.get(k) == v for k, v in payload.items() if k != "region_edit")
             and latest.get("region_edit", {}).get("version") == 2
             and sorted(latest["region_edit"]["cleared"]) == payload["region_edit"]["cleared"]
         )
         if (expected_revision is not _CURRENT_REVIEW
-                and expected_revision != latest.get("event_hash")
+                and expected_revision != revision
                 and (not repeated or before_publish is not None)):
             raise CandidateReviewConflict(
                 f"The review for {candidate_id} changed. Reload the pilot and inspect it again."
@@ -2084,8 +2111,8 @@ def record_reference_calibration_candidate_review(
             # Guided opinions precede the QC decision but must never be written
             # for a stale view. A fresh opinion may accompany unchanged QC.
             before_publish()
-            records, after = _current_review(snapshot, series_root, candidate_id)
-            if after != latest:
+            records, after, current_revision = _current_review(snapshot, series_root, candidate_id)
+            if after != latest or current_revision != revision:
                 raise CandidateReviewConflict("The review changed. Reload before reviewing.")
         payload["region_edit"]["recorded_at"] = time.time_ns()
         if not repeated and not journal:
@@ -2448,10 +2475,14 @@ def _load_verified_calibration_study(
         ]
     series_root, _ = _search_extension_series(root)
     candidate_ids = {c.candidate_id for c in candidate_states}
-    review_events = events + tuple(
+    journal = tuple(
         r
         for r in (_read_review_journal(series_root) if _restore_reviews else ())
         if r.get("stage_id") == stage.stage_id and r.get("candidate_id") in candidate_ids
+    )
+    review_events = events + journal
+    _, revisions, journal_hashes = _review_state(
+        root, events, journal, stage.stage_id, candidate_ids
     )
     visual_reviews = (
         _load_candidate_reviews(review_events, stage.stage_id, candidate_states)
@@ -2496,7 +2527,8 @@ def _load_verified_calibration_study(
         early_screening=early_screening,
         integration_tolerances=tolerances,
         visual_reviews=visual_reviews,
-        visual_review_revisions=_review_revisions(review_events, stage.stage_id, candidate_ids),
+        visual_review_revisions=revisions,
+        review_journal_hashes=journal_hashes,
         adaptive_search_status=next(
             (
                 event
@@ -4302,8 +4334,8 @@ def _select_and_prepare(
     else:
         with _review_writer(root) as series_root:
             current = _load_events(root)
-            revisions = _review_revisions(
-                current + _read_review_journal(series_root),
+            _, revisions, _ = _review_state(
+                root, current, _read_review_journal(series_root),
                 snapshot.current_stage.stage_id, candidate_ids,
             )
             if (len(current) != snapshot.event_count
