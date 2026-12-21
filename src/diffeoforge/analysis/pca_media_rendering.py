@@ -7,6 +7,8 @@ import vtk
 from PIL import Image
 from vtk.util.numpy_support import numpy_to_vtk, vtk_to_numpy
 
+from diffeoforge.analysis.pca_topology import SurfaceTopology
+
 VIEWS = (
     ("XY · +Z", (0, 0, 1), (0, 1, 0)),
     ("XY · −Z", (0, 0, -1), (0, 1, 0)),
@@ -38,6 +40,10 @@ def points(mesh):
 
 def faces(mesh):
     return vtk_to_numpy(mesh.GetPolys().GetConnectivityArray()).reshape(-1, 3)
+
+
+def topology(mesh):
+    return SurfaceTopology(mesh.GetNumberOfPoints(), faces(mesh))
 
 
 def with_points(mesh, values):
