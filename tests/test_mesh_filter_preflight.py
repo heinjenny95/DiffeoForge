@@ -104,7 +104,8 @@ def test_cancel_during_probe_stops_before_a_candidate_is_started(tmp_path, monke
     controller = Mock(side_effect=_CompletedController)
     runner, _ = _runner(tmp_path, monkeypatch, controller=controller)
 
-    def cancel():
+    def cancel(*, include_architecture):
+        assert include_architecture is False
         runner.request_cancel()
         assert current_cancellation()()
         raise InterruptedError("Cancelled")
@@ -125,7 +126,7 @@ def test_success_expires_and_worker_or_metadata_changes_force_a_live_check(
     probe.return_value = {}
     assert study._mesh_filters_ready(runner)
     assert study._mesh_filters_ready(runner)
-    probe.assert_called_once_with()
+    probe.assert_called_once_with(include_architecture=False)
     clock.return_value += study._FILTER_PREFLIGHT_SECONDS
     assert study._mesh_filters_ready(runner)
     assert probe.call_count == 2
@@ -140,7 +141,7 @@ def test_success_expires_and_worker_or_metadata_changes_force_a_live_check(
 
 def test_cancel_after_last_filter_does_not_cache_success(tmp_path, probe):
     runner = study.ReferenceCalibrationStudyRunner(tmp_path)
-    probe.side_effect = runner.request_cancel
+    probe.side_effect = lambda **kwargs: runner.request_cancel()
     assert not study._mesh_filters_ready(runner)
     probe.side_effect = RuntimeError("Reinstall DiffeoForge")
     with pytest.raises(RuntimeError, match="Reinstall DiffeoForge"):

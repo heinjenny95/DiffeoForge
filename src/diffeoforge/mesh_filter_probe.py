@@ -67,7 +67,6 @@ def _check_filters() -> dict:
     return {
         "schema_version": "0.1",
         "status": "passed",
-        "architecture": platform.machine(),
         "pymeshlab_version": version,
         "distances": distances.tolist(),
         "closed_intersections": 0,
@@ -77,10 +76,13 @@ def _check_filters() -> dict:
     }
 
 
-def verify_mesh_filters() -> dict:
+def verify_mesh_filters(*, include_architecture: bool = True) -> dict:
     """Fail before committing a fit if any required native operation is unavailable."""
     try:
-        return _check_filters()
+        result = _check_filters()
+        if include_architecture:
+            result["architecture"] = platform.machine()
+        return result
     except InterruptedError:
         raise
     except MeshFilterTimeout as error:

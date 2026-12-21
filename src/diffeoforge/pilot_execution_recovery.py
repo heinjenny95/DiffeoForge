@@ -1,8 +1,10 @@
 """Explicitly recover a finished native fit after losing the pilot worker."""
 
+import platform
+import socket
+import sys
 from contextlib import contextmanager
 from pathlib import Path
-from platform import node
 from uuid import uuid4
 
 from diffeoforge import reference_calibration_study as study
@@ -15,6 +17,14 @@ LOCK = "method-comparison-active.lock"
 LEASE = "method-comparison-worker-v1"
 BUSY = ("This pilot still has an execution lock. Check the original Pilot window, "
         "then refresh the saved pilot to see the latest attempt.")
+
+
+def _host() -> str:
+    # Windows platform.node() takes its hostname from gethostname(), but
+    # can also query WMI for unrelated OS and CPU details via uname().
+    if sys.platform == "win32":
+        return socket.gethostname()
+    return platform.node()
 
 
 def _release_marker(root, owner):
@@ -42,7 +52,7 @@ def writer(root):
             raise study.ReferenceCalibrationStudyError(BUSY) from error
         try:
             lease = (root / (LEASE + ".lease")).stat()
-            owner = dict(version=1, token=uuid4().hex, host=node(),
+            owner = dict(version=1, token=uuid4().hex, host=_host(),
                          lease_identity=[lease.st_dev, lease.st_ino],
                          manifest=sha256_file(root / study.STUDY_MANIFEST),
                          journal_head=study._load_events(root)[-1]["event_hash"])
@@ -84,7 +94,7 @@ def _evidence(snapshot, owner):
         raise ValueError("This attempt also requires recovery of its multistage controller")
     lease_path = root / (LEASE + ".lease")
     lease = lease_path.stat()
-    if (lease_path.is_symlink() or not lease.st_ino or owner.get("host") != node()
+    if (lease_path.is_symlink() or not lease.st_ino or owner.get("host") != _host()
             or owner.get("lease_identity") != [lease.st_dev, lease.st_ino]
             or owner.get("version") != 1 or not isinstance(owner.get("token"), str)
             or len(owner["token"]) != 32 or any(c not in "0123456789abcdef" for c in owner["token"])

@@ -2616,7 +2616,9 @@ def _mesh_filters_ready(runner) -> bool:
     if key is None or not cached or cached[0] != key or time.monotonic() >= cached[1]:
         _filter_preflight = None
         try:
-            verify_mesh_filters()
+            # Only the package report needs architecture. Looking it up here
+            # can block the pilot on a Windows WMI query.
+            verify_mesh_filters(include_architecture=False)
         except InterruptedError:
             if not runner._cancel_requested:
                 raise
