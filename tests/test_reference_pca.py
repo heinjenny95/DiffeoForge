@@ -90,6 +90,8 @@ from diffeoforge.runs import prepare_run
 def _completed_reference_run(
     tmp_path: Path,
     *,
+    config_path: Path | None = None,
+    run_id: str = "reference-pca-test",
     linear_momenta: bool = False,
     second_control_x: float = 1.0,
     launcher: dict[str, str] | None = None,
@@ -97,7 +99,7 @@ def _completed_reference_run(
     use_rk2: bool | None = None,
     atlas_stop: dict | None = None,
 ) -> Path:
-    example = Path(__file__).parents[1] / "examples" / "minimal-atlas.yaml"
+    example = config_path or Path(__file__).parents[1] / "examples" / "minimal-atlas.yaml"
     if launcher is not None or use_rk2 is not None or atlas_stop is not None:
         config = yaml.safe_load(example.read_text(encoding="utf-8"))
         for key in ("directory", "template"):
@@ -111,7 +113,7 @@ def _completed_reference_run(
         tmp_path.mkdir(parents=True, exist_ok=True)
         example = tmp_path / "synthetic-reference.yaml"
         example.write_text(yaml.safe_dump(config), encoding="utf-8")
-    run = prepare_run(example, run_id="reference-pca-test", output_directory=tmp_path)
+    run = prepare_run(example, run_id=run_id, output_directory=tmp_path)
     manifest = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
     subjects = [record for record in manifest["inputs"] if record["role"] == "subject"]
     output = run / "output"
@@ -190,7 +192,7 @@ def _completed_reference_run(
     )
     result = {
         "result_version": "0.1",
-        "run_id": "reference-pca-test",
+        "run_id": run_id,
         "status": "completed",
         "started_at": "2026-07-19T08:00:00Z",
         "ended_at": "2026-07-19T08:01:00Z",

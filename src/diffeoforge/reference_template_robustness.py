@@ -634,7 +634,7 @@ def _assess(
         loaded[run.arm_id] = inputs
         atlases[run.arm_id] = atlas
         pcas[run.arm_id] = identity_bound_momenta_pca(inputs)
-    subject_sets = {set(inputs.subject_labels) for inputs in loaded.values()}
+    subject_sets = {frozenset(inputs.subject_labels) for inputs in loaded.values()}
     if len(subject_sets) != 1:
         raise ReferenceTemplateRobustnessError(
             "Template-robustness arms do not contain the same named subject cohort"
