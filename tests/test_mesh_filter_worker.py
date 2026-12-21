@@ -1,5 +1,6 @@
 """Native-plugin lifetime faults must not terminate the host Qt application."""
 
+import os
 import subprocess
 import sys
 
@@ -55,6 +56,38 @@ def test_child_failure_is_visible_and_child_reaped(monkeypatch, fail):
         worker.run_mesh_filter("distances", timeout=0.1 if fail == "timeout" else 10,
                                vertices=np.zeros((3, 3)))
     assert children[0].poll() is not None
+
+
+def test_late_stderr_handle_cannot_mask_a_worker_timeout(tmp_path, monkeypatch):
+    """A launcher can still hold stderr while the supervisor cleans up."""
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(worker.tempfile, "tempdir", str(tmp_path))
+    if os.name == "nt":
+        from diffeoforge.desktop import windows_job
+
+        monkeypatch.setattr(windows_job, "WindowsKillOnCloseJob", Mock())
+    child = Mock()
+    child.communicate.side_effect = subprocess.TimeoutExpired("mesh", 0.1)
+    child.poll.return_value = None
+    held = []
+
+    def retain_error_handle(*args, **kwargs):
+        # Control the final OS handle directly, independent of process teardown timing.
+        held.append(os.dup(kwargs["stderr"].fileno()))
+        return child
+
+    monkeypatch.setattr(worker.subprocess, "Popen", retain_error_handle)
+    try:
+        with pytest.raises(RuntimeError, match="timed out"):
+            worker.run_mesh_filter("distances", timeout=0.1, vertices=np.zeros((3, 3)))
+        child.kill.assert_called_once_with()
+        child.wait.assert_called_once_with()
+        assert not list(tmp_path.glob("diffeoforge-mesh-filter-*"))
+    finally:
+        for handle in held:
+            os.close(handle)
+    assert not list(tmp_path.iterdir())
 
 
 def test_native_decimation_returns_valid_closed_geometry():

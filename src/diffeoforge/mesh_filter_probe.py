@@ -7,14 +7,25 @@ import importlib.metadata
 import json
 import platform
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
 
-from diffeoforge.mesh_filter_worker import run_mesh_filter
+from diffeoforge.mesh_filter_worker import MeshFilterTimeout, run_mesh_filter
 
 
 def _check_filters() -> dict:
+    # Allow for a slow cold start without extending the five checks' combined
+    # budget. The external package verification process allows 180 seconds.
+    deadline = time.monotonic() + 150
+
+    def check(operation, **arrays):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise MeshFilterTimeout("Mesh filter checks timed out")
+        return run_mesh_filter(operation, timeout=min(60, remaining), **arrays)
+
     version = importlib.metadata.version("pymeshlab")
     triangle = {
         "vertices": np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype=float),
@@ -23,7 +34,7 @@ def _check_filters() -> dict:
     }
     # Two distinct child lifetimes catch plugin teardown/restart failures.
     for _ in range(2):
-        distances = run_mesh_filter("distances", timeout=30, **triangle)["distances"]
+        distances = check("distances", **triangle)["distances"]
         if distances.shape != (2,) or not np.allclose(distances, [0, 1], rtol=0, atol=1e-6):
             raise ValueError("Unexpected point-to-triangle distances")
 
@@ -33,10 +44,10 @@ def _check_filters() -> dict:
         "faces": np.array([[0, 2, 4], [2, 1, 4], [1, 3, 4], [3, 0, 4],
                            [2, 0, 5], [1, 2, 5], [3, 1, 5], [0, 3, 5]], dtype=np.int32),
     }
-    if run_mesh_filter("intersections", timeout=30, **closed)["faces"].size:
+    if check("intersections", **closed)["faces"].size:
         raise ValueError("Unexpected intersection in a closed octahedron")
-    crossing = run_mesh_filter(
-        "intersections", timeout=30,
+    crossing = check(
+        "intersections",
         vertices=np.array([[0, 0, 0], [3, 0, 0], [0, 3, 0],
                            [1, 0, -1], [1, 0, 1], [1, 3, 0]], dtype=float),
         faces=np.array([[0, 1, 2], [3, 4, 5]], dtype=np.int32),
@@ -44,7 +55,7 @@ def _check_filters() -> dict:
     if not np.array_equal(crossing["faces"], [0, 1]):
         raise ValueError("Two crossing triangles were not identified")
 
-    result = run_mesh_filter("decimate", timeout=30, budget=np.array(6), **closed)
+    result = check("decimate", budget=np.array(6), **closed)
     vertices, faces = result["vertices"], result["faces"]
     if (vertices.ndim != 2 or vertices.shape[1] != 3 or not np.isfinite(vertices).all()
             or faces.ndim != 2 or faces.shape[1] != 3 or not 4 <= len(faces) <= 6
@@ -72,6 +83,8 @@ def verify_mesh_filters() -> dict:
         return _check_filters()
     except InterruptedError:
         raise
+    except MeshFilterTimeout as error:
+        raise RuntimeError("The PyMeshLab mesh check timed out. Retry the check.") from error
     except (ImportError, OSError, RuntimeError, KeyError, ValueError, TypeError) as error:
         raise RuntimeError(
             "PyMeshLab mesh checks failed. Reinstall DiffeoForge or install the desktop "

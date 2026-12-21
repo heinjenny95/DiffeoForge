@@ -23,6 +23,10 @@ _BATCH_BYTES = 64 * 1024 * 1024
 _MEASUREMENT_KEYS = {"distances": "distances", "intersections": "faces"}
 
 
+class MeshFilterTimeout(RuntimeError):
+    """The supervised child did not finish in time."""
+
+
 def current_cancellation():
     """Share one operation's cooperative stop with nested fixed-field checks."""
     return _CANCELLATION.get()
@@ -64,7 +68,9 @@ def run_mesh_filter(operation: str, *, timeout: float = 300, cancelled=None, **a
                 from diffeoforge.desktop.windows_job import WindowsKillOnCloseJob
 
                 job = WindowsKillOnCloseJob()
-            with (root / "error.txt").open("w+", encoding="utf-8") as error:
+            # A Windows launcher can retain stderr after its parent exits.
+            # Delete on last handle close, independently of the array directory.
+            with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as error:
                 check_cancelled()
                 process = subprocess.Popen(
                     [*command, operation, str(source), str(output)],
@@ -95,7 +101,7 @@ def run_mesh_filter(operation: str, *, timeout: float = 300, cancelled=None, **a
                                 pending = None
                     check_cancelled()
                 except subprocess.TimeoutExpired as exception:
-                    raise RuntimeError(
+                    raise MeshFilterTimeout(
                         "Mesh preparation timed out; the saved pilot is retained"
                     ) from exception
                 if process.returncode != 0 or not output.is_file():
@@ -113,15 +119,6 @@ def run_mesh_filter(operation: str, *, timeout: float = 300, cancelled=None, **a
             if process is not None and process.poll() is None:
                 process.kill()
                 process.wait()
-            # A Windows venv launcher can have a still-closing interpreter child.
-            # Kill-on-close covers the whole tree; wait for its file handle release.
-            if os.name == "nt":
-                for _ in range(100):
-                    try:
-                        (root / "error.txt").unlink(missing_ok=True)
-                        break
-                    except PermissionError:
-                        time.sleep(0.05)
 
 
 def independent_measurements(operation, requests):

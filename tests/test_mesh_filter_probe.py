@@ -27,6 +27,30 @@ def test_desktop_extras_and_both_builders_install_the_same_mesh_wheel():
     assert "python -m diffeoforge.mesh_filter_probe" in workflow
 
 
+def test_slow_worker_start_can_use_the_remaining_probe_budget(monkeypatch):
+    from types import SimpleNamespace
+
+    from diffeoforge import mesh_filter_probe as probe
+
+    now = [0]
+    timeouts = []
+
+    def slow(operation, timeout, **data):
+        timeouts.append(timeout)
+        now[0] += 40
+        if operation == "distances":
+            return {"distances": np.array([0., 1.])}
+        assert operation == "intersections"
+        return {"faces": np.array([] if len(data["faces"]) > 2 else [0, 1])}
+
+    monkeypatch.setattr(probe, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(probe, "run_mesh_filter", slow)
+    with pytest.raises(RuntimeError, match="timed out") as failure:
+        probe.verify_mesh_filters()
+    assert timeouts == [60, 60, 60, 30]
+    assert "Reinstall" not in str(failure.value)
+
+
 def test_native_probe_does_not_load_qt5_in_parent(tmp_path):
     from diffeoforge.mesh_filter_probe import main
 
