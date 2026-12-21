@@ -33,6 +33,10 @@
     "application_arguments": [
       "--smoke"
     ],
+    "mesh_worker_arguments": [
+      "--mesh-filter-probe",
+      "<new-report-path>"
+    ],
     "uninstall_arguments": [
       "/VERYSILENT",
       "/SUPPRESSMSGBOXES",

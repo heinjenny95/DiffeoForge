@@ -2441,6 +2441,37 @@ def _checkpoint_continuation(root, identifier):
                  and e.get("checkpoint_continuation")), None)
 
 
+_FILTER_PREFLIGHT_SECONDS = 300
+_filter_preflight = None
+
+
+def _mesh_filters_ready(runner) -> bool:
+    """Check before a new fit, outside the attempt journal and adaptive budget."""
+    from diffeoforge._mesh_filter_location import native_filter_stamp
+    from diffeoforge._qualification_cache import _worker_identity
+    from diffeoforge.mesh_filter_probe import verify_mesh_filters
+
+    global _filter_preflight
+    try:
+        key = (_worker_identity(), native_filter_stamp(), verify_mesh_filters)
+    except (ImportError, OSError, RuntimeError, ValueError):
+        # A missing worker or package needs the live probe's installation advice.
+        key = None
+    cached = _filter_preflight
+    if key is None or not cached or cached[0] != key or time.monotonic() >= cached[1]:
+        _filter_preflight = None
+        try:
+            verify_mesh_filters()
+        except InterruptedError:
+            if not runner._cancel_requested:
+                raise
+        except RuntimeError as error:
+            raise RuntimeError(f"The fit did not start. {error}") from error
+        if key is not None and not runner._cancel_requested:
+            _filter_preflight = (key, time.monotonic() + _FILTER_PREFLIGHT_SECONDS)
+    return not runner._cancel_requested
+
+
 def _launch_request(
     root: Path,
     manifest: Mapping[str, Any],
@@ -2587,6 +2618,11 @@ class ReferenceCalibrationStudyRunner:
         from diffeoforge.reference_stage_screening import joint_candidate_ids
 
         multiscale = multiscale_marker(manifest.get("attachment_comparison", {}))
+        measures_surfaces = (
+            manifest.get("control_density")
+            or manifest.get("fit_search")
+            or (manifest.get("attachment_comparison") and snapshot.current_stage.order == 1)
+        )
         allowed = joint_candidate_ids(snapshot)
         for candidate in snapshot.candidates:
             if (
@@ -2615,6 +2651,9 @@ class ReferenceCalibrationStudyRunner:
                 if failure and failure["action"] not in {"retry", "checks"}:
                     raise ReferenceCalibrationStudyError(failure["message"])
             if checks_run is None:
+                # Adaptive runs already checked before reserving this child's iterations.
+                if measures_surfaces and not marked and not _mesh_filters_ready(self):
+                    break
                 request = _launch_request(self.study_directory, manifest, candidate)
             else:
                 # verified_run has proved a normally completed immutable native

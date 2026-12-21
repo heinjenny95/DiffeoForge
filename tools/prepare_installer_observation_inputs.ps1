@@ -65,7 +65,7 @@ try {
         throw "Frozen bundle evidence build failed."
     }
     $bundle = (Resolve-Path (Join-Path $dist "DiffeoForge")).Path
-    & $Python tools\desktop_bundle_evidence.py verify $bundle
+    & $Python tools\desktop_bundle_evidence.py verify $bundle --require-mesh-filter-probe
     if ($LASTEXITCODE -ne 0) {
         throw "Independent frozen bundle verification failed."
     }

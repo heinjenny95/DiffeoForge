@@ -16,6 +16,7 @@ import yaml
 
 from diffeoforge import __version__
 from diffeoforge.config import load_config
+from diffeoforge.desktop.mesh_filter_evidence import run_mesh_filter_probe
 from diffeoforge.desktop.reference_execution_controller import ReferenceExecutionController
 from diffeoforge.desktop.reference_prelaunch import DesktopReferenceLaunchRequest
 from diffeoforge.runs import execute_run, prepare_resume_run, prepare_run
@@ -69,6 +70,10 @@ def verify_app_icon(repository, application):
     if not bundled.is_file() or digest(bundled) != checksum:
         raise RuntimeError("The Mac application icon differs from the source asset")
     return {"name": name, "sha256": checksum}
+
+
+def mesh_filter_check(application, env):
+    return run_mesh_filter_probe(application / "Contents/MacOS/DiffeoForgeWorker", env=env)
 
 
 def reference_request(path, destination, native, identifier):
@@ -188,6 +193,7 @@ def main():
     run([executable, "--smoke"], env=env)
     run([executable, "--smoke-media"], env=env)
     before = inventory(app)
+    mesh_probe = mesh_filter_check(app, env)
     checks = reference_check(repository, root / "qualification", native, worker)
     assert inventory(app) == before, "Using the app modified signed application files"
     # Construct a normal Cocoa window too; offscreen-only success is insufficient.
@@ -228,6 +234,9 @@ def main():
     finally:
         run(["hdiutil", "detach", mount], capture_output=True)
     run([installed / "Contents/MacOS/DiffeoForge", "--smoke"], env=cocoa)
+    installed_mesh_probe = mesh_filter_check(installed, cocoa)
+    if installed_mesh_probe != mesh_probe:
+        raise RuntimeError("The installed Mac mesh worker differs from the signed build")
     run([installed / "Contents/Resources/ReferenceRuntime/bin/deformetrica", "--help"],
         capture_output=True, env=env)
     assert inventory(installed) == inventory(app)
@@ -240,6 +249,7 @@ def main():
                     build_commit=build_commit,
                     host_architecture=platform.machine(), reference_architecture="x86_64",
                     native_reference_probe=proof, checks=checks, cocoa_smoke=True,
+                    mesh_filter_probe=mesh_probe, installed_mesh_filter_probe=installed_mesh_probe,
                     application_icon=icon,
                     relocated_installed_copy_verified=True, application_inventory_unchanged=True,
                     native_macho_files_signed=len(signed), signature="ad-hoc", notarized=False,

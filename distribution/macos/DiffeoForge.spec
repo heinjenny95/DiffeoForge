@@ -1,5 +1,6 @@
 """Native macOS bundle of the GUI and its supervised sibling workers."""
 import os
+import platform
 from pathlib import Path
 
 from diffeoforge import __version__
@@ -26,3 +27,4 @@ application = BUNDLE(
         "LSMinimumSystemVersion": "15.0",
     },
 )
+mesh_bundle["install_mac_filters"](mesh_package, platform.machine(), application.name)

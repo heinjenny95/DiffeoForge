@@ -15,6 +15,7 @@ from jsonschema import Draft202012Validator, FormatChecker
 from diffeoforge.desktop.installer_build_evidence import (
     verify_installer_build_evidence,
 )
+from diffeoforge.desktop.mesh_filter_evidence import validate_mesh_filter_probe
 
 SCHEMA_VERSION = "0.1"
 STATUS = (
@@ -217,6 +218,7 @@ def _validate_contract(path: Path) -> None:
         or prerequisites.get("setup_authenticode_status") != "NotSigned"
         or not isinstance(execution, dict)
         or execution.get("application_arguments") != ["--smoke"]
+        or execution.get("mesh_worker_arguments") != ["--mesh-filter-probe", "<new-report-path>"]
         or execution.get("host_wide_network_isolation_claim") is not False
         or not isinstance(output, dict)
         or output.get("exact_files") != sorted(COMPLETE_NAMES)
@@ -484,6 +486,25 @@ def _sentinel(value: object, *, label: str) -> dict[str, object]:
     return value
 
 
+def _validate_installed_mesh_filter_probe(inventory: dict, smoke: dict) -> None:
+    records = inventory.get("records")
+    if not isinstance(records, list):
+        raise InstallerInstallationEvidenceError("Installed mesh worker inventory is missing")
+    workers = [
+        row for row in records
+        if isinstance(row, dict) and row.get("path") == "DiffeoForgeWorker.exe"
+    ]
+    if len(workers) != 1:
+        raise InstallerInstallationEvidenceError("Installed mesh worker inventory differs")
+    try:
+        digest = _expected_sha256(workers[0].get("sha256"), label="mesh worker")
+        validate_mesh_filter_probe(
+            smoke.get("mesh_filter_probe"), worker_sha256=digest, architecture="AMD64"
+        )
+    except ValueError as error:
+        raise InstallerInstallationEvidenceError(str(error)) from error
+
+
 def _compose_evidence(
     *,
     build_context: dict[str, object],
@@ -542,6 +563,7 @@ def _compose_evidence(
     }
     if not required_inventory.issubset(inventory):
         raise InstallerInstallationEvidenceError("Installed file inventory is incomplete")
+    _validate_installed_mesh_filter_probe(inventory, smoke)
     runner = install.get("runner")
     if (
         not isinstance(runner, dict)
@@ -593,6 +615,7 @@ def _compose_evidence(
             "observation": _file_record(smoke_path),
             "exit_code": 0,
             "arguments": ["--smoke"],
+            "mesh_filter_probe_passed": True,
             "process_network_connection_count": 0,
             "scope": "desktop_process_only_not_host_wide_isolation",
         },
@@ -853,6 +876,11 @@ def verify_retained_installer_installation_evidence(
     _same_file_content(
         indexed.get("DiffeoForge.exe"), smoke.get("program"), label="desktop program"
     )
+    # Legacy observations have neither field. Never accept a partial probe binding.
+    if "mesh_filter_probe" in smoke or "mesh_filter_probe_passed" in document["installed_smoke"]:
+        if document["installed_smoke"].get("mesh_filter_probe_passed") is not True:
+            raise InstallerInstallationEvidenceError("Retained mesh filter probe summary differs")
+        _validate_installed_mesh_filter_probe(inventory, smoke)
     uninstall_program = uninstall.get("program")
     uninstaller_name = (
         PureWindowsPath(uninstall_program.get("path", "")).name

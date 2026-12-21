@@ -97,7 +97,7 @@ jobs:
           }
 
           $bundle = Join-Path $dist "DiffeoForge"
-          & python tools/desktop_bundle_evidence.py verify $bundle
+          & python tools/desktop_bundle_evidence.py verify $bundle --require-mesh-filter-probe
           if ($LASTEXITCODE -ne 0) {
             throw "Independent final bundle-evidence verification failed."
           }
@@ -181,6 +181,7 @@ jobs:
             "- Bundle files: $($manifest.bundle.file_count)"
             "- Bundle bytes: $($manifest.bundle.total_bytes)"
             "- Inventory SHA-256: $($manifest.bundle.inventory_sha256)"
+            "- Frozen mesh filters: $($manifest.mesh_filter_probe.status) (PyMeshLab $($manifest.mesh_filter_probe.pymeshlab_version), $($manifest.mesh_filter_probe.architecture))"
             "- Evidence SHA-256: $observed"
             "- Dependency metadata packages: $($dependencies.package_count)"
             "- Dependency metadata SHA-256: $dependencyObserved"
@@ -311,7 +312,7 @@ jobs:
         run: |
           pytest -q tests/test_pilot_iteration_budget.py tests/test_pilot_iteration_budget_transfer.py \
             tests/test_reference_calibration_dialog.py tests/test_desktop_reference_worker_controller.py \
-            tests/test_macos_packaging.py tests/test_build_version.py \
+            tests/test_macos_packaging.py tests/test_mesh_filter_evidence.py tests/test_build_version.py \
             tests/test_reference_morphospace_native.py tests/test_reference_morphospace_stopping.py \
             tests/test_desktop_reference_progress.py \
             tests/test_desktop_live_optimizer.py::test_atlas_progress_stays_indeterminate_without_limit \

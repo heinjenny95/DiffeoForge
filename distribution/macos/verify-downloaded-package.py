@@ -17,6 +17,7 @@ import yaml
 
 from diffeoforge import __version__
 from diffeoforge.config import load_config
+from diffeoforge.desktop.mesh_filter_evidence import validate_mesh_filter_probe
 from diffeoforge.desktop.reference_execution_controller import ReferenceExecutionController
 from diffeoforge.mesh import read_vtk_polydata, write_vtk_polydata
 from diffeoforge.reference_atlas_stop import MORPHOSPACE_STABILITY, stop_policy
@@ -154,6 +155,16 @@ def open_ended_cancellation(checker, repository, root, native, worker):
                 verified_checkpoint_iteration=saved_iteration)
 
 
+def verify_mesh_filter_probes(checker, installed, env, proof):
+    """Re-run the downloaded worker and check both earlier observations against its bytes."""
+    live = checker.mesh_filter_check(installed, env)
+    for key in ("mesh_filter_probe", "installed_mesh_filter_probe"):
+        validate_mesh_filter_probe(
+            proof.get(key), worker_sha256=live["worker_sha256"], architecture=platform.machine()
+        )
+    return live
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("candidate", type=Path)
@@ -210,6 +221,7 @@ def main():
     assert version == proof["version"]
     run([binary, "--smoke"], env=env)
     run([binary, "--smoke-media"], env=env)
+    mesh_probe = verify_mesh_filter_probes(checker, installed, env, proof)
     native = installed / "Contents/Resources/ReferenceRuntime/bin/deformetrica"
     worker = installed / "Contents/MacOS/DiffeoForgeReferenceExecutionWorker"
     results = checker.reference_check(repository, output / "public-workflows", native, worker)
@@ -227,6 +239,7 @@ def main():
                  source_package=proof["package"],
                  original_build_prefix_available=False, original_keops_cache_used=False,
                  cocoa_startup=True, media_export=True, production_worker_and_native_checks=results,
+                 installed_mesh_filter_probe=mesh_probe,
                  application_icon=icon,
                  installed_bytes_unchanged=True, signing="ad-hoc", notarized=False,
                  interactive_colleague_acceptance=False, private_data_used=False)

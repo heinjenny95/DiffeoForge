@@ -1369,6 +1369,8 @@ def run(runner, event_callback=None, *, candidate_ids=None):
             candidate = current.candidates[0]
             if (not runner._cancel_requested and candidate.status == "pending"
                     and candidate.attempts == 0):
+                if not study._mesh_filters_ready(runner):
+                    return current
                 authorize_launch(
                     current.study_directory,
                     study._verify_manifest(current.study_directory),

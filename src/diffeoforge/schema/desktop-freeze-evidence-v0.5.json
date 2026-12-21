@@ -55,6 +55,26 @@
         "shiboken6"
       ]
     },
+    "mesh_filter_probe": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "worker_sha256", "schema_version", "architecture", "pymeshlab_version", "status",
+        "distances", "closed_intersections", "crossing_detected", "simplified", "repeated"
+      ],
+      "properties": {
+        "worker_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "schema_version": { "const": "0.1" },
+        "architecture": { "const": "AMD64" },
+        "pymeshlab_version": { "type": "string", "minLength": 1 },
+        "status": { "const": "passed" },
+        "distances": { "const": [0.0, 1.0] },
+        "closed_intersections": { "const": 0 },
+        "crossing_detected": { "const": true },
+        "simplified": { "const": true },
+        "repeated": { "const": true }
+      }
+    },
     "entry_points": {
       "type": "object",
       "additionalProperties": false,
