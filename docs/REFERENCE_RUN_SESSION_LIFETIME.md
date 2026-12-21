@@ -6,6 +6,28 @@ does not itself provide a durable service boundary. Application updates, session
 teardown and operating-system events must be distinguished from tolerance stops,
 line-search exhaustion and completed output export.
 
+## Exclusive execution and recovery
+
+The CLI and desktop claim the same run before validating or launching it.
+The host holds this claim through the final result and event. A directly
+launched backend inherits the claim so that a driver crash alone cannot
+release it. A competing start, recovery or resume fails immediately, without
+writing to the run. A local checkpoint successor also claims its matching
+source while running. Independent runs can execute in parallel.
+
+The claim uses the existing event journal's file identity on Windows and
+an exclusive file lock on POSIX. It coordinates processes on one host.
+It cannot fence a detached copy or another computer writing to shared storage.
+Never replace the journal or use the age of a run as proof of shutdown.
+
+Supervised recovery checks the session shutdown receipt against the launch
+token and, for new runs, its digest in the start event. If a WSL shutdown
+prevented a receipt, the registered distribution must be verifiably offline.
+Manual Docker recovery checks for a container using this run's working mount.
+Use the original host and Docker engine. Neither check stops a process.
+
+## Manual checks
+
 Before recovering an abandoned reference run:
 
 1. Check the driver and native optimizer using command line, working directory and
@@ -45,8 +67,10 @@ gradient and line-search state. Identical scientific configuration does not impl
 an identical uninterrupted optimizer trajectory. Numerical tolerance completion
 and anatomical acceptance remain separate.
 
-Verification: the existing ten recovery/resume regressions in `tests/test_runs.py`
-passed. A guarded native launch rejected job-bound driver attempts before any
+Synthetic regression tests in `tests/test_run_execution_races.py` and
+`tests/test_run_ownership.py` exercise simultaneous starts, driver death,
+recovery and interrupted publication. A guarded native launch rejected
+job-bound driver attempts before any
 optimizer started, then verified an independent, windowless driver process and
 the original native package/runtime identity. Complete convergence, final export
 and scientific acceptance require their own later evidence.

@@ -21,9 +21,11 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable, Mapping
+from contextlib import ExitStack
 from copy import deepcopy
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from functools import wraps
 from importlib.resources import files
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
@@ -76,6 +78,12 @@ from diffeoforge.reference_quality_continuation import (
 )
 from diffeoforge.reference_runtime import probe_reference_gpu
 from diffeoforge.resource_monitor import ProcessResourceMonitor
+from diffeoforge.run_ownership import (
+    claim_run,
+    inherit_ownership,
+    require_container_stopped,
+    wsl_stopped,
+)
 from diffeoforge.subprocess_policy import hidden_windows_process_kwargs
 
 if TYPE_CHECKING:
@@ -1677,14 +1685,19 @@ class BackendShutdownUnverified(RuntimeError):
 
 def _control_receipt(run: Path, token: str) -> Mapping[str, Any]:
     try:
-        receipt = _read_json_object(run / "logs/backend-control.json", "Backend shutdown")
+        path = run / "logs/backend-control.json"
+        if path.is_symlink() or path.parent.is_symlink():
+            raise ConfigurationError("Backend shutdown receipt must not be symbolic")
+        receipt = _read_json_object(path, "Backend shutdown")
         valid = (
             receipt.get("state") in {"stopped", "completed"}
             and receipt.get("session_empty") is True
             and receipt.get("token_sha256") == hashlib.sha256(token.encode("ascii")).hexdigest()
             and isinstance(receipt.get("boot_id"), str)
+            and bool(receipt["boot_id"].strip())
             and isinstance(receipt.get("identity"), dict)
-            and receipt.get("identity", {}).get("start_ticks", 0) > 0
+            and type(receipt["identity"].get("start_ticks")) is int
+            and receipt["identity"]["start_ticks"] > 0
             and (receipt["state"] != "stopped" or receipt.get("command_received") is True)
         )
     except (OSError, ValueError, RuntimeError, TypeError) as error:
@@ -1771,12 +1784,42 @@ def execute_run(
         raise TypeError("cancel_requested must be callable or None")
 
     run_path = Path(run_directory).expanduser().resolve()
-    manifest = verify_prepared_run(run_path)
+    with ExitStack() as stack:
+        leases = [stack.enter_context(claim_run(run_path))]
+        manifest = verify_prepared_run(run_path)
+        resume = _load_resume_provenance(run_path)
+        if resume is not None:
+            # Sibling successors can share a checkpoint. Only one may run
+            # against that source at a time. A detached copy stays portable.
+            source = run_path.parent / normalize_run_id(resume["source_run"]["run_id"])
+            manifest_path = source / "manifest.json"
+            if (source.is_dir() and not source.is_symlink() and manifest_path.is_file()
+                    and sha256_file(manifest_path) == resume["source_manifest"]["sha256"]):
+                leases.append(stack.enter_context(claim_run(source)))
+        return _execute_owned(
+            run_path, manifest, resume, leases,
+            line_callback=line_callback,
+            activity_callback=activity_callback,
+            resource_callback=resource_callback,
+            cancel_requested=cancel_requested,
+        )
+
+
+def _execute_owned(
+    run_path: Path,
+    manifest: Mapping[str, Any],
+    resume_provenance: Mapping[str, Any] | None,
+    leases: list[int],
+    *,
+    line_callback: Callable[[str], None] | None,
+    activity_callback: Callable[[float, str | None, str | None], None] | None,
+    resource_callback: Callable[[Mapping[str, object]], None] | None,
+    cancel_requested: Callable[[], bool] | None,
+) -> int:
     config = manifest["effective_config"]
     _require_current_cpu_command(config, manifest["command_preview"], context="Prepared run")
     ensure_launcher_available(config)
     environment_probe = _probe_backend_environment(config)
-    resume_provenance = _load_resume_provenance(run_path)
     if resume_provenance is not None and "iteration_extension" in resume_provenance:
         if config["optimization"]["max_iterations"] != (
             resume_provenance["iteration_extension"]["maximum_iterations"]
@@ -1791,11 +1834,17 @@ def execute_run(
                 or config["project"].get("atlas_stop", {}).get("mode") == "morphospace_stability"):
             raise ConfigurationError("Prepared optimizer differs from the tolerance continuation.")
     command = build_command(config, run_path)
+    logs = run_path / "logs"
+    if not logs.is_dir() or logs.is_symlink() or logs.resolve() != logs:
+        raise ConfigurationError(f"Run log directory is missing or redirected: {logs}")
     supervised = "engine/backend_control.py" in command.argv
     cancellation_started = None
     cancellation_token = uuid4().hex + uuid4().hex
     if supervised:
-        (run_path / "logs/backend-control-token").write_text(cancellation_token, encoding="ascii")
+        for name in ("backend-control-token", "backend-control.json", "backend-cancel.json"):
+            path = run_path / "logs" / name
+            if path.exists() or path.is_symlink():
+                raise ConfigurationError(f"Existing backend control evidence: {path}")
     event_path = run_path / "events.jsonl"
     log_path = run_path / "logs" / "deformetrica.log"
     started_at = utc_now()
@@ -1807,6 +1856,9 @@ def execute_run(
             "timestamp": started_at,
             "command": command.as_manifest(),
             "backend_environment": environment_probe,
+            **({"backend_token_sha256": hashlib.sha256(
+                cancellation_token.encode("ascii")
+            ).hexdigest()} if supervised else {}),
         },
     )
 
@@ -1817,6 +1869,8 @@ def execute_run(
     interrupted = False
     process: subprocess.Popen[str] | None = None
     try:
+        if supervised:
+            _write_text_exclusive(run_path / "logs/backend-control-token", cancellation_token)
         if resume_provenance is not None:
             checkpoint = resume_provenance["checkpoint"]
             _copy_and_verify(
@@ -1841,24 +1895,22 @@ def execute_run(
         ):
             log_handle.write(_PAIRED_LOG_HEADER)
             log_handle.flush()
-            process = subprocess.Popen(
-                list(command.argv),
-                cwd=_backend_process_working_directory(
-                    config,
-                    command.working_directory,
-                ),
-                env=environment,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                bufsize=1,
-                **process_group_options,
-                **hidden_windows_process_kwargs(
-                    creationflags=process_group_creationflags
-                ),
+            process_group_options.update(
+                hidden_windows_process_kwargs(creationflags=process_group_creationflags)
             )
+            with inherit_ownership(leases, process_group_options):
+                process = subprocess.Popen(
+                    list(command.argv),
+                    cwd=_backend_process_working_directory(config, command.working_directory),
+                    env=environment,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    bufsize=1,
+                    **process_group_options,
+                )
             resource_monitor = (
                 None
                 if resource_callback is None
@@ -2024,6 +2076,12 @@ def execute_run(
         else:
             _terminate_process(process)
 
+    if not supervised and process is not None and execution_error:
+        launcher = config["runtime"]["launcher"]
+        if launcher["type"] == "container":
+            require_container_stopped(run_path)
+        if launcher["type"] == "wsl" and not wsl_stopped(launcher["distribution"]):
+            raise BackendShutdownUnverified("Legacy WSL backend shutdown is unverified")
     ended_at = utc_now()
     duration_seconds = round(time.monotonic() - start_time, 6)
     from diffeoforge.reference_atlas_handoff import (
@@ -2119,7 +2177,14 @@ def recover_run(
     if not normalized_reason:
         raise ConfigurationError("Recovery requires a non-empty reason.")
 
-    evidence = inspect_abandoned_run(run_directory)
+    with claim_run(run_directory):
+        evidence = _inspect_abandoned_run(run_directory)
+        if evidence.manifest["effective_config"]["runtime"]["launcher"]["type"] == "container":
+            require_container_stopped(evidence.run_directory)
+        return _recover_owned(evidence, normalized_reason)
+
+
+def _recover_owned(evidence: AbandonedRunEvidence, normalized_reason: str) -> Mapping[str, Any]:
     run_path = evidence.run_directory
     manifest = evidence.manifest
     if evidence.terminal_result is not None:
@@ -2191,6 +2256,11 @@ def recover_run(
 def inspect_abandoned_run(run_directory: Path | str) -> AbandonedRunEvidence:
     """Verify an unfinalized started run without changing any run artifact."""
 
+    with claim_run(run_directory):
+        return _inspect_abandoned_run(run_directory)
+
+
+def _inspect_abandoned_run(run_directory: Path | str) -> AbandonedRunEvidence:
     candidate = Path(run_directory).expanduser()
     if candidate.is_symlink() or not candidate.is_dir():
         raise ConfigurationError(
@@ -2216,6 +2286,31 @@ def inspect_abandoned_run(run_directory: Path | str) -> AbandonedRunEvidence:
             "Only an abandoned run whose latest event is 'started' can be recovered; "
             f"latest event is {started_event['event']!r}."
         )
+    command = started_event.get("command", {})
+    if not isinstance(command, dict) or not isinstance(command.get("argv", []), list):
+        raise ConfigurationError("Invalid backend command in started event")
+    launcher = manifest["effective_config"]["runtime"]["launcher"]
+    if ("backend_token_sha256" in started_event
+            or "engine/backend_control.py" in command.get("argv", [])
+            or launcher["type"] == "wsl"
+            or (run_path / "logs/backend-control-token").exists()):
+        # A dead host launcher does not imply that the Linux session is empty.
+        token_path = run_path / "logs/backend-control-token"
+        try:
+            if token_path.is_symlink() or not token_path.is_file():
+                raise ValueError("Missing or symbolic control token")
+            token = token_path.read_text(encoding="ascii")
+            if not re.fullmatch("[0-9a-f]{64}", token):
+                raise ValueError("Invalid control token")
+            digest = hashlib.sha256(token.encode("ascii")).hexdigest()
+            if started_event.get("backend_token_sha256", digest) != digest:
+                raise ValueError("Control token changed")
+            _control_receipt(run_path, token)
+        except (OSError, ValueError, BackendShutdownUnverified) as error:
+            if launcher["type"] != "wsl" or not wsl_stopped(launcher["distribution"]):
+                raise ConfigurationError(
+                    "Backend shutdown is unverified for this launch. Check backend-control.json."
+                ) from error
     output_directory = run_path / "output"
     if output_directory.is_symlink() or not output_directory.is_dir():
         raise ConfigurationError(
@@ -2615,6 +2710,16 @@ def inspect_resume_source(
     )
 
 
+def _exclusive_resume_preparation(prepare):
+    @wraps(prepare)
+    def exclusive(source_run_directory, **options):
+        with claim_run(source_run_directory):
+            return prepare(source_run_directory, **options)
+
+    return exclusive
+
+
+@_exclusive_resume_preparation
 def prepare_resume_run(
     source_run_directory: Path | str,
     *,
@@ -2629,6 +2734,7 @@ def prepare_resume_run(
     quality_stop: str | None = None,
     quality_iterations: int = 300,
     expected_quality_continuation: QualityContinuation | None = None,
+    _stage_export: Callable[[Path, Mapping[str, Any]], Path] | None = None,
 ) -> Path:
     """Prepare an immutable checkpoint successor, optionally extending a capped budget."""
 
@@ -2993,6 +3099,8 @@ def prepare_resume_run(
         _validate_resume_schema(provenance)
         provenance_path = temp_directory / RESUME_PROVENANCE_PATH
         _write_json_exclusive(provenance_path, provenance)
+        if _stage_export is not None:
+            copied_artifacts.append(_stage_export(temp_directory, provenance))
 
         protected_paths = [
             *copied_artifacts,
@@ -3043,7 +3151,9 @@ def prepare_resume_run(
                 },
             },
         )
-        temp_directory.rename(final_directory)
+        if _stage_export is not None:
+            _verify_prepared_run_contents(temp_directory, expected_run_id=resolved_run_id)
+        publish_directory_exclusive(temp_directory, final_directory)
     except Exception:
         _safe_cleanup_temporary_run(temp_directory, output_root)
         raise

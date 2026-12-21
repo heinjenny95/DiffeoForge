@@ -213,8 +213,6 @@ def prepare_final_export(source: Path, *, run_id: str) -> Path:
         raise ConfigurationError(
             f"Final export needs {required} free bytes; only {available} available"
         )
-    successor = prepare_resume_run(source, run_id=run_id)
-    manifest = dict(verify_prepared_run(successor))
     declaration = {
         "schema_version": "0.1",
         "operation": "saved_state_final_export",
@@ -229,26 +227,23 @@ def prepare_final_export(source: Path, *, run_id: str) -> Path:
         "support_digest_kind": "native_export_adapter_sha256",
         **stop,
     }
-    record = successor / RECORD_PATH
-    record.write_text(json.dumps(declaration, indent=2) + "\n", encoding="utf-8")
-    adapter = successor / "engine/sitecustomize.py"
-    if not adapter.is_file():
-        raise ConfigurationError("A protected compact-checkpoint adapter is required")
-    with adapter.open("a", encoding="utf-8", newline="\n") as handle:
-        handle.write(EXPORT_ADAPTER)
-    artifacts = list(manifest["protected_artifacts"])
-    for artifact in artifacts:
-        if artifact["path"] == "engine/sitecustomize.py":
-            artifact.update(bytes=adapter.stat().st_size, sha256=sha256_file(adapter))
-    artifacts.append(
-        {"path": RECORD_PATH, "bytes": record.stat().st_size, "sha256": sha256_file(record)}
-    )
-    manifest["protected_artifacts"] = artifacts
-    path = successor / "manifest.json"
-    path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    (successor / "manifest.sha256").write_text(sha256_file(path) + "\n", encoding="ascii")
-    verify_prepared_run(successor)
-    return successor
+
+    def stage_export(staging, provenance):
+        if (provenance["source_manifest"]["sha256"] != declaration["source_manifest_sha256"]
+                or provenance["source_result"]["sha256"] != declaration["source_result_sha256"]
+                or provenance["checkpoint"]["sha256"] != declaration["checkpoint_sha256"]
+                or sha256_file(source / stop["native_stop_log"]) != stop["native_stop_log_sha256"]):
+            raise ConfigurationError("Source evidence changed during final export preparation")
+        record = staging / RECORD_PATH
+        record.write_text(json.dumps(declaration, indent=2) + "\n", encoding="utf-8")
+        adapter = staging / "engine/sitecustomize.py"
+        if not adapter.is_file():
+            raise ConfigurationError("A protected compact-checkpoint adapter is required")
+        with adapter.open("a", encoding="utf-8", newline="\n") as handle:
+            handle.write(EXPORT_ADAPTER)
+        return record
+
+    return prepare_resume_run(source, run_id=run_id, _stage_export=stage_export)
 
 
 def execute_final_export(successor: Path, **execution_options) -> int:
