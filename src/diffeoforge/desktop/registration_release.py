@@ -46,6 +46,11 @@ def registration_inspection_plan(review: ModernResultReview) -> dict:
     return {
         "rule": "upper-tukey-fence-linear-quartiles-v1",
         "metric": review.registration_qc_metric_label,
+        **({
+            "distance_definition": review.registration_qc_definition,
+            "screened_quantity": "absolute symmetric P95 in coordinate units",
+            "surface_qc": {item.subject_name: item.surface_qc for item in items},
+        } if review.registration_qc_definition is not None else {}),
         "subject_count": len(items),
         "threshold": threshold,
         "flagged_subjects": dict(sorted(reasons.items())),

@@ -1,10 +1,8 @@
-"""Deterministic quality-control metrics for executed calibration candidates.
+"""Verified geometry for calibration and post-fit atlas screening.
 
-These measurements supplement, but do not replace, Deformetrica's own
-attachment objective or a researcher's anatomical registration review.  In
-particular, the surface-distance statistic is an explicitly labelled
-nearest-vertex QC proxy so it cannot be mistaken for the configured varifold
-or current metric.
+The original calibration evidence contract retains its nearest-vertex
+proxy. Atlas point-to-surface evidence has a separate type and opt-in
+collector. Neither measurement is the Deformetrica attachment objective.
 """
 
 from __future__ import annotations
@@ -30,6 +28,16 @@ _RECONSTRUCTION_MARKER = "__Reconstruction__"
 _SUBJECT_MARKER = "__subject_"
 _MAX_DISTANCE_VERTICES = 5_000
 _DISTANCE_BLOCK_SIZE = 512
+
+
+@dataclass(frozen=True)
+class AtlasSurfaceMetrics:
+    """Specimen-level absolute P95 for screening, with complete directional evidence."""
+
+    subject_residual_p95: tuple[tuple[str, float], ...]
+    surface_by_subject: dict[str, dict]
+    distortion_p95: float
+    invalid_face_count: int
 
 
 @dataclass(frozen=True)
@@ -265,7 +273,8 @@ def _collect_reference_calibration_metrics_from_report(
     report: RunReport,
     *,
     progress_callback: Callable[[int, int, str], None] | None = None,
-) -> ReferenceCalibrationRunMetrics:
+    atlas_surface: bool = False,
+) -> ReferenceCalibrationRunMetrics | AtlasSurfaceMetrics:
     """Derive QC from the full report already verified in this open operation."""
     run = report.run_directory
     if report.result["status"] != "completed":
@@ -353,30 +362,51 @@ def _collect_reference_calibration_metrics_from_report(
     assess_surface(read_vtk_polydata(atlas_path))
     if progress_callback is not None:
         progress_callback(0, len(subjects), "Checking registration geometry")
-    for index, subject in enumerate(sorted(subjects), start=1):
-        reconstruction = read_vtk_polydata(by_subject[subject])
-        subject_distances = symmetric_nearest_vertex_distances(
-            read_vtk_polydata(subjects[subject]),
-            reconstruction,
-        )
-        distance_parts.append(subject_distances)
-        subject_residuals.append(
-            (
-                subject,
-                float(np.quantile(subject_distances, 0.95, method="linear")),
+    if atlas_surface:
+        from diffeoforge.atlas_surface_qc import surface_qc_many
+
+        names = sorted(subjects)
+        surface_by_subject = {}
+
+        def surface_pairs():
+            for name in names:
+                # The exact reconstruction assessed for area and topology
+                # supplies the complete opposing triangles for this pair.
+                mesh = read_vtk_polydata(by_subject[name])
+                assess_surface(mesh)
+                yield subjects[name], mesh
+
+        measured = surface_qc_many(surface_pairs())
+        for index, (subject, row) in enumerate(zip(names, measured, strict=True), start=1):
+            surface_by_subject[subject] = row
+            subject_residuals.append((subject, row["p95"]))
+            if progress_callback is not None:
+                progress_callback(index, len(subjects), subject)
+    else:
+        for index, subject in enumerate(sorted(subjects), start=1):
+            reconstruction = read_vtk_polydata(by_subject[subject])
+            subject_distances = symmetric_nearest_vertex_distances(
+                read_vtk_polydata(subjects[subject]),
+                reconstruction,
             )
-        )
-        assess_surface(reconstruction)
-        del reconstruction
-        if progress_callback is not None:
-            progress_callback(index, len(subjects), subject)
-    distances = np.concatenate(distance_parts)
-    residual_p95 = float(np.quantile(distances, 0.95, method="linear"))
-    residual_median = float(np.quantile(distances, 0.5, method="linear"))
-    first_half = float(np.quantile(distances[::2], 0.95, method="linear"))
-    second_half = float(np.quantile(distances[1::2], 0.95, method="linear"))
-    sensitivity_denominator = max(first_half, second_half, np.finfo(float).eps)
-    resampling_sensitivity = abs(first_half - second_half) / sensitivity_denominator
+            distance_parts.append(subject_distances)
+            subject_residuals.append(
+                (
+                    subject,
+                    float(np.quantile(subject_distances, 0.95, method="linear")),
+                )
+            )
+            assess_surface(reconstruction)
+            del reconstruction
+            if progress_callback is not None:
+                progress_callback(index, len(subjects), subject)
+        distances = np.concatenate(distance_parts)
+        residual_p95 = float(np.quantile(distances, 0.95, method="linear"))
+        residual_median = float(np.quantile(distances, 0.5, method="linear"))
+        first_half = float(np.quantile(distances[::2], 0.95, method="linear"))
+        second_half = float(np.quantile(distances[1::2], 0.95, method="linear"))
+        sensitivity_denominator = max(first_half, second_half, np.finfo(float).eps)
+        resampling_sensitivity = abs(first_half - second_half) / sensitivity_denominator
 
     distortion = float(
         np.quantile(
@@ -406,6 +436,14 @@ def _collect_reference_calibration_metrics_from_report(
         from diffeoforge.pilot_live_review import verified_finish
 
         verified_finish(run)
+    if atlas_surface:
+        _run_duration(report)
+        return AtlasSurfaceMetrics(
+            subject_residual_p95=tuple(subject_residuals),
+            surface_by_subject=surface_by_subject,
+            distortion_p95=distortion,
+            invalid_face_count=invalid_faces,
+        )
     notes = (
         "Only supported explicit native tolerance messages are treated as "
         "optimizer convergence evidence; it is not proof of adequate registration.",

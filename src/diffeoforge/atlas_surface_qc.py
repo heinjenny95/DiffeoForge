@@ -1,0 +1,126 @@
+"""Post-fit geometric screening on the full target and reconstruction surfaces.
+
+Use the same inputs to the sampler and distance worker as the initial
+Current/Varifold comparison. Preserve both directions and both replicates
+without computing the pilot's additional regional and volume diagnostics.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Iterator
+from itertools import islice
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from diffeoforge.mesh import TriangleMesh, read_vtk_polydata
+from diffeoforge.reference_attachment_comparison import SAMPLES
+from diffeoforge.reference_fit_search import independent_surface_distances, surface_samples
+
+VERSION = "atlas-point-to-surface-v1"
+SEEDS = (20261021, 20261022)
+_PAIRS_PER_BATCH = 4
+_Surface = Path | str | TriangleMesh
+
+
+def definition() -> dict[str, Any]:
+    """Return fresh JSON metadata describing the statistic, separate from the flag rule."""
+    return {
+        "version": VERSION,
+        "method": "point-to-surface",
+        "samples_per_repeat": SAMPLES,
+        "repeats": len(SEEDS),
+        "seeds": list(SEEDS),
+        "sampling": (
+            "Per surface, select triangles at equal-area stratum midpoints in face order. "
+            "Sample uniformly within each selected triangle using barycentric coordinates "
+            "and NumPy default_rng reset to the repeat seed on each surface."
+        ),
+        "distance": (
+            "Unsigned Euclidean distance to the closest point on the complete opposing "
+            "triangle surface, measured in mesh coordinates with MeshLab."
+        ),
+        "aggregation": (
+            "Linear 95th percentile per direction and repeat. Each directed P95 is the "
+            "maximum over repeats. Symmetric P95 is the larger directed P95."
+        ),
+        "normalization": (
+            "100 times absolute symmetric P95 divided by the target mesh's axis-aligned "
+            "bounding-box diagonal."
+        ),
+    }
+
+
+def _arrays(surface: _Surface) -> tuple[np.ndarray, np.ndarray]:
+    mesh = surface if isinstance(surface, TriangleMesh) else read_vtk_polydata(surface)
+    vertices = np.asarray(mesh.vertices, dtype=np.float64)
+    faces = np.asarray(mesh.triangles)
+    if (vertices.ndim != 2 or vertices.shape[1] != 3 or not len(vertices)
+            or not np.isfinite(vertices).all() or faces.ndim != 2 or faces.shape[1] != 3
+            or not len(faces) or faces.dtype.kind not in "iu" or faces.min() < 0
+            or faces.max() >= len(vertices) or faces.max() > np.iinfo(np.int32).max):
+        raise ValueError("Surface QC requires finite vertices and valid triangle indices")
+    return vertices, faces
+
+
+def _samples(vertices, faces):
+    return [surface_samples(vertices, faces, SAMPLES, seed=seed) for seed in SEEDS]
+
+
+def _summarize(diagonal, forward, reverse):
+    repeats = []
+    for seed, first, second in zip(SEEDS, forward, reverse, strict=True):
+        a = float(np.quantile(first, 0.95, method="linear"))
+        b = float(np.quantile(second, 0.95, method="linear"))
+        repeats.append(dict(seed=seed, target_to_reconstruction_p95=a,
+                            reconstruction_to_target_p95=b, p95=max(a, b)))
+    p95 = max(r["p95"] for r in repeats)
+    percent = 100.0 * (p95 / diagonal)
+    if not np.isfinite(percent):
+        raise ValueError("Nonfinite normalized surface distance")
+    return {
+        "p95": p95,
+        "target_diagonal": diagonal,
+        "p95_percent": percent,
+        "target_to_reconstruction_p95": max(r["target_to_reconstruction_p95"] for r in repeats),
+        "reconstruction_to_target_p95": max(r["reconstruction_to_target_p95"] for r in repeats),
+        "repeats": repeats,
+    }
+
+
+def _queries(pairs, diagonals):
+    # Yield arrays directly to the size-bounded worker. Do not retain the
+    # original Python vertex/face tuples or accumulate a cohort in memory.
+    for target, reconstruction in pairs:
+        av, af = _arrays(target)
+        diagonal = float(np.linalg.norm(np.ptp(av, axis=0)))
+        if not np.isfinite(diagonal) or diagonal <= 0:
+            raise ValueError("Target mesh requires a finite positive bounding-box diagonal")
+        bv, bf = _arrays(reconstruction)
+        diagonals.append(diagonal)
+        yield _samples(av, af), bv, bf
+        yield _samples(bv, bf), av, af
+        del av, af, bv, bf
+
+
+def surface_qc_many(
+    pairs: Iterable[tuple[_Surface, _Surface]],
+) -> Iterator[dict[str, Any]]:
+    """Measure pairs in input order. Each direction has its own full mesh and spatial index."""
+    pending = iter(pairs)
+    while True:
+        diagonals: list[float] = []
+        batch = islice(pending, _PAIRS_PER_BATCH)
+        distances = independent_surface_distances(_queries(batch, diagonals))
+        if len(distances) != 2 * len(diagonals):
+            raise ValueError("Incomplete bidirectional surface measurements")
+        if not diagonals:
+            return
+        for index, diagonal in enumerate(diagonals):
+            yield _summarize(diagonal, distances[2 * index], distances[2 * index + 1])
+
+
+def surface_qc(target: _Surface, reconstruction: _Surface) -> dict[str, Any]:
+    """Return absolute directed and symmetric P95, normalized P95 and per-repeat values."""
+    return next(surface_qc_many([(target, reconstruction)]))

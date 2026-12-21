@@ -72,7 +72,8 @@ def test_native_decimation_returns_valid_closed_geometry():
     assert result["faces"].max() < len(result["vertices"])
 
 
-def test_frozen_dispatch_does_not_construct_the_application(monkeypatch):
+@pytest.mark.parametrize("package", ["windows", "macos"])
+def test_frozen_dispatch_does_not_construct_the_application(monkeypatch, package):
     import runpy
     from pathlib import Path
 
@@ -80,7 +81,8 @@ def test_frozen_dispatch_does_not_construct_the_application(monkeypatch):
     monkeypatch.setattr(worker, "main", lambda args: calls.append(args) or 0)
     monkeypatch.setattr(sys, "argv", ["DiffeoForgeWorker", "--mesh-filter-worker",
                                      "distances", "input.npz", "output.npz"])
-    entry = Path(__file__).parents[1] / "distribution/windows/diffeoforge_worker.py"
+    entry = Path(__file__).parents[1] / "distribution" / package / "diffeoforge_worker.py"
+    monkeypatch.syspath_prepend(str(entry.parent))
     with pytest.raises(SystemExit) as result:
         runpy.run_path(str(entry), run_name="__main__")
     assert result.value.code == 0
@@ -88,8 +90,23 @@ def test_frozen_dispatch_does_not_construct_the_application(monkeypatch):
 
 
 def test_frozen_helper_uses_console_worker_hidden_by_parent(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", str(tmp_path / "DiffeoForge.exe"))
     (tmp_path / "DiffeoForgeWorker.exe").write_bytes(b"synthetic fixture")
     assert worker._worker_command() == [str(tmp_path / "DiffeoForgeWorker.exe"),
                                         "--mesh-filter-worker"]
+
+
+def test_frozen_macos_helper_uses_the_sibling_inside_the_app(tmp_path, monkeypatch):
+    folder = tmp_path.resolve() / "App Folder" / "DiffeoForge.app" / "Contents" / "MacOS"
+    folder.mkdir(parents=True)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(folder / "DiffeoForge"))
+    (folder / "DiffeoForgeWorker.exe").write_bytes(b"wrong platform")
+    with pytest.raises(RuntimeError, match="installed mesh worker is missing"):
+        worker._worker_command()
+    helper = folder / "DiffeoForgeWorker"
+    helper.write_bytes(b"synthetic fixture")
+    assert worker._worker_command() == [str(helper), "--mesh-filter-worker"]

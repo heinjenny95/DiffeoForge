@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from diffeoforge.atomic_io import write_text_safely
+from diffeoforge.desktop.atlas_qc import SURFACE_COLUMNS, metric_definition
 from diffeoforge.desktop.reference_result_review import (
     load_finalized_registration_qc_review,
     review_reference_result,
@@ -49,7 +50,7 @@ from diffeoforge.reference_validation_study import load_reference_validation_stu
 from diffeoforge.registration_screening import inspection_threshold as _inspection_threshold
 from diffeoforge.runs import publish_directory_exclusive
 
-SCIENTIFIC_REPORT_VERSION = "0.1"
+SCIENTIFIC_REPORT_VERSION = "0.2"
 SCIENTIFIC_REPORT_MANIFEST = "scientific-report-manifest.json"
 SCIENTIFIC_REPORT_SIDECAR = "scientific-report-manifest.sha256"
 SCIENTIFIC_REPORT_JSON = "scientific-report.json"
@@ -76,6 +77,16 @@ class SubjectQC:
     inspection_priority: bool
     threshold: float | None
     researcher_decision: str
+    surface_qc: dict[str, Any] | None = None
+
+    @property
+    def review_required(self) -> bool:
+        """A missing fence or researcher concern can also require review."""
+        return (
+            self.threshold is None
+            or self.inspection_priority
+            or self.researcher_decision in {"uncertain", "fail"}
+        )
 
     def as_manifest(self) -> dict[str, object]:
         return {
@@ -83,8 +94,10 @@ class SubjectQC:
             "subject": self.subject,
             "residual": self.residual,
             "inspection_priority": self.inspection_priority,
+            "review_required": self.review_required,
             "threshold": self.threshold,
             "researcher_decision": self.researcher_decision,
+            **({"surface_qc": self.surface_qc} if self.surface_qc is not None else {}),
         }
 
 
@@ -136,11 +149,7 @@ class ScientificAtlasReport:
 
     @property
     def residual_metric(self) -> str:
-        return (
-            "symmetric nearest-vertex residual p95"
-            if self.review.engine_route == "deformetrica_reference"
-            else "final manifested subject residual"
-        )
+        return self.review.registration_qc_metric_label
 
     def as_manifest(self) -> dict[str, object]:
         return {
@@ -182,7 +191,9 @@ class ScientificAtlasReport:
             },
             "registration_qc": {
                 "metric": self.residual_metric,
+                "distance_definition": metric_definition(self.review),
                 "subject_count": len(self.subjects),
+                "review_required_count": sum(item.review_required for item in self.subjects),
                 "inspection_priority_count": sum(
                     item.inspection_priority for item in self.subjects
                 ),
@@ -245,7 +256,7 @@ def _canonical_json(value: object) -> str:
 
 
 def _review_atlas(
-    run_directory: Path | str, *, bundle_directory: Path | None = None
+    run_directory: Path | str, *, bundle_directory: Path | None = None, legacy_qc: bool = False
 ) -> ModernResultReview:
     run = Path(run_directory).expanduser().resolve()
     try:
@@ -255,7 +266,8 @@ def _review_atlas(
             return review_modern_result(run)
         if bundle_directory is not None:
             return review_reference_result(
-                run, create_pca_if_missing=False, bundle_directory=bundle_directory
+                run, create_pca_if_missing=False, bundle_directory=bundle_directory,
+                legacy_qc=legacy_qc,
             )
         from diffeoforge.desktop.reference_result_review import review_current_reference_result
 
@@ -308,6 +320,8 @@ def _effective_config(review: ModernResultReview) -> dict[str, Any]:
 def _residuals(review: ModernResultReview) -> tuple[tuple[str, float], ...]:
     if review.registration_qc:
         return tuple((item.subject_name, item.residual_p95) for item in review.registration_qc)
+    if review.engine_route == "deformetrica_reference":
+        raise ScientificReportError("Verified full-cohort registration distances are unavailable")
     try:
         bundle = json.loads(review.bundle_manifest_path.read_text(encoding="utf-8"))
         values = tuple((str(item["label"]), float(item["residual"])) for item in bundle["subjects"])
@@ -347,6 +361,11 @@ def _load_decisions(
         raise ScientificReportError("Decision review is unreadable or incomplete") from error
     if not isinstance(bound, Mapping) or (
         any(bound.get(key) != value for key, value in review.registration_source.items())
+        or bound.get("registration_metric") != review.registration_source.get("registration_metric")
+        or (
+            (review.registration_qc_definition is not None or "distance_definition" in payload)
+            and payload.get("distance_definition") != metric_definition(review)
+        )
     ):
         raise ScientificReportError("Decision review belongs to different atlas evidence")
     digest = hashlib.sha256(data).hexdigest()
@@ -570,6 +589,38 @@ def _pca_stability_evidence(
     return value, ("pca_stability", manifest_path, sha256_file(manifest_path))
 
 
+def _registration_methods(review: ModernResultReview) -> str:
+    definition = metric_definition(review)
+    if definition is None:
+        return "The recorded attachment residual was used to prioritize visual inspection."
+    if definition["version"] == "atlas-point-to-surface-v1":
+        seeds = ", ".join(str(seed) for seed in definition["seeds"])
+        description = (
+            f"Each of {definition['repeats']} repeats sampled {definition['samples_per_repeat']} "
+            f"points per surface (seeds {seeds}). Triangles were selected at equal-area "
+            "stratum midpoints in face order. Uniform barycentric sampling within triangles "
+            "used the same seed on both surfaces in each repeat. MeshLab measured unsigned "
+            "Euclidean distances to the closest point on the full opposite triangle mesh. "
+            "The point-to-surface P95 was the maximum of the linearly interpolated 95th "
+            "percentiles across both directions and both repeats. It was also expressed "
+            "as a percentage of the target's axis-aligned bounding-box diagonal."
+        )
+    elif definition["version"] == "nearest-vertex-v1":
+        description = (
+            "Historical nearest-vertex P95 used up to 5,000 evenly indexed vertices per mesh. "
+            "Euclidean distances to the nearest selected opposing vertex were pooled across "
+            "both directions before taking the linearly interpolated 95th percentile."
+        )
+    else:
+        raise ScientificReportError("Unrecognized registration distance definition")
+    return (
+        f"{description} The visual review screen used the absolute P95 in mesh coordinates. "
+        "Values strictly above Q3 + 1.5 × IQR (linearly interpolated quartiles) were flagged. "
+        "Cohorts with fewer than four specimens required review of every specimen. "
+        "Uncertain and implausible ratings also required review."
+    )
+
+
 def _methods(
     review: ModernResultReview,
     config: Mapping[str, Any],
@@ -651,8 +702,7 @@ def _methods(
             if review.pca_method_id == "lddmm_deformation_kernel_pca"
             else ""
         )
-        + "Registration quality was assessed from verified surface reconstructions; residual "
-        "ranking was used only to prioritize visual inspection."
+        + _registration_methods(review)
         + (
             " PCA was fitted after the required visual review. "
             f"It included {len(pca_cohort['included_subjects'])} specimens and excluded "
@@ -835,6 +885,7 @@ def collect_scientific_atlas_report(
             raise ScientificReportError("The verified PCA manifest is unreadable") from error
     decisions, decision_source = _load_decisions(review, decision_review, pca_cohort=pca_cohort)
     residuals = _residuals(review)
+    surface_by_name = {item.subject_name: item.surface_qc for item in review.registration_qc}
     threshold = _inspection_threshold(tuple(value for _, value in residuals))
     ranked = sorted(residuals, key=lambda item: (-item[1], item[0].casefold()))
     subjects = tuple(
@@ -845,6 +896,7 @@ def collect_scientific_atlas_report(
             inspection_priority=threshold is not None and value > threshold,
             threshold=threshold,
             researcher_decision=decisions.get(name, "unreviewed"),
+            surface_qc=surface_by_name.get(name),
         )
         for index, (name, value) in enumerate(ranked, start=1)
     )
@@ -978,11 +1030,25 @@ def render_scientific_report_html(report: ScientificAtlasReport) -> str:
         "</tr>"
         for claim in report.claims
     )
+    surface_header = (
+        "<th>Target → reconstruction P95</th><th>Reconstruction → target P95</th>"
+        "<th>Target diagonal</th><th>P95 (% of diagonal)</th>"
+        if any(item.surface_qc is not None for item in report.subjects) else ""
+    )
+
+    def surface_cells(item: SubjectQC) -> str:
+        if item.surface_qc is None:
+            return ""
+        return "".join(f"<td>{item.surface_qc[key]:.8g}</td>" for key in SURFACE_COLUMNS)
+
     subject_rows = "".join(
         "<tr>"
         f"<td>{item.rank}</td><td>{html.escape(item.subject)}</td>"
         f"<td>{item.residual:.8g}</td>"
-        f"<td>{'review first' if item.inspection_priority else 'routine'}</td>"
+        f"{surface_cells(item)}"
+        f"<td>{'n/a' if item.threshold is None else 'yes' if item.inspection_priority else 'no'}"
+        "</td>"
+        f"<td>{'required' if item.review_required else 'optional'}</td>"
         f"<td>{html.escape(item.researcher_decision)}</td>"
         "</tr>"
         for item in report.subjects
@@ -1123,7 +1189,9 @@ as automatic biological validation.</div>
 <h2>Subject registration review</h2><p>Metric: {html.escape(report.residual_metric)}.
 Researcher decisions: {html.escape(decision_summary)}</p>
 {cohort_text}
-<table><thead><tr><th>Rank</th><th>Subject</th><th>Residual</th><th>Inspection</th><th>Decision</th></tr></thead><tbody>{subject_rows}</tbody></table>
+<table><thead><tr><th>Rank</th><th>Subject</th><th>Residual</th>{surface_header}
+<th>Above fence</th><th>Inspection</th><th>Decision</th></tr></thead>
+<tbody>{subject_rows}</tbody></table>
 <h2>Figures</h2>{"".join(figures)}
 <h2>Paper-ready methods draft</h2><p>{html.escape(report.methods_text)}</p>
 <h2>Scientific boundaries</h2><ul>{boundaries}</ul>
@@ -1159,6 +1227,7 @@ def write_scientific_atlas_report(
     temporary.mkdir()
     try:
         payload = report.as_manifest()
+        definition = metric_definition(report.review) or {}
         write_text_safely(
             temporary / SCIENTIFIC_REPORT_JSON,
             _canonical_json(payload),
@@ -1184,6 +1253,10 @@ def write_scientific_atlas_report(
                     "inspection_priority",
                     "threshold",
                     "researcher_decision",
+                    "review_required",
+                    "metric",
+                    "metric_version",
+                    *SURFACE_COLUMNS,
                 ),
                 [
                     (
@@ -1193,6 +1266,13 @@ def write_scientific_atlas_report(
                         str(item.inspection_priority).lower(),
                         "" if item.threshold is None else format(item.threshold, ".17g"),
                         item.researcher_decision,
+                        str(item.review_required).lower(),
+                        report.residual_metric,
+                        definition.get("version", ""),
+                        *(
+                            "" if item.surface_qc is None else format(item.surface_qc[key], ".17g")
+                            for key in SURFACE_COLUMNS
+                        ),
                     )
                     for item in report.subjects
                 ],
@@ -1228,6 +1308,7 @@ def write_scientific_atlas_report(
             "created_at": report.created_at,
             "source": {
                 "run_directory": str(report.review.run_directory),
+                "distance_definition": metric_definition(report.review),
                 "validation_study": (
                     None
                     if report.sensitivity is None
@@ -1344,7 +1425,7 @@ def _verify_scientific_atlas_report(
         raise ScientificReportError("Scientific report manifest SHA-256 differs")
     if (
         not isinstance(manifest, dict)
-        or manifest.get("artifact_version") != SCIENTIFIC_REPORT_VERSION
+        or manifest.get("artifact_version") not in ("0.1", SCIENTIFIC_REPORT_VERSION)
     ):
         raise ScientificReportError("Scientific report manifest version is unsupported")
     source = manifest.get("source")
@@ -1368,7 +1449,17 @@ def _verify_scientific_atlas_report(
         if set(atlas_evidence) != {"workflow_manifest", "analysis_manifest"}:
             raise ScientificReportError("Scientific report source atlas bindings are incomplete")
         analysis_path, _ = atlas_evidence["analysis_manifest"]
-        review = _review_atlas(str(source["run_directory"]), bundle_directory=analysis_path.parent)
+        legacy = manifest["artifact_version"] == "0.1"
+        definition = source.get("distance_definition")
+        review = _review_atlas(
+            str(source["run_directory"]),
+            bundle_directory=analysis_path.parent,
+            legacy_qc=legacy or (
+                isinstance(definition, dict) and definition.get("version") == "nearest-vertex-v1"
+            ),
+        )
+        if not legacy and definition != metric_definition(review):
+            raise ScientificReportError("Scientific report registration metric differs")
         if atlas_evidence != {
             "workflow_manifest": (review.workflow_manifest_path, review.workflow_manifest_sha256),
             "analysis_manifest": (review.bundle_manifest_path, review.bundle_manifest_sha256),

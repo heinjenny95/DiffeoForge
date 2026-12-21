@@ -38,7 +38,7 @@ jobs:
       - name: Install package and development tools
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e ".[analysis,desktop,dev,sbom-builder]" pymeshlab pytest-xdist
+          python -m pip install -e ".[analysis,desktop,dev,sbom-builder]" pytest-xdist
 
       - name: Lint
         run: ruff check .
@@ -117,7 +117,7 @@ jobs:
       - name: Test desktop setup, review, viewer and worker lifecycle
         run: >-
           pytest tests/test_desktop_app.py tests/test_desktop_activity.py tests/test_desktop_project_setup.py
-          tests/test_desktop_project_review.py
+          tests/test_desktop_project_review.py tests/test_atlas_surface_qc.py tests/test_atlas_qc_workflow.py
           tests/test_desktop_reference_worker_controller.py tests/test_windows_parent_death.py
           tests/test_desktop_reference_execution_worker.py
           tests/test_desktop_reference_execution_controller.py

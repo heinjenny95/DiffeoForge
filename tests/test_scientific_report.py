@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import json
 from pathlib import Path
 
@@ -26,6 +27,9 @@ FIXED_TIME = "2026-08-30T12:00:00+00:00"
 
 
 def test_scientific_report_is_bounded_complete_and_source_verified(tmp_path: Path) -> None:
+    from diffeoforge.atlas_surface_qc import definition
+    from diffeoforge.desktop.atlas_qc import SURFACE_COLUMNS, SURFACE_LABEL
+
     run = _reference_run_with_pca(tmp_path, created_at=FIXED_TIME)
 
     report = collect_scientific_atlas_report(run, created_at=FIXED_TIME)
@@ -53,10 +57,61 @@ def test_scientific_report_is_bounded_complete_and_source_verified(tmp_path: Pat
     } <= {path.name for path in artifact.directory.iterdir()}
     payload = json.loads((artifact.directory / SCIENTIFIC_REPORT_JSON).read_text("utf-8"))
     assert payload["registration_qc"]["subject_count"] == 5
+    qc = payload["registration_qc"]
+    assert qc["metric"] == SURFACE_LABEL
+    assert qc["distance_definition"] == definition()
+    assert "8192" in report.methods_text and "nearest-vertex" not in report.methods_text
+    with (artifact.directory / SCIENTIFIC_SUBJECTS_CSV).open(encoding="utf-8") as file:
+        rows = list(csv.DictReader(file))
+    for row, item in zip(rows, qc["subjects"], strict=True):
+        assert row["metric"] == SURFACE_LABEL
+        assert row["metric_version"] == definition()["version"]
+        assert row["subject"] == item["subject"]
+        assert item["residual"] == item["surface_qc"]["p95"]
+        assert len(item["surface_qc"]["repeats"]) == 2
+        for column in SURFACE_COLUMNS:
+            assert float(row[column]) == item["surface_qc"][column]
     assert payload["claim_matrix"][-1]["claim_id"] == "biological_validity"
     rendered = (artifact.directory / SCIENTIFIC_REPORT_HTML).read_text("utf-8")
     assert "data:image/svg+xml;base64," in rendered
     assert "GPA landmarks and downstream measurements" in rendered
+    assert SURFACE_LABEL in rendered and "P95 (% of diagonal)" in rendered
+
+
+def test_scientific_report_preserves_historical_atlas_screen(tmp_path: Path) -> None:
+    from diffeoforge.desktop.atlas_qc import VERTEX_LABEL
+    from diffeoforge.desktop.reference_result_review import (
+        review_reference_result,
+        save_registration_qc_draft,
+    )
+    from diffeoforge.scientific_report import _load_decisions
+
+    run = _reference_run_with_pca(tmp_path, created_at=FIXED_TIME)
+    legacy = review_reference_result(run, create_pca_if_missing=False, legacy_qc=True)
+    draft = save_registration_qc_draft(legacy, {})
+    historical = json.loads(draft.read_text("utf-8"))
+    historical.pop("distance_definition")
+    draft.write_text(json.dumps(historical), encoding="utf-8")
+    report = collect_scientific_atlas_report(run, created_at=FIXED_TIME)
+    qc = report.as_manifest()["registration_qc"]
+    assert qc["metric"] == VERTEX_LABEL
+    assert qc["distance_definition"]["method"] == "nearest-vertex"
+    assert "nearest-vertex" in report.methods_text
+    assert all("surface_qc" not in item for item in qc["subjects"])
+    artifact = write_scientific_atlas_report(report, tmp_path / "historical")
+    with (artifact.directory / SCIENTIFIC_SUBJECTS_CSV).open(encoding="utf-8") as file:
+        rows = list(csv.DictReader(file))
+    assert all(row["metric"] == VERTEX_LABEL and not row["p95_percent"] for row in rows)
+    assert draft.read_text(encoding="utf-8") == json.dumps(historical)
+    mixed = tmp_path / "conflicting-review.json"
+    mixed.write_text(json.dumps({
+        "source": {
+            **legacy.registration_source, "registration_metric": "atlas-point-to-surface-v1",
+        },
+        "subjects": [],
+    }), encoding="utf-8")
+    with pytest.raises(ScientificReportError, match="different atlas evidence"):
+        _load_decisions(legacy, mixed)
 
 
 def test_scientific_report_refuses_overwrite_and_detects_tampering(tmp_path: Path) -> None:

@@ -76,8 +76,11 @@ def test_verified_result_exposes_bounded_summary_and_inventory(
     )
     assert len(reconstruction_artifacts) == 5
     assert len(review.registration_qc) == 5
-    assert review.registration_qc_metric_label == "nearest-vertex p95 (proxy)"
+    assert review.registration_qc_metric_label == "Point-to-surface P95 (coordinate units)"
+    assert review.registration_qc_definition["method"] == "point-to-surface"
     for item in review.registration_qc:
+        assert item.surface_qc["p95"] == item.residual_p95
+        assert len(item.surface_qc["repeats"]) == 2
         original = verify_result_artifact(review, item.original_artifact_key)
         assert original.is_relative_to(run / "input")
         assert verify_result_artifact(review, item.reconstruction_artifact_key).is_file()

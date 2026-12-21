@@ -1,5 +1,16 @@
 # Development continuity
 
+## dev288 — point-to-surface atlas review
+
+New Deformetrica atlas screens use the [pilot surface P95](ATLAS_SURFACE_QC.md).
+The absolute upper fence and manual decision policy are unchanged. The two
+directions, repeat values, target diagonal and percentage accompany the
+screen. Existing vertex-based reviews retain their method and bindings.
+Scientific reports and comparisons identify each metric. See the
+[metric inventory](RECONSTRUCTION_METRICS.md) for the separate Validation
+Lab and calibration definitions. Reassessment of archived meshes belongs
+in a separate record and cannot confer a visual decision.
+
 ## dev287 — return to a deferred shared fit
 
 When the next check returns to a different specimen, the pilot now shows

@@ -41,7 +41,11 @@ def mesh_filter_cancellation(cancelled):
 
 def _worker_command():
     if getattr(sys, "frozen", False):
-        worker = Path(sys.executable).with_name("DiffeoForgeWorker.exe")
+        if sys.platform == "darwin":
+            # PyInstaller puts both executables in DiffeoForge.app/Contents/MacOS.
+            worker = Path(sys.executable).resolve().with_name("DiffeoForgeWorker")
+        else:
+            worker = Path(sys.executable).with_name("DiffeoForgeWorker.exe")
         if not worker.is_file():
             raise RuntimeError("The installed mesh worker is missing; reinstall DiffeoForge")
         return [str(worker), "--mesh-filter-worker"]

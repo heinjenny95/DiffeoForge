@@ -29,7 +29,16 @@ def atlas(tmp_path, monkeypatch):
     residuals = dict.fromkeys(inputs.subject_labels, 1.0)
 
     def metrics(*args, **kwargs):
-        return replace(collect(*args, **kwargs), subject_residual_p95=tuple(residuals.items()))
+        measured = collect(*args, **kwargs)
+        overrides = {}
+        if kwargs.get("atlas_surface"):
+            from diffeoforge.atlas_surface_qc import _summarize
+
+            overrides["surface_by_subject"] = {
+                name: _summarize(1.0, [[value]] * 2, [[value]] * 2)
+                for name, value in residuals.items()
+            }
+        return replace(measured, subject_residual_p95=tuple(residuals.items()), **overrides)
 
     monkeypatch.setattr(results, "_collect_reference_calibration_metrics_from_report", metrics)
     return inputs, residuals

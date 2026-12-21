@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import csv
+import json
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,7 +16,9 @@ from diffeoforge.atlas_comparison import (
     verify_atlas_comparison,
     write_atlas_comparison,
 )
+from diffeoforge.atlas_surface_qc import definition
 from diffeoforge.cli import main
+from diffeoforge.desktop.atlas_qc import SURFACE_LABEL, VERTEX_LABEL
 from diffeoforge.mesh import read_vtk_polydata, write_vtk_polydata
 
 ROOT = Path(__file__).parents[1]
@@ -59,7 +64,7 @@ def _sources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, qc_selected: bo
         reviews[run] = SimpleNamespace(
             run_directory=run,
             project_name=name,
-            engine_route="modern" if name == "first" else "deformetrica_reference",
+            engine_route="deformetrica_reference",
             workflow_manifest_path=run / "workflow.json",
             workflow_manifest_sha256=("a" if name == "first" else "b") * 64,
             bundle_directory=bundle,
@@ -70,10 +75,18 @@ def _sources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, qc_selected: bo
             optimizer_cycles_completed=12,
             optimizer_max_cycles=50,
             execution_duration_seconds=100.0 + source_index,
+            registration_qc_definition=definition(),
+            registration_qc_metric_label=SURFACE_LABEL,
             registration_qc=tuple(
                 SimpleNamespace(
                     subject_name=label,
                     residual_p95=0.1 + index * 0.01 + source_index * 0.002,
+                    surface_qc={
+                        "target_to_reconstruction_p95": 0.1 + index * 0.01 + source_index * 0.002,
+                        "reconstruction_to_target_p95": 0.1,
+                        "target_diagonal": 10.0,
+                        "p95_percent": (0.1 + index * 0.01 + source_index * 0.002) * 10,
+                    },
                 )
                 for index, label in enumerate(labels)
             ),
@@ -88,7 +101,7 @@ def _sources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, qc_selected: bo
     monkeypatch.setattr(
         comparison_module,
         "_review_recorded_source",
-        lambda source: reviews[Path(source["run_directory"]).resolve()],
+        lambda source, **kwargs: reviews[Path(source["run_directory"]).resolve()],
     )
     monkeypatch.setattr(
         comparison_module,
@@ -114,7 +127,7 @@ def test_atlas_comparison_reports_templates_residuals_outliers_and_pca(
         tmp_path / "first",
         tmp_path / "second",
         destination,
-        first_label="Modern Sobolev",
+        first_label="Deformetrica baseline",
         second_label="Deformetrica more-local",
         created_at="2026-08-30T14:00:00+00:00",
     )
@@ -125,11 +138,72 @@ def test_atlas_comparison_reports_templates_residuals_outliers_and_pca(
         0.002
     )
     assert report["registration_residuals"]["paired"]["subject_count"] == 6
+    assert report["registration_residuals"]["first"]["distance_definition"] == definition()
+    with (destination / "subject-residual-comparison.csv").open(encoding="utf-8") as file:
+        row = next(csv.DictReader(file))
+    assert float(row["first_minus_second"]) == pytest.approx(-0.002)
+    assert float(row["first_p95_percent"]) == pytest.approx(1.0)
     assert report["high_residual_subject_overlap"]["jaccard"] == pytest.approx(1.0)
     assert report["pca_stability"]["score_linear_cka"] == pytest.approx(1.0)
     assert "does not select" in report["scientific_boundary"]
     assert set(report["sources"]) == {"first", "second"}
     assert len(reviews) == 2
+
+
+@pytest.mark.parametrize("old_engine", ["deformetrica_reference", "modern"])
+def test_comparison_keeps_mixed_residuals_separate(tmp_path, monkeypatch, old_engine):
+    reviews = _sources(tmp_path, monkeypatch)
+    first = reviews[(tmp_path / "first").resolve()]
+    first.engine_route = old_engine
+    first.registration_qc_metric_label = (
+        VERTEX_LABEL if old_engine == "deformetrica_reference" else "attachment residual"
+    )
+    first.registration_qc_definition = None
+    for item in first.registration_qc:
+        item.surface_qc = None
+    destination = tmp_path / "comparison"
+    write_atlas_comparison(tmp_path / "first", tmp_path / "second", destination)
+    report = verify_atlas_comparison(destination)
+    residuals = report["registration_residuals"]
+    assert not residuals["metrics_match"]
+    assert residuals["paired"] is None
+    assert report["high_residual_subject_overlap"] is None
+    assert report["pca_stability"]["available"]
+    with (destination / "subject-residual-comparison.csv").open(encoding="utf-8") as file:
+        row = next(csv.DictReader(file))
+    assert row["first_metric"] == first.registration_qc_metric_label
+    assert row["second_metric"] == SURFACE_LABEL
+    assert row["first_p95_percent"] == row["first_minus_second"] == ""
+    text = (destination / "atlas-comparison.html").read_text(encoding="utf-8")
+    assert first.registration_qc_metric_label in text and SURFACE_LABEL in text
+    assert "Residual definitions differ" in text
+
+
+def test_comparison_replays_original_v01_files(tmp_path, monkeypatch):
+    reviews = _sources(tmp_path, monkeypatch)
+    for review in reviews.values():
+        review.registration_qc_metric_label = VERTEX_LABEL
+        review.registration_qc_definition = None
+        for item in review.registration_qc:
+            item.surface_qc = None
+    destination = tmp_path / "comparison"
+    # Generate with the old schema and verify again under the current version.
+    with monkeypatch.context() as legacy:
+        payload = comparison_module._comparison_payload
+        subjects = comparison_module._subject_csv
+        legacy.setattr(comparison_module, "ATLAS_COMPARISON_VERSION", "0.1")
+        legacy.setattr(
+            comparison_module, "_comparison_payload",
+            partial(payload, legacy=True),
+        )
+        legacy.setattr(
+            comparison_module, "_subject_csv",
+            partial(subjects, legacy=True),
+        )
+        write_atlas_comparison(tmp_path / "first", tmp_path / "second", destination)
+    original = json.loads((destination / "atlas-comparison.json").read_text("utf-8"))
+    assert "metrics_match" not in original["registration_residuals"]
+    assert verify_atlas_comparison(destination) == original
 
 
 def test_comparison_keeps_full_atlas_residuals_but_requires_matching_pca_cohorts(

@@ -61,6 +61,7 @@ class RegistrationQCItem:
     residual_p95: float
     original_artifact_key: str
     reconstruction_artifact_key: str
+    surface_qc: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -104,10 +105,13 @@ class ModernResultReview:
     pca_review_sha256: str | None = None
     optimizer_last_logged_iteration: int | None = None
     anatomy_retention_targets: tuple[str, ...] = ()
+    registration_qc_definition: dict | None = None
 
     @property
     def registration_source(self) -> dict[str, str]:
         return {
+            **({"registration_metric": self.registration_qc_definition["version"]}
+               if self.registration_qc_definition is not None else {}),
             "run_manifest_sha256": self.workflow_manifest_sha256,
             "analysis_manifest_sha256": (
                 self.registration_manifest_sha256 or self.bundle_manifest_sha256

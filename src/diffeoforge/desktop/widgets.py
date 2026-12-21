@@ -12267,15 +12267,20 @@ class DiffeoForgeWindow(QMainWindow):
                 decision_style = "statusSuccess"
             self.result_atlas_status_label.setObjectName(decision_style)
             self.result_atlas_status_label.setStyleSheet("")
+            from diffeoforge.desktop.atlas_qc import measurement_text
+
+            distances = measurement_text(item)
             reason = required_registration_inspections(
                 self._result_review, self._registration_qc_decisions
             ).get(
                 subject_name,
+                "Not flagged. Visual inspection is optional." if distances else
                 f"Not flagged: {self._result_review.registration_qc_metric_label} "
                 f"{item.residual_p95:.6g}. Visual inspection is optional.",
             )
             self.result_atlas_status_label.setText(
                 f"{item.subject_name}\nDecision: {decision}.\nReview reason: {reason}\n"
+                f"{distances}"
                 "Orange = original in atlas coordinates; blue = reconstruction."
             )
             return
@@ -12709,9 +12714,9 @@ class DiffeoForgeWindow(QMainWindow):
             for name in required
         )
         screening = (
-            f"Relative residual screen: Q3 + 1.5 x IQR = {plan['threshold']:.6g}. "
+            f"{plan['metric']} · Q3 + 1.5 × IQR = {plan['threshold']:.6g}. "
             if plan["threshold"] is not None
-            else "Fewer than 4 specimens: screening unavailable, manual review required. "
+            else f"{plan['metric']} · Fewer than 4 specimens. Review all specimens. "
         )
         self.registration_release_status_label.setText(
             f"Required review: {reviewed_required} / {len(required)} reviewed; "
