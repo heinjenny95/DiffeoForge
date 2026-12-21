@@ -79,12 +79,7 @@ def _bundle_record(bundle: ReferencePCABundle) -> dict[str, object]:
 
 def _identity_bound_pca(bundle: ReferencePCABundle) -> PCAResult:
     control_hash = str(bundle.manifest["inputs"]["control_points"]["sha256"])
-    return replace(
-        bundle.pca,
-        feature_space=(
-            f"{bundle.pca.feature_space}:control-points-sha256={control_hash}"
-        ),
-    )
+    return replace(bundle.pca, control_points_sha256=control_hash)
 
 
 def _verified_bundle(path: Path | str) -> ReferencePCABundle:
@@ -313,6 +308,7 @@ def verify_reference_pca_stability(
     )
     if manifest["evidence"] != evidence.as_manifest():
         raise ReferencePCAStabilityError(
-            "Recorded PCA stability evidence differs from exact recomputation"
+            "Recorded PCA stability evidence differs from exact recomputation. "
+            "For older metric PCA comparisons, generate new evidence in a separate directory."
         )
     return ReferencePCAStabilityArtifact(root, dict(manifest), evidence)

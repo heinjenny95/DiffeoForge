@@ -181,6 +181,27 @@ call requested inverse fitting while DiffeoForge does not claim or export a shoo
 preimage from this generic kernel embedding. Version 0.1 comparison bundles remain
 verifiable.
 
+## Paired stability and principal angles
+
+`reference-pca-stability` and `atlas-compare` compare loading subspaces in
+the fitted PCA metric. For reconstruction rows `C₁` and `C₂`, the cosines
+of the principal angles are the singular values of `C₁ M C₂ᵀ`. The fitted
+projection rows already contain `C₁ M`, so comparison needs no dense
+deformation kernel. Cartesian PCA retains the ordinary Euclidean product.
+
+Metric angles require the same method, ordered features, control coordinates,
+kernel convention and width, and equal selected dimensions. Verified bundle
+comparisons also require identical control-file hashes. Atlas comparisons
+check the units in each verified run. Standalone PCA bundles lack a unit
+field, so confirm common units and coordinate frame independently. Paired
+score statistics can still be available when loading angles are withheld.
+
+Metric stability evidence now uses version 0.2. Earlier metric comparisons
+used a Euclidean product on reconstruction rows and could report a nonzero
+angle even for identical subspaces. Exact verification rejects those old
+reports. Keep them intact and generate a new comparison in a separate
+directory from the original verified PCA bundles. No atlas refit is needed.
+
 ## Published evidence
 
 The atomic bundle contains:

@@ -36,6 +36,7 @@ from diffeoforge.analysis.reference_convergence_visualization import (
     write_reference_convergence_svg,
 )
 from diffeoforge.analysis.shape_space import (
+    LDDMM_KERNEL_CONVENTION,
     LDDMM_METRIC_PCA_METHOD,
     _check_lddmm_memory,
     _component_count,
@@ -72,7 +73,6 @@ REFERENCE_PCA_METHOD_IDS = (
 CARTESIAN_PCA_METHOD = "centered linear PCA by deterministic float64 SVD"
 _RECOMPUTED_CSV_RTOL = 1e-10
 _RECOMPUTED_CSV_ATOL = 1e-12
-LDDMM_KERNEL_CONVENTION = "exp(-squared_distance / width^2) tensor I3"
 _LDDMM_SOLVER = "sample_gram_v1"
 SCIENTIFIC_BOUNDARY = (
     "PCA is computed from Deformetrica subject initial momenta in the exact stored "

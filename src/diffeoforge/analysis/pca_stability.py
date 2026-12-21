@@ -11,6 +11,7 @@ import numpy as np
 from diffeoforge.analysis.pca import PCAResult
 
 PCA_STABILITY_VERSION = "0.1"
+METRIC_PCA_STABILITY_VERSION = "0.2"
 
 
 def _unit_interval(name: str, value: float) -> float:
@@ -99,6 +100,31 @@ def _linear_cka(left: np.ndarray, right: np.ndarray) -> float:
     return min(1.0, max(0.0, value))
 
 
+def _subspace_mismatch(reference: PCAResult, comparison: PCAResult, *, metric: bool) -> str | None:
+    if (
+        reference.feature_space != comparison.feature_space
+        or reference.control_points_sha256 != comparison.control_points_sha256
+    ):
+        return "PCA feature-space declarations differ"
+    if reference.coordinate_units != comparison.coordinate_units:
+        return "PCA coordinate units differ or are missing from one source"
+    if reference.method != comparison.method:
+        return "PCA methods differ"
+    if metric:
+        if any(
+            fit.metric_identity is None or fit.projection_components is None
+            for fit in (reference, comparison)
+        ):
+            return "PCA metric identity or projection is unavailable"
+        if reference.metric_identity != comparison.metric_identity:
+            return "PCA metrics differ (matrix, ordered controls, kernel convention or width)"
+        if reference.feature_labels != comparison.feature_labels:
+            return "Ordered metric PCA feature identities differ"
+    elif set(reference.feature_labels) != set(comparison.feature_labels):
+        return "PCA feature identities differ"
+    return None
+
+
 @dataclass(frozen=True)
 class PCAStabilityEvidence:
     """Paired numerical evidence without a biological-validity claim."""
@@ -154,7 +180,8 @@ def compare_pca_stability(
 
     Score evidence uses the same named specimens but permits different feature
     dimensions. Direct principal angles are emitted only for identical named
-    feature spaces and equal selected subspace dimensions.
+    feature spaces and equal selected subspace dimensions. Metric PCA requires
+    identical ordered features and the same metric in both fits.
     """
 
     if not isinstance(reference, PCAResult) or not isinstance(comparison, PCAResult):
@@ -189,28 +216,29 @@ def compare_pca_stability(
         _rankdata(_pairwise_distances(comparison_scores)),
     )
 
-    feature_reason: str | None = None
+    metric = any(
+        fit.projection_components is not None or fit.metric_identity is not None
+        for fit in (reference, comparison)
+    )
+    feature_reason = _subspace_mismatch(reference, comparison, metric=metric)
     principal_angles: tuple[float, ...] = ()
     minimum_cosine: float | None = None
     rms_sine: float | None = None
-    if reference.feature_space != comparison.feature_space:
-        feature_reason = "PCA feature-space declarations differ"
-    elif set(reference.feature_labels) != set(comparison.feature_labels):
-        feature_reason = "PCA feature identities differ"
-    elif reference_count != comparison_count:
+    if feature_reason is None and reference_count != comparison_count:
         feature_reason = (
             "variance-target selection retained different subspace dimensions"
         )
-    else:
-        comparison_feature_index = {
-            label: index for index, label in enumerate(comparison.feature_labels)
-        }
-        feature_order = np.asarray(
-            [comparison_feature_index[label] for label in reference.feature_labels],
-            dtype=np.int64,
-        )
-        left = reference.components[:reference_count]
-        right = comparison.components[:comparison_count, feature_order]
+    if feature_reason is None:
+        # Reconstruction rows C are M-orthonormal. Their stored projection
+        # rows C M give the metric cross-Gram without forming the feature metric.
+        if reference.projection_components is not None:
+            left = reference.projection_components[:reference_count]
+            right = comparison.components[:comparison_count]
+        else:
+            left = reference.components[:reference_count]
+            indices = {label: i for i, label in enumerate(comparison.feature_labels)}
+            order = [indices[label] for label in reference.feature_labels]
+            right = comparison.components[:comparison_count, order]
         singular_values = np.linalg.svd(left @ right.T, compute_uv=False)
         cosines = np.clip(singular_values, 0.0, 1.0)
         cosines[np.isclose(cosines, 1.0, rtol=0.0, atol=1e-12)] = 1.0
@@ -226,7 +254,7 @@ def compare_pca_stability(
         else f"minimum components reaching {target:.6g} cumulative variance per PCA"
     )
     return PCAStabilityEvidence(
-        version=PCA_STABILITY_VERSION,
+        version=METRIC_PCA_STABILITY_VERSION if metric else PCA_STABILITY_VERSION,
         sample_labels=reference.sample_labels,
         selection_rule=selection_rule,
         variance_target=target,
@@ -251,7 +279,13 @@ def compare_pca_stability(
             "Linear CKA is invariant to orthogonal score rotations and isotropic "
             "scaling; distance-rank correlation is additionally insensitive to "
             "monotone changes in pairwise distance scale.",
-            "Principal angles are withheld unless named feature identity and selected "
-            "subspace dimension are shared exactly.",
+            (
+                "Principal angles require the same fitted metric, ordered features and "
+                "selected dimension. Confirm common coordinate units independently when "
+                "the sources do not declare them."
+                if metric
+                else "Principal angles are withheld unless named feature identity and selected "
+                "subspace dimension are shared exactly."
+            ),
         ),
     )
