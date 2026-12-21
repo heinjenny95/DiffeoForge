@@ -89,6 +89,13 @@ def test_regional_area_qc_uses_bound_conforming_source_grid_and_rejects_tamperin
             effective_config=dict(model=dict(object_id='surface'),
                 project=dict(parameter_provenance=dict(regional_fit=dict(version='fixture'))))))
     (tmp_path/'logs/deformetrica.log').write_text('Tolerance threshold met.')
+    (tmp_path/'logs/convergence.csv').write_text(
+        'iteration,log_likelihood,attachment,regularity\n1,-3,-2,-1\n')
+    report.convergence_file_hashes = {
+        name: sha256_file(tmp_path / name)
+        for name in ('logs/deformetrica.log', 'logs/convergence.csv')
+    }
+    report.convergence_limitations = ()
     bound = dict(copy=grid.name, sha256=sha256_file(grid))
     monkeypatch.setattr(regional_fit, 'read_plan',
                         lambda _: dict(residual=dict(original_source_grid=bound)))

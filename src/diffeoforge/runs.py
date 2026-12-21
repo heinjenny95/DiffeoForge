@@ -1318,33 +1318,138 @@ def parse_convergence(log_path: Path, csv_path: Path) -> int:
     return len(rows)
 
 
-def _verify_existing_convergence(log_path: Path, csv_path: Path) -> int:
-    expected = _convergence_rows(log_path)
+@dataclass(frozen=True)
+class ConvergenceRow:
+    """One complete objective observation, in recorded iteration order."""
+
+    iteration: int
+    log_likelihood: float
+    attachment: float
+    regularity: float
+
+
+def _load_convergence(csv_path: Path) -> tuple[ConvergenceRow, ...]:
+    if not csv_path.is_file():
+        return ()
+    rows = []
     try:
         with csv_path.open("r", encoding="utf-8", newline="") as handle:
-            reader = csv.reader(handle)
-            header = next(reader)
-            observed = [
-                [int(row[0]), float(row[1]), float(row[2]), float(row[3])]
-                for row in reader
-            ]
-    except (OSError, UnicodeError, ValueError, IndexError, StopIteration) as error:
+            reader = csv.reader(handle, strict=True)
+            if next(reader) != ["iteration", "log_likelihood", "attachment", "regularity"]:
+                raise ValueError("unexpected header")
+            for index, likelihood, attachment, regularity in reader:
+                iteration = int(index)
+                terms = (float(likelihood), float(attachment), float(regularity))
+                if iteration < 0 or not all(map(math.isfinite, terms)):
+                    raise ValueError("negative iteration or non-finite objective")
+                if rows and iteration <= rows[-1].iteration:
+                    raise ValueError("iterations are not strictly increasing")
+                rows.append(ConvergenceRow(iteration, *terms))
+    except (OSError, csv.Error, ValueError, StopIteration) as error:
         raise ConfigurationError(
-            f"Partial convergence CSV is not readable in the expected format: {csv_path}"
+            f"Invalid convergence CSV at {csv_path}: {error}"
         ) from error
-    if header != ["iteration", "log_likelihood", "attachment", "regularity"]:
+    return tuple(rows)
+
+
+def _compare_convergence(
+    log_path: Path, rows: tuple[ConvergenceRow, ...], *, legacy: bool = False
+) -> bool:
+    """Replay the same source-aware parser used to write the terminal CSV."""
+    expected = _convergence_rows(log_path)
+    if legacy and rows and not expected:
+        # Some old logs retain only stop messages. A paired or truncated objective
+        # log must never enter this compatibility path.
+        with log_path.open(encoding="utf-8", errors="replace") as handle:
+            if not any(
+                line == _PAIRED_LOG_HEADER or ITERATION_RE.search(line) or "Log-likelihood" in line
+                for line in handle
+            ):
+                return False
+    if len(rows) != len(expected) or any(
+        row != ConvergenceRow(*values) for row, values in zip(rows, expected, strict=True)
+    ):
         raise ConfigurationError(
-            f"Partial convergence CSV has an unexpected header: {csv_path}"
+            "The convergence CSV differs from the retained Deformetrica log. "
+            "Preserve the logged objective history and check the original files."
         )
-    if observed != expected:
+    return True
+
+
+def _verify_existing_convergence(log_path: Path, csv_path: Path) -> int:
+    if any(path.is_symlink() or not path.is_file() for path in (csv_path, log_path)):
+        raise ConfigurationError("Convergence evidence must consist of regular files.")
+    rows = _load_convergence(csv_path)
+    _compare_convergence(log_path, rows)
+    return len(rows)
+
+
+def _convergence_hashes(run: Path) -> dict[str, str]:
+    hashes = {}
+    if (run / "logs").is_symlink():
+        raise ConfigurationError("The convergence log directory must not be symbolic.")
+    for name in ("logs/convergence.csv", "logs/deformetrica.log", "logs/process-output.log"):
+        path = run / name
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise ConfigurationError(f"Convergence evidence is not a regular file: {name}")
+        if path.is_file():
+            hashes[name] = sha256_file(path)
+    return hashes
+
+
+def terminal_convergence_hashes(result: Mapping[str, Any]) -> Mapping[str, str] | None:
+    """Return the versioned bindings or None for a result predating them."""
+    if result.get("result_version", "0.1") == "0.1" and "convergence_sha256" not in result:
+        return None
+    schema = files("diffeoforge.schema").joinpath("run-result-v0.2.json")
+    validator = Draft202012Validator(json.loads(schema.read_text(encoding="utf-8")))
+    error = next(validator.iter_errors(result), None)
+    if error is not None:
         raise ConfigurationError(
-            "The partial convergence CSV differs from the retained Deformetrica log; "
-            "recovery will not replace it."
+            f"Invalid terminal convergence evidence in result.json: {error.message}"
         )
-    return len(expected)
+    return result["convergence_sha256"]
+
+
+def verified_terminal_convergence(
+    run: Path, result: Mapping[str, Any], *, strict_legacy: bool = False
+) -> tuple[tuple[ConvergenceRow, ...], dict[str, str], tuple[str, ...]]:
+    """Check terminal bytes and replay the log without upgrading legacy evidence."""
+    recorded = terminal_convergence_hashes(result)
+    hashes = _convergence_hashes(run)
+    if recorded is not None and hashes != recorded:
+        changed = sorted(name for name in hashes.keys() | recorded.keys()
+                         if hashes.get(name) != recorded.get(name))
+        raise ConfigurationError(
+            "Convergence evidence differs from the retained SHA-256 hashes in result.json: "
+            + ", ".join(changed)
+        )
+    rows = _load_convergence(run / "logs/convergence.csv")
+    if result.get("convergence_rows") != len(rows):
+        raise ConfigurationError("Convergence row count differs from result.json.")
+    log = run / "logs/deformetrica.log"
+    matched = False
+    if log.is_file():
+        if "logs/convergence.csv" not in hashes:
+            raise ConfigurationError("The convergence CSV is missing for the retained log.")
+        matched = _compare_convergence(log, rows, legacy=recorded is None and not strict_legacy)
+    elif strict_legacy and "logs/convergence.csv" in hashes:
+        raise ConfigurationError("The convergence CSV has no retained Deformetrica log.")
+    if _convergence_hashes(run) != hashes:
+        raise ConfigurationError("Convergence evidence changed during verification.")
+    limitations = ()
+    if recorded is None:
+        detail = (
+            "The CSV agrees with the retained log."
+            if matched else "The retained log cannot independently confirm the CSV values."
+        )
+        limitations = (f"Legacy result without terminal convergence hashes. {detail}",)
+    return rows, hashes, limitations
 
 
 def _recover_convergence(log_path: Path, csv_path: Path) -> int:
+    if log_path.is_symlink() or log_path.parent.is_symlink():
+        raise ConfigurationError("Recovery requires a regular convergence log.")
     if not log_path.is_file():
         if csv_path.exists() or csv_path.is_symlink():
             raise ConfigurationError(
@@ -1453,7 +1558,7 @@ def _verify_orphan_terminal_result(
     result = _read_json_object(result_path, "Partial terminal result")
     status = result.get("status")
     if (
-        result.get("result_version") != "0.1"
+        result.get("result_version") not in {"0.1", "0.2"}
         or result.get("run_id") != manifest["run_id"]
         or status not in {"completed", "failed", "interrupted"}
         or result.get("started_at") != started_event.get("timestamp")
@@ -1466,24 +1571,7 @@ def _verify_orphan_terminal_result(
             "Partial terminal result does not match the protected run, started event, "
             "current output inventory, or checkpoint."
         )
-    log_path = run_directory / "logs" / "deformetrica.log"
-    convergence_path = run_directory / "logs" / "convergence.csv"
-    if log_path.is_file():
-        if convergence_path.is_symlink() or not convergence_path.is_file():
-            raise ConfigurationError(
-                "Partial terminal result is missing its regular convergence CSV."
-            )
-        convergence_rows = _verify_existing_convergence(log_path, convergence_path)
-    else:
-        if convergence_path.exists() or convergence_path.is_symlink():
-            raise ConfigurationError(
-                "Partial terminal result has a convergence CSV without a backend log."
-            )
-        convergence_rows = 0
-    if result.get("convergence_rows") != convergence_rows:
-        raise ConfigurationError(
-            "Partial terminal result convergence count differs from retained log evidence."
-        )
+    verified_terminal_convergence(run_directory, result, strict_legacy=True)
     return_code = result.get("return_code")
     execution_error = result.get("execution_error")
     if status == "completed" and (return_code != 0 or execution_error is not None):
@@ -1973,6 +2061,7 @@ def execute_run(
             log_path,
             run_path / "logs" / "convergence.csv",
         )
+    convergence_hashes = _convergence_hashes(run_path)
     output_summary = _inventory_outputs(run_path)
     checkpoint_summary = _checkpoint_summary(run_path)
     if interrupted:
@@ -1980,7 +2069,7 @@ def execute_run(
     else:
         status = "completed" if return_code == 0 and execution_error is None else "failed"
     result = {
-        "result_version": "0.1",
+        "result_version": "0.2",
         "run_id": manifest["run_id"],
         "status": status,
         "started_at": started_at,
@@ -1989,6 +2078,7 @@ def execute_run(
         "return_code": return_code,
         "execution_error": execution_error,
         "convergence_rows": convergence_rows,
+        "convergence_sha256": convergence_hashes,
         "outputs": output_summary,
         "checkpoint": checkpoint_summary,
         "backend_environment": environment_probe,
@@ -1996,6 +2086,7 @@ def execute_run(
     }
     if resume_provenance is not None:
         result["resume"] = resume_provenance
+    verified_terminal_convergence(run_path, result)
     _write_json_atomic_exclusive(run_path / "result.json", result)
     _append_event(
         event_path,
@@ -2051,6 +2142,7 @@ def recover_run(
         log_path,
         run_path / "logs" / "convergence.csv",
     )
+    convergence_hashes = _convergence_hashes(run_path)
     output_summary = (
         _verify_existing_output_inventory(run_path)
         if evidence.output_inventory_present
@@ -2061,7 +2153,7 @@ def recover_run(
     started_event = evidence.started_event
     execution_error = f"Manual recovery after an unclean stop: {normalized_reason}"
     result = {
-        "result_version": "0.1",
+        "result_version": "0.2",
         "run_id": manifest["run_id"],
         "status": "interrupted",
         "started_at": started_event["timestamp"],
@@ -2070,6 +2162,7 @@ def recover_run(
         "return_code": None,
         "execution_error": execution_error,
         "convergence_rows": convergence_rows,
+        "convergence_sha256": convergence_hashes,
         "outputs": output_summary,
         "checkpoint": checkpoint_summary,
         "backend_environment": started_event.get("backend_environment"),
@@ -2080,6 +2173,7 @@ def recover_run(
             "process_stopped_confirmed": True,
         },
     }
+    verified_terminal_convergence(run_path, result)
     _write_json_atomic_exclusive(run_path / "result.json", result)
     _append_event(
         run_path / "events.jsonl",
@@ -2223,11 +2317,7 @@ def completed_gradient_ascent_history(
     csv_path = source / "logs" / "convergence.csv"
     if not log.is_file() or log.is_symlink() or not csv_path.is_file() or csv_path.is_symlink():
         raise ConfigurationError("Terminal convergence log and CSV must be retained regular files.")
-    count = _verify_existing_convergence(log, csv_path)
-    if count != result.get("convergence_rows"):
-        raise ConfigurationError("Terminal convergence history differs from result evidence.")
-    with csv_path.open(encoding="utf-8", newline="") as handle:
-        rows = list(csv.DictReader(handle))
+    rows, _hashes, _limitations = verified_terminal_convergence(source, result, strict_legacy=True)
     maximum = atlas_iteration_limit(manifest["effective_config"])
     from diffeoforge.analysis.reference_convergence_visualization import (
         detect_reference_stop_evidence,
@@ -2235,7 +2325,7 @@ def completed_gradient_ascent_history(
     log_text = log.read_text(encoding="utf-8")
     evidence = detect_reference_stop_evidence(
         log_text,
-        final_iteration=None if not rows else int(rows[-1]["iteration"]),
+        final_iteration=None if not rows else rows[-1].iteration,
         maximum_iterations=maximum,
     )
     return maximum, log_text, evidence
@@ -2425,6 +2515,8 @@ def inspect_resume_source(
         raise ConfigurationError(
             "Source result return code does not match the terminal lifecycle event."
         )
+    if terminal_status in RESUMABLE_STATES:
+        verified_terminal_convergence(source_run, source_result)
     backend_environment = source_result.get("backend_environment")
     source_packages = (
         backend_environment.get("packages")

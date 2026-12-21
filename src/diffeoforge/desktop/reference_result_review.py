@@ -939,6 +939,7 @@ def review_reference_result(
             quality=(),
             artifacts=tuple(artifacts),
             scientific_boundaries=(
+                *report.convergence_limitations,
                 "Complete the required visual reviews before computing the morphospace.",
             ),
             engine_route="deformetrica_reference",
@@ -1316,6 +1317,7 @@ def review_reference_result(
         artifacts=tuple(artifacts),
         scientific_boundaries=(
             str(manifest["scientific_boundary"]),
+            *report.convergence_limitations,
             "A completed Deformetrica process and improving objective do not by themselves "
             "establish adequate registration or optimizer convergence.",
             "The linear momenta PCA is descriptive and does not establish taxonomic, "

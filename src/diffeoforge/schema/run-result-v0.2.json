@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DiffeoForge terminal result convergence evidence",
+  "type": "object",
+  "required": ["result_version", "status", "convergence_rows", "convergence_sha256"],
+  "properties": {
+    "result_version": {"const": "0.2"},
+    "status": {"enum": ["completed", "failed", "interrupted"]},
+    "convergence_rows": {"type": "integer", "minimum": 0},
+    "convergence_sha256": {
+      "type": "object",
+      "propertyNames": {
+        "enum": ["logs/deformetrica.log", "logs/convergence.csv", "logs/process-output.log"]
+      },
+      "additionalProperties": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+    }
+  },
+  "oneOf": [
+    {
+      "properties": {
+        "convergence_sha256": {"required": ["logs/deformetrica.log", "logs/convergence.csv"]}
+      }
+    },
+    {
+      "properties": {
+        "status": {"enum": ["failed", "interrupted"]},
+        "convergence_rows": {"const": 0},
+        "convergence_sha256": {"maxProperties": 0}
+      }
+    }
+  ]
+}

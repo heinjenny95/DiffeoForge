@@ -47,8 +47,13 @@ from diffeoforge.config import ConfigurationError
 from diffeoforge.mesh import sha256_file
 from diffeoforge.reference_atlas_stop import atlas_iteration_limit
 from diffeoforge.reference_export_history import read_export_history, verified_export_history
-from diffeoforge.result_report import ConvergenceRow, RunReport, collect_run_report
-from diffeoforge.runs import publish_directory_exclusive
+from diffeoforge.result_report import (
+    ConvergenceRow,
+    RunReport,
+    collect_run_report,
+    verified_terminal_log,
+)
+from diffeoforge.runs import _compare_convergence, _load_convergence, publish_directory_exclusive
 from diffeoforge.strict_json import load_strict_json_object
 
 REFERENCE_PCA_BUNDLE_VERSION = "0.3"
@@ -573,12 +578,12 @@ def _reference_optimization_input(
         if path.is_symlink() or not path.is_file():
             raise ReferencePCAError(f"{label} is missing or symbolic: {path}")
     try:
-        log_text = log_path.read_text(encoding="utf-8", errors="replace")
+        log_text = verified_terminal_log(report)
         maximum = atlas_iteration_limit(config)
         tolerance = float(config["optimization"]["convergence_tolerance"])
         duration = float(report.result["duration_seconds"])
     except (KeyError, TypeError, ValueError, OSError) as error:
-        raise ReferencePCAError("Reference optimization evidence is missing or invalid") from error
+        raise ReferencePCAError(f"Invalid reference optimization evidence: {error}") from error
     if not math.isfinite(tolerance) or tolerance <= 0:
         raise ReferencePCAError("Configured convergence tolerance must be positive and finite")
     if not math.isfinite(duration) or duration < 0:
@@ -814,14 +819,21 @@ def _write_reference_pca_bundle_from_inputs(
             raise ReferencePCAError(
                 "Copied control points changed while the PCA bundle was created"
             )
-        if sha256_file(raw_convergence) != sha256_file(optimization.convergence_path):
+        csv_digest = sha256_file(raw_convergence)
+        log_digest = sha256_file(raw_log)
+        if csv_digest != sha256_file(optimization.convergence_path):
             raise ReferencePCAError(
                 "Copied convergence history changed while the result bundle was created"
             )
-        if sha256_file(raw_log) != sha256_file(optimization.log_path):
+        if log_digest != sha256_file(optimization.log_path):
             raise ReferencePCAError(
                 "Copied terminal log changed while the result bundle was created"
             )
+        if optimization.recovery_paths is None:
+            hashes = inputs.run_report.convergence_file_hashes
+            if (log_digest != hashes["logs/deformetrica.log"]
+                    or csv_digest != hashes["logs/convergence.csv"]):
+                raise ReferencePCAError("Convergence files changed after source verification")
         _parameter_tables(temporary, inputs)
         pca_paths = write_pca_artifacts(temporary, pca)
         convergence_plot = write_reference_convergence_svg(
@@ -1104,44 +1116,6 @@ def _verify_source_binding(manifest: Mapping[str, Any], inputs: ReferenceMomenta
                 )
 
 
-def _read_convergence_rows(path: Path) -> tuple[ConvergenceRow, ...]:
-    rows = _read_csv(path, "copied Deformetrica convergence history")
-    if not rows or rows[0] != [
-        "iteration",
-        "log_likelihood",
-        "attachment",
-        "regularity",
-    ]:
-        raise ReferencePCAError("Copied Deformetrica convergence header is invalid")
-    parsed: list[ConvergenceRow] = []
-    for line_number, row in enumerate(rows[1:], start=2):
-        if len(row) != 4:
-            raise ReferencePCAError(
-                f"Copied Deformetrica convergence line {line_number} is invalid"
-            )
-        try:
-            item = ConvergenceRow(int(row[0]), float(row[1]), float(row[2]), float(row[3]))
-        except ValueError as error:
-            raise ReferencePCAError(
-                f"Copied Deformetrica convergence line {line_number} is invalid"
-            ) from error
-        if item.iteration < 0 or not all(
-            math.isfinite(value)
-            for value in (item.log_likelihood, item.attachment, item.regularity)
-        ):
-            raise ReferencePCAError(
-                f"Copied Deformetrica convergence line {line_number} is invalid"
-            )
-        parsed.append(item)
-    if not parsed or any(
-        right.iteration <= left.iteration for left, right in zip(parsed, parsed[1:], strict=False)
-    ):
-        raise ReferencePCAError(
-            "Copied Deformetrica convergence iterations are empty or not strictly increasing"
-        )
-    return tuple(parsed)
-
-
 def _verify_optimization(root: Path, manifest: Mapping[str, Any]) -> None:
     document = manifest["optimization"]
     convergence_record = document["convergence"]
@@ -1162,7 +1136,13 @@ def _verify_optimization(root: Path, manifest: Mapping[str, Any]) -> None:
             or sha256_file(path) != str(record["sha256"])
         ):
             raise ReferencePCAError(f"Copied Deformetrica {label} differs from source hash")
-    convergence = _read_convergence_rows(convergence_path)
+    try:
+        convergence = _load_convergence(convergence_path)
+        if not convergence:
+            raise ConfigurationError("Empty convergence history")
+        _compare_convergence(log_path, convergence)
+    except (ConfigurationError, OSError) as error:
+        raise ReferencePCAError(f"Invalid copied convergence evidence: {error}") from error
     maximum = document["configured_maximum_iterations"]
     if "recovery" in document:
         recovery = document["recovery"]
