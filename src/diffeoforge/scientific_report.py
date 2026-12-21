@@ -380,8 +380,13 @@ def _load_decisions(
         if name in decisions:
             raise ScientificReportError("Decision review contains a duplicate subject")
         decisions[name] = str(decision)
-    if pca_cohort is not None and decisions != pca_cohort["decisions"]:
-        raise ScientificReportError("Decision review does not match the verified PCA cohort")
+    if pca_cohort is not None:
+        # A finalized review lists every atlas subject. The PCA stores only
+        # explicit decisions, so inclusion alone never implies visual approval.
+        expected = dict.fromkeys(expected_subjects, "unreviewed")
+        expected.update(pca_cohort["decisions"])
+        if decisions != expected:
+            raise ScientificReportError("Decision review does not match the verified PCA cohort")
     return decisions, ("registration_qc_review", source, digest)
 
 
