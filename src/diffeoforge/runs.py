@@ -53,6 +53,7 @@ from diffeoforge.config import (
     ConfigurationError,
     load_config,
     resolve_output_directory,
+    validate_finite_numbers,
     validate_input_paths,
 )
 from diffeoforge.mesh import MeshMetadata, inspect_inputs, inspect_vtk, sha256_file
@@ -234,8 +235,9 @@ def default_run_id(config: Mapping[str, Any]) -> str:
 
 
 def _write_json_exclusive(path: Path, value: object) -> None:
+    validate_finite_numbers(value)
     with path.open("x", encoding="utf-8", newline="\n") as handle:
-        json.dump(value, handle, indent=2, ensure_ascii=False, sort_keys=True)
+        json.dump(value, handle, indent=2, ensure_ascii=False, sort_keys=True, allow_nan=False)
         handle.write("\n")
         handle.flush()
         os.fsync(handle.fileno())
@@ -270,8 +272,9 @@ def _append_event(path: Path, event: Mapping[str, Any]) -> None:
     record = dict(event)
     if "timestamp" not in record:
         record["timestamp"] = utc_now()
+    line = json.dumps(record, ensure_ascii=False, sort_keys=True, allow_nan=False)
     with path.open("a", encoding="utf-8", newline="\n") as handle:
-        handle.write(json.dumps(record, ensure_ascii=False, sort_keys=True))
+        handle.write(line)
         handle.write("\n")
         handle.flush()
         os.fsync(handle.fileno())
@@ -291,6 +294,7 @@ def _read_events(path: Path) -> list[Mapping[str, Any]]:
                 ) from error
             if not isinstance(value, dict) or "event" not in value:
                 raise ConfigurationError(f"Invalid run event at line {line_number}: {path}")
+            validate_finite_numbers(value, f"events[{line_number - 1}]")
             events.append(value)
     if not events:
         raise ConfigurationError(f"Run event log is empty: {path}")
@@ -336,6 +340,7 @@ def _resume_schema() -> Mapping[str, Any]:
 
 
 def _validate_manifest_schema(manifest: Mapping[str, Any]) -> None:
+    validate_finite_numbers(manifest)
     validator = Draft202012Validator(_manifest_schema())
     errors = sorted(validator.iter_errors(manifest), key=lambda error: list(error.absolute_path))
     if errors:
@@ -892,6 +897,7 @@ def _read_json_object(path: Path, label: str) -> Mapping[str, Any]:
         raise ConfigurationError(f"{label} is not valid JSON: {path}") from error
     if not isinstance(value, dict):
         raise ConfigurationError(f"{label} must contain a JSON object: {path}")
+    validate_finite_numbers(value, label)
     return value
 
 

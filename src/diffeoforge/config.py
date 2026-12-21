@@ -8,6 +8,7 @@ import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from importlib.resources import files
+from numbers import Real
 from pathlib import Path
 from typing import Any
 
@@ -42,14 +43,57 @@ def _format_schema_error(error: Any) -> str:
     return f"{location}: {error.message}"
 
 
-def validate_schema(config: Mapping[str, Any]) -> None:
-    """Validate a configuration mapping against the bundled JSON Schema."""
+def validate_finite_numbers(value: object, path: str = "") -> None:
+    """Reject YAML special floats and overflow before schema comparisons or export."""
+    active: set[int] = set()
+    checked: set[int] = set()
 
-    validator = Draft202012Validator(_schema())
+    def visit(item: object, location: str) -> None:
+        if isinstance(item, (Mapping, list, tuple)):
+            identity = id(item)
+            if identity in active:
+                raise ConfigurationError(f"{location}: recursive data is not supported.")
+            if identity in checked:
+                return
+            active.add(identity)
+            if isinstance(item, Mapping):
+                for key, child in item.items():
+                    visit(child, f"{location}.{key}" if location else str(key))
+            else:
+                for index, child in enumerate(item):
+                    visit(child, f"{location}[{index}]")
+            active.remove(identity)
+            checked.add(identity)
+        elif isinstance(item, Real):
+            try:
+                if math.isfinite(item):
+                    return
+            except OverflowError:
+                pass
+            raise ConfigurationError(f"{location or '<root>'}: expected a finite number.")
+
+    visit(value, path)
+
+
+def _validate_mapping(config: Mapping[str, Any], schema: Mapping[str, Any]) -> None:
+    validate_finite_numbers(config)
+    validator = Draft202012Validator(schema)
     errors = sorted(validator.iter_errors(config), key=lambda error: list(error.absolute_path))
     if errors:
         details = "\n  - ".join(_format_schema_error(error) for error in errors)
         raise ConfigurationError(f"Configuration schema validation failed:\n  - {details}")
+
+
+def validate_schema(config: Mapping[str, Any]) -> None:
+    """Validate a configuration mapping against the bundled JSON Schema."""
+    _validate_mapping(config, _schema())
+
+
+def validate_engine_parameters(config: Mapping[str, Any]) -> None:
+    """Recheck the fields used for XML, including programmatic overrides on resume."""
+    sections = _schema()["properties"]
+    keys = ("model", "optimization", "runtime")
+    _validate_mapping(config, {"properties": {key: sections[key] for key in keys}})
 
 
 def load_config(path: Path | str) -> Mapping[str, Any]:
@@ -61,7 +105,7 @@ def load_config(path: Path | str) -> Mapping[str, Any]:
 
     try:
         loaded = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, yaml.YAMLError) as error:
+    except (OSError, ValueError, yaml.YAMLError) as error:
         raise ConfigurationError(f"Could not read YAML configuration: {error}") from error
 
     if not isinstance(loaded, dict):

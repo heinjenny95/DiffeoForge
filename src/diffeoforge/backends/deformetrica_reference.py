@@ -13,7 +13,7 @@ from io import BytesIO, TextIOWrapper
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
-from diffeoforge.config import ConfigurationError
+from diffeoforge.config import ConfigurationError, validate_engine_parameters
 from diffeoforge.reference_runtime import probe_wsl_launcher
 from diffeoforge.subprocess_policy import hidden_windows_process_kwargs
 
@@ -240,6 +240,7 @@ def render_engine_file_bytes(
     if method_policy.get("mode") == "auto" and method_policy.get("state") == "pending":
         raise ConfigurationError("Complete the automatic pilot method comparison before execution")
     validate_reference_config(config)
+    validate_engine_parameters(config)
     rendered = {
         "model.xml": _model_xml(config, staged_template, staged_control_points, staged_momenta),
         "data_set.xml": _dataset_xml(config, staged_subjects),
@@ -342,6 +343,7 @@ def generate_resume_optimization_file(
     """Generate optimization XML that resumes from the run-local state file."""
 
     validate_reference_config(config)
+    validate_engine_parameters(config)
     path.write_bytes(
         _optimization_xml(
             config,

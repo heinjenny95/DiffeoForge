@@ -29,6 +29,7 @@ from diffeoforge.config import (
     ConfigurationError,
     load_config,
     resolve_output_directory,
+    validate_finite_numbers,
     validate_input_paths,
 )
 from diffeoforge.mesh import inspect_inputs, sha256_file
@@ -65,6 +66,7 @@ def _schema() -> Mapping[str, Any]:
 
 
 def _validate_plan(plan: Mapping[str, Any]) -> None:
+    validate_finite_numbers(plan)
     validator = Draft202012Validator(_schema())
     errors = sorted(validator.iter_errors(plan), key=lambda error: list(error.path))
     if not errors:
@@ -96,6 +98,7 @@ def reference_preparation_plan_fingerprint(plan: Mapping[str, Any]) -> str:
     _validate_plan(plan)
     payload = json.dumps(
         plan,
+        allow_nan=False,
         ensure_ascii=True,
         separators=(",", ":"),
         sort_keys=True,

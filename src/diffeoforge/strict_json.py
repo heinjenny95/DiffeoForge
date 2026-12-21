@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from diffeoforge.config import ConfigurationError
+from diffeoforge.config import ConfigurationError, validate_finite_numbers
 
 
 def _unique_object(label: str):
@@ -53,4 +53,6 @@ def load_strict_json_object(
         ) from error
     if not isinstance(value, dict):
         raise ConfigurationError(f"{label} JSON root must be an object: {path}")
+    # parse_constant does not see valid JSON exponents that overflow a float.
+    validate_finite_numbers(value, label)
     return value

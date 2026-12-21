@@ -15,6 +15,17 @@ validity. Each of the four layers below requires independent evidence.
 - clean-environment installation tests;
 - migration tests for versioned configuration and manifest schemas.
 
+The reference workflow checks every triangle index against the point count
+for both ASCII and binary VTK surfaces. It checks prepared surfaces again
+before execution, including surface patches used in regional fits. Landmark
+point clouds are read separately. Optional VTK attributes are outside this
+geometry check.
+
+Configuration loading and engine XML generation reject non-finite numeric
+parameters with the field path. The same rule applies to nested values in
+run manifests and result JSON. Existing validity limits on individual
+parameters still apply.
+
 ## 2. Numerical equivalence
 
 The frozen Deformetrica backend is the initial reference, not an unquestioned
