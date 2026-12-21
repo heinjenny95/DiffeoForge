@@ -1886,7 +1886,7 @@ def _execute_owned(
             process_group_options = {}
             process_group_creationflags = subprocess.CREATE_NEW_PROCESS_GROUP
         else:
-            process_group_options = {"start_new_session": True}
+            process_group_options = {"start_new_session": True, "pass_fds": tuple(leases)}
         with (
             log_path.open("x", encoding="utf-8", newline="\n") as log_handle,
             (log_path.parent / "process-output.log").open(
@@ -1895,10 +1895,7 @@ def _execute_owned(
         ):
             log_handle.write(_PAIRED_LOG_HEADER)
             log_handle.flush()
-            process_group_options.update(
-                hidden_windows_process_kwargs(creationflags=process_group_creationflags)
-            )
-            with inherit_ownership(leases, process_group_options):
+            with inherit_ownership(leases):
                 process = subprocess.Popen(
                     list(command.argv),
                     cwd=_backend_process_working_directory(config, command.working_directory),
@@ -1910,6 +1907,9 @@ def _execute_owned(
                     errors="replace",
                     bufsize=1,
                     **process_group_options,
+                    **hidden_windows_process_kwargs(
+                        creationflags=process_group_creationflags, handle_list=leases
+                    ),
                 )
             resource_monitor = (
                 None

@@ -10,7 +10,6 @@ import subprocess
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
-from typing import Any
 
 from diffeoforge.config import ConfigurationError
 from diffeoforge.private_runs import _acquire_nonblocking_lock, _LeaseHeld
@@ -71,14 +70,11 @@ def claim_run(directory: Path | str) -> Iterator[int]:
 
 
 @contextmanager
-def inherit_ownership(handles: list[int], options: dict[str, Any]) -> Iterator[None]:
-    """Pass only this launch's leases through Popen's explicit inheritance list."""
+def inherit_ownership(handles: list[int]) -> Iterator[None]:
+    """Make Windows leases inheritable only during the specific Popen call."""
     if os.name != "nt":
-        options["pass_fds"] = tuple(handles)
         yield
         return
-    startup = options["startupinfo"]
-    startup.lpAttributeList = {"handle_list": handles}
     try:
         for handle in handles:
             os.set_handle_inheritable(handle, True)
