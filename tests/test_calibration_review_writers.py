@@ -15,6 +15,30 @@ _SPAWN = multiprocessing.get_context("spawn")
 _TIMEOUT = 90
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows reader blocks journal replacement")
+def test_windows_reader_can_outlast_short_retry_during_append(tmp_path, monkeypatch):
+    root = tmp_path
+    study._append_event(root, "study_created", {})
+    path = root / study.STUDY_EVENTS
+    previous = path.read_bytes()
+    delays = []
+    with path.open("rb") as reader:
+        def wait_until_released(seconds):
+            delays.append(seconds)
+            assert path.read_bytes() == previous
+            if sum(delays) >= 0.2:
+                reader.close()
+
+        monkeypatch.setattr(atomic_io.time, "sleep", wait_until_released)
+        study._append_event(root, "synthetic_observation", {"observer": "first"})
+        assert reader.closed
+    assert [r["event"] for r in study._load_events(root)] == [
+        "study_created", "synthetic_observation"
+    ]
+    assert path.read_bytes().startswith(previous)
+    assert not list(root.glob(".events.jsonl.*.tmp"))
+
+
 def _decision(snapshot, index=0, *, approved=True, preview=True):
     names = tuple(s.filename for s in snapshot.plan.selected_pilot_subjects)
     return dict(

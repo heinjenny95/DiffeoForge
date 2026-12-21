@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 _REPLACE_ATTEMPTS = 4
+_WINDOWS_LOCK_ATTEMPTS = 12
 _REPLACE_RETRY_SECONDS = 0.01
 
 
@@ -20,14 +21,18 @@ def replace_atomically(source: Path, destination: Path) -> None:
     final failure remains visible to the caller.
     """
 
-    for attempt in range(_REPLACE_ATTEMPTS):
+    for attempt in range(_WINDOWS_LOCK_ATTEMPTS):
         try:
             os.replace(source, destination)
             return
-        except PermissionError:
-            if attempt + 1 == _REPLACE_ATTEMPTS:
+        except PermissionError as error:
+            # A Windows reader can deny replacement for longer than the ordinary
+            # 70 ms. Cap the total delay at 1.81 s, retaining the same staged file.
+            locked = getattr(error, "winerror", None) in {5, 32, 33}
+            limit = _WINDOWS_LOCK_ATTEMPTS if locked else _REPLACE_ATTEMPTS
+            if attempt + 1 >= limit:
                 raise
-            time.sleep(_REPLACE_RETRY_SECONDS * (2**attempt))
+            time.sleep(min(_REPLACE_RETRY_SECONDS * (2**attempt), 0.25))
 
 
 def write_text_safely(
