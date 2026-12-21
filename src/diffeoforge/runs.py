@@ -62,6 +62,14 @@ from diffeoforge.reference_atlas_stop import (
     atlas_iteration_limit,
     stop_policy,
 )
+from diffeoforge.reference_initialization_checkpoint import (
+    GENERATIONS,
+    REVIEW_DUE,
+    InitializationGeneration,
+    pending_review_meshes,
+    select_generation,
+    verify_pending_review,
+)
 from diffeoforge.reference_morphospace_history import (
     MorphospaceHistory,
     stage_history,
@@ -129,6 +137,7 @@ class ResumeSourceEvidence:
     continuation_origin_reference: dict | None = None
     optimizer_state: bool = False
     morphospace_history: MorphospaceHistory | None = None
+    initialization_generation: InitializationGeneration | None = None
 
 
 @dataclass(frozen=True)
@@ -1593,11 +1602,27 @@ def _verify_orphan_terminal_result(
     return result
 
 
+def _active_checkpoint(run_directory: Path) -> Path:
+    if (run_directory / "output" / GENERATIONS).is_dir():
+        from diffeoforge.reference_atlas_handoff import initialization
+
+        plan = initialization(_read_manifest(run_directory)["effective_config"])
+        if plan:
+            generation = select_generation(run_directory, plan)
+            if generation is not None:
+                return generation.checkpoint
+    return run_directory / EXECUTION_CHECKPOINT_PATH
+
+
 def _checkpoint_summary(run_directory: Path) -> Mapping[str, Any]:
-    checkpoint_path = run_directory / EXECUTION_CHECKPOINT_PATH
+    try:
+        checkpoint_path = _active_checkpoint(run_directory)
+    except ConfigurationError:
+        # A failed run still needs a terminal record even if neither pair survived.
+        return {"available": False, "path": EXECUTION_CHECKPOINT_PATH.as_posix()}
     summary: dict[str, Any] = {
         "available": checkpoint_path.is_file(),
-        "path": EXECUTION_CHECKPOINT_PATH.as_posix(),
+        "path": checkpoint_path.relative_to(run_directory).as_posix(),
     }
     if checkpoint_path.is_file():
         summary.update(
@@ -2346,7 +2371,7 @@ def _inspect_abandoned_run(run_directory: Path | str) -> AbandonedRunEvidence:
             output_summary,
         )
 
-    checkpoint_path = run_path / EXECUTION_CHECKPOINT_PATH
+    checkpoint_path = _active_checkpoint(run_path)
     if checkpoint_path.is_symlink():
         raise ConfigurationError(
             f"Abandoned run checkpoint must not be symbolic: {checkpoint_path}"
@@ -2627,10 +2652,18 @@ def inspect_resume_source(
             f"{REFERENCE_DEFORMETRICA_VERSION}; got {source_backend_version!r}."
         )
     inventory_path, inventory = _read_output_inventory(source_run, source_result)
-    checkpoint_path, checkpoint_hash = _verified_resume_checkpoint(source_run, inventory)
     config = source_manifest["effective_config"]
+    from diffeoforge.reference_atlas_handoff import initialization
     from diffeoforge.reference_optimizer_state import has_optimizer_state
 
+    plan = initialization(config)
+    generation = select_generation(source_run, plan, inventory) if plan else None
+    if generation is None:
+        checkpoint_path, checkpoint_hash = _verified_resume_checkpoint(source_run, inventory)
+    else:
+        if terminal_status not in RESUMABLE_STATES:
+            raise ConfigurationError("A completed joint atlas cannot reuse an initializer.")
+        checkpoint_path, checkpoint_hash = generation.checkpoint, generation.digest
     optimizer_state = bool(config["project"].get("atlas_stop")) and has_optimizer_state(
         checkpoint_path
     )
@@ -2705,6 +2738,7 @@ def inspect_resume_source(
         quality_continuation=quality,
         continuation_origin_reference=origin_reference,
         optimizer_state=optimizer_state,
+        initialization_generation=generation,
         morphospace_history=(verified_history(source_run, inventory, checkpoint_path, report)
                              if config["project"].get("atlas_stop") else None),
     )
@@ -2859,17 +2893,18 @@ def prepare_resume_run(
             config["runtime"]["precision"] = precision
         if checkpoint_mode is not None:
             config["output"]["checkpoint_mode"] = checkpoint_mode
-        from diffeoforge.reference_atlas_handoff import adapter_source, configure_resume
+        from diffeoforge.reference_atlas_handoff import (
+            adapter_source,
+            configure_resume,
+            direct_joint_start_enabled,
+            initialization,
+        )
 
-        configure_resume(config, source_run)
+        generation = evidence.initialization_generation
+        configure_resume(config, source_run, generation=generation)
+        plan = initialization(config)
         old_maximum = int(config["optimization"]["max_iterations"])
         if quality or (continuation and continuation.stage_mode):
-            from diffeoforge.reference_atlas_handoff import (
-                direct_joint_start_enabled,
-                initialization,
-            )
-
-            plan = initialization(config)
             if plan and not direct_joint_start_enabled(plan):
                 expected_indices = set(range(len(plan["subject_labels"])))
                 if set(plan["completed_initialization_indices"]) != expected_indices:
@@ -2899,15 +2934,52 @@ def prepare_resume_run(
             REVIEW_CHOICE,
         )
 
+        resume_hashes = {}
+        if generation is not None:
+            progress = temp_directory / "resume" / PROGRESS
+            _copy_and_verify(generation.progress, progress, generation.progress_digest)
+            copied_artifacts.append(progress)
+            resume_hashes[PROGRESS] = generation.progress_digest
+        protected = {row["path"]: row["sha256"] for row in source_manifest["protected_artifacts"]}
+        output_hashes = (
+            {row["path"]: row.get("sha256") for row in evidence.inventory["files"]}
+            if plan else {}
+        )
         for relative in (f"output/{EARLY_CHECK}", f"output/{PROGRESS}", f"output/{INITIAL_SCREEN}",
+                         f"output/{REVIEW_DUE}",
                          f"analysis/{REVIEW}", f"analysis/{REVIEW_CHOICE}"):
+            if generation is not None and relative == f"output/{PROGRESS}":
+                continue
+            if relative == f"output/{REVIEW_DUE}" and (
+                not plan or EARLY_CHECK in output_hashes or plan.get("early_review_approved")
+            ):
+                continue
             source = source_run / relative
             if not source.is_file():
                 source = source_run / "resume" / Path(relative).name
             if source.is_file():
                 destination = temp_directory / "resume" / source.name
-                _copy_and_verify(source, destination, sha256_file(source))
+                if plan and source.parent == source_run / "resume":
+                    expected = protected.get("resume/" + source.name)
+                elif plan and source.parent == source_run / "output":
+                    expected = output_hashes.get(source.name)
+                else:
+                    expected = sha256_file(source)
+                if not expected:
+                    raise ConfigurationError(f"Unverified atlas resume artifact: {source.name}")
+                if source.name == REVIEW_DUE:
+                    verify_pending_review(source, plan, checkpoint_hash)
+                if plan and source.name == PROGRESS:
+                    for mesh, name, digest in pending_review_meshes(
+                        source_run, source, plan, evidence.inventory, protected,
+                    ):
+                        target = temp_directory / "resume" / name
+                        _copy_and_verify(mesh, target, digest)
+                        copied_artifacts.append(target)
+                _copy_and_verify(source, destination, expected)
                 copied_artifacts.append(destination)
+                if plan and source.name in (REVIEW_DUE, PROGRESS):
+                    resume_hashes[source.name] = expected
         for artifact in source_manifest["protected_artifacts"]:
             relative = PurePosixPath(artifact["path"])
             if relative.as_posix() in {
@@ -2958,7 +3030,7 @@ def prepare_resume_run(
             )
         rendered_adapter = (
             render_adapter(
-                singleton_source, adapter_source(config),
+                singleton_source, adapter_source(config, resume_hashes=resume_hashes),
                 convergence_only=(
                     config["output"].get("checkpoint_mode") == "compact_convergence_export"
                 ),
