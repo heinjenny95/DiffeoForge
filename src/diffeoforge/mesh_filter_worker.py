@@ -14,6 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
+from diffeoforge._mesh_filter_location import mesh_filter_location
 from diffeoforge.subprocess_policy import hidden_windows_process_kwargs
 
 _CANCELLATION = ContextVar("mesh_filter_cancellation", default=None)
@@ -40,12 +41,7 @@ def mesh_filter_cancellation(cancelled):
 
 
 def _worker_command():
-    if getattr(sys, "frozen", False):
-        worker = Path(sys.executable).with_name("DiffeoForgeWorker.exe")
-        if not worker.is_file():
-            raise RuntimeError("The installed mesh worker is missing; reinstall DiffeoForge")
-        return [str(worker), "--mesh-filter-worker"]
-    return [sys.executable, "-m", "diffeoforge.mesh_filter_worker"]
+    return list(mesh_filter_location().command)
 
 
 def run_mesh_filter(operation: str, *, timeout: float = 300, cancelled=None, **arrays) -> dict:
@@ -219,6 +215,10 @@ def main(argv=None) -> int:
         import faulthandler
 
         faulthandler.enable(file=sys.stderr)
+        # A frozen Qt parent exports its own plugin paths to its children.
+        # MeshLab must resolve plugins against its private Qt version.
+        for key in ("QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH", "QML2_IMPORT_PATH"):
+            os.environ.pop(key, None)
         import pymeshlab as pm
 
         with np.load(args.source, allow_pickle=False) as data:

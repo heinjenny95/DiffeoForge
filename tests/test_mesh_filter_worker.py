@@ -89,7 +89,9 @@ def test_frozen_dispatch_does_not_construct_the_application(monkeypatch):
 
 def test_frozen_helper_uses_console_worker_hidden_by_parent(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(sys, "executable", str(tmp_path / "DiffeoForge.exe"))
-    (tmp_path / "DiffeoForgeWorker.exe").write_bytes(b"synthetic fixture")
-    assert worker._worker_command() == [str(tmp_path / "DiffeoForgeWorker.exe"),
-                                        "--mesh-filter-worker"]
+    helper = tmp_path / "DiffeoForgeWorker.exe"
+    helper.write_bytes(b"synthetic fixture")
+    helper.chmod(0o755)
+    assert worker._worker_command() == [str(helper.resolve()), "--mesh-filter-worker"]
