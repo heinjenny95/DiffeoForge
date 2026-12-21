@@ -3018,9 +3018,9 @@ def prepare_resume_run(
         from diffeoforge.reference_morphospace_native import (
             manifest_subject_labels,
         )
-        from diffeoforge.reference_singleton_compat import SITECUSTOMIZE, needs_adapter
+        from diffeoforge.reference_scipy_compat import estimator_adapter_source
 
-        singleton_source = SITECUSTOMIZE if needs_adapter(config) else ""
+        estimator_source = estimator_adapter_source(config)
         history_hash = None
         if (evidence.morphospace_history is not None and precision is None
                 and config["output"].get("checkpoint_mode") == "compact_final_export"):
@@ -3030,7 +3030,7 @@ def prepare_resume_run(
             )
         rendered_adapter = (
             render_adapter(
-                singleton_source, adapter_source(config, resume_hashes=resume_hashes),
+                estimator_source, adapter_source(config, resume_hashes=resume_hashes),
                 convergence_only=(
                     config["output"].get("checkpoint_mode") == "compact_convergence_export"
                 ),
@@ -3048,7 +3048,7 @@ def prepare_resume_run(
                     history_sha256=history_hash,
                 ),
             )
-            if compact(config) else singleton_source
+            if compact(config) else estimator_source
         )
         if rendered_adapter:
             adapter_path = temp_directory / "engine" / "sitecustomize.py"

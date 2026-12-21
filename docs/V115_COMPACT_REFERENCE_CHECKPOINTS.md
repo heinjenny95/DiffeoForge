@@ -49,6 +49,14 @@ manifest, inventory, results and decisions are preserved. Native Deformetrica 4.
 restores parameters and iteration but reinitializes objective baseline, gradient
 and line-search state; resume is not an identical optimizer trajectory guarantee.
 
+For eligible legacy regional L-BFGS fits, new starts and successors install
+the SciPy message adapter before importing any Deformetrica model. Otherwise
+the estimator can bind the original optimizer and fail to decode a text
+message after convergence. A synthetic quadratic test with Deformetrica
+4.3.0 and SciPy 1.10.1 restored iteration 2 and converged with and without
+the singleton momentum adapter. Guarded trials retain their separate
+policy that excludes automatic resume. Existing prepared files stay unchanged.
+
 Verification includes failed checkpoint replacement, final-export failure,
 GradientAscent output scheduling, plan/manifest protection, launcher,
 resume and production-readiness regressions. A real reference-runtime synthetic

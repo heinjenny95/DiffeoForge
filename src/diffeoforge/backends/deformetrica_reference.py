@@ -253,17 +253,12 @@ def render_engine_file_bytes(
         apply_xml(config, model, dataset)
         rendered["model.xml"] = _render_xml(model)
         rendered["data_set.xml"] = _render_xml(dataset)
-    from diffeoforge.reference_singleton_compat import SITECUSTOMIZE, needs_adapter
+    from diffeoforge.reference_scipy_compat import estimator_adapter_source
+    from diffeoforge.reference_singleton_compat import needs_adapter
 
-    if needs_adapter(config):
-        if len(staged_subjects) != 1 or staged_momenta is None:
-            raise ConfigurationError("Singleton warm fitting needs exactly one bound field/subject")
-        rendered["sitecustomize.py"] = SITECUSTOMIZE.encode("utf-8")
-    if config["optimization"]["method"] == "lbfgs":
-        from diffeoforge.reference_scipy_compat import SOURCE
-
-        rendered["sitecustomize.py"] = (
-            rendered.get("sitecustomize.py", b"") + SOURCE.encode("utf-8"))
+    if needs_adapter(config) and (len(staged_subjects) != 1 or staged_momenta is None):
+        raise ConfigurationError("Singleton warm fitting needs exactly one bound field/subject")
+    estimator_source = estimator_adapter_source(config)
     from diffeoforge.reference_checkpoint_schedule import needs_adapter as compact
     from diffeoforge.reference_checkpoint_schedule import render_adapter
 
@@ -271,15 +266,16 @@ def render_engine_file_bytes(
         from diffeoforge.reference_atlas_handoff import adapter_source
         from diffeoforge.reference_morphospace_native import adapter_source as morphospace_adapter
 
-        singleton_source = rendered.get("sitecustomize.py", b"").decode("utf-8")
-        rendered["sitecustomize.py"] = render_adapter(
-            singleton_source, adapter_source(config),
+        estimator_source = render_adapter(
+            estimator_source, adapter_source(config),
             convergence_only=(
                 config["output"].get("checkpoint_mode") == "compact_convergence_export"
             ),
             morphospace_source=morphospace_adapter(
                 config, tuple(path.name for path in staged_subjects)),
-        ).encode("utf-8")
+        )
+    if estimator_source:
+        rendered["sitecustomize.py"] = estimator_source.encode("utf-8")
     from diffeoforge.reference_finite_accepted_guard import extend_engine_files
 
     rendered = extend_engine_files(config, len(staged_subjects), rendered)
