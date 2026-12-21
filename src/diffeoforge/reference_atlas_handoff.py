@@ -24,6 +24,7 @@ from diffeoforge.strict_json import load_strict_json_object
 
 METHOD = "preserved_pilot_momenta_fixed_basis_initialization"
 REFINEMENT_METHOD = "preserved_atlas_momenta_fixed_basis_refinement"
+ZERO_METHOD = "learned_pilot_template_and_controls_zero_full_cohort_momenta"
 COLD_INDIVIDUAL_METHOD = "cold_individual_fixed_basis_initialization"
 PROGRESS = "atlas-initialization.json"
 EARLY_CHECK = "early-atlas-check.json"
@@ -51,20 +52,51 @@ def early_review_enabled(plan):
     return enabled
 
 
-def initialization(config):
-    project = config.get("project", {})
-    value = (
-        project.get("parameter_provenance", {})
+def learned_seed(config):
+    """Include older learned bases which have no individual initialization phase."""
+    return (
+        config.get("project", {}).get("parameter_provenance", {})
         .get("recommendation", {})
         .get("calibration_result", {})
-        .get("full_cohort_initialization", {})
+        .get("full_cohort_initialization")
     )
-    cold = project.get("cold_individual_initialization")
+
+
+def initialization(config):
+    value = learned_seed(config)
+    cold = config.get("project", {}).get("cold_individual_initialization")
     if cold is not None:
         if value:
             raise ConfigurationError("Cold individual fitting cannot reuse a pilot atlas handoff.")
         return cold
-    return value if value.get("method") in {METHOD, REFINEMENT_METHOD} else None
+    return value if value and value.get("method") in {METHOD, REFINEMENT_METHOD} else None
+
+
+def verify_learned_seed(seed, template, controls, momenta):
+    """Check the files against the declared basis, independent of cohort selection."""
+    try:
+        if (seed["method"] not in {ZERO_METHOD, METHOD, REFINEMENT_METHOD}
+                or template.is_symlink() or sha256_file(template) != seed["template_sha256"]
+                or controls is None or controls.is_symlink()
+                or sha256_file(controls) != seed["control_points_sha256"]):
+            raise ConfigurationError("Learned full-cohort seed no longer matches pilot evidence.")
+        if seed["method"] == ZERO_METHOD:
+            if momenta is not None:
+                raise ConfigurationError("The learned pilot seed requires zero initial momenta.")
+        elif (momenta is None or momenta.is_symlink()
+              or sha256_file(momenta) != seed["initial_momenta_sha256"]):
+            raise ConfigurationError("Preserved pilot initial momenta changed.")
+    except OSError as error:
+        raise ConfigurationError(f"Could not verify pilot seed: {error}") from error
+
+
+def verify_preserved_subjects(seed, labels):
+    """Keep the saved pilot rows attached to their original subject names."""
+    indices = seed["pilot_indices"]
+    if (labels != seed["subject_labels"]
+            or any(type(i) is not int or i not in range(len(labels)) for i in indices)
+            or [labels[index] for index in indices] != seed["pilot_subject_labels"]):
+        raise ConfigurationError("Preserved pilot initial momenta or subject identities changed.")
 
 
 def cold_individual_start_enabled(plan):
@@ -415,6 +447,55 @@ def verify_direct_joint_start(config, config_path, inputs, plan):
 
 def staged_direct_joint_source(receipt):
     return Path("config", "pilot-handoff", receipt["source_config_filename"])
+
+
+def _pilot_model_parameters(config):
+    # Preparation resolves file paths. Check the actual files by hash instead.
+    model = copy.deepcopy(config["model"])
+    for key in ("initial_control_points", "initial_momenta"):
+        if key in model["deformation"]:
+            model["deformation"][key] = True
+    return model
+
+
+def verify_prepared_learned_seed(run, manifest):
+    """Reconcile the protected copies with the saved handoff, even on an offline resume."""
+    config = manifest["effective_config"]
+    seed = learned_seed(config)
+    if not seed:
+        return
+    protected = {r["path"]: r["sha256"] for r in manifest["protected_artifacts"]}
+    source = load_config(run / "config/source-config.yaml")
+    saved = learned_seed(source)
+    # A resume can change review state, but preserves these initialization records.
+    if (protected.get("config/source-config.yaml") != manifest["source_config"]["sha256"]
+            or _pilot_model_parameters(source) != _pilot_model_parameters(config)
+            or not saved or any(saved.get(key) != seed.get(key) for key in (
+                "method", "source_run_manifest_sha256", "template_sha256",
+                "control_points_sha256", "initial_momenta_sha256", "pilot_momenta_sha256",
+                "source_momenta_sha256", "pilot_indices", "pilot_subject_labels",
+                "subject_labels", "subject_sha256",
+            ))):
+        raise ConfigurationError("Prepared model or seed differs from the saved handoff.")
+    for prefix, digests in (
+        ("input/template/", [seed["template_sha256"]]),
+        ("input/control-points/", [seed["control_points_sha256"]]),
+        ("input/momenta/", [] if seed["method"] == ZERO_METHOD
+         else [seed["initial_momenta_sha256"]]),
+    ):
+        if [digest for path, digest in protected.items() if path.startswith(prefix)] != digests:
+            raise ConfigurationError("Prepared pilot seed binding changed.")
+    for item in manifest["inputs"]:
+        if protected.get(item["staged_path"]) != item["geometry"]["sha256"]:
+            raise ConfigurationError("Prepared pilot mesh differs from the inspected geometry.")
+    if seed["method"] != ZERO_METHOD:
+        subjects = [item for item in manifest["inputs"] if item["role"] == "subject"]
+        labels = [Path(item["staged_path"]).name for item in subjects]
+        verify_preserved_subjects(seed, labels)
+        if (config["model"]["deformation"].get("initial_momenta_subjects") != labels
+                or {Path(s["staged_path"]).name: s["geometry"]["sha256"] for s in subjects}
+                != seed["subject_sha256"]):
+            raise ConfigurationError("Prepared pilot cohort geometry or order changed.")
 
 
 def verify_prepared_direct_joint_start(run, manifest):

@@ -561,15 +561,18 @@ def _prepare_run(
                 raise ConfigurationError(f"Mesh changed since preparation preflight: {path}")
 
     from diffeoforge.reference_atlas_handoff import (
-        cold_individual_start_enabled,
         direct_joint_source_path,
         direct_joint_start_enabled,
         initialization,
+        learned_seed,
         staged_direct_joint_source,
+        verify_learned_seed,
+        verify_prepared_learned_seed,
     )
 
     handoff = initialization(config)
-    cold_individual = cold_individual_start_enabled(handoff)
+    seed = learned_seed(config)
+    basis = seed or handoff
     direct_joint = direct_joint_start_enabled(handoff)
     if handoff and (handoff.get("early_review_approved", False) or handoff[
         "completed_initialization_indices"
@@ -627,7 +630,10 @@ def _prepare_run(
 
         staged_template_relative = Path("input") / "template" / summary.template.name
         staged_template = temp_directory / staged_template_relative
-        _copy_and_verify(summary.template, staged_template, template_metadata.sha256)
+        _copy_and_verify(
+            summary.template, staged_template,
+            basis["template_sha256"] if basis else template_metadata.sha256,
+        )
 
         staged_subject_relatives: list[Path] = []
         input_records = [
@@ -656,17 +662,19 @@ def _prepare_run(
             _copy_and_verify(
                 summary.initial_control_points,
                 staged_control_points,
-                (handoff["control_points_sha256"] if direct_joint
+                (basis["control_points_sha256"] if basis
                  else sha256_file(summary.initial_control_points)),
             )
 
         staged_momenta_relative: Path | None = None
+        staged_momenta: Path | None = None
         if summary.initial_momenta is not None:
             staged_momenta_relative = Path("input") / "momenta" / summary.initial_momenta.name
+            staged_momenta = temp_directory / staged_momenta_relative
             _copy_and_verify(
                 summary.initial_momenta,
-                temp_directory / staged_momenta_relative,
-                (handoff["initial_momenta_sha256"] if direct_joint
+                staged_momenta,
+                (seed["initial_momenta_sha256"] if seed
                  else sha256_file(summary.initial_momenta)),
             )
 
@@ -689,7 +697,7 @@ def _prepare_run(
                 receipt["source_config_sha256"],
             )
         shutil.copy2(source_config, source_config_copy)
-        if (direct_joint or cold_individual) and load_config(source_config_copy) != reviewed_config:
+        if basis and load_config(source_config_copy) != reviewed_config:
             raise ConfigurationError("Atlas start configuration changed during preparation.")
         effective = effective_reference_config(
             config,
@@ -722,11 +730,7 @@ def _prepare_run(
             staged_template,
             *(temp_directory / path for path in staged_subject_relatives),
             *(() if staged_control_points is None else (staged_control_points,)),
-            *(
-                ()
-                if staged_momenta_relative is None
-                else (temp_directory / staged_momenta_relative,)
-            ),
+            *(() if staged_momenta is None else (staged_momenta,)),
             *engine_files,
             *regional_paths,
             *(() if direct_source_copy is None else (direct_source_copy,)),
@@ -788,6 +792,14 @@ def _prepare_run(
 
         if before_publish is not None:
             before_publish(temp_directory, manifest)
+        if seed:
+            if sha256_file(source_config) != manifest["source_config"]["sha256"]:
+                raise ConfigurationError("Atlas start configuration changed during preparation.")
+            verify_learned_seed(
+                seed, summary.template, summary.initial_control_points, summary.initial_momenta
+            )
+            verify_learned_seed(seed, staged_template, staged_control_points, staged_momenta)
+            verify_prepared_learned_seed(temp_directory, manifest)
         publish_directory_exclusive(temp_directory, final_directory)
     except Exception:
         _safe_cleanup_temporary_run(temp_directory, output_root)
@@ -908,8 +920,10 @@ def _verify_prepared_run_contents(
     from diffeoforge.reference_atlas_handoff import (
         verify_prepared_cold_individual_start,
         verify_prepared_direct_joint_start,
+        verify_prepared_learned_seed,
     )
 
+    verify_prepared_learned_seed(run_path, manifest)
     verify_prepared_direct_joint_start(run_path, manifest)
     verify_prepared_cold_individual_start(run_path, manifest)
     origin = read_continuation_origin(run_path, manifest)

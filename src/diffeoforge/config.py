@@ -85,18 +85,13 @@ def resolve_output_directory(config: Mapping[str, Any], config_path: Path | str)
 
 
 def _pilot_cohort_template(
-    config: Mapping[str, Any], directory: Path, template: Path, controls: Path | None
+    config: Mapping[str, Any], directory: Path,
 ) -> Path | None:
-    """Identify the original cohort template separately from a learned pilot seed."""
+    """Identify the original template only for cohort exclusion and alignment."""
 
     recommendation = config.get("project", {}).get("parameter_provenance", {}).get(
         "recommendation", {}
     )
-    initialization = recommendation.get("calibration_result", {}).get(
-        "full_cohort_initialization"
-    )
-    if not initialization:
-        return None
     plan = recommendation.get("calibration_plan", {})
     name = plan.get("template_filename")
     if (
@@ -107,31 +102,16 @@ def _pilot_cohort_template(
     original = directory / name
     # A separately staged probe/holdout does not contain the original full cohort.
     # Its explicit cohort remains authoritative; do not apply full-cohort exclusions.
-    if not original.exists():
+    if not original.exists() and not original.is_symlink():
         return None
     if original.is_symlink() or not original.is_file():
         raise ConfigurationError("Calibrated cohort template is not a regular file.")
 
-    def digest(path: Path) -> str:
-        with path.open("rb") as stream:
-            return hashlib.file_digest(stream, "sha256").hexdigest()
-
     try:
-        if digest(original) != plan.get("template_sha256"):
+        with original.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if digest != plan.get("template_sha256"):
             raise ConfigurationError("Original cohort template no longer matches pilot evidence.")
-        if (
-            initialization.get("method") not in {
-                "learned_pilot_template_and_controls_zero_full_cohort_momenta",
-                "preserved_pilot_momenta_fixed_basis_initialization",
-                "preserved_atlas_momenta_fixed_basis_refinement",
-            }
-            or template.is_symlink()
-            or digest(template) != initialization.get("template_sha256")
-            or controls is None
-            or controls.is_symlink()
-            or digest(controls) != initialization.get("control_points_sha256")
-        ):
-            raise ConfigurationError("Learned full-cohort seed no longer matches pilot evidence.")
     except OSError as error:
         raise ConfigurationError(
             f"Could not verify pilot cohort initialization: {error}"
@@ -206,15 +186,29 @@ def validate_input_paths(
                 f"Initial control-points file is empty: {initial_control_points}"
             )
 
-    pattern = input_config["subject_pattern"]
-    cohort_template = _pilot_cohort_template(
-        config, input_directory, template, initial_control_points
+    from diffeoforge.reference_atlas_handoff import (
+        cold_individual_start_enabled,
+        direct_joint_start_enabled,
+        initialization,
+        learned_seed,
+        verify_cold_individual_start,
+        verify_direct_joint_start,
+        verify_learned_seed,
+        verify_preserved_subjects,
     )
+
+    pattern = input_config["subject_pattern"]
+    seed = learned_seed(config)
+    handoff = initialization(config)
+    cohort_template = None
+    if seed:
+        verify_learned_seed(seed, template, initial_control_points, initial_momenta)
+        cohort_template = _pilot_cohort_template(config, input_directory)
     subjects = select_subject_files(
         input_directory, pattern, template=template, extensions=(".vtk",),
         cohort_template=cohort_template,
     )
-    if cohort_template is not None:
+    if cohort_template is not None or (seed and handoff):
         plan = config["project"]["parameter_provenance"]["recommendation"]["calibration_plan"]
         if len(subjects) != plan.get("subject_count"):
             raise ConfigurationError("Full-cohort subject count differs from the saved pilot plan.")
@@ -273,26 +267,9 @@ def validate_input_paths(
         except (OSError, UnicodeError, ValueError, IndexError) as error:
             raise ConfigurationError(f"Invalid initial momenta: {error}") from error
 
-    from diffeoforge.reference_atlas_handoff import (
-        cold_individual_start_enabled,
-        direct_joint_start_enabled,
-        initialization,
-        verify_cold_individual_start,
-        verify_direct_joint_start,
-    )
-
-    handoff = initialization(config)
     cold = cold_individual_start_enabled(handoff)
     if handoff and not cold:
-        if (
-            initial_momenta is None
-            or hashlib.sha256(initial_momenta.read_bytes()).hexdigest()
-            != handoff["initial_momenta_sha256"]
-            or handoff["subject_labels"] != [p.name for p in subjects]
-        ):
-            raise ConfigurationError(
-                "Preserved pilot initial momenta or subject identities changed."
-            )
+        verify_preserved_subjects(handoff, [p.name for p in subjects])
 
     result = InputSummary(
         input_directory=input_directory,
