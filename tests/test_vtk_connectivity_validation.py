@@ -154,6 +154,16 @@ def test_legacy_desktop_cache_cannot_hide_undeclared_cells(tmp_path):
         runs.prepare_run(config, run_id="invalid")
 
 
+def test_terminal_metadata_verifies_protected_bytes_without_loading_surfaces(tmp_path, monkeypatch):
+    run = runs.prepare_run(write_run_config(tmp_path))
+    manifest = runs._read_manifest(run)
+    monkeypatch.setattr(runs, "inspect_vtk", lambda *a, **k: pytest.fail("Geometry reloaded"))
+    runs._verify_protected_artifacts(run, manifest)
+    (run / manifest["inputs"][0]["staged_path"]).write_bytes(b"changed")
+    with pytest.raises(ConfigurationError, match="checksum mismatch"):
+        runs._verify_protected_artifacts(run, manifest)
+
+
 @pytest.mark.parametrize("staged", [False, True])
 def test_regional_surface_checked_separately_from_landmark_clouds(tmp_path, staged):
     import yaml

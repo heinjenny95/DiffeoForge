@@ -911,13 +911,14 @@ def _resolve_run_artifact(run_directory: Path, value: object, label: str) -> Pat
     return candidate
 
 
-def _verify_protected_artifacts(
+def _prepared_surfaces(
     run_directory: Path,
     manifest: Mapping[str, Any],
-) -> None:
+) -> set[str]:
+    """Resolve the surfaces used by a prepared backend, including regional patches."""
     from diffeoforge.regional_fit import declaration, surface_names
 
-    surfaces = {row["staged_path"] for row in manifest.get("inputs", ())}
+    surfaces = {row["staged_path"] for row in manifest["inputs"]}
     regional = declaration(manifest["effective_config"])
     if regional:
         # Verify the staged plan even when the working project has moved.
@@ -929,6 +930,17 @@ def _verify_protected_artifacts(
         except (KeyError, TypeError) as error:
             raise ConfigurationError("Invalid staged regional surface declaration") from error
         surfaces.update(f"input/regional/{name}" for name in names)
+    return surfaces
+
+
+def _verify_protected_artifacts(
+    run_directory: Path,
+    manifest: Mapping[str, Any],
+    *,
+    verify_surfaces: bool = False,
+) -> None:
+    # Metadata-only recovery reads the declared evidence without preparing a fit.
+    surfaces = _prepared_surfaces(run_directory, manifest) if verify_surfaces else set()
     for artifact in manifest["protected_artifacts"]:
         candidate = _resolve_run_artifact(
             run_directory,
@@ -961,7 +973,7 @@ def _verify_prepared_run_contents(
             "Run manifest does not match the expected run_id: "
             f"expected {expected_run_id!r}, observed {manifest.get('run_id')!r}"
         )
-    _verify_protected_artifacts(run_path, manifest)
+    _verify_protected_artifacts(run_path, manifest, verify_surfaces=True)
     from diffeoforge.reference_atlas_handoff import (
         verify_prepared_cold_individual_start,
         verify_prepared_direct_joint_start,
@@ -2625,7 +2637,7 @@ def inspect_resume_source(
             "Source run directory name does not match its manifest run_id: "
             f"{source_run}"
         )
-    _verify_protected_artifacts(source_run, source_manifest)
+    _verify_protected_artifacts(source_run, source_manifest, verify_surfaces=True)
     from diffeoforge.reference_finite_accepted_guard import reject_guarded_resume
 
     reject_guarded_resume(source_manifest["effective_config"])
