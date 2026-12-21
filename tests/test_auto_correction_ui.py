@@ -315,6 +315,7 @@ def test_local_inspection_keeps_the_scope_and_advice(panel, tmp_path, monkeypatc
 
 def test_real_preference_event_reopens_the_unrated_arm_for_preparation(tmp_path, monkeypatch):
     """Exercise the saved preference through the actual view worker and review routing."""
+    from pilot_view_helpers import close_pilot_dialog
     from PySide6.QtWidgets import QPushButton
     from test_guided_pilot import run_batch
     from test_interactive_pilot import initial
@@ -364,5 +365,4 @@ def test_real_preference_event_reopens_the_unrated_arm_for_preparation(tmp_path,
         assert opened == [("guided-varifold", ref)]
         assert not dialog.snapshot.visual_reviews
     finally:
-        dialog.close()
-        app.processEvents()
+        close_pilot_dialog(app, dialog)

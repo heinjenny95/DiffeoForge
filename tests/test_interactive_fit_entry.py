@@ -3,6 +3,7 @@
 from copy import deepcopy
 
 import pytest
+from pilot_view_helpers import close_pilot_dialog
 from test_guided_pilot import run_batch
 from test_interactive_pilot import geometry_receipt, initial
 from test_pilot_dead_end_journeys import dialog_for
@@ -109,8 +110,7 @@ def test_interactive_opens_selected_arm_and_only_saves_explicit_corrections(
             assert journal.read_bytes() == before and not window.snapshot.visual_reviews
         assert not (window.study_directory / "fit-search-latest.json").exists()
     finally:
-        window.close()
-        app.processEvents()
+        close_pilot_dialog(app, window)
 
 
 def test_interactive_retained_and_stale_references_are_never_redirected(tmp_path, monkeypatch):
@@ -139,5 +139,4 @@ def test_interactive_retained_and_stale_references_are_never_redirected(tmp_path
         window._open_interactive_correction(identifier, earlier)
         assert calls == [((identifier, earlier), {"require_selected": True})]
     finally:
-        window.close()
-        app.processEvents()
+        close_pilot_dialog(app, window)
