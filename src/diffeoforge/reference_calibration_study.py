@@ -15,6 +15,7 @@ import math
 import os
 import re
 import shutil
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -324,6 +325,11 @@ def latest_reference_calibration_search_extension_directory(
 
 
 def _load_events(root: Path) -> tuple[dict[str, Any], ...]:
+    # Only the preparing thread sees the next stage before all of its
+    # retained-fit references have passed the regular loader's checks.
+    batch = getattr(_LOAD_CONTEXT, "stage_batch", None)
+    if batch is not None and batch[0] == root:
+        return tuple(batch[1])
     with _REVIEW_LOCK:
         return _load_events_unlocked(root)
 
@@ -373,6 +379,38 @@ def _load_events_unlocked(root: Path) -> tuple[dict[str, Any], ...]:
     return tuple(events)
 
 
+def _commit_stage_events(root, previous, additions):
+    """Append whole records atomically, retaining every byte of the verified prefix."""
+    path = root / STUDY_EVENTS
+    with _REVIEW_LOCK:
+        if path.is_symlink() or previous != _load_events_unlocked(root):
+            raise ReferenceCalibrationStudyError("Stage ledger changed during preparation")
+        prefix = path.read_bytes().decode("utf-8")
+        if not prefix.endswith("\n"):
+            prefix += "\n"
+        suffix = "".join(_canonical_json(record) + "\n" for record in additions)
+        write_text_safely(path, prefix + suffix, overwrite=True)
+
+
+@contextmanager
+def _stage_publication(root, decision_hash):
+    """Make stage_prepared and any retained fit visible in one ledger update."""
+    previous = _load_events(root)
+    if (
+        previous[-1]["event"] != "stage_selected"
+        or previous[-1]["event_hash"] != decision_hash
+        or hasattr(_LOAD_CONTEXT, "stage_batch")
+    ):
+        raise ReferenceCalibrationStudyError("Expected a single pending stage decision")
+    events = list(previous)
+    _LOAD_CONTEXT.stage_batch = root, events
+    try:
+        yield
+    finally:
+        del _LOAD_CONTEXT.stage_batch
+    _commit_stage_events(root, previous, events[len(previous):])
+
+
 def _append_event(root: Path, event: str, payload: Mapping[str, object]) -> dict[str, Any]:
     with _REVIEW_LOCK:
         return _append_event_unlocked(root, event, payload)
@@ -394,6 +432,13 @@ def _append_event_unlocked(root: Path, event: str, payload: Mapping[str, object]
         validate_adaptive_start(events, record)
     path = root / STUDY_EVENTS
     try:
+        batch = getattr(_LOAD_CONTEXT, "stage_batch", None)
+        if batch is not None and batch[0] == root:
+            batch[1].append(record)
+            return record
+        if event == "stage_selected" and "imported_source_event_hash" not in payload:
+            _commit_stage_events(root, events, [record])
+            return record
         with path.open("a", encoding="utf-8", newline="\n") as handle:
             handle.write(_canonical_json(record) + "\n")
             handle.flush()
@@ -567,6 +612,46 @@ def _candidate_configuration(
     return config
 
 
+def _publish_preparation(root: Path, staging: Path) -> None:
+    """Verify every existing file before publishing missing files exclusively.
+
+    Only the specific stage subtrees in staging belong to this transition.
+    Empty directories and matching files can be left by older versions.
+    Never adopt an unknown subtree (in particular, a candidate's runs).
+    """
+    missing: list[tuple[Path, Path]] = []
+    expected: dict[Path, str] = {}
+    for source in staging.rglob("*"):
+        relative = source.relative_to(staging)
+        target = root / relative
+        if target.is_symlink() or target.resolve() != target:
+            raise ReferenceCalibrationStudyError(f"Redirected preparation path: {target}")
+        if source.is_dir():
+            if target.exists() and (
+                not target.is_dir()
+                or (len(relative.parts) > 1 and
+                    any(not (source / child.name).exists() for child in target.iterdir()))
+            ):
+                raise ReferenceCalibrationStudyError(f"Conflicting preparation directory: {target}")
+            continue
+        digest = sha256_file(source)
+        expected[target] = digest
+        if target.exists():
+            if not target.is_file() or sha256_file(target) != digest:
+                raise ReferenceCalibrationStudyError(f"Conflicting preparation file: {target}")
+        else:
+            missing.append((source, target))
+    for source, target in missing:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        # rename on Windows and link on POSIX both fail if another file won.
+        if os.name == "nt":
+            source.rename(target)
+        else:
+            os.link(source, target)
+    if any(sha256_file(path) != digest for path, digest in expected.items()):
+        raise ReferenceCalibrationStudyError("Stage files changed during preparation")
+
+
 def _prepare_stage(
     root: Path,
     manifest: Mapping[str, Any],
@@ -575,21 +660,71 @@ def _prepare_stage(
     selected_values: Mapping[str, float],
     continuation_source: ReferenceCalibrationStudySnapshot | None = None,
     continuation_candidate_id: str | None = None,
+    decision_hash: str | None = None,
+) -> dict[str, object]:
+    if continuation_source is None:
+        payload = _render_stage(root, root, manifest, stage, selected_values, None, None)
+        return _append_event(root, "stage_prepared", payload)
+    # Construct against the eventual paths but write into a fresh private
+    # directory. Even a failed copy cannot leave a partial canonical seed.
+    with tempfile.TemporaryDirectory(dir=root, prefix=".preparing-") as work:
+        staging = Path(work)
+        payload = _render_stage(
+            root, staging, manifest, stage, selected_values,
+            continuation_source, continuation_candidate_id,
+        )
+        # A long copy can outlive a change to the review journal or receipts.
+        # Recheck the selected evidence before adopting any files from a retry.
+        current = load_reference_calibration_study(root)
+        if (
+            current.status != "preparation_pending"
+            or current.plan != plan
+            or current.current_stage != continuation_source.current_stage
+            or current.candidates != continuation_source.candidates
+            or current.visual_reviews != continuation_source.visual_reviews
+            or current.selected_values != selected_values
+            or current.selected_candidate_ids.get(current.current_stage.stage_id)
+            != continuation_candidate_id
+        ):
+            raise ReferenceCalibrationStudyError("Stage evidence changed during preparation")
+        with _stage_publication(root, decision_hash):
+            _publish_preparation(root, staging)
+            prepared_event = _append_event(root, "stage_prepared", payload)
+            ready = load_reference_calibration_study(root)
+            if stage.order in (2, 3):
+                from diffeoforge.reference_stage_retention import register_previous_fit
+
+                register_previous_fit(ready)
+    return prepared_event
+
+
+def _render_stage(
+    root: Path,
+    destination: Path,
+    manifest: Mapping[str, Any],
+    stage: CalibrationStage,
+    selected_values: Mapping[str, float],
+    continuation_source: ReferenceCalibrationStudySnapshot | None,
+    continuation_candidate_id: str | None,
 ) -> dict[str, object]:
     source_config = load_config(_safe_study_path(root, manifest["source_config"]["copy"]))
-    stage_directory = root / "stages" / f"{stage.order:02d}-{stage.stage_id}"
+    stage_directory = Path("stages") / f"{stage.order:02d}-{stage.stage_id}"
+    if any(Path(name).name != name or name in {"", ".", ".."}
+           for name in (stage.stage_id, *(c.candidate_id for c in stage.candidates))):
+        raise ReferenceCalibrationStudyError("Invalid stage or candidate directory")
     seed = None
     if continuation_source is not None:
         from diffeoforge.reference_adaptive_calibration import bind_learned_seed
 
-        seed_root = root / "stage-seeds" / stage.stage_id
+        seed_root = destination / "stage-seeds" / stage.stage_id
         seed = bind_learned_seed(continuation_source, continuation_candidate_id, seed_root)
         for record in seed["files"].values():
-            record["copy"] = _relative_path(root, seed_root / record["copy"])
+            record["copy"] = _relative_path(destination, seed_root / record["copy"])
     records: list[dict[str, object]] = []
     for candidate in stage.candidates:
-        candidate_directory = stage_directory / candidate.candidate_id
-        candidate_directory.mkdir(parents=True, exist_ok=False)
+        candidate_directory = root / stage_directory / candidate.candidate_id
+        output = destination / stage_directory / candidate.candidate_id
+        output.mkdir(parents=True, exist_ok=False)
         config = _candidate_configuration(
             source_config,
             root=root,
@@ -647,37 +782,32 @@ def _prepare_stage(
         from diffeoforge.regional_coordinates import prepare_new as prepare_coordinates
 
         prepare_candidate(config, manifest.get("attachment_comparison") or {})
-        prepare_coordinates(config, candidate_directory,
+        prepare_coordinates(config, output,
             same_objective=bool(numerical_successor(manifest.get('attachment_comparison') or {})))
+        if output != candidate_directory and (output / "optimizer-coordinates.npy").exists():
+            config["project"]["parameter_provenance"]["regional_conditioning"]["matrix"] = str(
+                candidate_directory / "optimizer-coordinates.npy"
+            )
         from diffeoforge.pilot_preview_configuration import mark as mark_live_preview
 
         mark_live_preview(config, manifest)
-        config_path = candidate_directory / "atlas.yaml"
+        config_path = output / "atlas.yaml"
         _write_yaml(config_path, config, overwrite=False)
         records.append(
             {
                 "candidate_id": candidate.candidate_id,
-                "config": _relative_path(root, config_path),
+                "config": _relative_path(destination, config_path),
                 "config_sha256": sha256_file(config_path),
                 "parameter_values": candidate.values,
                 "locked_values": dict(selected_values),
             }
         )
-    prepared_event = _append_event(
-        root,
-        "stage_prepared",
-        {
-            "stage_id": stage.stage_id,
-            "stage_order": stage.order,
-            "candidates": records,
-            **({"continuation_seed": seed} if seed is not None else {}),
-        },
-    )
-    if continuation_source is not None and stage.order in (2, 3):
-        from diffeoforge.reference_stage_retention import register_previous_fit
-
-        register_previous_fit(load_reference_calibration_study(root))
-    return prepared_event
+    return {
+        "stage_id": stage.stage_id,
+        "stage_order": stage.order,
+        "candidates": records,
+        **({"continuation_seed": seed} if seed is not None else {}),
+    }
 
 
 def create_reference_calibration_study(
@@ -1526,7 +1656,15 @@ def _prepared_candidates(
         raise ReferenceCalibrationStudyError(
             f"Calibration stage {stage_id!r} is not prepared exactly once"
         )
-    records = {record["candidate_id"]: record for record in prepared[0]["candidates"]}
+    rows = prepared[0].get("candidates")
+    if not isinstance(rows, list) or not all(
+        isinstance(row, dict) and isinstance(row.get("candidate_id"), str)
+        and "config" in row and "config_sha256" in row for row in rows
+    ):
+        raise ReferenceCalibrationStudyError("Malformed stage preparation records")
+    records = {record["candidate_id"]: record for record in rows}
+    if len(records) != len(rows):
+        raise ReferenceCalibrationStudyError("Duplicate stage candidate preparation")
     for event in events:
         if (event["event"] == "candidate_completed" and "fixed_state_resolution" in event
                 and event.get("stage_id") == stage_id):
@@ -1571,10 +1709,20 @@ def _selected_state(
     candidates: dict[str, str] = {}
     for event in events:
         if event["event"] == "stage_selected":
-            candidates[str(event["stage_id"])] = str(event["candidate_id"])
-            values.update(
-                {str(name): float(value) for name, value in event["parameter_values"].items()}
-            )
+            stage_id = event.get("stage_id")
+            candidate_id = event.get("candidate_id")
+            parameters = event.get("parameter_values")
+            if (
+                not isinstance(stage_id, str)
+                or stage_id in candidates
+                or not isinstance(candidate_id, str)
+                or not isinstance(parameters, dict)
+                or any(type(v) not in (int, float) or not math.isfinite(v)
+                       for v in parameters.values())
+            ):
+                raise ReferenceCalibrationStudyError("Invalid or duplicate stage selection")
+            candidates[stage_id] = candidate_id
+            values.update({str(name): float(value) for name, value in parameters.items()})
     return values, candidates
 
 
@@ -1691,6 +1839,8 @@ def record_reference_calibration_candidate_review(
     """Persist an explicit complete visual decision before any stage selection."""
     root = Path(study_directory).expanduser().resolve()
     snapshot = load_reference_calibration_study(root)
+    if snapshot.status == "preparation_pending":
+        raise ReferenceCalibrationStudyError("Finish the recorded stage preparation before review")
     if snapshot.current_stage is None or (
         display_scopes is None and snapshot.status != "awaiting_review"
     ):
@@ -1963,6 +2113,7 @@ def _load_verified_calibration_study(
     extension_source = manifest.get("search_extension_source")
     extension_limits: dict[str, tuple[float, float]] | None = None
     extension_round = 0
+    source_events = ()
     if isinstance(extension_source, Mapping):
         extension_limits = _normalized_search_extension_safety_limits(
             {
@@ -2058,8 +2209,47 @@ def _load_verified_calibration_study(
             search_extension_safety_limits=extension_limits,
             search_extension_round=extension_round,
         )
-    stage = plan.stages[len(selected_candidates)]
+    index = len(selected_candidates)
+    if index >= len(plan.stages) or list(selected_candidates) != [
+        stage.stage_id for stage in plan.stages[:index]
+    ]:
+        raise ReferenceCalibrationStudyError("Stage selections differ from the calibration plan")
+    # A local, terminal selection is durable intent. Imported selections do not
+    # authorize constructing a partially imported search successor.
+    pending = (
+        events[-1]["event"] == "stage_selected"
+        and "imported_source_event_hash" not in events[-1]
+        and not pending_finish and not _reopen_final
+    )
+    if pending:
+        unprepared = {s.stage_id for s in plan.stages[index:]}
+        if not index or any(e.get("stage_id") in unprepared for e in events):
+            raise ReferenceCalibrationStudyError("Conflicting next-stage preparation history")
+        choices = [e for e in events if e["event"] == "stage_selected"]
+        for chosen, choice in zip(plan.stages[:index], choices, strict=True):
+            options = {c.candidate_id: c.values for c in chosen.candidates}
+            if options.get(choice["candidate_id"]) != choice["parameter_values"]:
+                raise ReferenceCalibrationStudyError("Recorded choice differs from the plan")
+            if "imported_source_event_hash" in choice:
+                original = next(
+                    (row for row in source_events
+                     if row["event_hash"] == choice["imported_source_event_hash"]), None,
+                )
+                if original is None or any(
+                    original.get(key) != choice.get(key)
+                    for key in ("event", "stage_id", "candidate_id", "parameter_values",
+                                "selection_mode", "visual_approvals", "assessment")
+                ):
+                    raise ReferenceCalibrationStudyError("Imported stage decision changed")
+            elif choice is not events[-1]:
+                _prepared_candidates(root, events, chosen.stage_id)
+        # Keep the reviewed candidates available for independent verification.
+        # Do not expose a runnable queue until all successor files are bound.
+        index -= 1
+    stage = plan.stages[index]
     prepared = _prepared_candidates(root, events, stage.stage_id)
+    if any(c.candidate_id not in prepared for c in stage.candidates):
+        raise ReferenceCalibrationStudyError("Missing candidate preparation for this stage")
     from diffeoforge.reference_resolution_adoption import superseded_checks
 
     superseded = superseded_checks(events)
@@ -2156,6 +2346,21 @@ def _load_verified_calibration_study(
     status = "awaiting_review" if awaiting else "ready"
     if any(item.status == "orphaned" for item in candidate_states):
         status = "running"
+    if pending:
+        selection = events[-1]
+        identifier = selected_candidates[stage.stage_id]
+        if (
+            not isinstance(selection.get("visual_approvals"), dict)
+            or selection["visual_approvals"].get(identifier) is not True
+            or (_restore_reviews and visual_reviews.get(identifier) is not True)
+            or not any(c.candidate_id == identifier and c.status == "completed"
+                       for c in candidate_states)
+            or status == "running"
+            or (not awaiting
+                and selection.get("selection_mode") != "researcher_retained_approved_fit")
+        ):
+            raise ReferenceCalibrationStudyError("Recorded stage selection differs from evidence")
+        status = "preparation_pending"
     from diffeoforge.reference_integration_check import verified_tolerances
 
     tolerances = verified_tolerances(manifest, stage, candidate_states, events)
@@ -2323,6 +2528,10 @@ class ReferenceCalibrationStudyRunner:
         from diffeoforge.reference_attachment_comparison import run as run_comparison
 
         snapshot = load_reference_calibration_study(self.study_directory)
+        if snapshot.status == "preparation_pending":
+            raise ReferenceCalibrationStudyError(
+                "Finish the recorded stage preparation before running the next stage"
+            )
         initial = _read_json(self.study_directory / STUDY_MANIFEST, "study")
         initial_config = load_config(self.study_directory / initial["source_config"]["copy"])
         from diffeoforge.pilot_adaptive_run import marker as adaptive_marker
@@ -3706,8 +3915,57 @@ def _record_reference_calibration_stage_selection(
 ) -> tuple[ReferenceCalibrationStudySnapshot, CalibrationStageAssessment]:
     """Record one verified stage selection and advance the immutable study."""
 
+    from diffeoforge.pilot_projection_worker import stage_lock
+
     root = Path(study_directory).expanduser().resolve()
+    if not root.is_dir():
+        raise ReferenceCalibrationStudyError(f"Calibration study directory does not exist: {root}")
+    if not all((root / p).is_file() for p in (STUDY_MANIFEST, STUDY_DIGEST, STUDY_EVENTS)):
+        raise ReferenceCalibrationStudyError("Study manifest, digest or ledger is absent")
+    lease = root / "stage-preparation.lease"
+    if lease.is_symlink() or lease.resolve() != lease or (lease.exists() and not lease.is_file()):
+        raise ReferenceCalibrationStudyError("Redirected stage preparation lease")
+    with stage_lock(root, "stage-preparation", busy_message="Stage preparation is already active"):
+        return _select_and_prepare(
+            root, visual_approvals=visual_approvals, selected_candidate_id=selected_candidate_id,
+            selection_mode=selection_mode, selection_reason=selection_reason,
+        )
+
+
+def _select_and_prepare(
+    root: Path,
+    *,
+    visual_approvals: Mapping[str, bool],
+    selected_candidate_id: str,
+    selection_mode: str,
+    selection_reason: str,
+) -> tuple[ReferenceCalibrationStudySnapshot, CalibrationStageAssessment]:
     snapshot = load_reference_calibration_study(root)
+    resuming = snapshot.status == "preparation_pending"
+    if resuming:
+        recorded = _load_events(root)[-1]
+        approvals = recorded.get("visual_approvals")
+        # The regular review action can finish any saved choice, including
+        # provisional and retained fits. Its original mode and reason stay bound.
+        if (
+            recorded.get("event") != "stage_selected"
+            or recorded.get("event_version") != EVENT_VERSION
+            or selected_candidate_id != recorded.get("candidate_id")
+            or not isinstance(approvals, dict)
+            or any(approvals.get(k) is not v for k, v in visual_approvals.items())
+            or recorded.get("selection_mode") not in (
+                "researcher_manual", "researcher_retained_approved_fit",
+                "researcher_iteration_limit_provisional",
+                "researcher_provisional_balanced_override",
+                "automatic_provisional_afk_v1", "automatic_provisional_balanced_score",
+            )
+            or not isinstance(recorded.get("selection_reason"), str)
+            or selection_mode not in ("researcher_manual", recorded["selection_mode"])
+        ):
+            raise ReferenceCalibrationStudyError("Only the recorded stage choice can be resumed")
+        selection_mode = recorded["selection_mode"]
+        selection_reason = recorded["selection_reason"]
+        visual_approvals = approvals
     retaining = selection_mode == "researcher_retained_approved_fit"
     guided = (snapshot.attachment_comparison or {}).get("guided")
     if (guided and snapshot.current_stage and snapshot.current_stage.order == 1
@@ -3717,7 +3975,8 @@ def _record_reference_calibration_stage_selection(
             "replace the joint pilot and its numerical qualification"
         )
     if snapshot.current_stage is None or (
-        snapshot.status != "awaiting_review" and not (retaining and snapshot.status == "ready")
+        not resuming and snapshot.status != "awaiting_review"
+        and not (retaining and snapshot.status == "ready")
     ):
         raise ReferenceCalibrationStudyError("The current calibration stage is not awaiting review")
     visual_approvals = {**visual_approvals, **snapshot.visual_reviews}
@@ -3865,7 +4124,12 @@ def _record_reference_calibration_stage_selection(
     pending = next((e for e in reversed(_load_events(root))
                     if e["event"] == "stage_selected"
                     and e.get("stage_id") == snapshot.current_stage.stage_id), None)
-    if pending is not None:
+    if resuming:
+        envelope = {"event_version", "event", "sequence", "previous_hash", "event_hash"}
+        saved = {k: v for k, v in recorded.items() if k not in envelope}
+        if pending != recorded or _canonical_hash(saved) != _canonical_hash(selection_record):
+            raise ReferenceCalibrationStudyError("The recorded stage choice no longer verifies")
+    elif pending is not None:
         if not final_completion or any(
             pending.get(key) != selection_record.get(key)
             for key in ("candidate_id", "parameter_values", "selection_mode",
@@ -3874,7 +4138,7 @@ def _record_reference_calibration_stage_selection(
             raise ReferenceCalibrationStudyError("Pending final pilot decision differs")
         # Retry serialization using the same verified owner decision, never a new fit.
     else:
-        _append_event(root, "stage_selected", selection_record)
+        pending = _append_event(root, "stage_selected", selection_record)
     manifest = _verify_manifest(root)
     selected_values, selected_candidates = _selected_state(_load_events(root))
     if snapshot.current_stage.order < len(snapshot.plan.stages):
@@ -3887,6 +4151,7 @@ def _record_reference_calibration_stage_selection(
             selected_values,
             continuation_source=snapshot,
             continuation_candidate_id=selected_candidate_id,
+            decision_hash=pending["event_hash"],
         )
     else:
         events = _load_events(root)

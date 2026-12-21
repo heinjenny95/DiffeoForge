@@ -2718,6 +2718,28 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         from diffeoforge.desktop.pilot_shared_steps import reset_steps
 
         reset_steps(self)
+        if self._snapshot.status == "preparation_pending":
+            choice = self._snapshot.selected_candidate_ids[stage.stage_id]
+            for control in (
+                self.pilot_tools, self.selection_combo, self.start_button, self.review_next_button,
+                self.collect_evidence_button, self.use_provisional_button,
+                self.compare_options_button,
+                self.retry_screens_button, self.pilot_assistant_button, self.progress,
+            ):
+                self._guided_hidden_visibility[control] = not control.isHidden()
+                control.hide()
+            self.pilot_details.setText(f"Stage {stage.order}\nSaved choice\n{choice}")
+            self.status.setText(
+                f"Preparation stopped after stage {stage.order}. Resume with the saved choice "
+                f"{choice}. This verifies the completed work and prepares stage {stage.order + 1} "
+                "without starting a fit."
+            )
+            self.advance_button.setText("Resume stage preparation")
+            self.advance_button.setToolTip("Only the recorded choice can be used.")
+            self.advance_button.setEnabled(not running)
+            self.advance_button.show()
+            _set_action_emphasis(self.advance_button, True)
+            return
         from diffeoforge.reference_guided_pilot import record as guided_record
 
         stages_completed = sum(c.status == "completed" for c in self._snapshot.candidates)
@@ -4686,6 +4708,11 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
     ) -> None:
         if self._restoring_search or self._view_loading or self._review_saving:
             raise ValueError("Wait until the saved search has finished loading")
+        resuming = self._snapshot.status == "preparation_pending"
+        if resuming and stage_selection_id != self._snapshot.selected_candidate_ids[
+            self._snapshot.current_stage.stage_id
+        ]:
+            raise ValueError("Resume the recorded stage preparation before starting a fit")
         runner = ReferenceCalibrationStudyRunner(self.study_directory)
         runner.pause_after_first_adaptive_stage = True
         runner.adaptive_continuation = adaptive_continuation
@@ -4742,7 +4769,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 if adaptive is None
                 else adaptive
             ),
-            visual_approvals={
+            visual_approvals={} if resuming else {
                 key: value
                 for key, value in self._visual_approvals().items()
                 if key in {c.candidate_id for c in self._snapshot.candidates}
@@ -4786,14 +4813,17 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self.selection_combo.setEnabled(False)
         self.start_button.setEnabled(False)
         _set_action_emphasis(self.start_button, False)
-        cancellable = finish_candidate_id is None and (guided_action is None or bool(shared_run))
+        cancellable = (not resuming and finish_candidate_id is None
+                       and (guided_action is None or bool(shared_run)))
         self.cancel_button.setEnabled(cancellable)
         self.cancel_button.setVisible(cancellable)
         self.cancel_button.setObjectName("danger")
         self.cancel_button.style().unpolish(self.cancel_button)
         self.cancel_button.style().polish(self.cancel_button)
         self.status.setText(
-            "Verifying saved pilot and preparing full atlas setup… No atlas starts now."
+            "Verifying the recorded choice and preparing the next stage… No fit starts."
+            if resuming
+            else "Verifying saved pilot and preparing full atlas setup… No atlas starts now."
             if finish_candidate_id
             else f"Preparing {shared_run['request']['target_count']:,} shared controls…"
             if shared_run
@@ -5562,6 +5592,10 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             return
         if self._snapshot.status == "completed":
             self.accept()
+            return
+        if self._snapshot.status == "preparation_pending":
+            choice = self._snapshot.selected_candidate_ids[self._snapshot.current_stage.stage_id]
+            self._start_pilot(adaptive=False, stage_selection_id=choice)
             return
         selected = self.selection_combo.currentData()
         if selected is None:

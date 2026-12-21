@@ -786,7 +786,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--select",
         required=True,
         metavar="CANDIDATE_ID",
-        help="Explicit researcher selection from the automatically valid candidates.",
+        help=("Choose an eligible candidate. For interrupted preparation, repeat the recorded "
+              "candidate ID to finish preparation only. No fit starts."),
     )
 
     validation_study_init = subparsers.add_parser(
@@ -2547,6 +2548,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(f"Calibration study: {snapshot.study_directory}")
                 print(f"Status: {snapshot.status}")
                 if snapshot.current_stage is not None:
+                    if snapshot.status == "preparation_pending":
+                        choice = snapshot.selected_candidate_ids[snapshot.current_stage.stage_id]
+                        print(
+                            f"Preparation stopped after selecting {choice}. To finish only this "
+                            f"recorded choice, use reference-calibration-study-review "
+                            f'"{snapshot.study_directory}" --select {choice}. No fit starts.'
+                        )
                     print(
                         f"Stage {snapshot.current_stage.order}/"
                         f"{len(snapshot.plan.stages)}: "
@@ -2684,7 +2692,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 selected_candidate_id=args.select,
             )
             print(f"Recorded assessment: {assessment.fingerprint}")
-            print(f"Researcher selected: {args.select}")
+            print(f"Recorded selection: {args.select}")
             if result.current_stage is None:
                 print(f"Calibration complete: {result.final_config_path}")
                 print("The selected configuration still requires a full-cohort confirmation run.")

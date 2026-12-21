@@ -30,6 +30,10 @@ def prepare_pilot_view(directory: Path, snapshot=None, *, local_worker=False) ->
         if snapshot.study_directory.resolve() != root:
             raise ValueError("Pilot presentation belongs to a different study")
         manifest = study._read_json(root / study.STUDY_MANIFEST, "study")
+        if snapshot.status == "preparation_pending":
+            # The decision is frozen. No new fits, reviews or alternative
+            # guidance are offered until its preparation has finished.
+            return PilotView(snapshot, manifest, None, {}, frozenset(), None, None, None, None)
         assessment = None
         provisional = set()
         stage = snapshot.current_stage
