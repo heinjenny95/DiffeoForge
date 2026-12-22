@@ -172,7 +172,8 @@
               "type": "object", "additionalProperties": false,
               "required": ["version"],
               "properties": {"version": {"enum": [
-                "deterministic-cpu-surface-gather-v1", "bounded-float64-surface-gather-v2"
+                "deterministic-cpu-surface-gather-v1", "bounded-float64-surface-gather-v2",
+                "deterministic-cpu-surface-gather-v3"
               ]}}
             },
             "pilot_review": {

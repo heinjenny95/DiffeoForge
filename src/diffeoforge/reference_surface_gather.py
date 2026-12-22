@@ -1,7 +1,8 @@
 """Run-local deterministic CPU triangle indexing for newly prepared guarded fits."""
 
-DECLARATION = {"version": "deterministic-cpu-surface-gather-v1"}
+LEGACY_DECLARATION = {"version": "deterministic-cpu-surface-gather-v1"}
 DOUBLE_GATHER = {"version": "bounded-float64-surface-gather-v2"}
+DECLARATION = {"version": "deterministic-cpu-surface-gather-v3"}
 
 
 def _contract(record):
@@ -56,8 +57,12 @@ def prepare_candidate(config, record):
     from diffeoforge.regional_continuation import marker as continuation
 
     provenance = config["project"].get("parameter_provenance", {})
-    inherited = bool(continuation(record) and provenance.get("surface_gather") == DOUBLE_GATHER)
+    previous = provenance.get("surface_gather") if continuation(record) else None
+    inherited = previous == DOUBLE_GATHER
     mark_new_configuration(config)
+    if previous == LEGACY_DECLARATION:
+        # A same-objective successor must keep the original three-face arithmetic.
+        provenance["surface_gather"] = dict(previous)
     if not inherited:
         isolate_children(config, record)
         provenance.pop("execution_profile", None)
@@ -121,7 +126,7 @@ import inspect
 import json
 from pathlib import Path
 
-DECLARATION = {'version': 'deterministic-cpu-surface-gather-v1'}
+DECLARATION = %r
 NATIVE_SHA = '7e42e1426d2c64247f90057b14232385862a452a674c3955bb3b2499f667be1f'
 
 
@@ -150,7 +155,7 @@ def install(context):
 
 '''
 
-_LEGACY = br'''    def selected(points, triangles, tensor_scalar_type=default.tensor_scalar_type,
+_GATHER = br'''    def selected(points, triangles, tensor_scalar_type=default.tensor_scalar_type,
                  tensor_integer_type=default.tensor_integer_type, device='cpu'):
         if torch.device(device).type != 'cpu':
             return original(points, triangles, tensor_scalar_type, tensor_integer_type, device)
@@ -158,7 +163,7 @@ _LEGACY = br'''    def selected(points, triangles, tensor_scalar_type=default.te
         triangles = utilities.move_data(triangles, dtype=tensor_integer_type, device=device)
         a, b, c = (torch.index_select(points, 0, triangles[:, i]) for i in range(3))
         centers = (a + b + c) / 3.
-        normals = torch.cross(b - a, c - a) / 2
+        normals = torch.cross(b - a, c - a, dim=1) / 2
         assert torch.device(device) == centers.device == normals.device
         return centers, normals
 
@@ -174,7 +179,11 @@ _RECEIPT = br'''    SurfaceMesh._get_centers_and_normals = staticmethod(selected
                        mathematical_formula='unchanged', gradient_tolerance='unchanged'), stream)
 '''
 
-SOURCE = _HEADER + _LEGACY + _RECEIPT
+SOURCE = _HEADER % DECLARATION + _GATHER + _RECEIPT
+
+# Preserve the exact bytes bound into v1 plans. Its implicit axis could select
+# the face index instead of the coordinate axis when there were three faces.
+LEGACY_SOURCE = _HEADER % LEGACY_DECLARATION + _GATHER.replace(b", dim=1", b"", 1) + _RECEIPT
 
 # SurfaceMesh captures its constructor and cached-reader precision in function
 # defaults *before* Deformetrica processes model.xml. Both have to agree with the
@@ -210,7 +219,4 @@ _DOUBLE = br'''    if context.manifest['effective_config']['runtime']['precision
     SurfaceMesh.get_centers_and_normals = get
 '''
 
-DOUBLE_SOURCE = (
-    _HEADER.replace(repr(DECLARATION).encode(), repr(DOUBLE_GATHER).encode())
-    + _DOUBLE + _RECEIPT
-)
+DOUBLE_SOURCE = _HEADER % DOUBLE_GATHER + _DOUBLE + _RECEIPT

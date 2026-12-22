@@ -10,8 +10,8 @@ repair.
 
 dev166 stages a protected, versioned `cpu_surface_gather.py` adapter for newly
 prepared guarded regional trials. CPU triangle retrieval uses equivalent
-`torch.index_select` operations. Centers and normals retain their exact original
-forward operations and values; gradients use reproducible accumulation. The
+`torch.index_select` operations. Centers and normals use the original geometric
+formulas, and gradients use reproducible accumulation. The
 normal kernel-GPU execution path also uses these CPU surface operations. Non-CPU
 surface retrieval is delegated to the original native method.
 
@@ -21,6 +21,17 @@ and completed runs retain their recorded engine and metadata; no installed nativ
 library is edited. New trials retain the original precision, objective, control
 basis, integration, cap, tolerance and thread allowance. No gradient cache,
 replacement gradient, clipping or relaxed comparison conceals a discrepancy.
+
+## Triangle normals and compatibility
+
+New regional trials using the standard CPU adapter (v3) compute the cross
+product along the three coordinates of each face (`dim=1`). With exactly
+three triangles, the v1 adapter's implicit axis could mix different faces.
+The bounded Float64 adapter (v2) already selects the coordinate axis.
+
+Prepared v1 runs and their same-objective continuations keep the original
+adapter bytes. For a three-face surface prepared with v1, start a new
+independent trial to use the corrected normals.
 
 ## Verification
 
