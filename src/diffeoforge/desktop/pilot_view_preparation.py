@@ -95,6 +95,7 @@ def _interrupted_offer(snapshot, info, guidance, *, busy):
 def _guidance(snapshot, manifest, *, local_worker=False):
     from diffeoforge import pilot_execution_recovery
     from diffeoforge.guided_strategy import prepare_proposals, state
+    from diffeoforge.pilot_adaptive_run import presentation as adaptive_presentation
     from diffeoforge.reconstruction_feedback import ReconstructionMaterialUnavailable
     from diffeoforge.reference_guided_pilot import record
 
@@ -157,9 +158,21 @@ def _guidance(snapshot, manifest, *, local_worker=False):
                                          if row["reference"] == selected), None)
                     if selected_row:
                         choices.append((identifier, selected, selected_row["label"]))
-            return {"mark_review_failure": str(error), "editable_mark_sources": choices}
+            recovery = dict(mark_review_failure=str(error), editable_mark_sources=choices)
+            # A new proposal needs the edited marks on the selected mesh. An existing
+            # search has its own verified areas, ledger and first-review continuation.
+            if (not locked and not local_worker and not qualification
+                    and not context["guard_failures"] and not context.get("common_stage_failures")
+                    and not context.get("starting_fit_choice")
+                    and snapshot.status == "awaiting_review" and len(snapshot.candidates) == 1
+                    and snapshot.candidates[0].status == "completed"):
+                paused = adaptive_presentation(snapshot)
+                if (paused and paused["review_pause"] and paused["next_stage"]
+                        and not paused["closed"] and not paused["resume_checks"]):
+                    recovery["bounded_adaptive"] = paused
+                    recovery["original_area_count"] = len(info["feedback"]["regions"])
+            return recovery
         result["prepared_start_note"] = _prepared_start_note(snapshot, info)
-        from diffeoforge.pilot_adaptive_run import presentation as adaptive_presentation
 
         result['bounded_adaptive'] = adaptive_presentation(snapshot)
         if (result["bounded_adaptive"] and len(snapshot.candidates) == 1

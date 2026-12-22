@@ -1,5 +1,17 @@
 # Bounded adaptive correction
 
+## Edited areas at the first review in dev291
+
+The original areas define every comparison in a search. A later review may
+include marks on triangles that only exist on the refined reconstruction.
+If the starting fit cannot represent those marks, **Continue adaptive search**
+uses the original areas and remaining budget. The pilot checks the saved
+review and search history again when starting. Reopening alone starts no work.
+
+The later review keeps its own marks. To prepare a separate correction on
+the starting fit, choose **Review marks on the selected starting fit** and
+check each area that needs placing again.
+
 ## Review after repeated check failures in dev284
 
 New width searches record a review rule in their contracts. Three completed

@@ -1963,6 +1963,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self._view_loading = False
         self._view_closed = False
         self._mark_error_action = None
+        self._mark_continuation = None
         self._manual_correction = None
         self._review_saving = False
         self._review_save_loader = PreviewMeshLoader(self)
@@ -2554,6 +2555,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 *, prepared=None) -> None:
         if self._view_closed:
             return
+        self._mark_continuation = None
         if prepared is None:
             if (snapshot is not None and self._prepared_view is not None
                     and self._prepared_view.snapshot is snapshot):
@@ -3478,13 +3480,19 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             return
         guidance = prepared.guidance or {}
         if "mark_review_failure" in guidance:
-            self._view_failed(root, guidance["mark_review_failure"])
+            resumable = guidance.get("bounded_adaptive") and self._worker is None
+            if resumable:
+                self._reset_view_actions()
+            else:
+                self._view_failed(root, guidance["mark_review_failure"])
+                self.operation_error.setToolTip(guidance["mark_review_failure"])
+                self.operation_error.setText("The pilot could not prepare a correction with the "
+                                            "saved reconstruction marks.")
             self._snapshot = prepared.snapshot
             self._clear_content()
             self.content.setEnabled(True)
-            self.operation_error.setToolTip(guidance["mark_review_failure"])
-            self.operation_error.setText("The pilot could not prepare a correction with the "
-                                        "saved reconstruction marks.")
+            self.review_next_button.hide()
+            self.start_button.hide()
             choices = guidance["editable_mark_sources"]
             if len(choices) == 1:
                 identifier, reference, _ = choices[0]
@@ -3497,6 +3505,11 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                         lambda _=False, i=identifier, r=reference:
                         self._open_guided_working_fit(i, r, require_selected=True))
                     self.content_layout.addWidget(button)
+            if resumable:
+                self._offer_original_search(prepared)
+                notice, self._notice_after_view = self._notice_after_view, None
+                if notice and notice[0] is prepared.snapshot:
+                    self._notify_review_ready(**notice[1])
             return
         correction = getattr(self, "_pending_correction", None)
         self._pending_correction = None
@@ -3528,12 +3541,11 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         elif notice and notice[0] is prepared.snapshot and self._worker is None:
             self._notify_review_ready(**notice[1])
 
-    @Slot(object, str)
-    def _view_failed(self, root, error) -> None:
-        if self._view_closed or root != self.study_directory:
-            return
+    def _reset_view_actions(self):
         self._view_loading = False
         self._prepared_view = None
+        self._mark_continuation = None
+        self.start_button.setEnabled(False)
         self._pending_correction = None
         self._mark_error_action = None
         self._guided_footer_action = None
@@ -3542,6 +3554,12 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self._pending_screen_review = False
         self._pending_continue_stage = False
         self.status.hide()
+
+    @Slot(object, str)
+    def _view_failed(self, root, error) -> None:
+        if self._view_closed or root != self.study_directory:
+            return
+        self._reset_view_actions()
         self.operation_error.setText(f"Could not verify the saved pilot. {error}")
         self.operation_error.setToolTip("")
         self.operation_error.show()
@@ -3573,6 +3591,53 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self.next_step_button.setVisible(True)
         self.next_step_button.setEnabled(True)
         _set_action_emphasis(self.next_step_button, True)
+
+    def _offer_original_search(self, prepared):
+        """Keep a verified first-stage pause independent of a failed new proposal."""
+        snapshot, guidance = prepared.snapshot, prepared.guidance
+        paused = guidance["bounded_adaptive"]
+        count = guidance["original_area_count"]
+        remaining = paused["total"] - paused["spent"] - paused["held"]
+        self._mark_continuation = (snapshot, paused["next_stage"])
+        self._visually_reviewed_candidates = set(snapshot.visual_reviews)
+        self._visually_approved_candidates = {
+            key for key, approved in snapshot.visual_reviews.items() if approved
+        }
+        # A fresh open can still have the ordinary stage controls. Do not expose
+        # those or any stale review action while only the saved search is ready.
+        for control in (self.advance_button, self.selection_combo, self.compare_options_button,
+                        self.retry_screens_button, self.collect_evidence_button,
+                        self.use_provisional_button, self.interactive_button,
+                        self.final_finish_button, self.final_retry_button):
+            control.hide()
+        self.progress.hide()
+        self.retry_view_button.hide()
+        self.operation_error.hide()
+        info = snapshot.attachment_comparison["guided"]
+        self.pilot_details.setText(
+            f"{paused['spent']} of {paused['total']} iterations used\n"
+            f"Next comparison · up to {paused['next_stage']['iterations']} iterations")
+        title = QLabel(f"Test {info['screen_trials_spent']} · {info['target']}")
+        title.setTextFormat(Qt.TextFormat.PlainText)
+        title.setWordWrap(True)
+        self.content_layout.addWidget(title)
+        note = QLabel(
+            f"Continue with the {count} original area{'s' if count != 1 else ''} · "
+            f"{remaining} iterations remaining.\n"
+            "Some later marks do not map to the starting fit. Your edits stay with "
+            "this review and will not change the search."
+        )
+        note.setObjectName("pausedSearchAreas")
+        note.setWordWrap(True)
+        self.content_layout.addWidget(note)
+        self.start_button.setText("Continue adaptive search")
+        self.start_button.setToolTip(
+            f"Next comparison: up to {paused['next_stage']['iterations']} iterations. "
+            "Further comparisons may run automatically within the remaining budget.")
+        self.start_button.setEnabled(True)
+        self.start_button.show()
+        _set_action_emphasis(self.next_step_button, False)
+        _set_action_emphasis(self.start_button, True)
 
     def _current_worker_signal(self):
         sender = self.sender()
@@ -4541,6 +4606,12 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
     def _start(self) -> None:
         if self._worker is not None or self._view_loading:
             return
+        if getattr(self, "_mark_continuation", None) is not None:
+            snapshot, token = self._mark_continuation
+            if (self._snapshot is snapshot and snapshot.study_directory == self.study_directory
+                    and self.start_button.isEnabled() and not self.start_button.isHidden()):
+                self._start_pilot(adaptive=False, adaptive_continuation=token)
+            return
         from diffeoforge.reference_guided_pilot import record as guided_record
 
         if (guided_record(self._snapshot) and self._snapshot.current_stage
@@ -4799,6 +4870,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self.content.setEnabled(False)
         self._fit_search_stop_text = None
         self._mark_error_action = None
+        self._mark_continuation = None
         self.operation_error.clear()
         self.operation_error.setToolTip("")
         self.operation_error.hide()

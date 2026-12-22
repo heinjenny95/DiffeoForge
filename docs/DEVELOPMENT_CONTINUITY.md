@@ -1,5 +1,13 @@
 # Development continuity
 
+## dev291 — continue a paused search with its original areas
+
+When edits on a refined reconstruction cannot be mapped to the starting fit,
+the pilot still offers **Continue adaptive search** for a verified first-stage
+pause. It shows the original area count and remaining iteration budget.
+The later marks stay with their review. Preparing a separate correction from
+them still requires valid surface correspondence.
+
 ## dev290 — pilot and atlas review integration
 
 This build combines the dev288 surface checks and dev289 local correction
