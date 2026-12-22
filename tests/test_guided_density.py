@@ -1,6 +1,8 @@
 """No native fits: nested-field algebra and the owner's exhausted recovery route."""
 
 import math
+import platform
+import sys
 
 import numpy as np
 import pytest
@@ -15,6 +17,41 @@ from diffeoforge import reference_guided_pilot as guided
 from diffeoforge.config import load_config
 from diffeoforge.mesh import sha256_file
 from diffeoforge.reference_pca import read_deformetrica_momenta
+
+
+def _assert_initial_velocity(actual, expected):
+    assert actual.shape == expected.shape, "initial velocity shape changed"
+    assert np.isfinite(actual).all() and np.isfinite(expected).all(), "non-finite velocity"
+    close = np.isclose(actual, expected, rtol=1e-14, atol=1e-14)
+    if not close.all():
+        i, j = np.argwhere(~close)[0]
+        raise AssertionError(
+            f"Initial velocity at sample {i}, component {j} changed from "
+            f"{expected[i, j]:.17g} to {actual[i, j]:.17g} (rtol=atol=1e-14)"
+        )
+
+
+def test_initial_velocity_tolerances_without_wmi(monkeypatch):
+    # A cold numpy.testing import calls platform.machine(), which can query WMI on Windows.
+    # Block the import even in a warm suite, without triggering NumPy's lazy attribute.
+    monkeypatch.delitem(vars(np), "testing", raising=False)
+    monkeypatch.setitem(sys.modules, "numpy.testing", None)
+    monkeypatch.setattr(platform, "machine", lambda: pytest.fail("Unexpected platform probe"))
+    expected = np.array([[0., 100., -100.]])
+    _assert_initial_velocity(expected + [1e-14, 1e-12, -1e-12], expected)
+    with pytest.raises(AssertionError, match="sample 0, component 0"):
+        _assert_initial_velocity(expected + [1.01e-14, 0., 0.], expected)
+    with pytest.raises(AssertionError, match="sample 0, component 1"):
+        _assert_initial_velocity(expected + [0., 1.1e-12, 0.], expected)
+
+
+def test_initial_velocity_rejects_broadcasting_and_nonfinite_values():
+    with pytest.raises(AssertionError, match="shape"):
+        _assert_initial_velocity(np.zeros((2, 3)), np.zeros((1, 3)))
+    for value in (np.nan, np.inf, -np.inf):
+        velocity = np.array([[0., value, 0.]])
+        with pytest.raises(AssertionError, match="non-finite velocity"):
+            _assert_initial_velocity(velocity, velocity)
 
 
 def exhausted(tmp_path, monkeypatch):
@@ -60,8 +97,7 @@ def test_exhausted_route_prepares_nested_density_and_retains_initial_velocity(
     def velocity(points, momenta):
         kernel = np.exp(-np.sum((sample[:, None] - points[None]) ** 2, axis=2) / width ** 2)
         return kernel @ momenta[0]
-    np.testing.assert_allclose(velocity(new, weights), velocity(old_controls, old_weights),
-                               rtol=1e-14, atol=1e-14)
+    _assert_initial_velocity(velocity(new, weights), velocity(old_controls, old_weights))
     assert seed.plan.pilot_subject_count == 1 and seed.candidates[0].attempts == 0
     assert not seed.visual_reviews
     assert all(sha256_file(p) == digest for p, digest in protected.items())
