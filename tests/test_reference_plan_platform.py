@@ -122,7 +122,10 @@ if sys.platform != "win32":
     win = SimpleNamespace(major=10, minor=0, build=26200, product_type=1,
                           service_pack_major=0, service_pack_minor=0)
     host.sys = SimpleNamespace(platform="win32", getwindowsversion=lambda: win)
-platform._wmi_query = platform.platform = platform.uname = forbidden
+else:
+    # On Unix, uuid legitimately calls uname() while importing the CLI.
+    platform.uname = forbidden
+platform._wmi_query = platform.platform = forbidden
 runpy.run_module("diffeoforge", run_name="__main__", alter_sys=True)
 """
     command = [sys.executable, "-c", bootstrap, "reference-plan", str(config), "--run-id", "probe"]
