@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import importlib.util
 import json
 import shutil
@@ -8,6 +9,8 @@ from pathlib import Path
 import pytest
 
 from diffeoforge.backends.deformetrica_reference import CommandSpec
+from diffeoforge.cli import main
+from diffeoforge.runs import parse_convergence
 
 ROOT = Path(__file__).parents[1]
 
@@ -254,3 +257,57 @@ def test_retained_native_intel_and_amd_full_atlases_rederive_without_threshold_c
     ]
     assert probes[0]["threads"] == probes[1]["threads"] == 4
     assert probes[0]["subjects"] == probes[1]["subjects"]
+
+
+@pytest.mark.parametrize("host", ["intel-xeon-8573c", "amd-epyc-7763"])
+@pytest.mark.parametrize("mode", ["auto", "compatible"])
+@pytest.mark.parametrize("repeat", [1, 2])
+def test_retained_issue_69_atlas_comparison(host, mode, repeat, tmp_path, capsys):
+    """Pin the historical failures without constraining AUTO results on new CPUs."""
+    run = ROOT / "reference/reference-cpu-full-pair-v1" / host / f"{mode}-r{repeat}"
+    reference = ROOT / "reference/synthetic-v1"
+    parsed = tmp_path / "convergence.csv"
+    assert parse_convergence(run / "logs/deformetrica.log", parsed) == 23
+    assert parsed.read_bytes() == (run / "logs/convergence.csv").read_bytes()
+
+    code = main(["compare-reference", str(run), str(reference)])
+    report = json.loads(capsys.readouterr().out)
+    artifacts = {a["id"]: a for a in report["artifacts"]}
+    assert len(artifacts) == report["artifact_count"] == 10
+    if (host, mode) != ("intel-xeon-8573c", "auto"):
+        assert code == 0
+        assert report["status"] == "passed" and report["passed_count"] == 10
+        assert all(a["passed"] and a["byte_identical"] for a in artifacts.values())
+        return
+
+    assert code == 4
+    assert report["status"] == "failed" and report["passed_count"] == 8
+    failed = {"convergence", "residuals"}
+    assert {key for key, a in artifacts.items() if not a["passed"]} == failed
+    assert {key for key, a in artifacts.items() if not a["byte_identical"]} == failed
+    _check_issue_69_convergence(artifacts["convergence"], reference, parsed)
+    residuals = artifacts["residuals"]
+    assert residuals["value_count"] == 5
+    assert residuals["different_value_count"] == 2
+    assert [item["value_index"] for item in residuals["largest_differences"]] == [2, 3]
+    assert residuals["max_absolute_difference"] == pytest.approx(9.5368e-7, rel=1e-12, abs=0)
+    assert residuals["rms_difference"] == pytest.approx(4.768380000167927e-7, rel=1e-12, abs=0)
+    assert residuals["threshold_checks"] == {"max_absolute_pass": True, "rms_pass": False}
+
+
+def _check_issue_69_convergence(result, reference, parsed):
+    # Find the first visible change in log order, independently of the size ranking.
+    baseline = reference / "artifacts/convergence.csv"
+    expected = list(csv.DictReader(baseline.read_text().splitlines()))
+    observed = list(csv.DictReader(parsed.read_text().splitlines()))
+    assert [int(row["iteration"]) for row in observed] == list(range(23))
+    assert observed[:8] == expected[:8]
+    assert expected[8]["attachment"] == "-1.157"
+    assert observed[8] == {**expected[8], "attachment": "-1.158"}
+    peak = result["largest_differences"][0]
+    assert (peak["csv_row"], peak["column"]) == (10, "attachment")
+    assert result["value_count"] == 92
+    assert result["different_value_count"] == 25
+    assert result["max_absolute_difference"] == pytest.approx(0.001, rel=1e-12, abs=0)
+    assert result["rms_difference"] == pytest.approx(0.00013673204516100583, rel=1e-12, abs=0)
+    assert result["threshold_checks"] == {"max_absolute_pass": False, "rms_pass": False}

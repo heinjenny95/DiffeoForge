@@ -5,9 +5,10 @@ import json
 from pathlib import Path
 
 from diffeoforge.reference import compare_reference_run
+from diffeoforge.runs import parse_convergence
 
 
-def test_retained_default_cpu_launches_match_reference_and_recorded_policy():
+def test_retained_default_cpu_launches_match_reference_and_recorded_policy(tmp_path):
     root = Path(__file__).parents[1]
     retained = root / "reference/reference-cpu-policy-v1"
     inventory = json.loads((retained / "evidence-sha256.json").read_text())
@@ -62,6 +63,9 @@ def test_retained_default_cpu_launches_match_reference_and_recorded_policy():
         assert len(engine) == 3
         assert all(sha(run / name) == expected for name, expected in engine.items())
         engines.append(engine)
+        parsed = tmp_path / f"{runner}.csv"
+        assert parse_convergence(run / "logs/deformetrica.log", parsed) == 23
+        assert parsed.read_bytes() == (run / "logs/convergence.csv").read_bytes()
         comparison = compare_reference_run(run, root / "reference/synthetic-v1")
         assert comparison["status"] == "passed" and comparison["passed_count"] == 10
         assert all(a["byte_identical"] for a in comparison["artifacts"])
