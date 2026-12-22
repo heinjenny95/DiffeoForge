@@ -179,7 +179,11 @@ def _use_synthetic_backend(patch):
     def probe(_config):
         # Preserve the native preparation and CPU settings. Replace only the executable.
         patch.setattr(runs, "build_command", command)
-        return {"probe_status": "synthetic", "packages": {"deformetrica": "4.3.0"}}
+        return {
+            "probe_status": "synthetic",
+            "packages": {"deformetrica": "4.3.0"},
+            "probe_numerical_environment": {"MKL_DEBUG_CPU_TYPE": None},
+        }
 
     patch.setattr(runs, "ensure_launcher_available", lambda config: None)
     patch.setattr(runs, "_probe_backend_environment", probe)
