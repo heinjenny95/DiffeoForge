@@ -53,6 +53,26 @@ def test_review_and_explicit_continuation_have_separate_controls(pilot, decision
     assert pilot.invoked == [((), dict(adaptive=False, adaptive_continuation=token))]
 
 
+def test_refined_fit_continues_the_existing_search_without_a_new_trial(pilot):
+    w = pilot.window
+    identifier = pilot.candidate.candidate_id
+    pilot.snapshot.visual_reviews[identifier] = False
+    token = dict(purpose="baseline_probe", iterations=40, ledger_head="b"*64)
+    reason = "Continue the original search from its retained fit."
+    pilot.guidance.update(
+        bounded_adaptive=dict(bounded(), first_stage=True, review_pause=True, next_stage=token),
+        fit_direction=dict(identifier=identifier, mode="blocked", reason=reason,
+                           resume_adaptive=True))
+    pilot.render()
+    assert w.status.text() == reason
+    assert w.next_step_button.isHidden()
+    assert w.start_button.isVisible() and w.start_button.objectName() == "primary"
+    assert w.start_button.text() == "Continue adaptive search"
+    assert not pilot.invoked
+    w.start_button.click()
+    assert pilot.invoked == [((), dict(adaptive=False, adaptive_continuation=token))]
+
+
 @pytest.mark.parametrize("decision", [None, False, True])
 def test_stopped_comparison_reviews_preceding_child_without_selecting_it(pilot, decision):
     w = pilot.window

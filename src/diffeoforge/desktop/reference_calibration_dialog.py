@@ -1227,7 +1227,7 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
         self.correction_warning.setObjectName("statusWarning" if warnings else "hint")
         self.correction_warning.setWordWrap(True)
         layout.addWidget(self.correction_warning, 1)
-        self.use_for_correction_button = QPushButton("Use this fit and prepare correction")
+        self.use_for_correction_button = QPushButton("Use fit for areas + whole surface")
         self.use_for_correction_button.setObjectName("primary")
         self.use_for_correction_button.setAutoDefault(False)
         self.use_for_correction_button.setToolTip(
@@ -1588,8 +1588,15 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
         if (not fit_preview or fit_preview.path != pair.reconstruction_path.resolve()
                 or fit_preview.sha256 != pair.reconstruction_sha256):
             fit_preview = None
+        draft = []
+        if (not self._common_review and not self._read_only
+                and fit_preview is not None and not self.problem_regions.get(name)
+                and name not in self.cleared_region_subjects):
+            from diffeoforge.desktop.pilot_mark_recovery import saved_locations
+
+            draft = saved_locations(*self._joint_transfer_source, name, pair.original_sha256)
         dialog = RegionFeedbackDialog(
-            marking, self, regions=self.problem_regions.get(name, []),
+            marking, self, regions=self.problem_regions.get(name, []), recovery_draft=draft,
             rotation=self.canvas.view_rotation(), fit_preview=fit_preview,
             pilot_cache=self._preview_cache, candidate=self._marking_candidate, subject=name,
         )

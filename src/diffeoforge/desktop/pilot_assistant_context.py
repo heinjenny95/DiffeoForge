@@ -132,7 +132,7 @@ def context_for_view(window, view, *, invoke=None):
         direction = guidance["automatic_correction"]
         facts["next_reason"] = window.status.text()
     elif next_selected and footer_action == "adaptive_auto_correction":
-        direction = guidance["automatic_correction"]
+        direction = window._guided_footer_goal
         facts["next_reason"] = direction["reason"]
         facts["expected_result"] = (
             f"The saved {direction['reference']['method'].title()} fit remains available. "

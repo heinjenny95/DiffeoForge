@@ -55,8 +55,9 @@ def correction_label(info, action, scope, *, inherited=False):
             label = (f"Standard correction · {len(areas)} detected {unit}" if inherited
                      else f"Automatic · {len(areas)} {unit}")
     else:
-        label = "Interactive" if scope or (info.get("strategy") or {}).get(
-            "matched_manual_regions") else "Adaptive correction"
+        label = ("Interactive · local fit" if local_scope(info)
+                 else "Interactive · includes whole surface" if scope
+                 else "Adaptive correction")
     if action.get("round_index"):
         label += f" · Round {action['round_index']}"
     return label

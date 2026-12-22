@@ -25,7 +25,7 @@ def test_interactive_opens_selected_arm_and_only_saves_explicit_corrections(
     tmp_path, monkeypatch, method, save,
 ):
     from PySide6.QtCore import QTimer
-    from PySide6.QtWidgets import QDialog, QPushButton
+    from PySide6.QtWidgets import QDialog, QLabel, QPushButton
 
     from diffeoforge.desktop.reference_calibration_dialog import CalibrationCandidateViewerDialog
     from diffeoforge.desktop.region_feedback_dialog import RegionFeedbackDialog
@@ -103,8 +103,14 @@ def test_interactive_opens_selected_arm_and_only_saves_explicit_corrections(
             matched = guidance["matched_manual_correction"]
             if method == "Varifold":
                 assert matched["reference"] == ref and matched["local_residual"]
+                assert window._guided_footer_action[1] == "adaptive_auto_correction"
+                assert window._guided_footer_goal == matched
+                assert window.next_step_button.text() == "Prepare interactive correction"
+                assert window.next_step_button.objectName() == "primary"
             else:
                 assert not matched
+                assert any("whole surface" in n.text() and n.isVisible()
+                           for n in window.content.findChildren(QLabel))
         else:
             assert journal.read_bytes() == before and not window.snapshot.visual_reviews
         assert not (window.study_directory / "fit-search-latest.json").exists()

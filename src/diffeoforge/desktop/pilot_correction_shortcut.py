@@ -8,8 +8,13 @@ from diffeoforge.pilot_form_progress import is_common_check
 
 def reviewed_reference(snapshot, identifier):
     """Call on the inspection worker. Never offer this for a common or accepted result."""
+    from diffeoforge.desktop.pilot_adaptive_display import local_scope
+
     info = guided.record(snapshot)
+    # This shortcut prepares a *standard* correction. A local comparison keeps
+    # its existing search and budget until a different test is explicitly chosen.
     if (not info or not info.get("target") or info["phase"] == "joint"
+            or local_scope(info)
             or is_common_check(info) or not snapshot.attachment_comparison.get("regional_objective")
             or len(snapshot.candidates) != 1 or snapshot.plan.pilot_subject_count != 1
             or any(snapshot.visual_reviews.values())
@@ -65,7 +70,8 @@ def prepare_selected_correction(window, view, request):
     goal = window._guided_footer_goal or {}
     proposal = goal.get("goal") if isinstance(goal, dict) else None
     row = (guidance.get("feedback") or {}).get(identifier) or {}
-    if (window._prepared_view is not view or window._snapshot is not snapshot
+    if (guidance.get("matched_manual_correction")
+            or window._prepared_view is not view or window._snapshot is not snapshot
             or window._worker is not None or window._view_closed or window._view_loading
             or window._restoring_search or window._review_saving
             or window.study_directory != snapshot.study_directory

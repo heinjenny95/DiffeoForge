@@ -283,6 +283,26 @@ def _region_selection(strategy):
     return automatic
 
 
+def paused_search_reason(snapshot, regions):
+    """Keep the original objective and remaining budget when a search is paused."""
+    from diffeoforge import reference_calibration_study as study
+
+    record = getattr(snapshot, "attachment_comparison", None) or {}
+    mark = marker(record)
+    if not mark or mark["contract"]["marks_sha256"] != policy.digest(regions):
+        return ""
+    _, state, _ = _context(mark)
+    if not _review_successor(snapshot, mark, state, study._load_events(snapshot.study_directory)):
+        return ""
+    # Better is an anatomical comparison, not acceptance by the numerical policy.
+    # The next proposal can be based on an earlier field, even after re-selection.
+    ref = policy.next_decision(state)["seed"]["reference"]
+    number = (_record(_snapshot(ref)).get("guided") or {}).get("screen_trials_spent")
+    source = f"Test {number}" if number else "the retained fit"
+    return (f"Choose Continue adaptive search to compare from {source} with the saved areas "
+            f"and {state.remaining} iterations remaining.")
+
+
 def prepare(arguments, *, wall_seconds=None, probe_profile=policy.WIDTH_PROBES):
     """Prepare one NEW bounded action from freshly verified normal batch arguments."""
     action_started = time.time()
@@ -326,12 +346,25 @@ def prepare(arguments, *, wall_seconds=None, probe_profile=policy.WIDTH_PROBES):
 
     residual_start = warm_start_requires_residual(
         seed_snapshot, ref["candidate_id"], args["previous"])
-    if residual_start and not strategy["regional_recipe"].get("joint_surface"):
-        raise ValueError("Reopen pilot guidance. " + PROTECTED_RESIDUAL_NOTE)
     incoming = args["feedback"]
     from diffeoforge import regional_joint_surface as joint_surface
+    from diffeoforge.reference_surface_gather import double_surface, stable_profile
 
     joint = strategy["regional_recipe"].get("joint_surface") == joint_surface.VERSION
+    refined = residual_start and not joint
+    if refined and not (
+        stable_profile(seed_snapshot.attachment_comparison)
+        and double_surface(field["config"]) and field["config"]["runtime"]["precision"] == "float64"
+        and probe_profile == policy.WIDTH_PROBES
+        and strategy["regional_recipe"].get("residual") is True
+    ):
+        raise ValueError("Reopen pilot guidance. " + PROTECTED_RESIDUAL_NOTE)
+    if stable_profile(seed_snapshot.attachment_comparison):
+        paused = paused_search_reason(args["previous"], incoming["regions"])
+        if paused:
+            raise ValueError(paused)
+        if marker(seed_snapshot.attachment_comparison)["contract"].get("global_limits"):
+            raise ValueError("A local correction cannot be replaced by a whole-surface search.")
     early_warm = not joint and field.get("reviewed_ordinary_export", False)
     identity_keys = ("directory", "candidate_id", "manifest_sha256", "binding", "target")
     if joint or early_warm or any(incoming.get(key) != ref[key] for key in identity_keys):
@@ -434,7 +467,7 @@ def prepare(arguments, *, wall_seconds=None, probe_profile=policy.WIDTH_PROBES):
         probe_profile=probe_profile,
         review_policy=policy.REPEATED_QC_REVIEW if probe_profile == policy.WIDTH_PROBES else None,
         **({"warm_iterations": ORDINARY_WARM_ITERATIONS}
-           if early_warm or selection else {}),
+           if early_warm or selection or refined else {}),
         execution_profile=LOCAL_PROFILE if local else profile,
         global_limits=native.global_tails(args["feedback"]["global_baseline"]) if local else None,
         **({"separate_weights": joint or supports_material_terms(recipe, marks)}

@@ -39,7 +39,7 @@ _INSTRUCTIONS = SYMPTOMS | {
 
 
 class RegionFeedbackDialog(QDialog):
-    def __init__(self, marking, parent=None, *, regions=(), rotation=None,
+    def __init__(self, marking, parent=None, *, regions=(), rotation=None, recovery_draft=(),
                  fit_preview=None, pilot_cache=None, candidate=None, subject=None):
         super().__init__(parent)
         self.setProperty("processRecordingPilotReview", True)
@@ -252,6 +252,18 @@ class RegionFeedbackDialog(QDialog):
         cancel = QPushButton("Cancel")
         cancel.clicked.connect(self.reject)
         footer.addWidget(cancel)
+        self.reuse = None
+        if recovery_draft and not self._rows:
+            self._draft = validate({"original": recovery_draft}, {"original": model.sha256})[
+                "original"]
+            count = len(self._draft)
+            self.reuse = QPushButton("Reuse 1 saved area" if count == 1
+                                     else f"Reuse {count} saved areas")
+            self.reuse.setToolTip("Show earlier red brush locations on this original. "
+                                  "Review them before saving. No fit or approval is reused.")
+            self.reuse.setAutoDefault(False)
+            self.reuse.clicked.connect(self._reuse_locations)
+            footer.addWidget(self.reuse)
         footer.addStretch()
         self.save = QPushButton("Save all marked areas")
         self.save.setObjectName("primary")
@@ -316,7 +328,15 @@ class RegionFeedbackDialog(QDialog):
                 "Retain shape; allow movement" if purpose == "preserve" else
                 _INSTRUCTIONS[row["symptom"]])
 
+    def _reuse_locations(self):
+        if self._rows or self.reuse is None or self.reuse.isHidden():
+            return
+        self._rows = deepcopy(self._draft)
+        self._refresh_list(0)
+
     def _refresh_list(self, selected):
+        if self.reuse is not None and self._rows:
+            self.reuse.hide()
         self.listing.blockSignals(True)
         self.listing.clear()
         for i, row in enumerate(self._rows):

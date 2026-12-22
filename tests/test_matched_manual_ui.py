@@ -1,4 +1,4 @@
-"""Verify optional matched preparation and review on the real pilot widgets."""
+"""Verify the matched interactive default and explicit standard alternatives."""
 
 from copy import deepcopy
 
@@ -12,9 +12,11 @@ from test_matched_manual_search import comparison as comparison
 from diffeoforge.pilot_adaptive_fit import digest
 
 
-def test_saved_red_review_exposes_explicit_matched_preparation(comparison, monkeypatch):
+def test_saved_red_review_defaults_to_matched_preparation(comparison, monkeypatch):
     from PySide6.QtWidgets import QPushButton
     from test_pilot_dead_end_journeys import dialog_for
+
+    from diffeoforge.desktop.pilot_assistant_context import context_for_view
 
     snapshot, marks, _ = comparison
     snapshot = _review(snapshot, marks)
@@ -24,17 +26,59 @@ def test_saved_red_review_exposes_explicit_matched_preparation(comparison, monke
         monkeypatch.setattr(dialog, "_start_pilot", lambda **kw: calls.append(kw))
         offer = dialog._prepared_view.guidance["matched_manual_correction"]
         assert offer["manual_marks_sha256"] == digest(marks)
-        button = dialog.content.findChild(QPushButton, "matchedManualCorrection")
-        assert button is not None and button.isVisible() and button.isEnabled()
+        button = dialog.next_step_button
+        assert button.isVisible() and button.isEnabled()
+        assert dialog._pilot_route[3] is button and button.objectName() == "primary"
         assert button.text() == "Prepare interactive correction"
-        assert not button.isDefault() and not button.autoDefault()
-        assert dialog.next_step_button.isVisible() and dialog._guided_footer_action
-        assert dialog._guided_footer_action[1] != "adaptive_auto_correction"
+        assert "same local fit" in dialog.status.text()
+        assert dialog.interactive_button.isHidden()
+        assert not dialog.content.findChild(QPushButton, "matchedManualCorrection")
+        assert dialog._guided_footer_action[1] == "adaptive_auto_correction"
+        assert not any("adaptive correction" in b.text() and b.isVisible()
+                       for b in dialog.content.findChildren(QPushButton))
+        context, _ = context_for_view(dialog, dialog._prepared_view)
+        assert context["facts"]["next_label"] == button.text()
+        assert context["facts"]["next_reason"] == offer["reason"]
         assert not calls
         button.click()
         assert calls == [dict(adaptive=False, guided_action=(
             "adaptive_auto_correction", offer["identifier"], offer))]
         assert dialog.snapshot.visual_reviews[offer["identifier"]] is False
+    finally:
+        dialog.close()
+        app.processEvents()
+
+
+def test_later_specimen_uses_its_own_reviewed_areas(tmp_path, monkeypatch):
+    from test_guided_pilot import approve, run_batch
+    from test_interactive_pilot import geometry_receipt, initial
+    from test_pilot_dead_end_journeys import dialog_for
+    from test_pilot_region_feedback import reject
+
+    from diffeoforge import pilot_adaptive_native, pilot_auto_correction
+    from diffeoforge import reference_guided_pilot as guided
+
+    arm = "guided-varifold"
+    first = approve(run_batch(initial(tmp_path), monkeypatch), arm)
+    second = guided.next_action(first.study_directory, "adaptive_confirm", arm)
+    second = run_batch(second, monkeypatch)
+    geometry_receipt(second, arm, monkeypatch)
+    snapshot = reject(second, arm, marked=True)
+    target = guided.record(snapshot)["target"]
+    assert target != guided.record(first)["target"]
+    monkeypatch.setattr(pilot_adaptive_native, "ordinary_start", lambda *_a, **_kw: True)
+    monkeypatch.setattr(pilot_auto_correction, "_local_runtime", lambda *_: True)
+    app, dialog = dialog_for(snapshot, monkeypatch)
+    try:
+        calls = []
+        monkeypatch.setattr(dialog, "_start_pilot", lambda **kw: calls.append(kw))
+        assert dialog.next_step_button.objectName() == "primary"
+        assert dialog.next_step_button.text() == "Prepare interactive correction"
+        dialog.next_step_button.click()
+        action, identifier, offer = calls[0]["guided_action"]
+        assert len(calls) == 1 and (action, identifier) == ("adaptive_auto_correction", arm)
+        assert offer["local_residual"] and offer["reference"]["target"] == target
+        assert offer["manual_marks_sha256"] == digest(snapshot.problem_regions[arm][target])
     finally:
         dialog.close()
         app.processEvents()
@@ -52,15 +96,14 @@ def _manual(panel):
 
 
 def test_manual_dispatch_is_bound_to_view_marks_and_explicit_limit(unmarked):
-    from PySide6.QtWidgets import QPushButton
-
     from diffeoforge.desktop.pilot_adaptive_display import CorrectionTime
 
     p, w = unmarked, unmarked.window
     marks, offer = _manual(p)
     original = deepcopy(offer)
     p.render()
-    button = w.content.findChild(QPushButton, "matchedManualCorrection")
+    button = w.next_step_button
+    assert w._guided_footer_action[1] == "adaptive_auto_correction"
     clock = next(c for c in w.content.findChildren(CorrectionTime) if c.isVisible())
     assert not clock.limit.isChecked()
     clock.limit.click()
@@ -72,14 +115,20 @@ def test_manual_dispatch_is_bound_to_view_marks_and_explicit_limit(unmarked):
     marks[0]["radius"] = 0.41
     button.click()
     marks[0]["radius"] = 0.11
+    row = p.guidance["feedback"][offer["identifier"]]
+    original_reference = row["selected"]
+    row["selected"] = dict(original_reference, directory="other")
+    button.click()
+    row["selected"] = original_reference
     assert not p.invoked
     button.click()
     assert p.invoked == [((), dict(adaptive=False, guided_action=(
         "adaptive_auto_correction", offer["identifier"], dict(offer, wall_seconds=4020))))]
-    assert offer == original and w._guided_footer_action[1] == "fit_direction_inputs"
+    assert offer == original and w._guided_footer_action[1] == "adaptive_auto_correction"
 
 
-@pytest.mark.parametrize("blocked", ["green", "pending", "invalid", "running", "approved"])
+@pytest.mark.parametrize("blocked", ["green", "pending", "invalid", "running", "approved",
+                                     "unsupported"])
 def test_no_matched_preparation_on_ineligible_fit(unmarked, blocked, monkeypatch):
     from PySide6.QtWidgets import QLabel, QPushButton
 
@@ -87,6 +136,8 @@ def test_no_matched_preparation_on_ineligible_fit(unmarked, blocked, monkeypatch
     areas, offer = _manual(p)
     if blocked == "green":
         areas.append(dict(purpose="fixed"))
+        del p.guidance["matched_manual_correction"]
+    elif blocked == "unsupported":
         del p.guidance["matched_manual_correction"]
     elif blocked == "pending":
         p.candidate.status = "pending"
@@ -100,6 +151,10 @@ def test_no_matched_preparation_on_ineligible_fit(unmarked, blocked, monkeypatch
         p.snapshot.visual_reviews[offer["identifier"]] = True
     p.render()
     assert not w.content.findChild(QPushButton, "matchedManualCorrection")
+    assert not w._guided_footer_action or w._guided_footer_action[1] != "adaptive_auto_correction"
+    if blocked == "unsupported":
+        assert any("unavailable" in n.text() and "whole surface" in n.text() and n.isVisible()
+                   for n in w.content.findChildren(QLabel))
     if blocked == "green":
         assert any("Green marks" in n.text() and n.isVisible()
                    for n in w.content.findChildren(QLabel))

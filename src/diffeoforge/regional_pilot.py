@@ -579,7 +579,9 @@ def proposal(snapshot, identifier, data, *, symptom=None):
         ORDINARY_WARM_ITERATIONS,
         eligible,
         has_bidirectional_baseline,
+        paused_search_reason,
     )
+    from diffeoforge.reference_surface_gather import stable_profile
 
     selected_parent = data["references"].get(seed["directory"])
     if selected_parent is None and Path(seed["directory"]).resolve() == snapshot.study_directory:
@@ -606,6 +608,25 @@ def proposal(snapshot, identifier, data, *, symptom=None):
     bounded_available = available and bool(bounded_seed or early_warm) and eligible(
         dict(goal="regional", regions=marked, method=method, reference=seed, regional_recipe=recipe)
     )
+    parent_record = getattr(selected_parent, "attachment_comparison", None) or {}
+    guarded = stable_profile(parent_record)
+    review = data.get("review_snapshot", snapshot)
+    resume = ""
+    if available and guarded:
+        # All selector previews share a single verified review and set of marks.
+        if "paused_search_reason" not in data:
+            data["paused_search_reason"] = paused_search_reason(review, marked)
+        resume = data["paused_search_reason"]
+        if resume:
+            available = bounded_available = False
+            blocked = resume
+        elif parent_record["guided"]["strategy"]["adaptive_fit"]["contract"].get("global_limits"):
+            # A local-only correction cannot be replaced by an ordinary regional trial.
+            available = bounded_available = False
+            blocked = ("This fit uses a fixed starting shape and local corrections. "
+                       "Review the retained fit or select the original individual fit "
+                       "to prepare a new local correction.")
+    refined = False
     bounded_note = ""
     if recipe.get("joint_surface"):
         reason = ("Fit each red mark with its own surface term in the same deformation. "
@@ -623,8 +644,15 @@ def proposal(snapshot, identifier, data, *, symptom=None):
                 selected_parent, seed["candidate_id"], data.get("review_snapshot", snapshot),
             )
         if checks[key] and not recipe.get("joint_surface"):
-            bounded_available = False
-            bounded_note = PROTECTED_RESIDUAL_NOTE
+            if guarded:
+                # The single-trial path cannot inherit the guarded Float64 field.
+                # Seal an explicit residual from the outset so the adaptive warm
+                # step keeps its exact field, numerical profile and control basis.
+                refined = True
+                recipe["residual"] = True
+            else:
+                bounded_available = False
+                bounded_note = PROTECTED_RESIDUAL_NOTE
     if bounded_available and not recipe.get("joint_surface"):
         from diffeoforge.guided_response import measured
 
@@ -632,11 +660,19 @@ def proposal(snapshot, identifier, data, *, symptom=None):
         if baseline is None:
             baseline = measured(seed, marked)
         bounded_available = has_bidirectional_baseline(marked, baseline["baseline"])
-        if not bounded_available:
+        if not bounded_available and guarded:
+            available = False
+            blocked = ("A red area has no surface samples in one direction. "
+                       "Inspect and edit that area before preparing a protected correction.")
+        elif not bounded_available:
             bounded_note = (
                 "A red area has no surface samples in one direction. Use one protected "
                 "local test from this saved fit."
             )
+    if available and guarded and not bounded_available and not recipe["residual"]:
+        available = False
+        blocked = ("This adjustment cannot reuse the higher-precision fit. "
+                   "Choose a protected adaptive correction or inspect an earlier fit.")
     if bounded_note:
         reason = bounded_note + " " + reason
     if shared_first:
@@ -660,6 +696,10 @@ def proposal(snapshot, identifier, data, *, symptom=None):
             f"and surface checks pass, review whether to use the rest of the "
             f"{checkpoint['total_iterations']}-iteration allowance. "
         )
+    elif refined and bounded_available:
+        bounded_note = (f"Keep this fit fixed and start a protected correction on its "
+                        f"refined mesh with up to {ORDINARY_WARM_ITERATIONS} iterations.")
+        reason = bounded_note + " " + reason
     elif early_warm and bounded_available:
         bounded_note = (f"Start with up to {ORDINARY_WARM_ITERATIONS} iterations. "
                         "Compare settings on the same marked areas within the shared "
@@ -673,6 +713,7 @@ def proposal(snapshot, identifier, data, *, symptom=None):
     return dict(
         goal="regional",
         bounded_fit_available=bounded_available,
+        **({"resume_adaptive": True} if resume else {}),
         retry_comparison=bool(bounded_available and data.get("retry_comparison")),
         bounded_fit_note=bounded_note,
         title=("Improve marked areas on the shared starting basis" if shared_first else

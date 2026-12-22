@@ -74,7 +74,7 @@ def test_three_saved_red_areas_support_explicit_selection_on_settled_preview(rev
     assert not shortcut.isVisible() and not viewer.use_for_correction
     viewer.guided_feedback.outcomes["better"].click()
     wait(review.app, lambda: shortcut.isEnabled() and viewer.canvas.comparison_ready)
-    assert shortcut.isVisible() and shortcut.text() == "Use this fit and prepare correction"
+    assert shortcut.isVisible() and shortcut.text() == "Use fit for areas + whole surface"
     assert not shortcut.isDefault() and not shortcut.autoDefault()
     assert viewer.correction_warning.isVisible()
     assert "including the whole surface · Run separately" in viewer.correction_warning.text()

@@ -355,6 +355,7 @@ def _area_offer(snapshot, guidance, info, *, matched=False):
 
         areas = marks.get(info["target"])
         if (not areas or not offer.get("local_residual")
+                or (feedback.get("selected") and feedback["selected"] != offer["reference"])
                 or offer.get("manual_marks_sha256") != digest(areas)):
             return None
     elif any(marks.values()):
@@ -394,7 +395,8 @@ def current_correction_choice(window):
             or window._guided_footer_action != (
                 window.study_directory, "adaptive_auto_correction", goal.get("identifier"))):
         return None
-    if _area_offer(view.snapshot, view.guidance, record(view.snapshot)) == goal:
+    if _area_offer(view.snapshot, view.guidance, record(view.snapshot),
+                   matched="manual_marks_sha256" in goal) == goal:
         return goal
     return None
 
@@ -414,39 +416,6 @@ def interactive_button(window):
 
     button.clicked.connect(open_editor)
     return button
-
-
-def _show_matched_preparation(window, prepared, offer):
-    """Keep the ordinary correction available and require an explicit comparison choice."""
-    snapshot = prepared.snapshot
-    clock = window._guided_footer_time
-    if clock is None:
-        clock = CorrectionTime()
-        clock.limit.setText("Limit matched correction time")
-        window.content_layout.addWidget(clock)
-    else:
-        clock.setProperty("sharedWithMatched", True)
-    button = QPushButton(offer["title"])
-    button.setAutoDefault(False)
-    button.setDefault(False)
-    button.setObjectName("matchedManualCorrection")
-    button.setToolTip(offer["reason"] + " Choose Run separately.")
-    window.content_layout.addWidget(button)
-
-    def prepare():
-        view = window._prepared_view
-        if (not view or view.snapshot is not snapshot or window._view_loading
-                or window._review_saving or window._worker is not None
-                or window._restoring_search or getattr(window, "_view_closed", False)
-                or getattr(window, "_projection_page", None) is not None
-                or window.study_directory != snapshot.study_directory
-                or button.isHidden()
-                or _area_offer(snapshot, view.guidance, record(snapshot), matched=True) != offer):
-            return
-        window._start_pilot(adaptive=False, guided_action=(
-            "adaptive_auto_correction", offer["identifier"], clock.request(offer)))
-
-    button.clicked.connect(prepare)
 
 
 def _render(window, prepared):
@@ -933,7 +902,7 @@ def _render(window, prepared):
                     if common_flow else description
                 )
     if (info["phase"] == "screen" and not guidance.get("fit_direction")
-            and not method_choice and not automatic):
+            and not method_choice and not automatic and not matched):
         why = QLabel(
             "Current uses oriented surfaces; Varifold ignores normal direction. "
             "Inspect each result when ready. You can choose a starting method even if "
@@ -1114,8 +1083,11 @@ def _render(window, prepared):
                 break
 
     direction_pinned = False
-    automatic_pinned = False
-    direction = None if starting_choice or automatic else guidance.get("fit_direction")
+    area_pinned = False
+    direction = None if starting_choice or automatic or matched else guidance.get("fit_direction")
+    resume_search = bool(direction and direction["mode"] == "blocked"
+                         and direction.get("resume_adaptive") and bounded_action
+                         and bounded_action.get("review_pause") and not bounded_action["closed"])
     retry_selected = bool(
         advice and direction and direction.get("explicit_start")
         and direction["mode"] == "trial" and not regional_accepted
@@ -1173,25 +1145,30 @@ def _render(window, prepared):
         )
         pin_revision(window, snapshot, guidance, info.get("target"))
         if manual:
-            automatic_pinned = pin_action(
+            area_pinned = pin_action(
                 window, snapshot, "Mark areas on the saved fit", "manual_correction",
                 (automatic["identifier"], automatic["reference"]),
                 "Inspect the saved fit and choose areas to improve. No fitting starts.",
             )
-            if automatic_pinned:
+            if area_pinned:
                 window.status.setText(manual)
                 window.status.show()
-        elif automatic:
-            automatic_pinned = pin_action(
-                window, snapshot, automatic["title"], "adaptive_auto_correction",
-                automatic["identifier"], automatic["reason"] + " Choose Run separately.",
-                goal=deepcopy(automatic),
+        elif automatic or matched:
+            # The area source changes, the local objective does not. Keep the
+            # standard whole-surface alternative inside the adjustment panel.
+            offer = matched or automatic
+            area_pinned = pin_action(
+                window, snapshot, offer["title"], "adaptive_auto_correction",
+                offer["identifier"], offer["reason"] + " Choose Run separately.",
+                goal=deepcopy(offer),
             )
-            if automatic_pinned:
+            if area_pinned:
                 window._correction_snapshot = snapshot
-                window.interactive_button.setEnabled(True)
-                window.interactive_button.show()
-                window.status.setText("Automatic finds areas. Interactive lets you mark them.")
+                if automatic:
+                    window.interactive_button.setEnabled(True)
+                    window.interactive_button.show()
+                window.status.setText(offer["reason"] if matched else
+                                      "Automatic finds areas. Interactive lets you mark them.")
                 window.status.show()
         if direction and not common_flow and (retry_selected or not (review and review["pending"])):
             mode = direction["mode"]
@@ -1216,11 +1193,12 @@ def _render(window, prepared):
                     goal=direction.get("partial", False),
                 )
             elif mode == "blocked":
-                direction_pinned = pin_action(
-                    window, snapshot, "Review other adjustments and input checks",
-                    "show_adjustments", direction["identifier"],
-                    "See other options for this starting fit and its existing marks.",
-                )
+                if not resume_search:
+                    direction_pinned = pin_action(
+                        window, snapshot, "Review other adjustments and input checks",
+                        "show_adjustments", direction["identifier"],
+                        "See other options for this starting fit and its existing marks.",
+                    )
                 window.status.setText(direction["reason"])
             elif mode == "trial":
                 from diffeoforge import regional_joint_surface
@@ -1234,6 +1212,8 @@ def _render(window, prepared):
                     title = ("Fit marked areas together · adaptive correction"
                              if regional_joint_surface.supported(direction["request"]["regions"])
                              else "Adaptive correction") + " · ≤600 total iterations"
+                if marked_direction:
+                    title += " · includes whole surface"
                 direction_pinned = pin_action(
                     window, snapshot,
                     title + " · " + direction['start_label'],
@@ -1277,12 +1257,13 @@ def _render(window, prepared):
     def recovery_tools(candidate, layout):
         if starting_choice or method_choice:
             return  # No parameter adjustment may silently select an older field.
-        if (direction and direction.get("explicit_start")
-                and direction["identifier"] != candidate.candidate_id):
+        if ((direction and direction.get("explicit_start")
+             and direction["identifier"] != candidate.candidate_id)
+                or (matched and matched["identifier"] != candidate.candidate_id)):
             # Choosing the other method is still explicit on its card. Do not
             # duplicate the selected field's adjustments under another method.
             return
-        if not (direction_pinned or marked_direction or automatic_pinned):
+        if not (direction_pinned or marked_direction or area_pinned or resume_search):
             _recovery(window, snapshot, candidate, layout, guidance)
             return
         panel = QWidget()
@@ -1349,7 +1330,11 @@ def _render(window, prepared):
                 f"Test {number} saved. Review the fit or continue the search. No fit is running.")
             _set_action_emphasis(window.start_button, False)
         elif not window._guided_footer_action:
-            window.status.setText("Review saved. Continue the search to test other settings.")
+            if resume_search:
+                window.status.setText(direction["reason"])
+                window.status.show()
+            else:
+                window.status.setText("Review saved. Continue the search to test other settings.")
     if (advice and pending_latest and not (running or starting_choice or reviewed_next
             or common_failure or retry_blocked or unresolved or extension)):
         retained = bounded_action.get("recommendation")
@@ -1429,16 +1414,16 @@ def _render(window, prepared):
             window._guided_footer_time.limit.setText("Limit adaptive correction time")
         window.content_layout.addWidget(window._guided_footer_time)
 
-    if matched:
-        _show_matched_preparation(window, prepared, matched)
-    elif (area_choice and not automatic and not regional_trial and not unresolved
+    if (area_choice and not automatic and not matched and not regional_trial and not unresolved
           and not (review and review["pending"])
-          and any(mark.get("purpose") == "fixed"
-                  for key, row in guidance.get("feedback", {}).items()
-                  if snapshot.visual_reviews.get(key) is False
-                  for mark in ((row or {}).get("problem_regions") or {}).get(info["target"], ()))):
-        note = QLabel("Green marks require the standard protected correction. "
-                      "Matched correction is available for red areas only.")
+          and (marks := [mark for key, row in guidance.get("feedback", {}).items()
+                         if snapshot.visual_reviews.get(key) is False
+                         for mark in ((row or {}).get("problem_regions") or {}).get(
+                             info["target"], ())])):
+        reason = ("Green marks require the standard protected correction."
+                  if any(mark.get("purpose") == "fixed" for mark in marks)
+                  else "The local fit used by Automatic is unavailable for this selection.")
+        note = QLabel(reason + " Standard correction also fits the whole surface.")
         note.setWordWrap(True)
         window.content_layout.addWidget(note)
 
@@ -2114,6 +2099,8 @@ def _recovery(window, snapshot, candidate, layout, guidance, *, optional=False,
                         proposed["title"] + " · prepare 1 trial on 1 specimen")
         if state["bounded"]:
             explanation.setText(SEARCH_DESCRIPTION + " Check the red and green areas after Run.")
+        if proposed["available"] and proposed["goal"] == "regional":
+            prepare.setText(prepare.text() + " · includes whole surface")
         duplicates_footer = request == pinned_request
         explanation.setVisible(not duplicates_footer)
         prepare.setEnabled(proposed["available"] and not duplicates_footer)

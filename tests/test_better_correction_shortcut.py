@@ -39,6 +39,13 @@ def _bind_field(trial, monkeypatch):
     return run / "output" / reports[run].inventory[0]["path"]
 
 
+@pytest.mark.parametrize("selection", ["matched_manual_regions", "automatic_regions"])
+def test_local_search_never_offers_a_standard_shortcut(selection, monkeypatch):
+    info = dict(target="test.vtk", phase="refine", strategy={selection: dict(local_residual=True)})
+    monkeypatch.setattr(guided, "record", lambda _: info)
+    assert reviewed_reference(SimpleNamespace(), "guided-varifold") is None
+
+
 def test_better_can_prepare_from_exact_inspected_field_without_reopening(tmp_path, monkeypatch):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     from pilot_view_helpers import wait_pilot_view

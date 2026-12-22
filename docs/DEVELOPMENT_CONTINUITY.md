@@ -1,5 +1,14 @@
 # Development continuity
 
+## dev289 — interactive corrections and protected follow-up
+
+For eligible red brushes, **Prepare interactive correction** now leads to the
+[same local fit](BOUNDED_ADAPTIVE_CORRECTION.md#matched-area-selection)
+used with automatic detection. A paused protected search identifies the
+actual retained fit and remaining budget. A separate high-precision trial
+requires compatible protected initialization. Existing decisions, prepared
+trials and limits are unchanged.
+
 ## dev288 — point-to-surface atlas review
 
 New Deformetrica atlas screens use the [pilot surface P95](ATLAS_SURFACE_QC.md).

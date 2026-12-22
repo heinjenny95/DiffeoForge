@@ -115,7 +115,7 @@ error or anatomical correspondences. The overlay requires the matching
 source mesh and region digest. Live frames also require a matching regional
 plan. Turning it off leaves feedback, fitting and approval unchanged.
 
-**Better** is a comparison rating. **Use this fit and prepare correction**
+**Better** is a comparison rating. In dev278, **Use this fit and prepare correction**
 selects that exact inspected field for further work despite any displayed
 quality warnings. It records **Needs improvement**. The pilot rechecks the
 field, red areas and eligibility before preparing the standard protected
@@ -124,6 +124,25 @@ surface as well. **Run** remains separate. Saving feedback alone leaves
 an unresolved quality conflict available for explicit starting-fit choice.
 
 ## Matched area selection
+
+From dev289, the primary action after saving eligible red brushes is
+**Prepare interactive correction**. Check **Interactive · local fit** before
+starting. The standard alternative includes the whole surface. A local
+comparison no longer offers the shortcut to prepare a standard correction
+after a **Better** rating.
+
+**Continue adaptive search** keeps the saved objective, marks and remaining
+budget. The search can retain an earlier test when the latest result failed
+checks. A new protected correction from a compatible refined high-precision
+fit keeps the previous deformation and starts a residual at zero. If the
+field or measurements are incompatible, the pilot withholds that option.
+
+In a restored study, the editor can offer saved red brush locations on an
+identical original mesh. Choose **Reuse saved areas**, inspect the locations
+and save them to use them. Cancel discards the draft. The draft carries
+centres and radii, never a previous reconstruction's face IDs or approval.
+Preparation binds each area to the current reconstruction. Existing marks
+and explicit clear decisions take precedence.
 
 For a comparison, use the same inspected ordinary Varifold fit on CUDA
 with KeOps in separate study branches. Check the template, target, control

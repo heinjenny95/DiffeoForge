@@ -341,6 +341,15 @@ def propose(snapshot, identifier, request, data, *, follow_density_successors=Tr
                   common_optimization=bool(common_effort) if goal == "optimize" else False)
     if capacity:
         result["control_capacity_request"] = capacity
+    from diffeoforge.reference_surface_gather import stable_profile
+
+    if (result["available"] and result["initialization"] in {"learned", "nested"}
+            and stable_profile(seed_parent.attachment_comparison)):
+        # A plain parameter trial cannot carry the guarded Float64 execution
+        # profile. Never offer it or silently substitute a fresh initialization.
+        return dict(result, available=False, blocked_reason=(
+            "This adjustment cannot reuse the higher-precision fit. "
+            "Continue the protected search or select an earlier individual fit."))
     if (result["initialization"] in {"learned", "nested"}
             and seed_parent.attachment_comparison.get("refinement", {}).get("initialization")
             == "residual"):

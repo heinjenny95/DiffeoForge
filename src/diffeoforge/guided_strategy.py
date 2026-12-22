@@ -847,7 +847,8 @@ def _prepare_return_direction(context, direction, chosen):
     if not proposal["available"] or proposal["initialization_reference"] != reference:
         reason = (proposal.get("blocked_reason") if not proposal["available"] else "")
         reason = reason or "The saved field cannot seed this adjustment."
-        return dict(start, mode="blocked", reason=" ".join(filter(None, (
+        return dict(start, mode="blocked", resume_adaptive=proposal.get("resume_adaptive", False),
+                    reason=" ".join(filter(None, (
             "Your starting fit and marked areas are saved.", reason, quality,
         ))))
     focused = (proposal.get("regional_recipe") or {}).get("protected_capture")

@@ -45,7 +45,6 @@ def _follow_adjustment(window, identifier):
     status, hidden = window.status.text(), window.status.isHidden()
     timer = window._guided_footer_time
     show_timer = timer is not None and not timer.isHidden()
-    timer_label = timer.limit.text() if show_timer else None
 
     def update(source, prepare, action, request, reason):
         nonlocal active
@@ -65,9 +64,7 @@ def _follow_adjustment(window, identifier):
             button.setText(prepare.text())
             button.setToolTip("Prepare this adjustment. Choose Run separately.")
             _set_action_emphasis(button, True)
-            if show_timer and timer.property("sharedWithMatched"):
-                timer.limit.setText("Limit matched correction time")
-            elif timer is not None:
+            if timer is not None:
                 timer.hide()
             window.status.setText(reason)
             window.status.show()
@@ -82,8 +79,6 @@ def _follow_adjustment(window, identifier):
             _set_action_emphasis(button, button is primary)
             _set_action_emphasis(primary, True)
             if timer is not None:
-                if show_timer:
-                    timer.limit.setText(timer_label)
                 timer.setVisible(show_timer)
             window.status.setText(status)
             window.status.setHidden(hidden)
