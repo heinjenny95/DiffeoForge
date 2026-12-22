@@ -126,6 +126,9 @@ def test_joint_conditions_explain_moving_basis_and_fresh_initialization(panel, m
 def test_prepared_singleton_names_its_approved_start_and_retains_warnings(panel, monkeypatch):
     from PySide6.QtWidgets import QLabel
 
+    # Load the consumer before replacing the verifier. Its module-level import
+    # would otherwise keep the synthetic verifier in later pilot views.
+    from diffeoforge import guided_fit_direction
     from diffeoforge.desktop.pilot_view_preparation import _prepared_start_note
 
     source = deepcopy(panel.snapshot)
@@ -137,10 +140,12 @@ def test_prepared_singleton_names_its_approved_start_and_retains_warnings(panel,
     approved = dict(filename=name, candidate_id=identifier)
     info = dict(phase="refine", goal="form_model_check", target=name,
                 strategy=dict(form_progress=dict(reviews=[approved])))
-    monkeypatch.setattr(feedback, "verify_reference", lambda ref: source if ref == seed else None)
     panel.snapshot.attachment_comparison["refinement"] = dict(
         reference=seed, initialization="learned")
-    note = _prepared_start_note(panel.snapshot, info)
+    with monkeypatch.context() as patch:
+        patch.setattr(feedback, "verify_reference", lambda ref: source if ref == seed else None)
+        note = _prepared_start_note(panel.snapshot, info)
+    assert guided_fit_direction.verify_reference is feedback.verify_reference
     panel.guidance["prepared_start_note"] = note
     panel.render()
     visible = panel.window.findChild(QLabel, "preparedSpecimenStart")

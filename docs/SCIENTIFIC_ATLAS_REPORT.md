@@ -37,6 +37,32 @@ the current Deformetrica registration-QC decisions as an immutable review when n
 The initial desktop action does not guess which external Validation Lab or PCA-stability
 artifact belongs to a run; those stronger bindings are explicit in the CLI.
 
+## Which evidence belongs to a report
+
+The report checks optional evidence against the selected atlas at creation and again
+when verifying the published report. A mismatch stops the operation with a reason.
+
+- A multi-start study must use the atlas configuration or one of its declared arms.
+  The baseline and alternative starts may differ in template geometry. The subjects,
+  their mesh hashes, units, model and initial field must agree across arms.
+- Validation Lab uses the recorded pilot decision, original template, frozen model,
+  and subject mesh identities. Its training and resampling subsets must follow the
+  plan. An atlas prepared from the learned pilot basis retains its link to the
+  original template. Only the tested parameter settings can support a recommendation.
+- A holdout always checks the parent study, including when supplied alone. It uses
+  the reserved subjects and the corresponding frozen training templates and controls.
+  A confirmed preference for different settings gives only partial support.
+- Paired stability requires the selected, verified PCA bundle as one of its two
+  sources. The other analysis can legitimately use a different model.
+- Explicit visual decisions must use the atlas subject identifiers exactly once
+  for full approval. Missing entries remain unreviewed. A documented exclusion
+  affects the PCA subset and does not erase the decision from full-cohort QC.
+
+Archived Modern results can use their matching Modern PCA stability artifacts.
+Reference-engine parameter and template studies cannot substantiate a Modern fit.
+If an older report cannot be verified against these bindings, keep the original and
+create a separate report from the matching evidence.
+
 ## Output bundle
 
 Every report directory contains:

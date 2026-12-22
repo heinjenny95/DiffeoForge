@@ -11,6 +11,7 @@ import pytest
 
 import diffeoforge.atlas_comparison as comparison_module
 from diffeoforge.analysis.pca import principal_component_analysis
+from diffeoforge.analysis.pca_stability import compare_pca_stability
 from diffeoforge.atlas_comparison import (
     AtlasComparisonError,
     verify_atlas_comparison,
@@ -19,7 +20,7 @@ from diffeoforge.atlas_comparison import (
 from diffeoforge.atlas_surface_qc import definition
 from diffeoforge.cli import main
 from diffeoforge.desktop.atlas_qc import SURFACE_LABEL, VERTEX_LABEL
-from diffeoforge.mesh import read_vtk_polydata, write_vtk_polydata
+from diffeoforge.mesh import read_vtk_polydata, sha256_file, write_vtk_polydata
 
 ROOT = Path(__file__).parents[1]
 TEMPLATE = ROOT / "examples" / "synthetic" / "meshes" / "template.vtk"
@@ -262,3 +263,34 @@ def test_atlas_comparison_cli_makes_no_automatic_winner_claim(
     assert "No automatic winner was selected" in capsys.readouterr().out
     assert main(["atlas-compare-verify", str(destination)]) == 0
     assert "exactly recomputed" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("controls", "units"), [("b", "mm"), ("a", "cm")])
+def test_cartesian_atlas_angles_require_matching_controls_and_units(
+    tmp_path, monkeypatch, controls, units,
+):
+    pca = principal_component_analysis(
+        np.array([[0.0], [1.0], [3.0]]), feature_space="test",
+    )
+
+    def verified_bundle(directory):
+        manifest = {"inputs": {"control_points": {"sha256": directory.name * 64}}}
+        return SimpleNamespace(manifest=manifest, pca=pca)
+
+    monkeypatch.setattr(comparison_module, "verify_reference_pca_bundle", verified_bundle)
+
+    def fit(control_hash, unit):
+        path = tmp_path / f"{unit}.json"
+        path.write_text(json.dumps({"effective_config": {"input": {"units": unit}}}))
+        review = SimpleNamespace(
+            engine_route="deformetrica_reference",
+            workflow_manifest_path=path,
+            workflow_manifest_sha256=sha256_file(path),
+            bundle_directory=tmp_path / control_hash,
+        )
+        return comparison_module._pca(review)
+
+    evidence = compare_pca_stability(fit("a", "mm"), fit(controls, units))
+    assert evidence.score_linear_cka == pytest.approx(1.0)
+    assert not evidence.feature_subspace_available
+    assert evidence.principal_angles_degrees == ()

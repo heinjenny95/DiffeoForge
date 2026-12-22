@@ -16,7 +16,11 @@ from diffeoforge.config import ConfigurationError
 from diffeoforge.mesh import sha256_file
 from diffeoforge.reference_atlas_stop import atlas_iteration_limit
 from diffeoforge.result_report import ConvergenceRow, RunReport, _load_convergence
-from diffeoforge.runs import _verify_existing_convergence
+from diffeoforge.runs import (
+    _compare_convergence,
+    terminal_convergence_hashes,
+    verified_terminal_convergence,
+)
 from diffeoforge.strict_json import load_strict_json_object
 
 DECLARATION_PATH = "resume/final-export-recovery.json"
@@ -39,6 +43,7 @@ def read_export_history(
     native_log_path: Path,
     *,
     maximum_iterations: int | None,
+    source_run: Path | None = None,
 ) -> ExportHistory:
     """Verify copied history against its protected native log and unchanged-state receipt."""
     paths = (declaration_path, state_path, source_result_path, convergence_path, native_log_path)
@@ -78,10 +83,18 @@ def read_export_history(
         or source_result.get("run_id") != declaration.get("source_run_id")
     ):
         raise ConfigurationError("Export recovery source history hashes or identity differ")
-    _verify_existing_convergence(native_log_path, convergence_path)
+    # The protected native stop log is distinct from the original paired log.
+    # A portable bundle carries the native log, original result and CSV only.
+    bindings = terminal_convergence_hashes(source_result)
+    if bindings is not None:
+        if sha256_file(convergence_path) != bindings.get("logs/convergence.csv"):
+            raise ConfigurationError("Original convergence CSV differs from its terminal hash")
+        if source_run is not None:
+            verified_terminal_convergence(source_run, source_result)
     rows = _load_convergence(convergence_path)
-    if not rows or any(b.iteration <= a.iteration for a, b in zip(rows, rows[1:], strict=False)):
-        raise ConfigurationError("Export recovery requires an ordered original objective history")
+    _compare_convergence(native_log_path, rows)
+    if not rows or len(rows) != source_result.get("convergence_rows"):
+        raise ConfigurationError("Export recovery requires the original convergence row count")
     log = native_log_path.read_text(encoding="utf-8", errors="replace")
     stop = detect_reference_stop_evidence(
         log, final_iteration=rows[-1].iteration, maximum_iterations=maximum_iterations
@@ -182,5 +195,6 @@ def verified_export_history(run: Path, report: RunReport) -> tuple[ExportHistory
         paths["convergence"],
         paths["terminal_log"],
         maximum_iterations=atlas_iteration_limit(report.manifest["effective_config"]),
+        source_run=source,
     )
     return history, paths

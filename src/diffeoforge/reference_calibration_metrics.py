@@ -21,7 +21,7 @@ from diffeoforge.config import ConfigurationError
 from diffeoforge.mesh import TriangleMesh, read_vtk_polydata, sha256_file
 from diffeoforge.mesh_quality import assess_triangle_mesh
 from diffeoforge.reference_export_history import verified_export_history
-from diffeoforge.result_report import RunReport, collect_run_report
+from diffeoforge.result_report import RunReport, collect_run_report, verified_terminal_log
 
 _ESTIMATED_TEMPLATE_MARKER = "__EstimatedParameters__Template_"
 _RECONSTRUCTION_MARKER = "__Reconstruction__"
@@ -264,6 +264,9 @@ def collect_reference_calibration_run_metrics(
 
     run = Path(run_directory).expanduser().resolve()
     report = collect_run_report(run)
+    failures = [check.label for check in report.checks if check.status != "pass"]
+    if failures:
+        raise ConfigurationError("Calibration run evidence failed: " + ", ".join(failures))
     return _collect_reference_calibration_metrics_from_report(
         report, progress_callback=progress_callback
     )
@@ -417,16 +420,11 @@ def _collect_reference_calibration_metrics_from_report(
     )
     final = objective_rows[-1]
     final_iteration = final.iteration
-    log_path = run / "logs" / "deformetrica.log"
-    try:
-        log_text = log_path.read_text(encoding="utf-8", errors="replace")
-    except OSError as error:
-        raise ConfigurationError(f"Could not read calibration terminal log: {error}") from error
     stop = (
         recovery_history.stop
         if recovery_history is not None
         else detect_reference_stop_evidence(
-            log_text,
+            verified_terminal_log(report),
             final_iteration=final_iteration,
             maximum_iterations=report.max_iterations,
         )
@@ -445,6 +443,7 @@ def _collect_reference_calibration_metrics_from_report(
             invalid_face_count=invalid_faces,
         )
     notes = (
+        *report.convergence_limitations,
         "Only supported explicit native tolerance messages are treated as "
         "optimizer convergence evidence; it is not proof of adequate registration.",
         "Surface distances use at most 5,000 deterministic vertices per direction "

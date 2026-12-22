@@ -9,6 +9,7 @@ import json
 import math
 import shutil
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime
 from io import StringIO
 from pathlib import Path
@@ -16,6 +17,7 @@ from typing import Any
 
 import numpy as np
 
+from diffeoforge.analysis.pca import PCAResult
 from diffeoforge.analysis.pca_stability import compare_pca_stability
 from diffeoforge.atomic_io import write_text_safely
 from diffeoforge.config import ConfigurationError
@@ -101,14 +103,25 @@ def _review_recorded_source(source: dict[str, Any], *, legacy: bool = False) -> 
         ) from error
 
 
-def _pca(review: ModernResultReview):
+def _pca(review: ModernResultReview) -> PCAResult:
     try:
+        path = review.workflow_manifest_path
+        document = path.read_bytes()
+        if hashlib.sha256(document).hexdigest() != review.workflow_manifest_sha256:
+            raise ValueError("Workflow manifest changed before comparing coordinate units")
+        workflow = load_strict_json_object(document, path, label="Atlas workflow")
         if review.engine_route == "deformetrica_reference":
-            return verify_reference_pca_bundle(review.bundle_directory).pca
-        from diffeoforge.legacy_results.pca import verify_modern_pca_bundle
+            bundle = verify_reference_pca_bundle(review.bundle_directory)
+            control_hash = bundle.manifest["inputs"]["control_points"]["sha256"]
+            units = workflow["effective_config"]["input"]["units"]
+        else:
+            from diffeoforge.legacy_results.pca import verify_modern_pca_bundle
 
-        return verify_modern_pca_bundle(review.bundle_directory).pca
-    except (ConfigurationError, OSError, RuntimeError, TypeError, ValueError) as error:
+            bundle = verify_modern_pca_bundle(review.bundle_directory)
+            control_hash = bundle.control_points_sha256
+            units = workflow["input"]["units"]
+        return replace(bundle.pca, control_points_sha256=control_hash, coordinate_units=units)
+    except (ConfigurationError, KeyError, OSError, RuntimeError, TypeError, ValueError) as error:
         raise AtlasComparisonError(f"Could not reverify PCA source: {error}") from error
 
 
@@ -569,7 +582,10 @@ def verify_atlas_comparison(directory: Path | str) -> dict[str, Any]:
         for name, content in sorted(files.items())
     ]
     if manifest["artifacts"] != expected_records:
-        raise AtlasComparisonError("Atlas comparison inventory differs from recomputation")
+        raise AtlasComparisonError(
+            "Atlas comparison inventory differs from recomputation. "
+            "For older PCA comparisons, generate new evidence in a separate directory."
+        )
     expected_files = {
         ATLAS_COMPARISON_MANIFEST,
         ATLAS_COMPARISON_SIDECAR,

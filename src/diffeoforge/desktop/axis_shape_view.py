@@ -11,6 +11,7 @@ from PySide6.QtCore import QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QLinearGradient, QPainter
 from PySide6.QtWidgets import QWidget
 
+from diffeoforge.analysis.pca_topology import SurfaceTopology
 from diffeoforge.desktop.appearance import canvas_palette
 from diffeoforge.desktop.landmark_3d_widget import camera_rotation, screen_drag_rotation
 from diffeoforge.desktop.surface_rendering import SurfaceFrameCache, SurfaceLayer, SurfaceScene
@@ -51,6 +52,7 @@ def read_axis_shapes(directory, records, pc, observed):
         }
         indices = [endpoints["minimum"], offset + 8, endpoints["maximum"]]
     layers = []
+    first = None
     for index in indices:
         path = checked(f"native-display-samples/output/Shooting_{int(index)}__endpoint.vtk")
         mesh = read_mesh(path)
@@ -64,10 +66,10 @@ def read_axis_shapes(directory, records, pc, observed):
             or triangles.max() >= len(coords)
         ):
             raise ValueError("Invalid native endpoint display geometry")
-        if layers and (
-            coords.shape != layers[0].vertices.shape
-            or not np.array_equal(triangles, layers[0].indices)
-        ):
+        current = SurfaceTopology(len(coords), triangles)
+        if first is None:
+            first = current
+        elif not first.matches(current):
             raise ValueError("Endpoint surface topology differs")
         layers.append(SurfaceLayer(coords, triangles, color=_SHAPE_COLOR, directional_shading=True))
     bounds = np.vstack([np.vstack((item.vertices.min(0), item.vertices.max(0))) for item in layers])
@@ -78,7 +80,7 @@ def read_axis_shapes(directory, records, pc, observed):
 def read_axis_maps(directory, records, source_run, sources, pc, signed):
     from matplotlib import colormaps
 
-    from diffeoforge.analysis.pca_media_rendering import faces, point_normals, points, read_mesh
+    from diffeoforge.analysis.pca_media_rendering import point_normals, points, read_mesh, topology
 
     filenames = {Path(item["path"]).name: item for item in sources}
 
@@ -123,7 +125,7 @@ def read_axis_maps(directory, records, source_run, sources, pc, signed):
         if (
             endpoint.shape != reference.shape
             or not np.isfinite(endpoint).all()
-            or not np.array_equal(faces(mesh), faces(mean))
+            or not topology(mean).matches(topology(mesh))
             or len(ids) != len(shape.vertices)
         ):
             raise ValueError("Displacement map topology differs from the saved model")

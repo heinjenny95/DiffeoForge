@@ -24,6 +24,7 @@ from typing import Any, Literal
 from diffeoforge.atomic_io import write_text_safely
 from diffeoforge.desktop.atlas_qc import SURFACE_COLUMNS, metric_definition
 from diffeoforge.desktop.reference_result_review import (
+    _bind_reference_qc,
     load_finalized_registration_qc_review,
     review_reference_result,
 )
@@ -49,6 +50,12 @@ from diffeoforge.reference_template_robustness import (
 from diffeoforge.reference_validation_study import load_reference_validation_study
 from diffeoforge.registration_screening import inspection_threshold as _inspection_threshold
 from diffeoforge.runs import publish_directory_exclusive
+from diffeoforge.scientific_provenance import (
+    ScientificReportError,
+    bind_holdout_study,
+    bind_template_study,
+    bind_validation_study,
+)
 
 SCIENTIFIC_REPORT_VERSION = "0.2"
 SCIENTIFIC_REPORT_MANIFEST = "scientific-report-manifest.json"
@@ -61,10 +68,6 @@ SCIENTIFIC_CLAIMS_CSV = "claim-matrix.csv"
 SCIENTIFIC_DECISIONS_CSV = "user-decisions.csv"
 
 ClaimStatus = Literal["supported", "partial", "not_assessed", "not_supported"]
-
-
-class ScientificReportError(RuntimeError):
-    """Raised when source evidence is missing, inconsistent, or unsafe."""
 
 
 @dataclass(frozen=True)
@@ -292,11 +295,17 @@ def _safe_run_file(review: ModernResultReview, value: object, *, label: str) -> 
     return path
 
 
-def _effective_config(review: ModernResultReview) -> dict[str, Any]:
+def _verified_workflow(review: ModernResultReview) -> dict[str, Any]:
     try:
-        workflow = json.loads(review.workflow_manifest_path.read_text(encoding="utf-8"))
+        raw = review.workflow_manifest_path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != review.workflow_manifest_sha256:
+            raise ScientificReportError("The workflow manifest changed after verification")
+        return json.loads(raw)
     except (OSError, UnicodeError, json.JSONDecodeError) as error:
         raise ScientificReportError("Could not reread the verified workflow manifest") from error
+
+
+def _effective_config(review: ModernResultReview, workflow: Mapping[str, Any]) -> dict[str, Any]:
     if review.engine_route == "deformetrica_reference":
         config = workflow.get("effective_config")
     else:
@@ -336,9 +345,13 @@ def _load_decisions(
     review: ModernResultReview,
     decision_review: Path | str | None,
     *,
+    expected_subjects: set[str],
     pca_cohort: Mapping[str, Any] | None = None,
+    load_current: bool = True,
 ) -> tuple[dict[str, str], tuple[str, Path, str] | None]:
     if decision_review is None:
+        if not load_current and pca_cohort is None:
+            return {}, None
         try:
             finalized = load_finalized_registration_qc_review(review)
         except ModernResultReviewError as error:
@@ -349,7 +362,7 @@ def _load_decisions(
             return {}, None
         source = finalized.path
     else:
-        source = Path(decision_review).expanduser().resolve()
+        source = Path(decision_review).expanduser().absolute()
     if source.is_symlink() or not source.is_file():
         raise ScientificReportError(f"Decision review is missing or symbolic: {source}")
     try:
@@ -379,11 +392,20 @@ def _load_decisions(
             raise ScientificReportError("Decision review subject record is invalid")
         name = item.get("subject_name")
         decision = item.get("decision")
-        if not isinstance(name, str) or decision not in {"pass", "uncertain", "fail", "unreviewed"}:
+        if not isinstance(name, str) or decision not in ("pass", "uncertain", "fail", "unreviewed"):
             raise ScientificReportError("Decision review contains an invalid decision")
+        if name not in expected_subjects:
+            raise ScientificReportError(f"Decision review contains an unknown subject: {name}")
         if name in decisions:
             raise ScientificReportError("Decision review contains a duplicate subject")
         decisions[name] = str(decision)
+    if pca_cohort is not None:
+        # A finalized review lists every atlas subject. The PCA stores only
+        # explicit decisions, so inclusion alone never implies visual approval.
+        expected = dict.fromkeys(expected_subjects, "unreviewed")
+        expected.update(pca_cohort["decisions"])
+        if decisions != expected:
+            raise ScientificReportError("Decision review does not match the verified PCA cohort")
     return decisions, ("registration_qc_review", source, digest)
 
 
@@ -420,7 +442,7 @@ def _matches_finalist(config: Mapping[str, Any], expected: Mapping[str, float]) 
 
 def _validation_evidence(
     directory: Path | str | None,
-    config: Mapping[str, Any],
+    atlas: Mapping[str, Any],
     sensitivity_assessment: Path | str | None = None,
 ) -> tuple[dict[str, Any] | None, tuple[tuple[str, Path, str], ...]]:
     detailed = None
@@ -450,13 +472,18 @@ def _validation_evidence(
         ),
         None,
     )
-    matches = selected is not None and _matches_finalist(config, selected.values)
-    if detailed is not None and detailed["source"]["study_id"] != snapshot.study_id:
+    digest = bind_validation_study(atlas, snapshot)
+    matches = selected is not None and _matches_finalist(atlas["effective_config"], selected.values)
+    if detailed is not None and (
+        detailed["source"]["study_id"] != snapshot.study_id
+        or detailed["source"]["validation_manifest_sha256"] != digest
+    ):
         raise ScientificReportError(
             "Sensitivity assessment study identity differs from the Validation Lab"
         )
     value = {
         "study_id": snapshot.study_id,
+        "study_manifest_sha256": digest,
         "status": assessment.status,
         "recommended_finalist_id": assessment.recommended_finalist_id,
         "winner_support": assessment.winner_support,
@@ -497,6 +524,7 @@ def _validation_evidence(
 def _holdout_evidence(
     directory: Path | str | None,
     sensitivity: Mapping[str, Any] | None,
+    atlas: Mapping[str, Any],
 ) -> tuple[dict[str, Any] | None, tuple[str, Path, str] | None]:
     if directory is None:
         return None, None
@@ -504,10 +532,25 @@ def _holdout_evidence(
     assessment = snapshot.assessment
     if snapshot.status != "completed" or assessment is None or snapshot.report_json_path is None:
         raise ScientificReportError("Fixed-template holdout study is not complete")
-    if sensitivity is not None and snapshot.parent_study_id != sensitivity["study_id"]:
+    parent = load_reference_validation_study(snapshot.parent_study_directory)
+    if parent.status != "completed" or parent.assessment is None:
+        raise ScientificReportError("Holdout parent training study is incomplete")
+    digest = bind_validation_study(atlas, parent)
+    if sensitivity is not None and (
+        snapshot.parent_study_id != sensitivity["study_id"]
+        or digest != sensitivity["study_manifest_sha256"]
+    ):
         raise ScientificReportError("Holdout study is not bound to the supplied sensitivity study")
+    selected = next(
+        (f for f in parent.plan.finalists if f.finalist_id == assessment.preferred_finalist_id),
+        None,
+    )
     value = {
         "study_id": snapshot.study_id,
+        "study_manifest_sha256": bind_holdout_study(snapshot, parent),
+        "parent_manifest_sha256": digest,
+        "final_atlas_matches_preference": selected is not None
+        and _matches_finalist(atlas["effective_config"], selected.values),
         "parent_study_id": snapshot.parent_study_id,
         "status": assessment.status,
         "preferred_finalist_id": assessment.preferred_finalist_id,
@@ -527,6 +570,7 @@ def _holdout_evidence(
 
 def _template_robustness_evidence(
     directory: Path | str | None,
+    atlas: Mapping[str, Any],
 ) -> tuple[dict[str, Any] | None, tuple[str, Path, str] | None]:
     if directory is None:
         return None, None
@@ -540,6 +584,7 @@ def _template_robustness_evidence(
     assessment = snapshot.assessment
     value = {
         "study_id": snapshot.study_id,
+        "study_manifest_sha256": bind_template_study(atlas, snapshot),
         "status": assessment["status"],
         "arm_count": assessment["arm_count"],
         "subject_count": assessment["subject_count"],
@@ -554,11 +599,15 @@ def _template_robustness_evidence(
 
 def _pca_stability_evidence(
     directory: Path | str | None,
+    review: ModernResultReview,
 ) -> tuple[dict[str, Any] | None, tuple[str, Path, str] | None]:
     if directory is None:
         return None, None
     root = Path(directory).expanduser().resolve()
-    if (root / REFERENCE_PCA_STABILITY_MANIFEST).is_file():
+    if review.engine_route == "deformetrica_reference":
+        manifest_path = root / REFERENCE_PCA_STABILITY_MANIFEST
+        if not manifest_path.is_file():
+            raise ScientificReportError("A reference atlas needs reference PCA stability evidence")
         artifact = verify_reference_pca_stability(root)
     else:
         from diffeoforge.legacy_results.pca import (  # local optional-heavy import
@@ -566,9 +615,16 @@ def _pca_stability_evidence(
             verify_modern_pca_stability,
         )
 
-        if not (root / MODERN_PCA_STABILITY_MANIFEST).is_file():
+        manifest_path = root / MODERN_PCA_STABILITY_MANIFEST
+        if not manifest_path.is_file():
             raise ScientificReportError("PCA stability artifact type is not recognized")
         artifact = verify_modern_pca_stability(root)
+    if not any(
+        record["manifest_sha256"] == review.bundle_manifest_sha256
+        and Path(record["bundle_directory"]).resolve() == review.bundle_directory.resolve()
+        for record in (artifact.manifest["reference"], artifact.manifest["comparison"])
+    ):
+        raise ScientificReportError("Stability analysis does not include the selected PCA bundle")
     evidence = artifact.evidence
     value = {
         "score_linear_cka": evidence.score_linear_cka,
@@ -585,7 +641,6 @@ def _pca_stability_evidence(
             "not biological meaning or group separation."
         ),
     }
-    manifest_path = next(root.glob("*pca-stability.json"))
     return value, ("pca_stability", manifest_path, sha256_file(manifest_path))
 
 
@@ -717,7 +772,6 @@ def _methods(
 def _claim_matrix(
     review: ModernResultReview,
     subjects: tuple[SubjectQC, ...],
-    decisions: Mapping[str, str],
     sensitivity: Mapping[str, Any] | None,
     template_robustness: Mapping[str, Any] | None,
     holdout: Mapping[str, Any] | None,
@@ -735,14 +789,14 @@ def _claim_matrix(
             review.optimizer_stop_interpretation
             or "The external engine completed; exact optimizer convergence is not established."
         )
-    reviewed = sum(value != "unreviewed" for value in decisions.values())
-    implausible = sum(value == "fail" for value in decisions.values())
-    uncertain = sum(value == "uncertain" for value in decisions.values())
+    reviewed = sum(item.researcher_decision != "unreviewed" for item in subjects)
+    implausible = sum(item.researcher_decision == "fail" for item in subjects)
+    uncertain = sum(item.researcher_decision == "uncertain" for item in subjects)
     registration_status: ClaimStatus = (
         "not_supported"
         if implausible
         else "supported"
-        if subjects and reviewed == len(subjects) and not uncertain
+        if subjects and all(item.researcher_decision == "pass" for item in subjects)
         else "partial"
     )
     sensitivity_status: ClaimStatus = "not_assessed"
@@ -766,10 +820,16 @@ def _claim_matrix(
     holdout_status: ClaimStatus = "not_assessed"
     holdout_evidence = "No verified fixed-template heldout study was supplied."
     if holdout is not None:
-        holdout_status = "supported" if holdout["status"] == "confirmed_on_holdout" else "partial"
+        holdout_status = (
+            "supported"
+            if holdout["status"] == "confirmed_on_holdout"
+            and holdout["final_atlas_matches_preference"]
+            else "partial"
+        )
         holdout_evidence = (
             f"Holdout status {holdout['status']} on {holdout['subject_count']} subjects; "
-            f"paired support {holdout['subject_support']}."
+            f"paired support {holdout['subject_support']}. "
+            f"Final atlas matches preferred settings: {holdout['final_atlas_matches_preference']}."
         )
     pca_status: ClaimStatus = "not_assessed" if pca_stability is None else "partial"
     pca_evidence = (
@@ -872,8 +932,32 @@ def collect_scientific_atlas_report(
 ) -> ScientificAtlasReport:
     """Reverify and compose all supplied evidence without changing any source."""
 
-    review = _review_atlas(run_directory)
-    config = _effective_config(review)
+    return _compose_report(
+        _review_atlas(run_directory),
+        validation_study=validation_study,
+        sensitivity_assessment=sensitivity_assessment,
+        template_robustness=template_robustness,
+        holdout_study=holdout_study,
+        pca_stability=pca_stability,
+        decision_review=decision_review,
+        created_at=created_at,
+    )
+
+
+def _compose_report(
+    review: ModernResultReview,
+    *,
+    validation_study: Path | str | None,
+    sensitivity_assessment: Path | str | None,
+    template_robustness: Path | str | None,
+    holdout_study: Path | str | None,
+    pca_stability: Path | str | None,
+    decision_review: Path | str | None,
+    created_at: str | None,
+    load_current: bool = True,
+) -> ScientificAtlasReport:
+    workflow = _verified_workflow(review)
+    config = _effective_config(review, workflow)
     pca_cohort = None
     if review.engine_route == "deformetrica_reference":
         try:
@@ -881,11 +965,23 @@ def collect_scientific_atlas_report(
             if hashlib.sha256(manifest_bytes).hexdigest() != review.bundle_manifest_sha256:
                 raise ScientificReportError("The PCA manifest changed after verification")
             pca_cohort = json.loads(manifest_bytes).get("qc_cohort")
+            if pca_cohort is not None and not load_current:
+                # The review predates the selected PCA and binds to the original
+                # registration manifest, which can be a legacy full-cohort PCA.
+                review = _bind_reference_qc(review, initialize=False)
+        except ModernResultReviewError as error:
+            raise ScientificReportError(str(error)) from error
         except (OSError, ValueError) as error:
             raise ScientificReportError("The verified PCA manifest is unreadable") from error
-    decisions, decision_source = _load_decisions(review, decision_review, pca_cohort=pca_cohort)
     residuals = _residuals(review)
     surface_by_name = {item.subject_name: item.surface_qc for item in review.registration_qc}
+    expected_subjects = {name for name, _ in residuals}
+    if len(expected_subjects) != len(residuals):
+        raise ScientificReportError("The verified atlas contains duplicate subject identifiers")
+    decisions, decision_source = _load_decisions(
+        review, decision_review, expected_subjects=expected_subjects, pca_cohort=pca_cohort,
+        load_current=load_current,
+    )
     threshold = _inspection_threshold(tuple(value for _, value in residuals))
     ranked = sorted(residuals, key=lambda item: (-item[1], item[0].casefold()))
     subjects = tuple(
@@ -900,14 +996,22 @@ def collect_scientific_atlas_report(
         )
         for index, (name, value) in enumerate(ranked, start=1)
     )
-    sensitivity, sensitivity_sources = _validation_evidence(
-        validation_study,
-        config,
-        sensitivity_assessment,
-    )
-    holdout, holdout_source = _holdout_evidence(holdout_study, sensitivity)
-    template_evidence, template_source = _template_robustness_evidence(template_robustness)
-    stability, stability_source = _pca_stability_evidence(pca_stability)
+    if review.engine_route != "deformetrica_reference" and any(
+        path is not None
+        for path in (validation_study, sensitivity_assessment, template_robustness, holdout_study)
+    ):
+        raise ScientificReportError("Reference studies cannot support an archived Modern atlas")
+    try:
+        sensitivity, sensitivity_sources = _validation_evidence(
+            validation_study, workflow, sensitivity_assessment
+        )
+        holdout, holdout_source = _holdout_evidence(holdout_study, sensitivity, workflow)
+        template_evidence, template_source = _template_robustness_evidence(
+            template_robustness, workflow
+        )
+        stability, stability_source = _pca_stability_evidence(pca_stability, review)
+    except (KeyError, TypeError, ValueError, OSError) as error:
+        raise ScientificReportError(f"Missing or invalid study provenance: {error}") from error
     sources = [
         ("workflow_manifest", review.workflow_manifest_path, review.workflow_manifest_sha256),
         ("analysis_manifest", review.bundle_manifest_path, review.bundle_manifest_sha256),
@@ -926,7 +1030,6 @@ def collect_scientific_atlas_report(
     claims = _claim_matrix(
         review,
         subjects,
-        decisions,
         sensitivity,
         template_evidence,
         holdout,
@@ -1365,16 +1468,10 @@ def write_scientific_atlas_report(
                         )
                     )
                 ),
-                "decision_review": (
-                    None
-                    if not report.decisions
-                    else str(
-                        next(
-                            path
-                            for role, path, _ in report.evidence_sources
-                            if role == "registration_qc_review"
-                        )
-                    )
+                "decision_review": next(
+                    (str(path) for role, path, _ in report.evidence_sources
+                     if role == "registration_qc_review"),
+                    None,
                 ),
                 "evidence": [
                     {"role": role, "path": str(path), "sha256": digest}
@@ -1486,6 +1583,41 @@ def _verify_scientific_atlas_report(
             or sha256_file(path) != record["sha256"]
         ):
             raise ScientificReportError(f"Scientific report artifact changed: {path.name}")
+    if reverify_source:
+        # Reopen the recorded bundle and review, never a later desktop selection.
+        recomputed = _compose_report(
+            review,
+            validation_study=source.get("validation_study"),
+            sensitivity_assessment=source.get("sensitivity_assessment"),
+            template_robustness=source.get("template_robustness"),
+            holdout_study=source.get("holdout_study"),
+            pca_stability=source.get("pca_stability"),
+            decision_review=source.get("decision_review"),
+            created_at=manifest["created_at"],
+            load_current=False,
+        ).as_manifest()
+        if legacy:
+            # Compare the recomputed evidence in the recorded v0.1 schema.
+            # Keep every original distance, decision and priority in the comparison.
+            qc = recomputed["registration_qc"]
+            qc["metric"] = (
+                "symmetric nearest-vertex residual p95"
+                if review.engine_route == "deformetrica_reference"
+                else "final manifested subject residual"
+            )
+            del qc["distance_definition"], qc["review_required_count"]
+            for row in qc["subjects"]:
+                del row["review_required"]
+        stored = json.loads((root / SCIENTIFIC_REPORT_JSON).read_text(encoding="utf-8"))
+        keys = (
+            "source_run", "evidence_sources", "registration_qc", "user_decisions",
+            "sensitivity", "template_robustness", "fixed_template_holdout", "pca_stability",
+            "claim_matrix",
+        )
+        if evidence != recomputed["evidence_sources"] or any(
+            stored.get(key) != recomputed[key] for key in keys
+        ):
+            raise ScientificReportError("Scientific report claims or evidence differ from sources")
     return ScientificReportArtifact(root, manifest)
 
 

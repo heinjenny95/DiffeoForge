@@ -29,6 +29,7 @@ def _record(path: Path) -> dict[str, object]:
 def _context(tmp_path: Path) -> dict[str, object]:
     bundle = tmp_path / "bundle"
     _write(bundle / "DiffeoForge.exe", b"desktop")
+    _write(bundle / "DiffeoForgeWorker.exe", b"worker")
     _write(bundle / "_internal" / "runtime.bin", b"runtime")
     evidence_dir = tmp_path / "six"
     for name in evidence.EVIDENCE_COPY_NAMES:
@@ -76,11 +77,18 @@ def test_contract_schema_wrapper_and_package_boundaries() -> None:
     assert contract["runner_boundary"]["normal_developer_account_execution"] is False
     assert contract["output"]["setup_upload"] is False
     assert contract["output"]["exact_files"] == sorted(evidence.COMPLETE_NAMES)
+    assert contract["execution"]["mesh_worker_arguments"] == [
+        "--mesh-filter-probe", "<new-report-path>"
+    ]
 
     wrapper = (ROOT / "tools" / evidence.WRAPPER_NAME).read_text(encoding="utf-8")
     assert '$env:GITHUB_ACTIONS -ne "true"' in wrapper
     assert '"/CURRENTUSER"' in wrapper
     assert '"--smoke"' in wrapper
+    probe_index = wrapper.index("desktop_bundle_evidence.py probe-mesh-filter $installedRoot")
+    assert wrapper.index("& $Python @snapshotArguments") < probe_index
+    assert probe_index < wrapper.index("$sentinelAfterSmoke =")
+    assert "mesh_filter_probe = $meshFilterProbe" in wrapper
     assert "Get-NetTCPConnection" in wrapper
     assert "Get-NetUDPEndpoint" in wrapper
     assert "verify-retained" in wrapper
@@ -173,7 +181,7 @@ def test_input_preparation_reuses_complete_frozen_smoke_and_six_file_evidence() 
     assert "git -C $repository status --porcelain=v1 --untracked-files=all" in helper
     assert "distribution\\windows\\build-evidence.ps1" in helper
     assert "PreparationApprovalSha256" in helper
-    assert "desktop_bundle_evidence.py verify" in helper
+    assert "desktop_bundle_evidence.py verify $bundle --require-mesh-filter-probe" in helper
     assert "desktop_dependency_metadata_evidence.py create" in helper
     assert "desktop_dependency_metadata_evidence.py verify" in helper
     assert "desktop_sbom.py create" in helper
@@ -255,12 +263,14 @@ def _raw_lifecycle(
         "bytes": len(uninstaller_payload),
         "sha256": hashlib.sha256(uninstaller_payload).hexdigest(),
     }
-    inventory_records = [desktop_record, uninstaller_record]
+    mesh_worker = _record(context["bundle"] / "DiffeoForgeWorker.exe")
+    mesh_worker["path"] = "DiffeoForgeWorker.exe"
+    inventory_records = [desktop_record, mesh_worker, uninstaller_record]
     inventory = {
         "schema_version": "0.1",
         "status": "installed_tree_observed_before_launch",
         "install_root": str(installed_root),
-        "source_bundle": {"directory": str(context["bundle"]), "file_count": 1},
+        "source_bundle": {"directory": str(context["bundle"]), "file_count": 2},
         "records": inventory_records,
         "file_count": len(inventory_records),
         "total_bytes": sum(record["bytes"] for record in inventory_records),
@@ -311,6 +321,18 @@ def _raw_lifecycle(
         },
         "exit_code": 0,
         "arguments": ["--smoke"],
+        "mesh_filter_probe": {
+            "worker_sha256": mesh_worker["sha256"],
+            "architecture": "AMD64",
+            "schema_version": "0.1",
+            "pymeshlab_version": "2025.7.post1",
+            "status": "passed",
+            "distances": [0.0, 1.0],
+            "closed_intersections": 0,
+            "crossing_detected": True,
+            "simplified": True,
+            "repeated": True,
+        },
         "network_scope": "desktop_process_only_not_host_wide_isolation",
         "network_connection_count": 0,
         "network_observations": [],
@@ -379,12 +401,32 @@ def test_create_and_verify_lifecycle_evidence(
     assert verified == document
     assert verified["runner"]["ephemeral"] is True
     assert verified["installed_smoke"]["process_network_connection_count"] == 0
+    assert verified["installed_smoke"]["mesh_filter_probe_passed"] is True
     assert verified["release_authorized"] is False
 
     retained = evidence.verify_retained_installer_installation_evidence(
         evidence_path, expected_evidence_sha256=digest
     )
     assert retained == document
+
+    # Even a new, internally consistent set of observation hashes must still
+    # point at the mesh worker that was inventoried before launch.
+    smoke_path = directory / evidence.SMOKE_OBSERVATION_NAME
+    smoke = json.loads(smoke_path.read_text(encoding="utf-8"))
+    smoke["mesh_filter_probe"]["worker_sha256"] = "1" * 64
+    smoke_path.write_bytes(evidence._json_bytes(smoke))
+    document["installed_smoke"]["observation"] = _record(smoke_path)
+    evidence_path.write_bytes(evidence._json_bytes(document))
+    digest = hashlib.sha256(evidence_path.read_bytes()).hexdigest()
+    (directory / evidence.SIDECAR_NAME).write_text(
+        f"{digest}  {evidence.EVIDENCE_NAME}\n", encoding="utf-8"
+    )
+    for verify in (
+        evidence.verify_installer_installation_evidence,
+        evidence.verify_retained_installer_installation_evidence,
+    ):
+        with pytest.raises(evidence.InstallerInstallationEvidenceError, match="mesh filter"):
+            verify(evidence_path, expected_evidence_sha256=digest)
 
 
 def test_retained_artifact_verifier_rejects_changed_phase_file(

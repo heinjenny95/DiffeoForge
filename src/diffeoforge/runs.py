@@ -21,9 +21,11 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable, Mapping
+from contextlib import ExitStack
 from copy import deepcopy
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from functools import wraps
 from importlib.resources import files
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
@@ -51,14 +53,23 @@ from diffeoforge.config import (
     ConfigurationError,
     load_config,
     resolve_output_directory,
+    validate_finite_numbers,
     validate_input_paths,
 )
-from diffeoforge.mesh import MeshMetadata, inspect_inputs, sha256_file
+from diffeoforge.mesh import MeshMetadata, inspect_inputs, inspect_vtk, sha256_file
 from diffeoforge.reference_atlas_stop import (
     ITERATION_TARGET,
     OPTIMIZER_CONVERGENCE,
     atlas_iteration_limit,
     stop_policy,
+)
+from diffeoforge.reference_initialization_checkpoint import (
+    GENERATIONS,
+    REVIEW_DUE,
+    InitializationGeneration,
+    pending_review_meshes,
+    select_generation,
+    verify_pending_review,
 )
 from diffeoforge.reference_morphospace_history import (
     MorphospaceHistory,
@@ -76,6 +87,12 @@ from diffeoforge.reference_quality_continuation import (
 )
 from diffeoforge.reference_runtime import probe_reference_gpu
 from diffeoforge.resource_monitor import ProcessResourceMonitor
+from diffeoforge.run_ownership import (
+    claim_run,
+    inherit_ownership,
+    require_container_stopped,
+    wsl_stopped,
+)
 from diffeoforge.subprocess_policy import hidden_windows_process_kwargs
 
 if TYPE_CHECKING:
@@ -121,6 +138,7 @@ class ResumeSourceEvidence:
     continuation_origin_reference: dict | None = None
     optimizer_state: bool = False
     morphospace_history: MorphospaceHistory | None = None
+    initialization_generation: InitializationGeneration | None = None
 
 
 @dataclass(frozen=True)
@@ -217,8 +235,9 @@ def default_run_id(config: Mapping[str, Any]) -> str:
 
 
 def _write_json_exclusive(path: Path, value: object) -> None:
+    validate_finite_numbers(value)
     with path.open("x", encoding="utf-8", newline="\n") as handle:
-        json.dump(value, handle, indent=2, ensure_ascii=False, sort_keys=True)
+        json.dump(value, handle, indent=2, ensure_ascii=False, sort_keys=True, allow_nan=False)
         handle.write("\n")
         handle.flush()
         os.fsync(handle.fileno())
@@ -253,8 +272,9 @@ def _append_event(path: Path, event: Mapping[str, Any]) -> None:
     record = dict(event)
     if "timestamp" not in record:
         record["timestamp"] = utc_now()
+    line = json.dumps(record, ensure_ascii=False, sort_keys=True, allow_nan=False)
     with path.open("a", encoding="utf-8", newline="\n") as handle:
-        handle.write(json.dumps(record, ensure_ascii=False, sort_keys=True))
+        handle.write(line)
         handle.write("\n")
         handle.flush()
         os.fsync(handle.fileno())
@@ -274,6 +294,7 @@ def _read_events(path: Path) -> list[Mapping[str, Any]]:
                 ) from error
             if not isinstance(value, dict) or "event" not in value:
                 raise ConfigurationError(f"Invalid run event at line {line_number}: {path}")
+            validate_finite_numbers(value, f"events[{line_number - 1}]")
             events.append(value)
     if not events:
         raise ConfigurationError(f"Run event log is empty: {path}")
@@ -319,6 +340,7 @@ def _resume_schema() -> Mapping[str, Any]:
 
 
 def _validate_manifest_schema(manifest: Mapping[str, Any]) -> None:
+    validate_finite_numbers(manifest)
     validator = Draft202012Validator(_manifest_schema())
     errors = sorted(validator.iter_errors(manifest), key=lambda error: list(error.absolute_path))
     if errors:
@@ -557,19 +579,22 @@ def _prepare_run(
         ):
             if (Path(metadata.path).resolve() != path.resolve()
                     or metadata.bytes != path.stat().st_size
-                    or metadata.sha256 != sha256_file(path)):
+                    or metadata.sha256 != inspect_vtk(path).sha256):
                 raise ConfigurationError(f"Mesh changed since preparation preflight: {path}")
 
     from diffeoforge.reference_atlas_handoff import (
-        cold_individual_start_enabled,
         direct_joint_source_path,
         direct_joint_start_enabled,
         initialization,
+        learned_seed,
         staged_direct_joint_source,
+        verify_learned_seed,
+        verify_prepared_learned_seed,
     )
 
     handoff = initialization(config)
-    cold_individual = cold_individual_start_enabled(handoff)
+    seed = learned_seed(config)
+    basis = seed or handoff
     direct_joint = direct_joint_start_enabled(handoff)
     if handoff and (handoff.get("early_review_approved", False) or handoff[
         "completed_initialization_indices"
@@ -627,7 +652,10 @@ def _prepare_run(
 
         staged_template_relative = Path("input") / "template" / summary.template.name
         staged_template = temp_directory / staged_template_relative
-        _copy_and_verify(summary.template, staged_template, template_metadata.sha256)
+        _copy_and_verify(
+            summary.template, staged_template,
+            basis["template_sha256"] if basis else template_metadata.sha256,
+        )
 
         staged_subject_relatives: list[Path] = []
         input_records = [
@@ -656,17 +684,19 @@ def _prepare_run(
             _copy_and_verify(
                 summary.initial_control_points,
                 staged_control_points,
-                (handoff["control_points_sha256"] if direct_joint
+                (basis["control_points_sha256"] if basis
                  else sha256_file(summary.initial_control_points)),
             )
 
         staged_momenta_relative: Path | None = None
+        staged_momenta: Path | None = None
         if summary.initial_momenta is not None:
             staged_momenta_relative = Path("input") / "momenta" / summary.initial_momenta.name
+            staged_momenta = temp_directory / staged_momenta_relative
             _copy_and_verify(
                 summary.initial_momenta,
-                temp_directory / staged_momenta_relative,
-                (handoff["initial_momenta_sha256"] if direct_joint
+                staged_momenta,
+                (seed["initial_momenta_sha256"] if seed
                  else sha256_file(summary.initial_momenta)),
             )
 
@@ -689,7 +719,7 @@ def _prepare_run(
                 receipt["source_config_sha256"],
             )
         shutil.copy2(source_config, source_config_copy)
-        if (direct_joint or cold_individual) and load_config(source_config_copy) != reviewed_config:
+        if basis and load_config(source_config_copy) != reviewed_config:
             raise ConfigurationError("Atlas start configuration changed during preparation.")
         effective = effective_reference_config(
             config,
@@ -722,11 +752,7 @@ def _prepare_run(
             staged_template,
             *(temp_directory / path for path in staged_subject_relatives),
             *(() if staged_control_points is None else (staged_control_points,)),
-            *(
-                ()
-                if staged_momenta_relative is None
-                else (temp_directory / staged_momenta_relative,)
-            ),
+            *(() if staged_momenta is None else (staged_momenta,)),
             *engine_files,
             *regional_paths,
             *(() if direct_source_copy is None else (direct_source_copy,)),
@@ -788,6 +814,14 @@ def _prepare_run(
 
         if before_publish is not None:
             before_publish(temp_directory, manifest)
+        if seed:
+            if sha256_file(source_config) != manifest["source_config"]["sha256"]:
+                raise ConfigurationError("Atlas start configuration changed during preparation.")
+            verify_learned_seed(
+                seed, summary.template, summary.initial_control_points, summary.initial_momenta
+            )
+            verify_learned_seed(seed, staged_template, staged_control_points, staged_momenta)
+            verify_prepared_learned_seed(temp_directory, manifest)
         publish_directory_exclusive(temp_directory, final_directory)
     except Exception:
         _safe_cleanup_temporary_run(temp_directory, output_root)
@@ -863,6 +897,7 @@ def _read_json_object(path: Path, label: str) -> Mapping[str, Any]:
         raise ConfigurationError(f"{label} is not valid JSON: {path}") from error
     if not isinstance(value, dict):
         raise ConfigurationError(f"{label} must contain a JSON object: {path}")
+    validate_finite_numbers(value, label)
     return value
 
 
@@ -876,10 +911,36 @@ def _resolve_run_artifact(run_directory: Path, value: object, label: str) -> Pat
     return candidate
 
 
+def _prepared_surfaces(
+    run_directory: Path,
+    manifest: Mapping[str, Any],
+) -> set[str]:
+    """Resolve the surfaces used by a prepared backend, including regional patches."""
+    from diffeoforge.regional_fit import declaration, surface_names
+
+    surfaces = {row["staged_path"] for row in manifest["inputs"]}
+    regional = declaration(manifest["effective_config"])
+    if regional:
+        # Verify the staged plan even when the working project has moved.
+        plan = _resolve_run_artifact(run_directory, "input/regional/plan.json", "Regional plan")
+        if not plan.is_file() or sha256_file(plan) != regional.get("sha256"):
+            raise ConfigurationError("Protected artifact checksum mismatch: regional plan")
+        try:
+            names = surface_names(_read_json_object(plan, "Regional plan"))
+        except (KeyError, TypeError) as error:
+            raise ConfigurationError("Invalid staged regional surface declaration") from error
+        surfaces.update(f"input/regional/{name}" for name in names)
+    return surfaces
+
+
 def _verify_protected_artifacts(
     run_directory: Path,
     manifest: Mapping[str, Any],
+    *,
+    verify_surfaces: bool = False,
 ) -> None:
+    # Metadata-only recovery reads the declared evidence without preparing a fit.
+    surfaces = _prepared_surfaces(run_directory, manifest) if verify_surfaces else set()
     for artifact in manifest["protected_artifacts"]:
         candidate = _resolve_run_artifact(
             run_directory,
@@ -888,9 +949,17 @@ def _verify_protected_artifacts(
         )
         if not candidate.is_file():
             raise ConfigurationError(f"Protected artifact is missing: {candidate}")
+        if artifact["path"] in surfaces:
+            # A matching hash can also describe an older preparation whose
+            # validator checked only the declared polygon sizes.
+            inspect_vtk(candidate, expected_sha256=artifact["sha256"])
+            surfaces.remove(artifact["path"])
+            continue
         actual = sha256_file(candidate)
         if actual != artifact["sha256"]:
             raise ConfigurationError(f"Protected artifact checksum mismatch: {candidate}")
+    if surfaces:
+        raise ConfigurationError(f"Staged input missing from protected artifacts: {min(surfaces)}")
 
 
 def _verify_prepared_run_contents(
@@ -904,12 +973,14 @@ def _verify_prepared_run_contents(
             "Run manifest does not match the expected run_id: "
             f"expected {expected_run_id!r}, observed {manifest.get('run_id')!r}"
         )
-    _verify_protected_artifacts(run_path, manifest)
+    _verify_protected_artifacts(run_path, manifest, verify_surfaces=True)
     from diffeoforge.reference_atlas_handoff import (
         verify_prepared_cold_individual_start,
         verify_prepared_direct_joint_start,
+        verify_prepared_learned_seed,
     )
 
+    verify_prepared_learned_seed(run_path, manifest)
     verify_prepared_direct_joint_start(run_path, manifest)
     verify_prepared_cold_individual_start(run_path, manifest)
     origin = read_continuation_origin(run_path, manifest)
@@ -1304,33 +1375,138 @@ def parse_convergence(log_path: Path, csv_path: Path) -> int:
     return len(rows)
 
 
-def _verify_existing_convergence(log_path: Path, csv_path: Path) -> int:
-    expected = _convergence_rows(log_path)
+@dataclass(frozen=True)
+class ConvergenceRow:
+    """One complete objective observation, in recorded iteration order."""
+
+    iteration: int
+    log_likelihood: float
+    attachment: float
+    regularity: float
+
+
+def _load_convergence(csv_path: Path) -> tuple[ConvergenceRow, ...]:
+    if not csv_path.is_file():
+        return ()
+    rows = []
     try:
         with csv_path.open("r", encoding="utf-8", newline="") as handle:
-            reader = csv.reader(handle)
-            header = next(reader)
-            observed = [
-                [int(row[0]), float(row[1]), float(row[2]), float(row[3])]
-                for row in reader
-            ]
-    except (OSError, UnicodeError, ValueError, IndexError, StopIteration) as error:
+            reader = csv.reader(handle, strict=True)
+            if next(reader) != ["iteration", "log_likelihood", "attachment", "regularity"]:
+                raise ValueError("unexpected header")
+            for index, likelihood, attachment, regularity in reader:
+                iteration = int(index)
+                terms = (float(likelihood), float(attachment), float(regularity))
+                if iteration < 0 or not all(map(math.isfinite, terms)):
+                    raise ValueError("negative iteration or non-finite objective")
+                if rows and iteration <= rows[-1].iteration:
+                    raise ValueError("iterations are not strictly increasing")
+                rows.append(ConvergenceRow(iteration, *terms))
+    except (OSError, csv.Error, ValueError, StopIteration) as error:
         raise ConfigurationError(
-            f"Partial convergence CSV is not readable in the expected format: {csv_path}"
+            f"Invalid convergence CSV at {csv_path}: {error}"
         ) from error
-    if header != ["iteration", "log_likelihood", "attachment", "regularity"]:
+    return tuple(rows)
+
+
+def _compare_convergence(
+    log_path: Path, rows: tuple[ConvergenceRow, ...], *, legacy: bool = False
+) -> bool:
+    """Replay the same source-aware parser used to write the terminal CSV."""
+    expected = _convergence_rows(log_path)
+    if legacy and rows and not expected:
+        # Some old logs retain only stop messages. A paired or truncated objective
+        # log must never enter this compatibility path.
+        with log_path.open(encoding="utf-8", errors="replace") as handle:
+            if not any(
+                line == _PAIRED_LOG_HEADER or ITERATION_RE.search(line) or "Log-likelihood" in line
+                for line in handle
+            ):
+                return False
+    if len(rows) != len(expected) or any(
+        row != ConvergenceRow(*values) for row, values in zip(rows, expected, strict=True)
+    ):
         raise ConfigurationError(
-            f"Partial convergence CSV has an unexpected header: {csv_path}"
+            "The convergence CSV differs from the retained Deformetrica log. "
+            "Preserve the logged objective history and check the original files."
         )
-    if observed != expected:
+    return True
+
+
+def _verify_existing_convergence(log_path: Path, csv_path: Path) -> int:
+    if any(path.is_symlink() or not path.is_file() for path in (csv_path, log_path)):
+        raise ConfigurationError("Convergence evidence must consist of regular files.")
+    rows = _load_convergence(csv_path)
+    _compare_convergence(log_path, rows)
+    return len(rows)
+
+
+def _convergence_hashes(run: Path) -> dict[str, str]:
+    hashes = {}
+    if (run / "logs").is_symlink():
+        raise ConfigurationError("The convergence log directory must not be symbolic.")
+    for name in ("logs/convergence.csv", "logs/deformetrica.log", "logs/process-output.log"):
+        path = run / name
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise ConfigurationError(f"Convergence evidence is not a regular file: {name}")
+        if path.is_file():
+            hashes[name] = sha256_file(path)
+    return hashes
+
+
+def terminal_convergence_hashes(result: Mapping[str, Any]) -> Mapping[str, str] | None:
+    """Return the versioned bindings or None for a result predating them."""
+    if result.get("result_version", "0.1") == "0.1" and "convergence_sha256" not in result:
+        return None
+    schema = files("diffeoforge.schema").joinpath("run-result-v0.2.json")
+    validator = Draft202012Validator(json.loads(schema.read_text(encoding="utf-8")))
+    error = next(validator.iter_errors(result), None)
+    if error is not None:
         raise ConfigurationError(
-            "The partial convergence CSV differs from the retained Deformetrica log; "
-            "recovery will not replace it."
+            f"Invalid terminal convergence evidence in result.json: {error.message}"
         )
-    return len(expected)
+    return result["convergence_sha256"]
+
+
+def verified_terminal_convergence(
+    run: Path, result: Mapping[str, Any], *, strict_legacy: bool = False
+) -> tuple[tuple[ConvergenceRow, ...], dict[str, str], tuple[str, ...]]:
+    """Check terminal bytes and replay the log without upgrading legacy evidence."""
+    recorded = terminal_convergence_hashes(result)
+    hashes = _convergence_hashes(run)
+    if recorded is not None and hashes != recorded:
+        changed = sorted(name for name in hashes.keys() | recorded.keys()
+                         if hashes.get(name) != recorded.get(name))
+        raise ConfigurationError(
+            "Convergence evidence differs from the retained SHA-256 hashes in result.json: "
+            + ", ".join(changed)
+        )
+    rows = _load_convergence(run / "logs/convergence.csv")
+    if result.get("convergence_rows") != len(rows):
+        raise ConfigurationError("Convergence row count differs from result.json.")
+    log = run / "logs/deformetrica.log"
+    matched = False
+    if log.is_file():
+        if "logs/convergence.csv" not in hashes:
+            raise ConfigurationError("The convergence CSV is missing for the retained log.")
+        matched = _compare_convergence(log, rows, legacy=recorded is None and not strict_legacy)
+    elif strict_legacy and "logs/convergence.csv" in hashes:
+        raise ConfigurationError("The convergence CSV has no retained Deformetrica log.")
+    if _convergence_hashes(run) != hashes:
+        raise ConfigurationError("Convergence evidence changed during verification.")
+    limitations = ()
+    if recorded is None:
+        detail = (
+            "The CSV agrees with the retained log."
+            if matched else "The retained log cannot independently confirm the CSV values."
+        )
+        limitations = (f"Legacy result without terminal convergence hashes. {detail}",)
+    return rows, hashes, limitations
 
 
 def _recover_convergence(log_path: Path, csv_path: Path) -> int:
+    if log_path.is_symlink() or log_path.parent.is_symlink():
+        raise ConfigurationError("Recovery requires a regular convergence log.")
     if not log_path.is_file():
         if csv_path.exists() or csv_path.is_symlink():
             raise ConfigurationError(
@@ -1439,7 +1615,7 @@ def _verify_orphan_terminal_result(
     result = _read_json_object(result_path, "Partial terminal result")
     status = result.get("status")
     if (
-        result.get("result_version") != "0.1"
+        result.get("result_version") not in {"0.1", "0.2"}
         or result.get("run_id") != manifest["run_id"]
         or status not in {"completed", "failed", "interrupted"}
         or result.get("started_at") != started_event.get("timestamp")
@@ -1452,24 +1628,7 @@ def _verify_orphan_terminal_result(
             "Partial terminal result does not match the protected run, started event, "
             "current output inventory, or checkpoint."
         )
-    log_path = run_directory / "logs" / "deformetrica.log"
-    convergence_path = run_directory / "logs" / "convergence.csv"
-    if log_path.is_file():
-        if convergence_path.is_symlink() or not convergence_path.is_file():
-            raise ConfigurationError(
-                "Partial terminal result is missing its regular convergence CSV."
-            )
-        convergence_rows = _verify_existing_convergence(log_path, convergence_path)
-    else:
-        if convergence_path.exists() or convergence_path.is_symlink():
-            raise ConfigurationError(
-                "Partial terminal result has a convergence CSV without a backend log."
-            )
-        convergence_rows = 0
-    if result.get("convergence_rows") != convergence_rows:
-        raise ConfigurationError(
-            "Partial terminal result convergence count differs from retained log evidence."
-        )
+    verified_terminal_convergence(run_directory, result, strict_legacy=True)
     return_code = result.get("return_code")
     execution_error = result.get("execution_error")
     if status == "completed" and (return_code != 0 or execution_error is not None):
@@ -1483,11 +1642,27 @@ def _verify_orphan_terminal_result(
     return result
 
 
+def _active_checkpoint(run_directory: Path) -> Path:
+    if (run_directory / "output" / GENERATIONS).is_dir():
+        from diffeoforge.reference_atlas_handoff import initialization
+
+        plan = initialization(_read_manifest(run_directory)["effective_config"])
+        if plan:
+            generation = select_generation(run_directory, plan)
+            if generation is not None:
+                return generation.checkpoint
+    return run_directory / EXECUTION_CHECKPOINT_PATH
+
+
 def _checkpoint_summary(run_directory: Path) -> Mapping[str, Any]:
-    checkpoint_path = run_directory / EXECUTION_CHECKPOINT_PATH
+    try:
+        checkpoint_path = _active_checkpoint(run_directory)
+    except ConfigurationError:
+        # A failed run still needs a terminal record even if neither pair survived.
+        return {"available": False, "path": EXECUTION_CHECKPOINT_PATH.as_posix()}
     summary: dict[str, Any] = {
         "available": checkpoint_path.is_file(),
-        "path": EXECUTION_CHECKPOINT_PATH.as_posix(),
+        "path": checkpoint_path.relative_to(run_directory).as_posix(),
     }
     if checkpoint_path.is_file():
         summary.update(
@@ -1575,14 +1750,19 @@ class BackendShutdownUnverified(RuntimeError):
 
 def _control_receipt(run: Path, token: str) -> Mapping[str, Any]:
     try:
-        receipt = _read_json_object(run / "logs/backend-control.json", "Backend shutdown")
+        path = run / "logs/backend-control.json"
+        if path.is_symlink() or path.parent.is_symlink():
+            raise ConfigurationError("Backend shutdown receipt must not be symbolic")
+        receipt = _read_json_object(path, "Backend shutdown")
         valid = (
             receipt.get("state") in {"stopped", "completed"}
             and receipt.get("session_empty") is True
             and receipt.get("token_sha256") == hashlib.sha256(token.encode("ascii")).hexdigest()
             and isinstance(receipt.get("boot_id"), str)
+            and bool(receipt["boot_id"].strip())
             and isinstance(receipt.get("identity"), dict)
-            and receipt.get("identity", {}).get("start_ticks", 0) > 0
+            and type(receipt["identity"].get("start_ticks")) is int
+            and receipt["identity"]["start_ticks"] > 0
             and (receipt["state"] != "stopped" or receipt.get("command_received") is True)
         )
     except (OSError, ValueError, RuntimeError, TypeError) as error:
@@ -1669,12 +1849,42 @@ def execute_run(
         raise TypeError("cancel_requested must be callable or None")
 
     run_path = Path(run_directory).expanduser().resolve()
-    manifest = verify_prepared_run(run_path)
+    with ExitStack() as stack:
+        leases = [stack.enter_context(claim_run(run_path))]
+        manifest = verify_prepared_run(run_path)
+        resume = _load_resume_provenance(run_path)
+        if resume is not None:
+            # Sibling successors can share a checkpoint. Only one may run
+            # against that source at a time. A detached copy stays portable.
+            source = run_path.parent / normalize_run_id(resume["source_run"]["run_id"])
+            manifest_path = source / "manifest.json"
+            if (source.is_dir() and not source.is_symlink() and manifest_path.is_file()
+                    and sha256_file(manifest_path) == resume["source_manifest"]["sha256"]):
+                leases.append(stack.enter_context(claim_run(source)))
+        return _execute_owned(
+            run_path, manifest, resume, leases,
+            line_callback=line_callback,
+            activity_callback=activity_callback,
+            resource_callback=resource_callback,
+            cancel_requested=cancel_requested,
+        )
+
+
+def _execute_owned(
+    run_path: Path,
+    manifest: Mapping[str, Any],
+    resume_provenance: Mapping[str, Any] | None,
+    leases: list[int],
+    *,
+    line_callback: Callable[[str], None] | None,
+    activity_callback: Callable[[float, str | None, str | None], None] | None,
+    resource_callback: Callable[[Mapping[str, object]], None] | None,
+    cancel_requested: Callable[[], bool] | None,
+) -> int:
     config = manifest["effective_config"]
     _require_current_cpu_command(config, manifest["command_preview"], context="Prepared run")
     ensure_launcher_available(config)
     environment_probe = _probe_backend_environment(config)
-    resume_provenance = _load_resume_provenance(run_path)
     if resume_provenance is not None and "iteration_extension" in resume_provenance:
         if config["optimization"]["max_iterations"] != (
             resume_provenance["iteration_extension"]["maximum_iterations"]
@@ -1689,11 +1899,17 @@ def execute_run(
                 or config["project"].get("atlas_stop", {}).get("mode") == "morphospace_stability"):
             raise ConfigurationError("Prepared optimizer differs from the tolerance continuation.")
     command = build_command(config, run_path)
+    logs = run_path / "logs"
+    if not logs.is_dir() or logs.is_symlink() or logs.resolve() != logs:
+        raise ConfigurationError(f"Run log directory is missing or redirected: {logs}")
     supervised = "engine/backend_control.py" in command.argv
     cancellation_started = None
     cancellation_token = uuid4().hex + uuid4().hex
     if supervised:
-        (run_path / "logs/backend-control-token").write_text(cancellation_token, encoding="ascii")
+        for name in ("backend-control-token", "backend-control.json", "backend-cancel.json"):
+            path = run_path / "logs" / name
+            if path.exists() or path.is_symlink():
+                raise ConfigurationError(f"Existing backend control evidence: {path}")
     event_path = run_path / "events.jsonl"
     log_path = run_path / "logs" / "deformetrica.log"
     started_at = utc_now()
@@ -1705,6 +1921,9 @@ def execute_run(
             "timestamp": started_at,
             "command": command.as_manifest(),
             "backend_environment": environment_probe,
+            **({"backend_token_sha256": hashlib.sha256(
+                cancellation_token.encode("ascii")
+            ).hexdigest()} if supervised else {}),
         },
     )
 
@@ -1715,6 +1934,8 @@ def execute_run(
     interrupted = False
     process: subprocess.Popen[str] | None = None
     try:
+        if supervised:
+            _write_text_exclusive(run_path / "logs/backend-control-token", cancellation_token)
         if resume_provenance is not None:
             checkpoint = resume_provenance["checkpoint"]
             _copy_and_verify(
@@ -1730,7 +1951,7 @@ def execute_run(
             process_group_options = {}
             process_group_creationflags = subprocess.CREATE_NEW_PROCESS_GROUP
         else:
-            process_group_options = {"start_new_session": True}
+            process_group_options = {"start_new_session": True, "pass_fds": tuple(leases)}
         with (
             log_path.open("x", encoding="utf-8", newline="\n") as log_handle,
             (log_path.parent / "process-output.log").open(
@@ -1739,24 +1960,22 @@ def execute_run(
         ):
             log_handle.write(_PAIRED_LOG_HEADER)
             log_handle.flush()
-            process = subprocess.Popen(
-                list(command.argv),
-                cwd=_backend_process_working_directory(
-                    config,
-                    command.working_directory,
-                ),
-                env=environment,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                bufsize=1,
-                **process_group_options,
-                **hidden_windows_process_kwargs(
-                    creationflags=process_group_creationflags
-                ),
-            )
+            with inherit_ownership(leases):
+                process = subprocess.Popen(
+                    list(command.argv),
+                    cwd=_backend_process_working_directory(config, command.working_directory),
+                    env=environment,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    bufsize=1,
+                    **process_group_options,
+                    **hidden_windows_process_kwargs(
+                        creationflags=process_group_creationflags, handle_list=leases
+                    ),
+                )
             resource_monitor = (
                 None
                 if resource_callback is None
@@ -1922,6 +2141,12 @@ def execute_run(
         else:
             _terminate_process(process)
 
+    if not supervised and process is not None and execution_error:
+        launcher = config["runtime"]["launcher"]
+        if launcher["type"] == "container":
+            require_container_stopped(run_path)
+        if launcher["type"] == "wsl" and not wsl_stopped(launcher["distribution"]):
+            raise BackendShutdownUnverified("Legacy WSL backend shutdown is unverified")
     ended_at = utc_now()
     duration_seconds = round(time.monotonic() - start_time, 6)
     from diffeoforge.reference_atlas_handoff import (
@@ -1959,6 +2184,7 @@ def execute_run(
             log_path,
             run_path / "logs" / "convergence.csv",
         )
+    convergence_hashes = _convergence_hashes(run_path)
     output_summary = _inventory_outputs(run_path)
     checkpoint_summary = _checkpoint_summary(run_path)
     if interrupted:
@@ -1966,7 +2192,7 @@ def execute_run(
     else:
         status = "completed" if return_code == 0 and execution_error is None else "failed"
     result = {
-        "result_version": "0.1",
+        "result_version": "0.2",
         "run_id": manifest["run_id"],
         "status": status,
         "started_at": started_at,
@@ -1975,6 +2201,7 @@ def execute_run(
         "return_code": return_code,
         "execution_error": execution_error,
         "convergence_rows": convergence_rows,
+        "convergence_sha256": convergence_hashes,
         "outputs": output_summary,
         "checkpoint": checkpoint_summary,
         "backend_environment": environment_probe,
@@ -1982,6 +2209,7 @@ def execute_run(
     }
     if resume_provenance is not None:
         result["resume"] = resume_provenance
+    verified_terminal_convergence(run_path, result)
     _write_json_atomic_exclusive(run_path / "result.json", result)
     _append_event(
         event_path,
@@ -2014,7 +2242,14 @@ def recover_run(
     if not normalized_reason:
         raise ConfigurationError("Recovery requires a non-empty reason.")
 
-    evidence = inspect_abandoned_run(run_directory)
+    with claim_run(run_directory):
+        evidence = _inspect_abandoned_run(run_directory)
+        if evidence.manifest["effective_config"]["runtime"]["launcher"]["type"] == "container":
+            require_container_stopped(evidence.run_directory)
+        return _recover_owned(evidence, normalized_reason)
+
+
+def _recover_owned(evidence: AbandonedRunEvidence, normalized_reason: str) -> Mapping[str, Any]:
     run_path = evidence.run_directory
     manifest = evidence.manifest
     if evidence.terminal_result is not None:
@@ -2037,6 +2272,7 @@ def recover_run(
         log_path,
         run_path / "logs" / "convergence.csv",
     )
+    convergence_hashes = _convergence_hashes(run_path)
     output_summary = (
         _verify_existing_output_inventory(run_path)
         if evidence.output_inventory_present
@@ -2047,7 +2283,7 @@ def recover_run(
     started_event = evidence.started_event
     execution_error = f"Manual recovery after an unclean stop: {normalized_reason}"
     result = {
-        "result_version": "0.1",
+        "result_version": "0.2",
         "run_id": manifest["run_id"],
         "status": "interrupted",
         "started_at": started_event["timestamp"],
@@ -2056,6 +2292,7 @@ def recover_run(
         "return_code": None,
         "execution_error": execution_error,
         "convergence_rows": convergence_rows,
+        "convergence_sha256": convergence_hashes,
         "outputs": output_summary,
         "checkpoint": checkpoint_summary,
         "backend_environment": started_event.get("backend_environment"),
@@ -2066,6 +2303,7 @@ def recover_run(
             "process_stopped_confirmed": True,
         },
     }
+    verified_terminal_convergence(run_path, result)
     _write_json_atomic_exclusive(run_path / "result.json", result)
     _append_event(
         run_path / "events.jsonl",
@@ -2083,6 +2321,11 @@ def recover_run(
 def inspect_abandoned_run(run_directory: Path | str) -> AbandonedRunEvidence:
     """Verify an unfinalized started run without changing any run artifact."""
 
+    with claim_run(run_directory):
+        return _inspect_abandoned_run(run_directory)
+
+
+def _inspect_abandoned_run(run_directory: Path | str) -> AbandonedRunEvidence:
     candidate = Path(run_directory).expanduser()
     if candidate.is_symlink() or not candidate.is_dir():
         raise ConfigurationError(
@@ -2108,6 +2351,31 @@ def inspect_abandoned_run(run_directory: Path | str) -> AbandonedRunEvidence:
             "Only an abandoned run whose latest event is 'started' can be recovered; "
             f"latest event is {started_event['event']!r}."
         )
+    command = started_event.get("command", {})
+    if not isinstance(command, dict) or not isinstance(command.get("argv", []), list):
+        raise ConfigurationError("Invalid backend command in started event")
+    launcher = manifest["effective_config"]["runtime"]["launcher"]
+    if ("backend_token_sha256" in started_event
+            or "engine/backend_control.py" in command.get("argv", [])
+            or launcher["type"] == "wsl"
+            or (run_path / "logs/backend-control-token").exists()):
+        # A dead host launcher does not imply that the Linux session is empty.
+        token_path = run_path / "logs/backend-control-token"
+        try:
+            if token_path.is_symlink() or not token_path.is_file():
+                raise ValueError("Missing or symbolic control token")
+            token = token_path.read_text(encoding="ascii")
+            if not re.fullmatch("[0-9a-f]{64}", token):
+                raise ValueError("Invalid control token")
+            digest = hashlib.sha256(token.encode("ascii")).hexdigest()
+            if started_event.get("backend_token_sha256", digest) != digest:
+                raise ValueError("Control token changed")
+            _control_receipt(run_path, token)
+        except (OSError, ValueError, BackendShutdownUnverified) as error:
+            if launcher["type"] != "wsl" or not wsl_stopped(launcher["distribution"]):
+                raise ConfigurationError(
+                    "Backend shutdown is unverified for this launch. Check backend-control.json."
+                ) from error
     output_directory = run_path / "output"
     if output_directory.is_symlink() or not output_directory.is_dir():
         raise ConfigurationError(
@@ -2143,7 +2411,7 @@ def inspect_abandoned_run(run_directory: Path | str) -> AbandonedRunEvidence:
             output_summary,
         )
 
-    checkpoint_path = run_path / EXECUTION_CHECKPOINT_PATH
+    checkpoint_path = _active_checkpoint(run_path)
     if checkpoint_path.is_symlink():
         raise ConfigurationError(
             f"Abandoned run checkpoint must not be symbolic: {checkpoint_path}"
@@ -2209,11 +2477,7 @@ def completed_gradient_ascent_history(
     csv_path = source / "logs" / "convergence.csv"
     if not log.is_file() or log.is_symlink() or not csv_path.is_file() or csv_path.is_symlink():
         raise ConfigurationError("Terminal convergence log and CSV must be retained regular files.")
-    count = _verify_existing_convergence(log, csv_path)
-    if count != result.get("convergence_rows"):
-        raise ConfigurationError("Terminal convergence history differs from result evidence.")
-    with csv_path.open(encoding="utf-8", newline="") as handle:
-        rows = list(csv.DictReader(handle))
+    rows, _hashes, _limitations = verified_terminal_convergence(source, result, strict_legacy=True)
     maximum = atlas_iteration_limit(manifest["effective_config"])
     from diffeoforge.analysis.reference_convergence_visualization import (
         detect_reference_stop_evidence,
@@ -2221,7 +2485,7 @@ def completed_gradient_ascent_history(
     log_text = log.read_text(encoding="utf-8")
     evidence = detect_reference_stop_evidence(
         log_text,
-        final_iteration=None if not rows else int(rows[-1]["iteration"]),
+        final_iteration=None if not rows else rows[-1].iteration,
         maximum_iterations=maximum,
     )
     return maximum, log_text, evidence
@@ -2373,7 +2637,7 @@ def inspect_resume_source(
             "Source run directory name does not match its manifest run_id: "
             f"{source_run}"
         )
-    _verify_protected_artifacts(source_run, source_manifest)
+    _verify_protected_artifacts(source_run, source_manifest, verify_surfaces=True)
     from diffeoforge.reference_finite_accepted_guard import reject_guarded_resume
 
     reject_guarded_resume(source_manifest["effective_config"])
@@ -2411,6 +2675,8 @@ def inspect_resume_source(
         raise ConfigurationError(
             "Source result return code does not match the terminal lifecycle event."
         )
+    if terminal_status in RESUMABLE_STATES:
+        verified_terminal_convergence(source_run, source_result)
     backend_environment = source_result.get("backend_environment")
     source_packages = (
         backend_environment.get("packages")
@@ -2426,10 +2692,18 @@ def inspect_resume_source(
             f"{REFERENCE_DEFORMETRICA_VERSION}; got {source_backend_version!r}."
         )
     inventory_path, inventory = _read_output_inventory(source_run, source_result)
-    checkpoint_path, checkpoint_hash = _verified_resume_checkpoint(source_run, inventory)
     config = source_manifest["effective_config"]
+    from diffeoforge.reference_atlas_handoff import initialization
     from diffeoforge.reference_optimizer_state import has_optimizer_state
 
+    plan = initialization(config)
+    generation = select_generation(source_run, plan, inventory) if plan else None
+    if generation is None:
+        checkpoint_path, checkpoint_hash = _verified_resume_checkpoint(source_run, inventory)
+    else:
+        if terminal_status not in RESUMABLE_STATES:
+            raise ConfigurationError("A completed joint atlas cannot reuse an initializer.")
+        checkpoint_path, checkpoint_hash = generation.checkpoint, generation.digest
     optimizer_state = bool(config["project"].get("atlas_stop")) and has_optimizer_state(
         checkpoint_path
     )
@@ -2504,11 +2778,22 @@ def inspect_resume_source(
         quality_continuation=quality,
         continuation_origin_reference=origin_reference,
         optimizer_state=optimizer_state,
+        initialization_generation=generation,
         morphospace_history=(verified_history(source_run, inventory, checkpoint_path, report)
                              if config["project"].get("atlas_stop") else None),
     )
 
 
+def _exclusive_resume_preparation(prepare):
+    @wraps(prepare)
+    def exclusive(source_run_directory, **options):
+        with claim_run(source_run_directory):
+            return prepare(source_run_directory, **options)
+
+    return exclusive
+
+
+@_exclusive_resume_preparation
 def prepare_resume_run(
     source_run_directory: Path | str,
     *,
@@ -2523,6 +2808,7 @@ def prepare_resume_run(
     quality_stop: str | None = None,
     quality_iterations: int = 300,
     expected_quality_continuation: QualityContinuation | None = None,
+    _stage_export: Callable[[Path, Mapping[str, Any]], Path] | None = None,
 ) -> Path:
     """Prepare an immutable checkpoint successor, optionally extending a capped budget."""
 
@@ -2647,17 +2933,18 @@ def prepare_resume_run(
             config["runtime"]["precision"] = precision
         if checkpoint_mode is not None:
             config["output"]["checkpoint_mode"] = checkpoint_mode
-        from diffeoforge.reference_atlas_handoff import adapter_source, configure_resume
+        from diffeoforge.reference_atlas_handoff import (
+            adapter_source,
+            configure_resume,
+            direct_joint_start_enabled,
+            initialization,
+        )
 
-        configure_resume(config, source_run)
+        generation = evidence.initialization_generation
+        configure_resume(config, source_run, generation=generation)
+        plan = initialization(config)
         old_maximum = int(config["optimization"]["max_iterations"])
         if quality or (continuation and continuation.stage_mode):
-            from diffeoforge.reference_atlas_handoff import (
-                direct_joint_start_enabled,
-                initialization,
-            )
-
-            plan = initialization(config)
             if plan and not direct_joint_start_enabled(plan):
                 expected_indices = set(range(len(plan["subject_labels"])))
                 if set(plan["completed_initialization_indices"]) != expected_indices:
@@ -2687,15 +2974,52 @@ def prepare_resume_run(
             REVIEW_CHOICE,
         )
 
+        resume_hashes = {}
+        if generation is not None:
+            progress = temp_directory / "resume" / PROGRESS
+            _copy_and_verify(generation.progress, progress, generation.progress_digest)
+            copied_artifacts.append(progress)
+            resume_hashes[PROGRESS] = generation.progress_digest
+        protected = {row["path"]: row["sha256"] for row in source_manifest["protected_artifacts"]}
+        output_hashes = (
+            {row["path"]: row.get("sha256") for row in evidence.inventory["files"]}
+            if plan else {}
+        )
         for relative in (f"output/{EARLY_CHECK}", f"output/{PROGRESS}", f"output/{INITIAL_SCREEN}",
+                         f"output/{REVIEW_DUE}",
                          f"analysis/{REVIEW}", f"analysis/{REVIEW_CHOICE}"):
+            if generation is not None and relative == f"output/{PROGRESS}":
+                continue
+            if relative == f"output/{REVIEW_DUE}" and (
+                not plan or EARLY_CHECK in output_hashes or plan.get("early_review_approved")
+            ):
+                continue
             source = source_run / relative
             if not source.is_file():
                 source = source_run / "resume" / Path(relative).name
             if source.is_file():
                 destination = temp_directory / "resume" / source.name
-                _copy_and_verify(source, destination, sha256_file(source))
+                if plan and source.parent == source_run / "resume":
+                    expected = protected.get("resume/" + source.name)
+                elif plan and source.parent == source_run / "output":
+                    expected = output_hashes.get(source.name)
+                else:
+                    expected = sha256_file(source)
+                if not expected:
+                    raise ConfigurationError(f"Unverified atlas resume artifact: {source.name}")
+                if source.name == REVIEW_DUE:
+                    verify_pending_review(source, plan, checkpoint_hash)
+                if plan and source.name == PROGRESS:
+                    for mesh, name, digest in pending_review_meshes(
+                        source_run, source, plan, evidence.inventory, protected,
+                    ):
+                        target = temp_directory / "resume" / name
+                        _copy_and_verify(mesh, target, digest)
+                        copied_artifacts.append(target)
+                _copy_and_verify(source, destination, expected)
                 copied_artifacts.append(destination)
+                if plan and source.name in (REVIEW_DUE, PROGRESS):
+                    resume_hashes[source.name] = expected
         for artifact in source_manifest["protected_artifacts"]:
             relative = PurePosixPath(artifact["path"])
             if relative.as_posix() in {
@@ -2734,9 +3058,9 @@ def prepare_resume_run(
         from diffeoforge.reference_morphospace_native import (
             manifest_subject_labels,
         )
-        from diffeoforge.reference_singleton_compat import SITECUSTOMIZE, needs_adapter
+        from diffeoforge.reference_scipy_compat import estimator_adapter_source
 
-        singleton_source = SITECUSTOMIZE if needs_adapter(config) else ""
+        estimator_source = estimator_adapter_source(config)
         history_hash = None
         if (evidence.morphospace_history is not None and precision is None
                 and config["output"].get("checkpoint_mode") == "compact_final_export"):
@@ -2746,7 +3070,7 @@ def prepare_resume_run(
             )
         rendered_adapter = (
             render_adapter(
-                singleton_source, adapter_source(config),
+                estimator_source, adapter_source(config, resume_hashes=resume_hashes),
                 convergence_only=(
                     config["output"].get("checkpoint_mode") == "compact_convergence_export"
                 ),
@@ -2764,7 +3088,7 @@ def prepare_resume_run(
                     history_sha256=history_hash,
                 ),
             )
-            if compact(config) else singleton_source
+            if compact(config) else estimator_source
         )
         if rendered_adapter:
             adapter_path = temp_directory / "engine" / "sitecustomize.py"
@@ -2887,6 +3211,8 @@ def prepare_resume_run(
         _validate_resume_schema(provenance)
         provenance_path = temp_directory / RESUME_PROVENANCE_PATH
         _write_json_exclusive(provenance_path, provenance)
+        if _stage_export is not None:
+            copied_artifacts.append(_stage_export(temp_directory, provenance))
 
         protected_paths = [
             *copied_artifacts,
@@ -2937,7 +3263,9 @@ def prepare_resume_run(
                 },
             },
         )
-        temp_directory.rename(final_directory)
+        if _stage_export is not None:
+            _verify_prepared_run_contents(temp_directory, expected_run_id=resolved_run_id)
+        publish_directory_exclusive(temp_directory, final_directory)
     except Exception:
         _safe_cleanup_temporary_run(temp_directory, output_root)
         raise

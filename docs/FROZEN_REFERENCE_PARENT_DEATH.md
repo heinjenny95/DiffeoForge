@@ -37,12 +37,12 @@ not depend on the active console code page.
 
 `distribution/windows/build-evidence.ps1` runs, in order:
 
-1. the frozen GUI and media smoke tests;
-2. the mesh filter dispatch check;
-3. the nonnumerical reference protocol smoke and hard-parent-death audit;
-4. the execution worker hard-parent-death audit, queued cancellation and
-   uncancelled startup checks;
-5. the preparation worker hard-parent-death audit and approval-bound smoke;
+1. the frozen GUI and media smoke tests
+2. the nonnumerical reference protocol smoke and hard-parent-death audit
+3. the execution worker hard-parent-death audit, queued cancellation and
+   uncancelled startup checks
+4. the preparation worker hard-parent-death audit and approval-bound smoke
+5. the native mesh filter operations in isolated worker processes
 6. v0.5 evidence creation and exact-inventory verification.
 
 The manifest is not written if any mandatory reference-boundary smoke or audit

@@ -15,7 +15,7 @@ from pathlib import Path
 
 import numpy as np
 
-from diffeoforge.analysis.pca_media_rendering import faces, points, read_mesh
+from diffeoforge.analysis.pca_media_rendering import faces, points, read_mesh, topology
 from diffeoforge.backends.deformetrica_reference import build_shooting_command
 from diffeoforge.mesh import sha256_file, write_vtk_polydata
 from diffeoforge.reference_pca_deformations import (
@@ -113,7 +113,7 @@ def native_axis_samples(
         )
     dtype = np.dtype(config["runtime"]["precision"])
     count = _number_of_time_points(root / "engine/model.xml")
-    topology = faces(read_mesh(source))
+    template = topology(read_mesh(source))
     values = []
     grids = []
     for index, field in enumerate(fields):
@@ -122,7 +122,7 @@ def native_axis_samples(
         _verify_grid(grid, count, field.astype(dtype))
         grids.append(grid)
         mesh = read_mesh(root / f"output/Shooting_{index}__endpoint.vtk")
-        if not np.array_equal(faces(mesh), topology):
+        if not template.matches(topology(mesh)):
             raise ValueError("PC display sample topology differs")
         values.append(points(mesh))
     samples = np.stack(values[:17 * len(components)]).reshape(

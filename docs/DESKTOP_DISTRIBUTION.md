@@ -25,9 +25,8 @@ Python installation.
 PySide6 is the current GUI direction because it is the official Qt for Python
 binding and supports Windows, Linux, and macOS. The first source-only GUI slice
 is available through the optional `desktop` dependency and is documented in
-[Desktop project-setup preview](DESKTOP_PREVIEW.md). Only the official
-`PySide6-Essentials` distribution is currently required; PySide6 remains absent
-from the base CLI dependencies. Its preliminary LGPLv3/GPLv3/commercial boundary is
+[Desktop project-setup preview](DESKTOP_PREVIEW.md). The base CLI installs
+without PySide6 or PyMeshLab. The preliminary PySide6 licensing boundary is
 documented, but exact-module licensing, notices, corresponding-source and
 relinking obligations still block redistribution of a frozen binary. Qt's
 official documentation lists both PyInstaller and the Nuitka-based
@@ -47,6 +46,33 @@ execution. It records the exact file inventory against a clean source commit.
 The build also produces [dependency metadata](DESKTOP_DEPENDENCY_METADATA_EVIDENCE.md)
 and a [CycloneDX SBOM](DESKTOP_SBOM.md). License review and release approval
 remain separate.
+
+### Mesh worker checks
+
+The desktop extra and the Windows and macOS builders pin PyMeshLab to
+`2025.7.post1`. Run `python -m diffeoforge.mesh_filter_probe` after installing
+the desktop wheel. It measures two distances twice, checks both a closed
+octahedron and intersecting triangles, then simplifies the octahedron.
+Each operation runs in a separate child process. The ordinary CLI can start
+without the native mesh package.
+
+The frozen app and its qualification cache use the same executable beside
+the running program. On Windows this is `DiffeoForgeWorker.exe`. Both Mac
+architectures use `Contents/MacOS/DiffeoForgeWorker`. The mesh worker keeps
+the wheel's Qt 5 libraries separate from the desktop's Qt 6 runtime. macOS
+preserves the wheel's relative library paths and signs the private frameworks.
+See the [component notice](../distribution/third-party/PyMeshLab-NOTICE.txt).
+
+Before reserving adaptive effort or launching a pilot fit that needs those
+filters, the runner verifies their operation. A successful check is reusable
+for up to five minutes in that process while the worker digest, package version
+and plugin file stamps match. Missing or broken filters leave the attempt
+unstarted. Repair the desktop installation and retry the saved study.
+
+Windows build and installation checks and both Mac package checks run
+`--mesh-filter-probe` on the packaged worker. The fresh report must match
+the expected geometry, platform architecture, package version and worker
+digest. A checkout test cannot certify a native app on a different platform.
 
 The reviewed template can now be displayed without adding a visualization
 runtime: an immutable Qt-independent model supplies bounded XY/XZ/YZ wireframe

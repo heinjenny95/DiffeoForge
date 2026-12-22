@@ -47,6 +47,16 @@ def test_hidden_windows_process_kwargs_combine_flags_and_hide_window(windows_pol
     _assert_hidden(options, 0x00000200)
 
 
+def test_hidden_launch_preserves_only_the_requested_leases(windows_policy) -> None:
+    handles = [17, 26]
+    options = subprocess_policy.hidden_windows_process_kwargs(
+        creationflags=0x00000200, handle_list=handles,
+    )
+    handles.append(35)
+    _assert_hidden(options, 0x00000200)
+    assert options["startupinfo"].lpAttributeList == {"handle_list": [17, 26]}
+
+
 def test_mesh_filter_launch_is_hidden(windows_policy, monkeypatch) -> None:
     from diffeoforge import mesh_filter_worker
 

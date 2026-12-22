@@ -14,8 +14,8 @@ synthetic configs, meshes, approval, and destinations under `RUNNER_TEMP` so
 the checkout remains clean.
 
 The workflow invokes the same `build-evidence.ps1` contract. Therefore a
-successful run must pass the frozen GUI and media smoke tests, mesh filter
-dispatch check, nonnumerical reference harness, reference
+successful run must pass the frozen GUI and media smoke tests, native mesh
+operations, nonnumerical reference harness, reference
 hard-parent-death audit, execution-worker hard-parent-death audit and
 cancel-before-prepare and startup checks, preparation-worker hard-parent-death audit, real
 approval-bound prepared-not-executed worker/controller smoke, exact bundle
@@ -234,23 +234,25 @@ and clean-source boundaries. It then:
 
 1. builds the one-directory bundle;
 2. checks the frozen GUI and image/video encoding and decoding;
-3. checks mesh filter dispatch with `--mesh-filter-worker --help`;
-4. always runs the frozen nonnumerical reference harness through its contained
+3. always runs the frozen nonnumerical reference harness through its contained
    parent controller, requires the exact three-event `stopped_before_prepare`
    lifecycle, and verifies that it created no destination;
-5. hard-exits a real controller immediately after it assigns a suspended frozen
+4. hard-exits a real controller immediately after it assigns a suspended frozen
    reference worker to the Windows kill-on-close Job, then requires that worker
    to terminate within the bounded audit deadline;
-6. repeats the suspended Job/hard-parent-death audit for the real reference
+5. repeats the suspended Job/hard-parent-death audit for the real reference
    execution sibling, then queues cancellation before its request can prepare a
    destination or start the external engine, and tests uncancelled startup;
-7. hard-exits the real preparation controller immediately after assigning the
+6. hard-exits the real preparation controller immediately after assigning the
    suspended frozen preparation sibling to the Job, then requires bounded
    worker termination, zero request delivery, zero destination/private-stage
    mutation, and unchanged authorization inputs;
-8. runs the frozen approval-bound preparation worker through its real parent
+7. runs the frozen approval-bound preparation worker through its real parent
    controller, requires the exact five-event `prepared_not_executed` lifecycle,
    independently reverifies the published run, and confirms no engine started;
+8. checks the [mesh worker](DESKTOP_DISTRIBUTION.md#mesh-worker-checks)
+   with `--mesh-filter-probe`. The installer check repeats these operations
+   from the installed directory.
 9. records the exact source commit, builder/runtime package versions, every
    bundled relative path, byte count, file SHA-256, aggregate byte count, and
    inventory SHA-256;

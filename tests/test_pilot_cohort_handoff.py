@@ -13,6 +13,7 @@ from diffeoforge.desktop.project_setup import DesktopEngine, ProjectSetupRequest
 from diffeoforge.mesh import read_vtk_polydata, sha256_file
 from diffeoforge.reference_calibration import build_reference_calibration_plan
 from diffeoforge.reference_recommendation import recommend_reference_parameters
+from diffeoforge.runs import prepare_run
 
 MESHES = Path(__file__).parents[1] / "examples/synthetic/meshes"
 
@@ -120,6 +121,38 @@ def test_changed_full_cohort_is_rejected(handoff, extra):
         original.subjects[0].unlink()
     with pytest.raises(ConfigurationError, match="subject count differs"):
         validate_input_paths(load_config(path), path)
+
+
+@pytest.mark.parametrize("target", ("seed", "controls"))
+def test_missing_original_does_not_unbind_learned_seed(handoff, target, tmp_path):
+    path, original, template, controls = handoff
+    original.template.unlink()
+    if target == "seed":
+        template.write_bytes(template.read_bytes() + b"\n")
+    else:
+        controls.write_text("1 1 1\n0 0 0\n", encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="seed no longer matches"):
+        validate_input_paths(load_config(path), path)
+    with pytest.raises(ConfigurationError, match="seed no longer matches"):
+        prepare_run(path, output_directory=tmp_path / "runs", run_id="changed")
+    assert not (tmp_path / "runs").exists()
+
+
+def test_separately_staged_subset_retains_verified_learned_seed(handoff, tmp_path):
+    path, original, template, controls = handoff
+    staged = tmp_path / "subset"
+    staged.mkdir()
+    for subject in original.subjects[:2]:
+        (staged / subject.name).write_bytes(subject.read_bytes())
+    config = load_config(path)
+    config["input"]["directory"] = str(staged)
+    inputs = validate_input_paths(config, path)
+    assert inputs.cohort_template is None
+    assert inputs.subjects == tuple(staged / p.name for p in original.subjects[:2])
+    assert (inputs.template, inputs.initial_control_points) == (template, controls)
+    controls.write_text("0 0 0\n2 1 1\n", encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="seed no longer matches"):
+        validate_input_paths(config, path)
 
 
 def test_ordinary_external_template_does_not_exclude_a_named_mesh(handoff):

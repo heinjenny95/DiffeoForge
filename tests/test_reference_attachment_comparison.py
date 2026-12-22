@@ -1,5 +1,6 @@
 """Public synthetic software checks; no optimizer is launched."""
 
+import platform
 from dataclasses import replace
 from pathlib import Path
 
@@ -210,6 +211,16 @@ def _runner(tmp_path, monkeypatch, controller=_CompletedController):
 
 def test_normal_find_fit_compares_then_pauses_reopens_without_duplicate_fits(tmp_path, monkeypatch):
     runner, origin = _runner(tmp_path, monkeypatch)
+
+    def unexpected_query(*_):
+        pytest.fail("Pilot locking and mesh preflight must not query WMI or CPU architecture")
+
+    monkeypatch.setattr(study, "_filter_preflight", None)
+    monkeypatch.setattr(platform, "machine", unexpected_query)
+    if hasattr(platform, "_wmi_query"):
+        # A previous test may have warmed CPython's uname cache already.
+        monkeypatch.setattr(platform, "_uname_cache", None, raising=False)
+        monkeypatch.setattr(platform, "_wmi_query", unexpected_query)
     result = sequence.run_specimen_sequence(runner)
     assert result.attachment_comparison and result.status == "awaiting_review"
     assert len(result.candidates) == 6 and all(c.attempts == 1 for c in result.candidates)

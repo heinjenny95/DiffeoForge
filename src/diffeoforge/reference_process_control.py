@@ -36,6 +36,15 @@ def request_live_cancel(run_directory, *, run_id, config_sha256):
             return False
         receipt = json.loads((root / "logs/backend-control.json").read_text())
         token = (root / "logs/backend-control-token").read_text().strip()
+        journal = root / "events.jsonl"
+        if journal.is_symlink():
+            return False
+        if journal.is_file():
+            latest = json.loads(journal.read_bytes().splitlines()[-1])
+            if (not isinstance(latest, dict) or latest.get("event") != "started"
+                    or latest.get("backend_token_sha256", receipt["token_sha256"])
+                    != receipt["token_sha256"]):
+                return False
         identity = receipt["identity"]
         aliases = {str(root).replace("\\", "/").casefold()}
         windows = PureWindowsPath(root)

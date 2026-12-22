@@ -273,6 +273,11 @@ try {
     if ($networkObservations.Count -ne 0) {
         throw "Installed desktop process opened a sampled network endpoint."
     }
+    $probeOutput = & $Python tools\desktop_bundle_evidence.py probe-mesh-filter $installedRoot
+    if ($LASTEXITCODE -ne 0 -or -not $probeOutput) {
+        throw "Installed mesh filter probe failed."
+    }
+    $meshFilterProbe = $probeOutput | ConvertFrom-Json
     $sentinelAfterSmoke = Get-SentinelRecord -Path $sentinelPath
     $smokeObservation = [ordered]@{
         schema_version = "0.1"
@@ -285,6 +290,7 @@ try {
         network_scope = "desktop_process_only_not_host_wide_isolation"
         network_connection_count = 0
         network_observations = $networkObservations
+        mesh_filter_probe = $meshFilterProbe
         sentinel_after = $sentinelAfterSmoke
     }
     Write-JsonNoBom -Path (Join-Path $evidenceFull "installed-smoke-observation.json") `

@@ -2003,6 +2003,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             self._thread_pool.indicator.bind_loader(loader, label)
         self._approval_checks: dict[str, QCheckBox] = {}
         self._review_buttons: dict[str, QPushButton] = {}
+        self._candidate_state_labels: dict[str, QLabel] = {}
         self._continuation_buttons: dict[str, QPushButton] = {}
         self._continuation_disclosures: dict[str, InfoDisclosure] = {}
         self._final_continuation_button: QPushButton | None = None
@@ -2521,6 +2522,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         clear(self.content_layout)
         self._approval_checks = {}
         self._review_buttons = {}
+        self._candidate_state_labels = {}
         self._continuation_buttons = {}
         self._continuation_disclosures = {}
         self._final_continuation_button = None
@@ -2725,6 +2727,28 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         from diffeoforge.desktop.pilot_shared_steps import reset_steps
 
         reset_steps(self)
+        if self._snapshot.status == "preparation_pending":
+            choice = self._snapshot.selected_candidate_ids[stage.stage_id]
+            for control in (
+                self.pilot_tools, self.selection_combo, self.start_button, self.review_next_button,
+                self.collect_evidence_button, self.use_provisional_button,
+                self.compare_options_button,
+                self.retry_screens_button, self.pilot_assistant_button, self.progress,
+            ):
+                self._guided_hidden_visibility[control] = not control.isHidden()
+                control.hide()
+            self.pilot_details.setText(f"Stage {stage.order}\nSaved choice\n{choice}")
+            self.status.setText(
+                f"Preparation stopped after stage {stage.order}. Resume with the saved choice "
+                f"{choice}. This verifies the completed work and prepares stage {stage.order + 1} "
+                "without starting a fit."
+            )
+            self.advance_button.setText("Resume stage preparation")
+            self.advance_button.setToolTip("Only the recorded choice can be used.")
+            self.advance_button.setEnabled(not running)
+            self.advance_button.show()
+            _set_action_emphasis(self.advance_button, True)
+            return
         from diffeoforge.reference_guided_pilot import record as guided_record
 
         stages_completed = sum(c.status == "completed" for c in self._snapshot.candidates)
@@ -3216,7 +3240,6 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
 
             method_result = recommendation(self._snapshot)
             shortlist = set(method_result["best_candidates"].values())
-        self._candidate_state_labels = {}
         indexed_candidates = list(enumerate(self._snapshot.candidates, start=1))
         if method_comparison:
             indexed_candidates.sort(key=lambda pair: (
@@ -4693,6 +4716,11 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
     ) -> None:
         if self._restoring_search or self._view_loading or self._review_saving:
             raise ValueError("Wait until the saved search has finished loading")
+        resuming = self._snapshot.status == "preparation_pending"
+        if resuming and stage_selection_id != self._snapshot.selected_candidate_ids[
+            self._snapshot.current_stage.stage_id
+        ]:
+            raise ValueError("Resume the recorded stage preparation before starting a fit")
         runner = ReferenceCalibrationStudyRunner(self.study_directory)
         runner.pause_after_first_adaptive_stage = True
         runner.adaptive_continuation = adaptive_continuation
@@ -4749,7 +4777,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 if adaptive is None
                 else adaptive
             ),
-            visual_approvals={
+            visual_approvals={} if resuming else {
                 key: value
                 for key, value in self._visual_approvals().items()
                 if key in {c.candidate_id for c in self._snapshot.candidates}
@@ -4793,14 +4821,17 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self.selection_combo.setEnabled(False)
         self.start_button.setEnabled(False)
         _set_action_emphasis(self.start_button, False)
-        cancellable = finish_candidate_id is None and (guided_action is None or bool(shared_run))
+        cancellable = (not resuming and finish_candidate_id is None
+                       and (guided_action is None or bool(shared_run)))
         self.cancel_button.setEnabled(cancellable)
         self.cancel_button.setVisible(cancellable)
         self.cancel_button.setObjectName("danger")
         self.cancel_button.style().unpolish(self.cancel_button)
         self.cancel_button.style().polish(self.cancel_button)
         self.status.setText(
-            "Verifying saved pilot and preparing full atlas setup… No atlas starts now."
+            "Verifying the recorded choice and preparing the next stage… No fit starts."
+            if resuming
+            else "Verifying saved pilot and preparing full atlas setup… No atlas starts now."
             if finish_candidate_id
             else f"Preparing {shared_run['request']['target_count']:,} shared controls…"
             if shared_run
@@ -5570,6 +5601,10 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         if self._snapshot.status == "completed":
             self.accept()
             return
+        if self._snapshot.status == "preparation_pending":
+            choice = self._snapshot.selected_candidate_ids[self._snapshot.current_stage.stage_id]
+            self._start_pilot(adaptive=False, stage_selection_id=choice)
+            return
         selected = self.selection_combo.currentData()
         if selected is None:
             QMessageBox.warning(
@@ -6118,6 +6153,12 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             if not record_review and not dialog.keep_as_plan_b and guided_decision is None:
                 return
             review = candidate_review_payload(dialog, candidate.candidate_id)
+            if record_review:
+                # The inspected fit may belong to a saved parent or a screening child.
+                # Do not use the foreground study or a fresh read from the save worker.
+                review["expected_revision"] = reviewed_snapshot.visual_review_revisions.get(
+                    candidate.candidate_id
+                )
             keep = dialog.keep_as_plan_b
             origin = self.study_directory
             correction = None
@@ -6126,13 +6167,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                     and not review["approved"] and not keep and not screen_parent):
                 correction = (correction_ref, review["problem_regions"][correction_ref["target"]])
 
-            def save():
-                if key[0] == "completed-stage":
-                    from diffeoforge.pilot_completed_review import save as save_completed
-
-                    if not record_review or guided_decision or preference or keep:
-                        raise ValueError("Choose a visual decision for the completed fit.")
-                    return save_completed(origin, key[2], review)
+            def save_feedback_and_preference():
                 if guided_decision is not None:
                     from diffeoforge.guided_feedback import save_feedback
 
@@ -6141,10 +6176,28 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                     from diffeoforge.reference_fit_preferences import save_inspection_preference
 
                     save_inspection_preference(root, preference)
-                if keep:
-                    return None
-                saved = (record_reference_calibration_candidate_review(root, **review)
-                         if record_review else load_reference_calibration_study(root))
+
+            def save():
+                if key[0] == "completed-stage":
+                    from diffeoforge.pilot_completed_review import save as save_completed
+
+                    if not record_review or guided_decision or preference or keep:
+                        raise ValueError("Choose a visual decision for the completed fit.")
+                    return save_completed(origin, key[2], review)
+                if keep or not record_review:
+                    save_feedback_and_preference()
+                    if keep:
+                        return None
+                    saved = load_reference_calibration_study(root)
+                else:
+                    # Check the displayed revision under the writer lock before
+                    # recording any feedback associated with this decision.
+                    before_publish = (save_feedback_and_preference
+                                      if guided_decision is not None or preference is not None
+                                      else None)
+                    saved = record_reference_calibration_candidate_review(
+                        root, before_publish=before_publish, **review
+                    )
                 if correction:
                     from diffeoforge.desktop.pilot_correction_shortcut import select_reviewed_fit
 

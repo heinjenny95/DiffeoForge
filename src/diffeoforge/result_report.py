@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import csv
+import hashlib
 import json
-import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -18,26 +17,11 @@ from diffeoforge.config import ConfigurationError
 from diffeoforge.mesh import sha256_file
 from diffeoforge.reference_atlas_stop import atlas_iteration_limit
 from diffeoforge.reference_morphospace_history import read_history_seed
-from diffeoforge.runs import run_status
+from diffeoforge.runs import ConvergenceRow, run_status, verified_terminal_convergence
+from diffeoforge.runs import _load_convergence as _load_convergence
 
 _REPORT_MARKER = '<meta name="generator" content="DiffeoForge result report">'
 _TERMINAL_STATES = {"completed", "failed", "interrupted"}
-_CONVERGENCE_COLUMNS = (
-    "iteration",
-    "log_likelihood",
-    "attachment",
-    "regularity",
-)
-
-
-@dataclass(frozen=True)
-class ConvergenceRow:
-    """One objective observation parsed from a completed run."""
-
-    iteration: int
-    log_likelihood: float
-    attachment: float
-    regularity: float
 
 
 @dataclass(frozen=True)
@@ -59,6 +43,8 @@ class RunReport:
     events: tuple[Mapping[str, Any], ...]
     inventory: tuple[Mapping[str, Any], ...]
     convergence: tuple[ConvergenceRow, ...]
+    convergence_file_hashes: Mapping[str, str]
+    convergence_limitations: tuple[str, ...]
     checks: tuple[EvidenceCheck, ...]
     notices: tuple[str, ...]
 
@@ -265,44 +251,26 @@ def _check_output_artifact_integrity(
     )
 
 
-def _load_convergence(path: Path) -> tuple[ConvergenceRow, ...]:
-    if not path.is_file():
-        return ()
-    rows: list[ConvergenceRow] = []
+def verified_terminal_log(report: RunReport) -> str:
+    """Keep stop classification tied to the same bytes as the verified objective rows."""
+    path = report.run_directory / "logs/deformetrica.log"
+    csv_path = report.run_directory / "logs/convergence.csv"
+    if path.parent.is_symlink() or any(
+        p.is_symlink() or not p.is_file() for p in (path, csv_path)
+    ):
+        raise ConfigurationError("Convergence files are missing or symbolic.")
     try:
-        with path.open("r", encoding="utf-8", newline="") as handle:
-            reader = csv.DictReader(handle)
-            if reader.fieldnames is None or not set(_CONVERGENCE_COLUMNS).issubset(
-                reader.fieldnames
-            ):
-                raise ConfigurationError(
-                    "Convergence CSV is missing one or more required columns: "
-                    + ", ".join(_CONVERGENCE_COLUMNS)
-                )
-            for line_number, value in enumerate(reader, start=2):
-                try:
-                    row = ConvergenceRow(
-                        iteration=int(value["iteration"]),
-                        log_likelihood=float(value["log_likelihood"]),
-                        attachment=float(value["attachment"]),
-                        regularity=float(value["regularity"]),
-                    )
-                except (TypeError, ValueError) as error:
-                    raise ConfigurationError(
-                        f"Invalid convergence value in CSV line {line_number}: {path}"
-                    ) from error
-                if row.iteration < 0 or not all(
-                    math.isfinite(number)
-                    for number in (row.log_likelihood, row.attachment, row.regularity)
-                ):
-                    raise ConfigurationError(
-                        f"Non-finite or negative-iteration convergence value in line "
-                        f"{line_number}: {path}"
-                    )
-                rows.append(row)
+        data = path.read_bytes()
+        csv_digest = sha256_file(csv_path)
     except OSError as error:
-        raise ConfigurationError(f"Could not read convergence CSV: {path}: {error}") from error
-    return tuple(rows)
+        raise ConfigurationError(f"Could not read convergence evidence: {error}") from error
+    hashes = report.convergence_file_hashes
+    if (
+        hashlib.sha256(data).hexdigest() != hashes.get("logs/deformetrica.log")
+        or csv_digest != hashes.get("logs/convergence.csv")
+    ):
+        raise ConfigurationError("Convergence evidence changed after report verification.")
+    return data.decode("utf-8", errors="replace")
 
 
 def collect_run_report(run_directory: Path | str) -> RunReport:
@@ -326,18 +294,27 @@ def collect_run_report(run_directory: Path | str) -> RunReport:
     events = _load_events(run_path / "events.jsonl")
     inventory, inventory_digest_check = _load_inventory(run_path, result)
     output_artifact_check = _check_output_artifact_integrity(run_path, inventory)
-    convergence = _load_convergence(run_path / "logs" / "convergence.csv")
+    convergence, hashes, limitations = verified_terminal_convergence(run_path, result)
 
     outputs = result["outputs"]
     recorded_count = outputs.get("file_count")
     recorded_bytes = outputs.get("total_bytes")
     actual_bytes = sum(int(record["bytes"]) for record in inventory)
     inventory_summary_matches = recorded_count == len(inventory) and recorded_bytes == actual_bytes
-    recorded_rows = result.get("convergence_rows")
-    convergence_count_matches = recorded_rows == len(convergence)
     lifecycle_matches = events[-1].get("event") == result.get("status") and events[-1].get(
         "return_code"
     ) == result.get("return_code")
+    if limitations:
+        convergence_check = EvidenceCheck(
+            "Convergence row count", "pass", "Parsed row count matches result.json."
+        )
+    else:
+        convergence_check = EvidenceCheck(
+            "Convergence evidence",
+            "pass",
+            "The convergence files match their terminal hashes and the CSV agrees with "
+            "the retained log." if hashes else "No log or CSV was recorded.",
+        )
     checks = (
         EvidenceCheck(
             "Prepared manifest digest",
@@ -364,18 +341,10 @@ def collect_run_report(run_directory: Path | str) -> RunReport:
                 else "File count or total bytes differs from result.json."
             ),
         ),
-        EvidenceCheck(
-            "Convergence row count",
-            "pass" if convergence_count_matches else "fail",
-            (
-                "Parsed rows match result.json."
-                if convergence_count_matches
-                else "Parsed rows differ from result.json."
-            ),
-        ),
+        convergence_check,
     )
 
-    notices: list[str] = []
+    notices = list(limitations)
     if result["status"] == "failed":
         error_detail = result.get("execution_error") or f"return code {result.get('return_code')}"
         notices.append(f"The numerical backend failed: {error_detail}.")
@@ -424,12 +393,6 @@ def collect_run_report(run_directory: Path | str) -> RunReport:
             "interpreting this run."
         )
     else:
-        iterations = [row.iteration for row in convergence]
-        if any(
-            current <= previous
-            for previous, current in zip(iterations, iterations[1:], strict=False)
-        ):
-            notices.append("Convergence iterations are not strictly increasing.")
         decreases = sum(
             current.log_likelihood < previous.log_likelihood
             for previous, current in zip(convergence, convergence[1:], strict=False)
@@ -453,6 +416,8 @@ def collect_run_report(run_directory: Path | str) -> RunReport:
         events=events,
         inventory=inventory,
         convergence=convergence,
+        convergence_file_hashes=hashes,
+        convergence_limitations=limitations,
         checks=checks,
         notices=tuple(notices),
     )

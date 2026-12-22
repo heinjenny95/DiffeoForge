@@ -128,6 +128,111 @@ def test_changed_seed_and_full_cohort_refused_before_run_publication(preserved):
     assert not (target.parent / "runs/changed").exists()
 
 
+def _saved_preserved_config(preserved):
+    config, path, _, _, inputs = preserved
+    target = path.with_name("preserved.yaml")
+    target.write_text(yaml.safe_dump(config), encoding="utf-8")
+    inputs.template.unlink()
+    return target, validate_input_paths(config, target)
+
+
+@pytest.mark.parametrize("role", ("controls", "reordered", "momenta", "template"))
+def test_missing_original_preserved_pilot_rejects_replaced_basis(preserved, role, tmp_path):
+    target, inputs = _saved_preserved_config(preserved)
+    if role == "momenta":
+        rows = read_deformetrica_momenta(inputs.initial_momenta)
+        rows[0, 0, 0] += 1
+        inputs.initial_momenta.unlink()
+        _write_momenta(inputs.initial_momenta, rows)
+    elif role == "template":
+        inputs.template.write_bytes(inputs.template.read_bytes() + b"\n")
+    else:
+        controls = "1 1 1\n0 0 0\n" if role == "reordered" else "0 0 0\n2 1 1\n"
+        inputs.initial_control_points.write_text(controls, encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="seed no longer matches|momenta"):
+        prepare_run(target, run_id="changed", output_directory=tmp_path / "runs")
+    assert not (tmp_path / "runs").exists()
+
+
+@pytest.mark.parametrize("role", ("initial_control_points", "initial_momenta"))
+@pytest.mark.parametrize("when", ("before", "after", "staged"))
+def test_preserved_seed_changes_during_copy_leave_no_publication(
+    preserved, role, when, monkeypatch, tmp_path,
+):
+    from diffeoforge import runs
+
+    target, inputs = _saved_preserved_config(preserved)
+    source_to_change = getattr(inputs, role)
+    copy = runs._copy_and_verify
+
+    def copy_and_change(source, destination, expected_hash):
+        if when == "before" and source == inputs.template:
+            source_to_change.write_bytes(source_to_change.read_bytes() + b"\n")
+        copy(source, destination, expected_hash)
+        if when != "before" and source == source_to_change:
+            changed = destination if when == "staged" else source
+            changed.write_bytes(changed.read_bytes() + b"\n")
+
+    monkeypatch.setattr(runs, "_copy_and_verify", copy_and_change)
+    output = tmp_path / "runs"
+    with pytest.raises(ConfigurationError, match="hash mismatch|seed|momenta"):
+        prepare_run(target, run_id="changed", output_directory=output)
+    assert not list(output.iterdir())
+
+
+def test_missing_original_preserved_pilot_rejects_reordered_pilot_indices(preserved):
+    target, _ = _saved_preserved_config(preserved)
+    config = load_config(target)
+    initialization(config)["pilot_indices"].reverse()
+    with pytest.raises(ConfigurationError, match="subject identities changed"):
+        validate_input_paths(config, target)
+
+
+def test_preserved_model_change_after_copy_blocks_publication(preserved, tmp_path, monkeypatch):
+    from diffeoforge import runs
+
+    target, _ = _saved_preserved_config(preserved)
+    copy = runs.shutil.copy2
+
+    def copy_and_change(source, destination):
+        copy(source, destination)
+        if source == target:
+            config = load_config(target)
+            config["model"]["deformation"]["kernel_width"] *= 2
+            target.write_text(yaml.safe_dump(config), encoding="utf-8")
+
+    monkeypatch.setattr(runs.shutil, "copy2", copy_and_change)
+    output = tmp_path / "runs"
+    with pytest.raises(ConfigurationError, match="configuration changed"):
+        prepare_run(target, run_id="changed", output_directory=output)
+    assert not list(output.iterdir())
+
+
+@pytest.mark.parametrize("defect", ("controls", "model", "subjects"))
+def test_preserved_handoff_verifies_staged_evidence_without_source(preserved, tmp_path, defect):
+    target, inputs = _saved_preserved_config(preserved)
+    run = prepare_run(target, run_id="prepared", output_directory=tmp_path / "runs")
+    for path in (target, inputs.template, inputs.initial_control_points, inputs.initial_momenta):
+        path.unlink()
+    manifest = verify_prepared_run(run)
+    if defect == "controls":
+        # Reproduce an older preparation which inventoried the replacement controls.
+        record = next(item for item in manifest["protected_artifacts"]
+                      if item["path"].startswith("input/control-points/"))
+        controls = run / record["path"]
+        controls.write_bytes(controls.read_bytes().replace(b"1 1 1", b"2 1 1"))
+        record["sha256"] = sha256_file(controls)
+    elif defect == "model":
+        manifest["effective_config"]["model"]["deformation"]["kernel_width"] *= 2
+    else:
+        manifest["inputs"][1:] = reversed(manifest["inputs"][1:])
+    path = run / "manifest.json"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    (run / "manifest.sha256").write_text(f"{sha256_file(path)}  manifest.json\n")
+    with pytest.raises(ConfigurationError, match="seed|subject identities"):
+        verify_prepared_run(run)
+
+
 @pytest.fixture
 def early(preserved, tmp_path, monkeypatch):
     config, _, _, _, inputs = preserved

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import pickle
 import sys
@@ -11,7 +12,7 @@ import pytest
 import yaml
 
 import diffeoforge.runs as runs
-from diffeoforge.backends import CommandSpec
+from diffeoforge.backends import CommandSpec, build_command
 from diffeoforge.config import ConfigurationError
 from diffeoforge.mesh import sha256_file
 from diffeoforge.reference_atlas_stop import (
@@ -216,13 +217,28 @@ def test_preparation_rejects_stale_preflight_before_creating_a_run(tmp_path, cha
 
 
 def abandon_prepared_run(run_directory: Path, *, checkpoint: bytes | None = None) -> None:
+    # Windows pilot setup can choose WSL. Model the supervisor's shutdown
+    # before the synthetic driver disappears, independently of live WSL jobs.
+    manifest = json.loads((run_directory / "manifest.json").read_bytes())
+    command = build_command(manifest["effective_config"], run_directory).as_manifest()
+    launch = {}
+    if "engine/backend_control.py" in command["argv"]:
+        token = "c" * 64
+        digest = hashlib.sha256(token.encode("ascii")).hexdigest()
+        launch["backend_token_sha256"] = digest
+        (run_directory / "logs/backend-control-token").write_text(token, encoding="ascii")
+        (run_directory / "logs/backend-control.json").write_text(json.dumps({
+            "state": "completed", "session_empty": True,
+            "token_sha256": digest, "boot_id": "synthetic", "identity": {"start_ticks": 1},
+        }), encoding="utf-8")
     with (run_directory / "events.jsonl").open("a", encoding="utf-8", newline="\n") as handle:
         handle.write(
             json.dumps(
                 {
                     "timestamp": "2026-07-15T10:00:00Z",
                     "event": "started",
-                    "command": {
+                    **launch,
+                    "command": command if launch else {
                         "argv": ["deformetrica", "estimate"],
                         "working_directory": str(run_directory),
                         "environment": {"MKL_CBWR": "COMPATIBLE"},

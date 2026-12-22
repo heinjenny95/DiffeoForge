@@ -1,0 +1,28 @@
+DiffeoForge desktop mesh filters
+
+The isolated mesh worker uses PyMeshLab 2025.7.post1, a Python interface to
+MeshLab by Alessandro Muntoni and Paolo Cignoni, Visual Computing Lab,
+ISTI-CNR. PyMeshLab declares GPL3. The distribution metadata includes the
+upstream LICENSE. The package also carries the GNU GPL version 3 text in
+third-party/licenses/GPL-3.0-or-later.txt.
+
+Source and build information
+https://github.com/cnr-isti-vclab/PyMeshLab
+https://github.com/cnr-isti-vclab/meshlab
+https://pypi.org/project/pymeshlab/2025.7.post1/
+
+The worker ships the sampling, selection and meshing plugins with native
+dependencies including Qt 5 and GLEW. The desktop uses PySide6 and Qt 6.
+Windows also uses the Microsoft runtime. macOS includes the wheel's OpenMP
+runtime and architecture-specific library dependencies.
+
+Before redistribution, match the exact binary inventory to its source and
+license records. Review the applicable GPLv3 section 6 source delivery method,
+Qt licensing and replacement rights, plugin and library notices, and any
+Microsoft runtime redistribution terms. Preserve corresponding sources and
+build instructions for the components covered by those obligations.
+This notice and the automated software inventory do not grant release approval.
+
+https://github.com/cnr-isti-vclab/PyMeshLab/blob/main/LICENSE
+https://www.qt.io/licensing/open-source-lgpl-obligations
+https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution

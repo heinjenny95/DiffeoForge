@@ -26,6 +26,69 @@ from diffeoforge.scientific_report import (  # noqa: E402
 FIXED_TIME = "2026-08-30T12:00:00+00:00"
 
 
+@pytest.mark.parametrize(
+    "case,expected",
+    [
+        ("pass", "supported"),
+        ("reordered", "supported"),
+        ("missing", "partial"),
+        ("unreviewed", "partial"),
+        ("fail", "not_supported"),
+        ("uncertain", "partial"),
+        ("substituted", "unknown subject"),
+        ("extra", "unknown subject"),
+        ("duplicate", "duplicate subject"),
+    ],
+)
+def test_explicit_decisions_are_matched_to_verified_subjects(
+    tmp_path: Path, case: str, expected: str,
+) -> None:
+    run = _reference_run_with_pca(tmp_path, created_at=FIXED_TIME)
+    atlas = collect_scientific_atlas_report(run)
+    rows = [{"subject_name": s.subject, "decision": "pass"} for s in atlas.subjects]
+    if case == "reordered":
+        rows.reverse()
+    elif case == "missing":
+        rows.pop()
+    elif case == "substituted":
+        rows[-1]["subject_name"] = "foreign"
+    elif case == "extra":
+        rows.append({"subject_name": "foreign", "decision": "pass"})
+    elif case == "duplicate":
+        rows[-1] = rows[0]
+    else:
+        rows[-1]["decision"] = case
+    path = tmp_path / "decisions.json"
+    path.write_text(
+        json.dumps({
+            "source": atlas.review.registration_source,
+            "distance_definition": atlas.review.registration_qc_definition,
+            "subjects": rows,
+        }),
+        encoding="utf-8",
+    )
+    if case in {"substituted", "extra", "duplicate"}:
+        with pytest.raises(ScientificReportError, match=expected):
+            collect_scientific_atlas_report(run, decision_review=path)
+        if case == "substituted":
+            output = tmp_path / "report"
+            assert main([
+                "scientific-report", str(run), "--decision-review", str(path),
+                "--output", str(output),
+            ]) == 2
+            assert not output.exists()
+        return
+    report = collect_scientific_atlas_report(run, decision_review=path)
+    claim = next(c for c in report.claims if c.claim_id == "registration_quality")
+    assert claim.status == expected
+    qc = report.as_manifest()["registration_qc"]
+    missing = int(case in {"missing", "unreviewed"})
+    assert qc["unreviewed_count"] == missing
+    assert qc["researcher_reviewed_count"] == len(atlas.subjects) - missing
+    if missing:
+        assert report.subjects[-1].researcher_decision == "unreviewed"
+
+
 def test_scientific_report_is_bounded_complete_and_source_verified(tmp_path: Path) -> None:
     from diffeoforge.atlas_surface_qc import definition
     from diffeoforge.desktop.atlas_qc import SURFACE_COLUMNS, SURFACE_LABEL
@@ -111,7 +174,48 @@ def test_scientific_report_preserves_historical_atlas_screen(tmp_path: Path) -> 
         "subjects": [],
     }), encoding="utf-8")
     with pytest.raises(ScientificReportError, match="different atlas evidence"):
-        _load_decisions(legacy, mixed)
+        _load_decisions(legacy, mixed, expected_subjects={s.subject for s in report.subjects})
+
+
+def test_verification_replays_v01_qc_and_rejects_relabelled_residual(tmp_path: Path) -> None:
+    from diffeoforge.desktop.reference_result_review import (
+        review_reference_result,
+        save_registration_qc_draft,
+    )
+    from diffeoforge.mesh import sha256_file
+    from diffeoforge.scientific_report import SCIENTIFIC_REPORT_MANIFEST, SCIENTIFIC_REPORT_SIDECAR
+
+    run = _reference_run_with_pca(tmp_path, created_at=FIXED_TIME)
+    legacy = review_reference_result(run, create_pca_if_missing=False, legacy_qc=True)
+    save_registration_qc_draft(legacy, {})
+    report = collect_scientific_atlas_report(run, created_at=FIXED_TIME)
+    root = write_scientific_atlas_report(report, tmp_path / "v01").directory
+    path = root / SCIENTIFIC_REPORT_JSON
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["report_version"] = "0.1"
+    qc = payload["registration_qc"]
+    qc["metric"] = "symmetric nearest-vertex residual p95"
+    del qc["distance_definition"], qc["review_required_count"]
+    for row in qc["subjects"]:
+        del row["review_required"]
+    manifest_path = root / SCIENTIFIC_REPORT_MANIFEST
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["artifact_version"] = "0.1"
+    del manifest["source"]["distance_definition"]
+
+    def write_fixture():
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        item = next(row for row in manifest["artifacts"] if row["path"] == path.name)
+        item.update(bytes=path.stat().st_size, sha256=sha256_file(path))
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        (root / SCIENTIFIC_REPORT_SIDECAR).write_text(sha256_file(manifest_path), encoding="ascii")
+
+    write_fixture()
+    assert verify_scientific_atlas_report(root).directory == root
+    qc["subjects"][0]["residual"] += 1
+    write_fixture()
+    with pytest.raises(ScientificReportError, match="claims or evidence differ"):
+        verify_scientific_atlas_report(root)
 
 
 def test_scientific_report_refuses_overwrite_and_detects_tampering(tmp_path: Path) -> None:
@@ -194,6 +298,10 @@ def test_publication_uses_reviewed_reference_cohort_and_preserves_legacy_report(
     assert method["pca_subject_count"] == len(all_names) - 1
     assert method["qc_cohort"]["excluded_subjects"] == [excluded]
     assert uncertain in method["qc_cohort"]["included_subjects"]
+    assert next(
+        c["status"] for c in payload["claim_matrix"] if c["claim_id"] == "registration_quality"
+    ) == "not_supported"
+    assert payload["registration_qc"]["subject_count"] == len(all_names)
     projected = destination / "tables-and-evidence" / "pca-scores.csv"
     assert projected.read_bytes() == selected.artifact("pca-scores").path.read_bytes()
     assert publication.manifest["source"]["analysis_manifest_sha256"] == (

@@ -52,6 +52,31 @@ def test_review_survives_reload_and_can_be_replaced_without_solving(tmp_path, mo
         assert review.status(edited, ID, ref) is None
 
 
+def test_preview_after_input_check_requires_a_new_decision_once(tmp_path, monkeypatch):
+    snapshot = run_batch(initial(tmp_path), monkeypatch)
+    names = tuple(s.filename for s in snapshot.plan.selected_pilot_subjects)
+    decision = dict(candidate_id=ID, approved=False, reviewed_subjects=names,
+                    display_scopes={name: "preview" for name in names},
+                    subject_decisions={name: "fail" for name in names})
+    root = snapshot.study_directory
+    save = study.record_reference_calibration_candidate_review
+    initial_review = save(root, **decision)
+    ref = feedback.reference(initial_review, ID)
+    goal = dict(review.offer(initial_review, ID, ref),
+                decision="needs_correction", display_scope="preview")
+    checked = submit(initial_review, goal)
+    assert review.status(checked, ID, ref) == "needs_correction"
+    with pytest.raises(study.CandidateReviewConflict):
+        save(root, **decision, expected_revision=initial_review.visual_review_revisions[ID])
+    stale = dict(review.offer(checked, ID, ref), decision="aligned", display_scope="original")
+    fresh = save(root, **decision, expected_revision=checked.visual_review_revisions[ID])
+    assert review.status(fresh, ID, ref) is None
+    with pytest.raises(ValueError, match="changed"):
+        submit(checked, stale)
+    assert save(root, **decision) == fresh
+    assert len(study._read_review_journal(root)) == 2
+
+
 @pytest.mark.parametrize("action", ["aligned", "needs_correction", None])
 def test_inspection_requires_settled_visible_overlay_and_explicit_choice(tmp_path, action):
     from PySide6.QtCore import QTimer

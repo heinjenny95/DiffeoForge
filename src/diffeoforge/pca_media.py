@@ -15,6 +15,7 @@ import shutil
 import threading
 import uuid
 import zipfile
+from itertools import combinations
 from pathlib import Path
 
 import numpy as np
@@ -33,7 +34,7 @@ from diffeoforge.reference_pca_deformations import (
 )
 from diffeoforge.runs import publish_directory_exclusive
 
-MEDIA_VERSION = "4"
+MEDIA_VERSION = "5"
 
 
 class MediaCancelled(RuntimeError):
@@ -59,7 +60,8 @@ def verify_media(directory: Path, *, source_run: Path | None = None) -> dict:
     if (directory / "media.sha256").read_text().strip() != sha256_file(manifest):
         raise ValueError("PCA media manifest differs")
     data = json.loads(manifest.read_text(encoding="utf-8"))
-    if data.get("version") not in {"2", "3", MEDIA_VERSION} or data.get("status") != "complete":
+    if (data.get("version") not in {"2", "3", "4", MEDIA_VERSION}
+            or data.get("status") != "complete"):
         raise ValueError("Unsupported or incomplete PCA media")
     if source_run is not None and Path(data["source_run"]).resolve() != source_run.resolve():
         raise ValueError("PCA media belongs to another result")
@@ -268,6 +270,7 @@ def _render_media(
         point_normals,
         points,
         read_mesh,
+        topology,
         with_points,
     )
 
@@ -278,7 +281,7 @@ def _render_media(
     phase("Preparing corresponding display surfaces")
     mean_record = next(r for r in endpoints if r["role"] == "mean")
     mean_mesh = read_mesh(mean_record["path"])
-    mean, topology = points(mean_mesh), faces(mean_mesh).copy()
+    mean, mean_topology = points(mean_mesh), topology(mean_mesh)
     proxy, ids = display_proxy(mean_mesh)
     normal = point_normals(mean_mesh)
     axis_values = {}
@@ -286,11 +289,9 @@ def _render_media(
     bounds = [mean_mesh.GetBounds()]
     for record in endpoints:
         mesh = read_mesh(record["path"])
-        if not np.array_equal(faces(mesh), topology):
+        if not mean_topology.matches(topology(mesh)):
             raise ValueError("Native axis topology differs from mean")
         value = points(mesh)
-        if value.shape != mean.shape:
-            raise ValueError("Native axis vertex count differs")
         difference = value - mean
         limits = max(limits, float(np.linalg.norm(difference, axis=1).max()))
         if record["role"] != "mean":
@@ -314,7 +315,7 @@ def _render_media(
     anchors.update({(pc, "mean"): mean[ids] for pc in components})
     if sample_source is None:
         origin = read_mesh(endpoint_root / "source/estimated-template.vtk")
-        if not np.array_equal(faces(origin), topology):
+        if not mean_topology.matches(topology(origin)):
             raise ValueError("PC sample source topology differs from full native anchors")
         samples, observed = native_axis_samples(
             root / "native-display-samples",
@@ -338,13 +339,14 @@ def _render_media(
             )
         ):
             raise ValueError("Saved display samples do not match the rendering basis")
+        proxy_topology = topology(proxy)
         values = []
         for index in range(len(components) * 17):
             phase("Reading saved PC-path display samples")
             mesh = read_mesh(
                 sample_source / f"native-display-samples/output/Shooting_{index}__endpoint.vtk"
             )
-            if not np.array_equal(faces(mesh), faces(proxy)):
+            if not proxy_topology.matches(topology(mesh)):
                 raise ValueError("Saved PC-path sample topology differs")
             values.append(points(mesh))
         samples = np.asarray(values).reshape(len(components), 17, len(ids), 3)
@@ -364,7 +366,7 @@ def _render_media(
                 mesh = read_mesh(sample_source / (
                     f"native-display-samples/output/Shooting_{item['output_index']}__endpoint.vtk"
                 ))
-                if not np.array_equal(faces(mesh), faces(proxy)):
+                if not proxy_topology.matches(topology(mesh)):
                     raise ValueError("Saved observed PC sample topology differs")
                 observed[item["pc"], item["side"]] = points(mesh)
     limits = max(limits, float(np.linalg.norm(samples - mean[ids], axis=-1).max()))
@@ -504,7 +506,7 @@ def _render_media(
         for i, record in enumerate(reconstructions):
             phase(f"Preparing specimen {i + 1}/{len(reconstructions)}")
             mesh = read_mesh(record["path"])
-            if not np.array_equal(faces(mesh), topology):
+            if not mean_topology.matches(topology(mesh)):
                 raise ValueError("Reconstruction topology differs from the reference basis")
             meshes.append(points(mesh)[ids])
             specimen_bounds.append(mesh.GetBounds())
@@ -595,7 +597,9 @@ def _render_media(
             finally:
                 reader.close()
             video_files.append((f"PC{pc} · −2 SD → Mean → +2 SD", path.name))
-        _write_gallery(gallery, image_files, video_files, pca)
+        # Keep the presentation archive scoped to the same PC1–PC3 score
+        # columns checked by the saved-view renderer.
+        _write_gallery(gallery, image_files, video_files, pca, max_columns=3)
         if rotation is not None:
             (gallery / "mesh-view.json").write_text(
                 json.dumps(
@@ -615,7 +619,36 @@ def _render_media(
         renderer.close()
 
 
-def _write_gallery(gallery, images, videos, pca):
+def _gallery_axes(pca, scores, ratios):
+    """Offer only informative saved dimensions. Never amplify numerical noise."""
+    if not scores.size:
+        return "", "No PCA scores were saved for this gallery."
+    zero = set(getattr(pca, "zero_variance_components", ()))
+    rank = getattr(pca, "numerical_rank", scores.shape[1])
+    columns = range(scores.shape[1])
+    varying = [
+        i for i in columns
+        if i < rank and i not in zero and ratios[i] > 0 and np.ptp(scores[:, i]) > 0
+    ]
+    choices = combinations(varying, min(2, len(varying))) if varying else ()
+    options = "".join(
+        f'<option value="{",".join(map(str, pair))}">'
+        + " / ".join(f"PC{i + 1}" for i in pair) + "</option>"
+        for pair in choices
+    )
+    notices = []
+    if len(varying) == 1:
+        notices.append("One varying component is shown on a single axis.")
+    omitted = [f"PC{i + 1}" for i in columns if i not in varying]
+    if omitted:
+        notices.append(
+            f"Components with zero variance at numerical precision are omitted "
+            f"({', '.join(omitted)})."
+        )
+    return options, " ".join(notices)
+
+
+def _write_gallery(gallery, images, videos, pca, *, max_columns=None):
     sections = [
         '<section><h2>Mesh PCA</h2><iframe title="Mesh PCA" src="mesh-pca.html" '
         'style="border:0;width:100%;height:780px"></iframe></section>'
@@ -659,6 +692,11 @@ if(Math.abs(v.currentTime-movies[0].currentTime)>.12)v.currentTime=movies[0].cur
     (gallery / "index.html").write_text(
         text + comparison + "".join(sections) + video_script, encoding="utf-8"
     )
+    scores = pca.scores[:, :max_columns]
+    ratios = pca.explained_variance_ratio[: scores.shape[1]]
+    if ratios.shape != (scores.shape[1],):
+        raise ValueError("Gallery scores must have matching variance labels")
+    options, notice = _gallery_axes(pca, scores, ratios)
     items = [
         {
             "id": i + 1,
@@ -669,41 +707,61 @@ if(Math.abs(v.currentTime-movies[0].currentTime)>.12)v.currentTime=movies[0].cur
             "image": "data:image/png;base64,"
             + base64.b64encode((gallery / "thumbnails" / f"{i + 1}.png").read_bytes()).decode(),
         }
-        for i, row in enumerate(pca.scores[:, :3])
+        for i, row in enumerate(scores)
     ]
     (gallery / "mesh-pca.json").write_text(json.dumps(items, allow_nan=False), encoding="utf-8")
     # The offline document embeds images/data; no network, paths or identity key.
     script = r"""<!doctype html><meta charset="utf-8"><title>Mesh PCA</title>
 <style>body{font:15px system-ui;color:#243c47;margin:8px}canvas{width:100%;height:680px;
 touch-action:none;cursor:grab}button,select,input{margin:0 12px 8px 0}</style>
-<select id="axes"><option value="0,1">PC1 / PC2</option>
-<option value="0,2">PC1 / PC3</option>
-<option value="1,2">PC2 / PC3</option></select>
+<div role="status">NOTICE</div>
+<div VISIBILITY>
+<label>Axes <select id="axes">OPTIONS</select></label>
 <label>Mesh size <input id="size" type="range" min="25" max="140" value="72"></label>
-<button id="reset">Reset</button><canvas id="plot" width="1200" height="680"></canvas>
+<button id="reset">Reset</button><canvas id="plot" width="1200" height="680"></canvas></div>
 <script>
 const items=DATA,ratios=RATIOS,canvas=document.getElementById('plot'),ctx=canvas.getContext('2d');
-let range,initial,drag;
-items.forEach(item=>{item.img=new Image();item.img.onload=draw;item.img.src=item.image});
-function axes(){return document.getElementById('axes').value.split(',').map(Number)}
-function reset(){let [x,y]=axes();let xs=items.map(i=>i.scores[x]),ys=items.map(i=>i.scores[y]);
-if(xs.some(v=>v===undefined)||ys.some(v=>v===undefined)){range=null;draw();return}
-let dx=Math.max(Math.max(...xs)-Math.min(...xs),1e-6);
-let dy=Math.max(Math.max(...ys)-Math.min(...ys),1e-6);
-initial=[Math.min(...xs)-dx*.15,Math.max(...xs)+dx*.15,
-Math.min(...ys)-dy*.15,Math.max(...ys)+dy*.15];
-range=[...initial];draw()}
-function draw(){ctx.clearRect(0,0,1200,680);if(!range)return;const [x,y]=axes(),[a,b,c,d]=range;
-const X=v=>80+(v-a)/(b-a)*1080,Y=v=>610-(v-c)/(d-c)*560,n=+document.getElementById('size').value;
+const selector=document.getElementById('axes'),size=document.getElementById('size');
+let range,drag,x,y;
+function extent(index){
+    const values=items.map(item=>item.scores[index]);
+    const lo=Math.min(...values),hi=Math.max(...values),pad=(hi-lo)*.2;
+    return [lo-pad,hi+pad];
+}
+function reset(){
+    if(!selector.options.length)return;
+    if(selector.selectedIndex<0)selector.selectedIndex=0;
+    [x,y]=selector.value.split(',').map(Number);
+    range=[...extent(x),...(y===undefined ? [-1,1] : extent(y))];
+    drag=null;
+    canvas.title='';
+    draw();
+}
+function X(v){return 80+(v-range[0])/(range[1]-range[0])*1080}
+function Y(v){return y===undefined ? 330 : 610-(v-range[2])/(range[3]-range[2])*560}
+function label(i){return 'PC'+(i+1)+' ('+(ratios[i]*100).toFixed(2)+'%)'}
+function draw(){
+if(!range)return;
+ctx.clearRect(0,0,1200,680);
+const [a,b,c,d]=range,n=+size.value;
 ctx.font='15px system-ui';ctx.fillStyle='#243c47';ctx.strokeStyle='#e1e9ec';
-for(let j=0;j<=5;j++){let v=a+(b-a)*j/5,w=c+(d-c)*j/5;ctx.beginPath();ctx.moveTo(X(v),40);
-ctx.lineTo(X(v),610);ctx.moveTo(80,Y(w));ctx.lineTo(1160,Y(w));ctx.stroke();
-ctx.fillText(v.toPrecision(3),X(v)-20,635);ctx.fillText(w.toPrecision(3),8,Y(w)+5)}
-ctx.fillText('PC'+(x+1)+' ('+(ratios[x]*100).toFixed(2)+'%)',500,670);
-ctx.fillText('PC'+(y+1)+' ('+(ratios[y]*100).toFixed(2)+'%)',8,22);
+const strip=y===undefined;
+if(strip){ctx.beginPath();ctx.moveTo(80,330);ctx.lineTo(1160,330);ctx.stroke()}
+for(let j=0;j<=5;j++){
+    const v=a+(b-a)*j/5;
+    ctx.beginPath();ctx.moveTo(X(v),strip?250:40);ctx.lineTo(X(v),strip?410:610);
+    ctx.fillText(v.toPrecision(3),X(v)-20,strip?435:635);
+    if(!strip){
+        const w=c+(d-c)*j/5;
+        ctx.moveTo(80,Y(w));ctx.lineTo(1160,Y(w));ctx.fillText(w.toPrecision(3),8,Y(w)+5);
+    }
+    ctx.stroke();
+}
+ctx.fillText(label(x),500,strip?470:670);
+if(!strip)ctx.fillText(label(y),8,22);
 ctx.save();ctx.beginPath();ctx.rect(80,40,1080,570);ctx.clip();
 for(let item of items){let px=X(item.scores[x]),py=Y(item.scores[y]);
-if(item.img.complete)ctx.drawImage(item.img,px-n/2,py-n/2,n,n*6/7);
+if(item.img.naturalWidth)ctx.drawImage(item.img,px-n/2,py-n*3/7,n,n*6/7);
 ctx.fillText(item.id,px,py-n*.4)}ctx.restore()}
 canvas.onwheel=e=>{if(!range)return;e.preventDefault();let b=canvas.getBoundingClientRect();
 let px=(e.clientX-b.left)*1200/b.width,py=(e.clientY-b.top)*680/b.height;
@@ -712,17 +770,18 @@ range=[u+(a-u)*k,u+(z-u)*k,v+(c-v)*k,v+(d-v)*k];draw()};
 canvas.onpointerdown=e=>{if(!range)return;drag=[e.clientX,e.clientY,...range];
 canvas.setPointerCapture(e.pointerId)};
 canvas.onpointermove=e=>{let b=canvas.getBoundingClientRect();
-if(!drag){canvas.title='';if(!range)return;let [x,y]=axes(),[a,z,c,d]=range;
+if(!drag){canvas.title='';if(!range)return;
 let px=(e.clientX-b.left)*1200/b.width,py=(e.clientY-b.top)*680/b.height;
-let n=+document.getElementById('size').value;
-for(let item of [...items].reverse()){let gx=80+(item.scores[x]-a)/(z-a)*1080;
-let gy=610-(item.scores[y]-c)/(d-c)*560;
+let n=+size.value;
+for(let item of [...items].reverse()){let gx=X(item.scores[x]),gy=Y(item.scores[y]);
 if(Math.abs(px-gx)<=n/2&&Math.abs(py-gy)<=n*3/7){canvas.title=item.label;break}}return}
 let dx=(e.clientX-drag[0])/b.width*1200/1080*(drag[3]-drag[2]);
 let dy=(e.clientY-drag[1])/b.height*680/560*(drag[5]-drag[4]);
 range=[drag[2]-dx,drag[3]-dx,drag[4]+dy,drag[5]+dy];draw()};
 canvas.onpointerup=()=>drag=null;canvas.onpointercancel=()=>drag=null;
-document.getElementById('axes').onchange=reset;document.getElementById('size').oninput=draw;
+items.forEach(item=>{item.img=new Image();item.img.onload=draw;item.img.src=item.image});
+selector.onchange=reset;size.oninput=draw;
+window.addEventListener('pageshow',reset);
 document.getElementById('reset').onclick=reset;reset();
 </script>"""
     encoded_items = (
@@ -730,9 +789,13 @@ document.getElementById('reset').onclick=reset;reset();
     )
     # Substitute the template before inserting user labels/base64: specimen IDs
     # may themselves contain words such as RATIOS or DATA.
-    script = script.replace(
-        "RATIOS", json.dumps(pca.explained_variance_ratio[:3].tolist()), 1
-    ).replace("DATA", encoded_items, 1)
+    script = (
+        script.replace("OPTIONS", options, 1)
+        .replace("NOTICE", notice, 1)
+        .replace("VISIBILITY", "" if options else "hidden", 1)
+        .replace("RATIOS", json.dumps(ratios.tolist(), allow_nan=False), 1)
+        .replace("DATA", encoded_items, 1)
+    )
     (gallery / "mesh-pca.html").write_text(script, encoding="utf-8")
 
 

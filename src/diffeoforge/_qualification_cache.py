@@ -7,13 +7,13 @@ import hmac
 import json
 import os
 import secrets
-import sys
 import tempfile
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 
 from diffeoforge import __version__
+from diffeoforge._mesh_filter_location import mesh_filter_location
 from diffeoforge.mesh import sha256_file
 
 _ACTIVE = ContextVar("regional_qualification_cache", default=None)
@@ -48,11 +48,15 @@ def _secret(folder):
 
 
 def _worker_identity():
-    if getattr(sys, "frozen", False):
-        return sha256_file(Path(sys.executable).with_name("DiffeoForgeWorker.exe"))
     from importlib.metadata import version
 
-    return (version("pymeshlab"), sha256_file(Path(__file__).with_name("mesh_filter_worker.py")))
+    worker = mesh_filter_location()
+    # PyInstaller ships the native filters outside the executable. Read their
+    # version without loading the plugins into the supervising process.
+    runtime = version("pymeshlab")
+    if not runtime:
+        raise ValueError("Missing PyMeshLab version")
+    return (runtime, sha256_file(worker.artifact))
 
 
 class _Cache:

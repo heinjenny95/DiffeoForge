@@ -16,11 +16,12 @@ from pathlib import Path, PurePosixPath
 
 import numpy as np
 
+from diffeoforge.analysis.pca_topology import SurfaceTopology
 from diffeoforge.backends.deformetrica_reference import (
     build_shooting_command,
     ensure_launcher_available,
 )
-from diffeoforge.mesh import inspect_vtk, sha256_file
+from diffeoforge.mesh import MeshMetadata, read_vtk_topology, sha256_file
 from diffeoforge.reference_pca import (
     DEFAULT_REFERENCE_PCA_DIRECTORY,
     REFERENCE_PCA_MANIFEST,
@@ -567,6 +568,37 @@ def _final_shooting_output(
     return matches[0]
 
 
+def _read_surface(
+    path: Path, error_type: type[ReferencePCADeformationError]
+) -> tuple[MeshMetadata, SurfaceTopology]:
+    try:
+        metadata, faces = read_vtk_topology(path)
+    except ValueError as error:
+        raise error_type(f"Invalid PCA surface {path.name}: {error}") from error
+    return metadata, SurfaceTopology(metadata.points, faces)
+
+
+def _template_topology(
+    root: Path, design: Mapping, error_type: type[ReferencePCADeformationError]
+) -> SurfaceTopology:
+    # The execution copy is inventoried separately from the verified design.
+    # It cannot establish a new reference by changing together with every endpoint.
+    path = _safe_design_path(root, "source/estimated-template.vtk")
+    metadata, topology = _read_surface(path, error_type)
+    if metadata.sha256 != design["source"]["estimated_template_sha256"]:
+        raise error_type("Shooting template differs from the verified atlas template")
+    return topology
+
+
+def _endpoint_metadata(
+    path: Path, template: SurfaceTopology, error_type: type[ReferencePCADeformationError]
+) -> MeshMetadata:
+    metadata, topology = _read_surface(path, error_type)
+    if not template.matches(topology):
+        raise error_type(f"Endpoint {path.name} topology differs from the source template")
+    return metadata
+
+
 def execute_reference_pca_deformation_design(
     design_directory: Path | str,
     destination: Path | str | None = None,
@@ -666,7 +698,7 @@ def execute_reference_pca_deformation_design(
 
         fields = read_deformetrica_momenta(temporary / "source/endpoint-momenta.txt")
         precision = np.float32 if config["runtime"]["precision"] == "float32" else np.float64
-        template_metadata = inspect_vtk(temporary / "source" / "estimated-template.vtk")
+        template = _template_topology(temporary, design, ReferencePCADeformationExecutionError)
         for endpoint in endpoints:
             if not isinstance(endpoint, Mapping):
                 raise ReferencePCADeformationExecutionError(
@@ -680,24 +712,20 @@ def execute_reference_pca_deformation_design(
             shutil.copyfile(grid_path, grid_directory / grid_path.name)
             published = deformation_directory / _endpoint_output_name(endpoint)
             shutil.copyfile(generated, published)
-            metadata = inspect_vtk(published)
-            if (
-                metadata.points != template_metadata.points
-                or metadata.cells != template_metadata.cells
-            ):
-                raise ReferencePCADeformationExecutionError(
-                    f"Endpoint {endpoint_index} topology differs from the source template"
-                )
+            metadata = _endpoint_metadata(
+                published, template, ReferencePCADeformationExecutionError
+            )
             endpoint_records.append(
                 {
                     **dict(endpoint),
                     "path": published.relative_to(temporary).as_posix(),
-                    "bytes": published.stat().st_size,
-                    "sha256": sha256_file(published),
+                    "bytes": metadata.bytes,
+                    "sha256": metadata.sha256,
                     "points": metadata.points,
                     "triangles": metadata.cells,
                 }
             )
+        del template  # Release the full-resolution face list before independent verification.
         shutil.rmtree(output)
 
         artifact_paths = sorted(
@@ -846,7 +874,7 @@ def verify_reference_pca_deformation_result(
     expected_endpoints = shooting["endpoints"]
     if not isinstance(endpoints, list) or len(endpoints) != len(expected_endpoints):
         raise ReferencePCADeformationError("Result endpoint count differs from the design")
-    template = inspect_vtk(root / "source" / "estimated-template.vtk")
+    template = _template_topology(root, design, ReferencePCADeformationError)
     for observed, expected in zip(endpoints, expected_endpoints, strict=True):
         if not isinstance(observed, Mapping) or not isinstance(expected, Mapping):
             raise ReferencePCADeformationError("Result endpoint definition is invalid")
@@ -854,14 +882,12 @@ def verify_reference_pca_deformation_result(
         if identity != dict(expected):
             raise ReferencePCADeformationError("Result endpoint identity differs from design")
         path = _safe_design_path(root, observed.get("path"))
-        metadata = inspect_vtk(path)
+        metadata = _endpoint_metadata(path, template, ReferencePCADeformationError)
         if (
-            observed.get("bytes") != path.stat().st_size
-            or observed.get("sha256") != sha256_file(path)
+            observed.get("bytes") != metadata.bytes
+            or observed.get("sha256") != metadata.sha256
             or observed.get("points") != metadata.points
             or observed.get("triangles") != metadata.cells
-            or metadata.points != template.points
-            or metadata.cells != template.cells
         ):
             raise ReferencePCADeformationError(
                 f"Result endpoint geometry differs: {observed.get('path')}"

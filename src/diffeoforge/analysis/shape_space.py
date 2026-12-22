@@ -7,8 +7,9 @@ KernelPCA pre-image automatically.
 
 from __future__ import annotations
 
+import hashlib
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from numbers import Integral, Real
 
 import numpy as np
@@ -21,8 +22,9 @@ from diffeoforge._atlas_distance_metric import (
     _squared_distances_from_gram,
     gaussian_control_point_kernel,
 )
-from diffeoforge.analysis.pca import PCAResult, principal_component_analysis
+from diffeoforge.analysis.pca import PCAMetricIdentity, PCAResult, principal_component_analysis
 
+LDDMM_KERNEL_CONVENTION = "exp(-squared_distance / width^2) tensor I3"
 LDDMM_METRIC_PCA_METHOD = "LDDMM deformation-kernel metric tangent PCA"
 RBF_KERNEL_PCA_METHOD = "generic RBF kernel PCA"
 TANGENT_PCOA_METHOD = "LDDMM tangent-distance principal coordinates analysis"
@@ -30,6 +32,15 @@ ISOMAP_METHOD = "Isomap of declared pairwise distances"
 DIFFUSION_MAP_METHOD = "diffusion map of declared pairwise distances"
 _PCA_MEMORY_LIMIT_BYTES = 1 << 30
 _MOMENTA_FEATURE_SPACE = "subject_initial_momenta_lddmm_deformation_metric"
+
+
+def _ordered_sha256(values: np.ndarray) -> str:
+    """Hash ordered float64 rows independently of strides and native byte order."""
+    return hashlib.sha256(np.ascontiguousarray(values, dtype="<f8")).hexdigest()
+
+
+def _lddmm_metric_identity(controls: np.ndarray, width: float) -> PCAMetricIdentity:
+    return PCAMetricIdentity(LDDMM_KERNEL_CONVENTION, _ordered_sha256(controls), width)
 
 
 def _component_count(value: int | None, maximum: int) -> int:
@@ -129,6 +140,7 @@ def metric_principal_component_analysis(
         tied_component_groups=whitened.tied_component_groups,
         zero_variance_components=whitened.zero_variance_components,
         method=method,
+        metric_identity=PCAMetricIdentity("dense", _ordered_sha256(feature_metric)),
     )
 
 
@@ -227,6 +239,7 @@ def lddmm_metric_momenta_pca(
     """Fit PCA in the span of sample differences without forming the feature metric."""
     values, controls = _checked_fields(momenta, control_points, n_components=n_components)
     width = _positive_real("kernel_width", deformation_kernel_width)
+    metric_identity = _lddmm_metric_identity(controls, width)
     samples, points, _ = values.shape
 
     # Work relative to the first sample. Even identical non-binary values then
@@ -286,6 +299,7 @@ def lddmm_metric_momenta_pca(
         sample_labels=reduced.sample_labels,
         numerical_rank=reduced.numerical_rank,
         method=LDDMM_METRIC_PCA_METHOD,
+        metric_identity=metric_identity,
         tied_component_groups=reduced.tied_component_groups,
         zero_variance_components=reduced.zero_variance_components,
     )
@@ -307,7 +321,7 @@ def _legacy_lddmm_metric_momenta_pca(
     )
     kernel = gaussian_control_point_kernel(controls, deformation_kernel_width)
     metric = np.kron(kernel, np.eye(3, dtype=np.float64))
-    return metric_principal_component_analysis(
+    result = metric_principal_component_analysis(
         values.reshape(values.shape[0], -1),
         np.asarray(metric, dtype=np.float64),
         n_components=n_components,
@@ -317,6 +331,8 @@ def _legacy_lddmm_metric_momenta_pca(
         sample_labels=subject_labels,
         tie_tolerance=tie_tolerance,
     )
+    identity = _lddmm_metric_identity(controls, float(deformation_kernel_width))
+    return replace(result, metric_identity=identity)
 
 
 def _squared_distance_matrix(values: np.ndarray) -> np.ndarray:

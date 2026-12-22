@@ -1,5 +1,15 @@
 # Development continuity
 
+## dev290 — pilot and atlas review integration
+
+This build combines the dev288 surface checks and dev289 local correction
+workflow with the reviewed changes in PR #198. The desktop package uses
+the verified PyMeshLab wheel and tests mesh operations in an isolated
+worker. Pilot reviews check the displayed candidate before saving.
+Scientific reports distinguish unreviewed subjects from recorded decisions
+and retain the distance metric saved with each atlas. Existing study
+evidence and prepared search limits stay in place.
+
 ## dev289 — interactive corrections and protected follow-up
 
 For eligible red brushes, **Prepare interactive correction** now leads to the

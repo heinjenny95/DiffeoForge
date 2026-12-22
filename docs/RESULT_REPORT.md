@@ -40,8 +40,8 @@ The report reads, but does not alter or re-execute:
 - `events.jsonl` for the append-only lifecycle;
 - `result.json` for terminal status, return code, duration, command, and
   environment;
-- `logs/convergence.csv` for observed log-likelihood, attachment, and
-  regularity values;
+- `logs/convergence.csv` and `logs/deformetrica.log` for paired iterations,
+  log-likelihood, attachment and regularity values;
 - `output-inventory.json` for execution-time file sizes and SHA-256 hashes.
 
 The HTML embeds its styles and SVG plots. It contains no JavaScript, network
@@ -56,12 +56,27 @@ same read-only status service used by the CLI. It then reports whether:
 - the last lifecycle event agrees with `result.json`;
 - the output-inventory digest agrees with `result.json`;
 - inventory file count and total bytes agree with the terminal summary;
-- the number of parsed convergence rows agrees with `result.json`.
+- each numerical output matches its size and SHA-256 digest and no unlisted
+  files appear in the output directory.
 
-The report does not rehash every potentially large numerical output. It shows
-the hashes recorded immediately after execution so an explicit integrity audit
-can be implemented separately without making ordinary report generation scale
-with every output byte.
+Terminal results from version 0.2 of the result format record the SHA-256
+digests of the convergence CSV, paired log and captured process output when
+present. The native backend logs under `output/` remain in the output
+inventory. The same rules apply to stopped-process recovery. A failed or
+interrupted run can have no logs if it stopped before logging began.
+
+The reader checks the file digests, recorded count and every CSV iteration
+and objective term against the retained log before reporting, calibration,
+registration QC or PCA. A mismatch blocks reuse. Verification of a portable
+PCA bundle also compares its copied CSV with its copied log. Export-only
+successors use the protected original native stop log and original history.
+
+Legacy results have no terminal convergence hashes. The reader checks the
+recorded count and compares rows wherever the retained log supports replay.
+The report identifies this limitation, including when a legacy log is absent
+or contains only stop messages. Agreement between two retained files cannot
+establish that both are unchanged since execution. Verification never adds
+hashes to an existing result or replaces its evidence.
 
 ## Reading the objective curves
 
