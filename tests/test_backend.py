@@ -184,3 +184,55 @@ def test_cpu_compatibility_is_scoped_and_recorded_for_each_launcher(
     import os
 
     assert os.environ["MKL_CBWR"] == "AUTO"
+
+
+@pytest.mark.parametrize("guest", ["wsl", "container"])
+@pytest.mark.parametrize("debug", [None, "5", "unreported"])
+def test_cpu_shooting_uses_guest_overrides_only(tmp_path, monkeypatch, guest, debug):
+    import diffeoforge.runs as runs
+
+    config = {
+        "runtime": {
+            "backend": "deformetrica_reference", "device": "cpu", "threads": 4,
+            "verbosity": "INFO", "launcher": {
+                "type": guest, "executable": "/runtime/deformetrica",
+                "distribution": "Ubuntu", "engine": "docker", "image": "frozen",
+            },
+        },
+        "output": {"retain_flow_meshes": True},
+    }
+    if guest == "wsl":
+        monkeypatch.setattr(backend, "os", SimpleNamespace(name="nt"))
+        monkeypatch.setattr(backend.shutil, "which", lambda command: command)
+        monkeypatch.setattr(backend, "_windows_to_wsl", lambda *a, **kw: "/mnt/c/test")
+    command = build_shooting_command(config, tmp_path)
+    if debug is None:
+        monkeypatch.setenv("MKL_DEBUG_CPU_TYPE", "5")
+    else:
+        monkeypatch.delenv("MKL_DEBUG_CPU_TYPE", raising=False)
+    calls = []
+
+    def probe(runtime_config):
+        calls.append(runtime_config)
+        values = {} if debug == "unreported" else {"MKL_DEBUG_CPU_TYPE": debug}
+        return {"probe_numerical_environment": values}
+
+    monkeypatch.setattr(runs, "_probe_backend_environment", probe)
+    if debug is None:
+        env = runs._checked_launch_environment(config, command)
+        assert env["MKL_CBWR"] == "COMPATIBLE"
+        assert not any("MKL_DEBUG_CPU_TYPE" in arg for arg in command.argv)
+    else:
+        with pytest.raises(ConfigurationError, match="MKL_DEBUG_CPU_TYPE"):
+            runs._checked_launch_environment(config, command)
+    assert calls == [config]
+
+
+def test_gpu_shooting_never_requires_a_cpu_probe(tmp_path, monkeypatch):
+    import diffeoforge.runs as runs
+
+    config = {"runtime": {"device": "cuda", "launcher": {"type": "wsl"}}}
+    monkeypatch.setenv("MKL_DEBUG_CPU_TYPE", "5")
+    monkeypatch.setattr(runs, "_probe_backend_environment", lambda _: pytest.fail("CPU probe"))
+    command = backend.CommandSpec(("wsl.exe",), str(tmp_path), {"CUDA_VISIBLE_DEVICES": "0"})
+    assert runs._checked_launch_environment(config, command)["CUDA_VISIBLE_DEVICES"] == "0"

@@ -295,8 +295,133 @@ def test_old_cpu_checkpoint_cannot_cross_launch_policy(tmp_path):
     assert before == {p.relative_to(run): p.read_bytes() for p in run.rglob("*") if p.is_file()}
 
 
+def _run_tree(root: Path) -> dict[Path, bytes | None]:
+    return {
+        path.relative_to(root): path.read_bytes() if path.is_file() else None
+        for path in root.rglob("*")
+    }
+
+
+@pytest.mark.parametrize("evidence", ["runtime-probe", "native-path"])
+@pytest.mark.parametrize("resume", [False, True], ids=["fresh", "successor"])
+def test_execute_run_rejects_mkl_debug_cpu_type_before_launch(
+    tmp_path, monkeypatch, evidence, resume,
+):
+    monkeypatch.delenv("MKL_DEBUG_CPU_TYPE", raising=False)
+    run = prepare_run(write_run_config(tmp_path), run_id="source")
+    if resume:
+        abandon_prepared_run(run, checkpoint=b"opaque-test-checkpoint")
+        recover_run(run, reason="power loss", confirm_process_stopped=True)
+        run = prepare_resume_run(run, run_id="successor")
+
+    def unexpected_launch(*args, **kwargs):
+        pytest.fail("The backend must not launch with MKL_DEBUG_CPU_TYPE")
+
+    monkeypatch.setattr(runs.subprocess, "Popen", unexpected_launch)
+    monkeypatch.setattr(runs, "ensure_launcher_available", lambda config: None)
+    if evidence == "runtime-probe":
+        monkeypatch.setattr(runs, "_probe_backend_environment", lambda config: {
+            "probe_status": "verified",
+            "packages": {"deformetrica": "4.3.0"},
+            "probe_numerical_environment": {"MKL_CBWR": "COMPATIBLE", "MKL_DEBUG_CPU_TYPE": "5"},
+        })
+    else:
+        # The PATH-resolved native launcher has no adjacent Python for a probe.
+        monkeypatch.setenv("MKL_DEBUG_CPU_TYPE", "5")
+
+    before = _run_tree(run.parent)
+    with pytest.raises(ConfigurationError, match="MKL_DEBUG_CPU_TYPE"):
+        execute_run(run)
+    assert _run_tree(run.parent) == before
+    assert run_status(run)["status"] == "prepared"
+    assert not any((run / "output").iterdir())
+
+
+@pytest.mark.parametrize("evidence", ["runtime-probe", "command", "started-only"])
+def test_recovered_cpu_checkpoint_with_mkl_debug_cpu_type_remains_readable(
+    tmp_path, monkeypatch, evidence,
+):
+    monkeypatch.delenv("MKL_DEBUG_CPU_TYPE", raising=False)
+    source = prepare_run(write_run_config(tmp_path), run_id="source")
+    abandon_prepared_run(source, checkpoint=b"opaque-test-checkpoint")
+    events = source / "events.jsonl"
+    lines = events.read_text(encoding="utf-8").splitlines()
+    started = json.loads(lines[-1])
+    numerical = {"MKL_CBWR": "COMPATIBLE", "MKL_DEBUG_CPU_TYPE": None}
+    started["backend_environment"]["probe_numerical_environment"] = numerical
+    environment = started["command"]["environment"] if evidence == "command" else numerical
+    environment["MKL_DEBUG_CPU_TYPE"] = "5"
+    lines[-1] = json.dumps(started)
+    events.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+
+    result = recover_run(source, reason="power loss", confirm_process_stopped=True)
+    assert result["backend_environment"] == started["backend_environment"]
+    assert result["command"] == started["command"]
+    if evidence == "started-only":
+        # A partial result cannot hide the original launch receipt.
+        del result["backend_environment"]["probe_numerical_environment"]
+        (source / "result.json").write_text(json.dumps(result), encoding="utf-8")
+    before = _run_tree(source.parent)
+    with pytest.raises(ConfigurationError, match="MKL_DEBUG_CPU_TYPE"):
+        prepare_resume_run(source, run_id="successor")
+    assert _run_tree(source.parent) == before
+    status = run_status(source)
+    assert status["status"] == "interrupted"
+    assert status["result"] == result
+
+
 def test_cpu_migration_guard_does_not_apply_to_gpu():
     runs._require_current_cpu_command({"runtime": {"device": "cuda"}}, {}, context="GPU")
+
+
+def test_native_path_retry_records_only_allowlisted_launch_settings(tmp_path, monkeypatch):
+    import os
+
+    run = prepare_run(write_run_config(tmp_path), run_id="retry")
+    monkeypatch.setattr(runs, "ensure_launcher_available", lambda _: None)
+    monkeypatch.setenv("PRIVATE_CPU_TEST", "must-not-be-recorded")
+    monkeypatch.setenv("MKL_NUM_THREADS", "1")
+    monkeypatch.setenv("MKL_ENABLE_INSTRUCTIONS", "AVX2")
+    monkeypatch.setenv("MKL_DEBUG_CPU_TYPE", "1")
+    with pytest.raises(ConfigurationError, match="MKL_DEBUG_CPU_TYPE"):
+        execute_run(run)
+    assert os.environ["MKL_DEBUG_CPU_TYPE"] == "1"
+    monkeypatch.setenv("MKL_DEBUG_CPU_TYPE", "")
+    monkeypatch.setattr(runs, "build_command", lambda config, path: CommandSpec(
+        argv=(sys.executable, "-c", "import os; print(os.environ['MKL_CBWR'])"),
+        working_directory=str(path), environment=runs.reference_process_environment(config),
+    ))
+    assert execute_run(run) == 0
+    result = json.loads((run / "result.json").read_bytes())
+    receipt = result["backend_environment"]
+    assert receipt["probe_status"] == "not_available"
+    assert "probe_numerical_environment" not in receipt
+    assert receipt["launch_numerical_environment"] == {
+        "MKL_NUM_THREADS": "1", "MKL_ENABLE_INSTRUCTIONS": "AVX2",
+        "MKL_CBWR": "COMPATIBLE", "OMP_NUM_THREADS": "2", "MKL_DEBUG_CPU_TYPE": "",
+    }
+    events = [json.loads(row) for row in (run / "events.jsonl").read_bytes().splitlines()]
+    assert [row["event"] for row in events].count("started") == 1
+    assert events[1]["backend_environment"] == receipt
+    assert "must-not-be-recorded" not in str((result, events))
+
+
+def test_old_prepared_successor_checks_attached_cpu_receipt(tmp_path, monkeypatch):
+    source = prepare_run(write_run_config(tmp_path), run_id="source")
+    abandon_prepared_run(source, checkpoint=b"opaque-test-checkpoint")
+    recover_run(source, reason="power loss", confirm_process_stopped=True)
+    result_file = source / "result.json"
+    result = json.loads(result_file.read_bytes())
+    result["backend_environment"]["probe_numerical_environment"] = {"MKL_DEBUG_CPU_TYPE": "5"}
+    result_file.write_text(json.dumps(result), encoding="utf-8")
+    # Simulate the older software which accepted this receipt during preparation.
+    with monkeypatch.context() as old:
+        old.setattr(runs, "_check_cpu_checkpoint_environment", lambda _: None)
+        successor = prepare_resume_run(source, run_id="previously-prepared")
+    before = _run_tree(source.parent)
+    with pytest.raises(ConfigurationError, match="MKL_DEBUG_CPU_TYPE"):
+        execute_run(successor)
+    assert _run_tree(source.parent) == before
 
 
 def test_cpu_execution_applies_and_records_mode_without_changing_host(tmp_path, monkeypatch):
@@ -1160,6 +1285,22 @@ def _execute_cap_fixture(run, monkeypatch, *, stop="", output_files=None,
         environment={"MKL_CBWR": "COMPATIBLE"},
     ))
     assert execute_run(run) == 0
+
+
+def test_capped_cpu_checkpoint_rejects_recorded_mkl_debug_cpu_type(tmp_path, monkeypatch):
+    monkeypatch.delenv("MKL_DEBUG_CPU_TYPE", raising=False)
+    source = _finish_at_cap(tmp_path, monkeypatch)
+    path = source / "result.json"
+    result = json.loads(path.read_text(encoding="utf-8"))
+    result["backend_environment"]["probe_numerical_environment"] = {
+        "MKL_CBWR": "COMPATIBLE", "MKL_DEBUG_CPU_TYPE": "5",
+    }
+    path.write_text(json.dumps(result), encoding="utf-8")
+    before = _run_tree(source.parent)
+    with pytest.raises(ConfigurationError, match="MKL_DEBUG_CPU_TYPE"):
+        prepare_resume_run(source, run_id="successor", additional_iterations=300)
+    assert _run_tree(source.parent) == before
+    assert run_status(source)["result"] == result
 
 
 def test_capped_extension_preserves_source_and_chains_effective_budget(tmp_path, monkeypatch):

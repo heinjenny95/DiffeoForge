@@ -10,6 +10,7 @@ import pytest
 from test_reference_pca import _completed_reference_run
 
 from diffeoforge import reference_pca_deformations as deformation
+from diffeoforge.config import ConfigurationError
 from diffeoforge.mesh import read_vtk_polydata, sha256_file, write_vtk_polydata
 from diffeoforge.reference_pca import read_deformetrica_momenta, write_reference_pca_bundle
 
@@ -72,6 +73,15 @@ def _execute(design, destination, monkeypatch, change="coordinates"):
     return deformation.execute_reference_pca_deformation_design(
         design, destination, process_runner=shoot
     )
+
+
+def test_cpu_override_stops_shooting_before_publishing(tmp_path, monkeypatch, design):
+    monkeypatch.setenv("MKL_DEBUG_CPU_TYPE", "5")
+    target = tmp_path / "axis"
+    with pytest.raises(ConfigurationError, match="MKL_DEBUG_CPU_TYPE"):
+        _execute(design, target, monkeypatch)
+    assert not target.exists()
+    assert not list(tmp_path.glob(".axis.tmp-*"))
 
 
 @pytest.mark.parametrize(

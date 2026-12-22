@@ -1758,6 +1758,10 @@ def test_reference_pca_deformation_execution_publishes_verified_endpoints(
         "container": {"type": "container", "engine": "docker", "image": "synthetic"},
     }
     if launcher_type != "native":
+        monkeypatch.setattr(
+            "diffeoforge.runs._probe_backend_environment",
+            lambda config: {"probe_numerical_environment": {"MKL_DEBUG_CPU_TYPE": None}},
+        )
         # Exercise a long path even when pytest uses a short temporary root.
         tmp_path = tmp_path / ("nested-project-" * 8)
         while len(str(tmp_path)) <= 260:

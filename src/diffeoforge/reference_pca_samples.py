@@ -8,7 +8,6 @@ display approximation before any movie is published; it is never QC geometry.
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -24,7 +23,7 @@ from diffeoforge.reference_pca_deformations import (
     _write_momenta,
 )
 from diffeoforge.reference_shooting_grid import SITECUSTOMIZE
-from diffeoforge.runs import _backend_process_working_directory
+from diffeoforge.runs import _backend_process_working_directory, _checked_launch_environment
 from diffeoforge.subprocess_policy import hidden_windows_process_kwargs
 
 
@@ -91,8 +90,7 @@ def native_axis_samples(
         if path.is_file()
     }
     command = build_shooting_command(config, root, verified_grid=True)
-    environment = os.environ.copy()
-    environment.update(command.environment)
+    environment = _checked_launch_environment(config, command)
     progress(f"Shooting {len(fields)} native PC-path display samples")
     result = process_runner(
         command.argv,

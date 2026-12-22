@@ -21,11 +21,24 @@ receipt and CPU model are recorded alongside the command. PATH-resolved native
 executables without adjacent Python retain an explicit `not_available` probe
 status; a requested setting is not a verified runtime receipt.
 
-Other inherited MKL overrides are not silently removed. Their recorded values
-must be considered when interpreting results; non-default overrides, other BLAS
-implementations, processor families and biological datasets are not qualified by
-the public pair. No universal byte-identity, speed or biological-validity claim
-follows from setting this variable.
+### CPU debug overrides (issue #69)
+
+A nonempty `MKL_DEBUG_CPU_TYPE` blocks CPU estimation and CPU Shooting.
+Even with COMPATIBLE, the diagnostic value `5` changed float32 scalar
+reductions on the public fixture. Remove the variable in the environment
+running Deformetrica and retry the prepared run. The check precedes the
+started event and the engine launch. It never edits the host environment.
+
+Native launches check the actual child environment, including PATH launches.
+When the interpreter cannot be probed, the atlas receipt still says
+`not_available` and lists the five allowlisted launch values separately in
+`launch_numerical_environment`. WSL and container launches check the guest
+probe. A host-only override does not block a clean guest. A missing guest
+debug setting in the probe response prevents verification and stops launch.
+
+`MKL_NUM_THREADS` and `MKL_ENABLE_INSTRUCTIONS` remain recorded and allowed.
+Non-default overrides, other BLAS implementations, processor families and
+biological datasets are outside the qualification of the public pair.
 
 ## Existing projects and checkpoints
 
@@ -36,6 +49,13 @@ original software/environment. A failed/interrupted source without a COMPATIBLE
 execution record cannot supply a checkpoint to the new launcher. The guard runs
 before engine launch or successor creation and leaves source evidence untouched.
 Eligible new-policy checkpoints can still create immutable successors.
+
+An explicit debug override in the source execution record or started event
+prevents checkpoint reuse. Start a fresh fit in a clean environment instead.
+Previously prepared successors also check the source result when the original
+run is still attached and its result matches the recorded hash. Detached
+successors and historical receipts without these fields cannot establish the
+original debug setting. Existing results remain readable.
 
 CPU Shooting is a new derived operation with its own recorded command, not a
 continuation of an old optimizer checkpoint. Generating it from older results
