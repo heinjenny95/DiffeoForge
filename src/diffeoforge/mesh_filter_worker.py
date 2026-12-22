@@ -14,12 +14,17 @@ from pathlib import Path
 
 import numpy as np
 
+from diffeoforge._mesh_filter_location import mesh_filter_location
 from diffeoforge.subprocess_policy import hidden_windows_process_kwargs
 
 _CANCELLATION = ContextVar("mesh_filter_cancellation", default=None)
 _MAX_FILTERS = 8
 _BATCH_BYTES = 64 * 1024 * 1024
 _MEASUREMENT_KEYS = {"distances": "distances", "intersections": "faces"}
+
+
+class MeshFilterTimeout(RuntimeError):
+    """The supervised child did not finish in time."""
 
 
 def current_cancellation():
@@ -40,12 +45,7 @@ def mesh_filter_cancellation(cancelled):
 
 
 def _worker_command():
-    if getattr(sys, "frozen", False):
-        worker = Path(sys.executable).with_name("DiffeoForgeWorker.exe")
-        if not worker.is_file():
-            raise RuntimeError("The installed mesh worker is missing; reinstall DiffeoForge")
-        return [str(worker), "--mesh-filter-worker"]
-    return [sys.executable, "-m", "diffeoforge.mesh_filter_worker"]
+    return list(mesh_filter_location().command)
 
 
 def run_mesh_filter(operation: str, *, timeout: float = 300, cancelled=None, **arrays) -> dict:
@@ -68,7 +68,9 @@ def run_mesh_filter(operation: str, *, timeout: float = 300, cancelled=None, **a
                 from diffeoforge.desktop.windows_job import WindowsKillOnCloseJob
 
                 job = WindowsKillOnCloseJob()
-            with (root / "error.txt").open("w+", encoding="utf-8") as error:
+            # A Windows launcher can retain stderr after its parent exits.
+            # Delete on last handle close, independently of the array directory.
+            with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as error:
                 check_cancelled()
                 process = subprocess.Popen(
                     [*command, operation, str(source), str(output)],
@@ -99,7 +101,7 @@ def run_mesh_filter(operation: str, *, timeout: float = 300, cancelled=None, **a
                                 pending = None
                     check_cancelled()
                 except subprocess.TimeoutExpired as exception:
-                    raise RuntimeError(
+                    raise MeshFilterTimeout(
                         "Mesh preparation timed out; the saved pilot is retained"
                     ) from exception
                 if process.returncode != 0 or not output.is_file():
@@ -117,15 +119,6 @@ def run_mesh_filter(operation: str, *, timeout: float = 300, cancelled=None, **a
             if process is not None and process.poll() is None:
                 process.kill()
                 process.wait()
-            # A Windows venv launcher can have a still-closing interpreter child.
-            # Kill-on-close covers the whole tree; wait for its file handle release.
-            if os.name == "nt":
-                for _ in range(100):
-                    try:
-                        (root / "error.txt").unlink(missing_ok=True)
-                        break
-                    except PermissionError:
-                        time.sleep(0.05)
 
 
 def independent_measurements(operation, requests):
@@ -219,6 +212,10 @@ def main(argv=None) -> int:
         import faulthandler
 
         faulthandler.enable(file=sys.stderr)
+        # A frozen Qt parent exports its own plugin paths to its children.
+        # MeshLab must resolve plugins against its private Qt version.
+        for key in ("QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH", "QML2_IMPORT_PATH"):
+            os.environ.pop(key, None)
         import pymeshlab as pm
 
         with np.load(args.source, allow_pickle=False) as data:

@@ -83,11 +83,6 @@ try {
     if ($mediaProcess.ExitCode -ne 0) {
         throw "Frozen image/video encode/decode smoke failed with exit code $($mediaProcess.ExitCode)."
     }
-    $meshWorker = Join-Path $bundle "DiffeoForgeWorker.exe"
-    & $meshWorker --mesh-filter-worker --help | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        throw "Frozen mesh filter dispatch failed."
-    }
     & $pythonExecutable tools\smoke_frozen_reference_worker.py `
         (Join-Path $bundle "DiffeoForgeReferenceWorker.exe") `
         examples\minimal-atlas-container.yaml
@@ -136,12 +131,13 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "Could not resolve the source commit."
     }
+    # Run this build's DiffeoForgeWorker.exe and bind its results to the inventory.
     & $pythonExecutable tools\desktop_bundle_evidence.py create $bundle `
-        --source-commit $commit
+        --source-commit $commit --mesh-filter-probe
     if ($LASTEXITCODE -ne 0) {
         throw "Desktop evidence creation failed."
     }
-    & $pythonExecutable tools\desktop_bundle_evidence.py verify $bundle
+    & $pythonExecutable tools\desktop_bundle_evidence.py verify $bundle --require-mesh-filter-probe
     if ($LASTEXITCODE -ne 0) {
         throw "Desktop evidence verification failed."
     }

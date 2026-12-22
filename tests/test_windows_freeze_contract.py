@@ -23,7 +23,7 @@ def test_windows_evidence_builder_is_explicitly_pinned_and_onedir() -> None:
     meaningful_requirements = [
         line for line in requirements.splitlines() if line and not line.startswith("#")
     ]
-    assert meaningful_requirements == ["PyInstaller==6.21.0"]
+    assert meaningful_requirements == ["PyInstaller==6.21.0", "pymeshlab==2025.7.post1"]
     assert 'name="DiffeoForge"' in spec
     assert 'name="DiffeoForgeWorker"' in spec
     assert 'name="DiffeoForgeReferenceWorker"' in spec
@@ -97,7 +97,9 @@ def test_windows_freeze_has_separate_desktop_and_pipe_worker_entry_points() -> N
     assert "$env:PATH = $originalPath" in build
     assert "[Environment]::SystemDirectory" in build
     assert "$pythonExecutable -m PyInstaller" in build
-    assert "DiffeoForgeWorker.exe" in build
+    assert "--mesh-filter-worker --help" not in build
+    assert "--source-commit $commit --mesh-filter-probe" in build
+    assert "desktop_bundle_evidence.py verify $bundle --require-mesh-filter-probe" in build
     assert "DiffeoForgeReferenceWorker.exe" in build
     assert "DiffeoForgeReferencePreparationWorker.exe" in build
     assert "DiffeoForgeReferenceExecutionWorker.exe" in build
@@ -155,7 +157,7 @@ def test_windows_freeze_workflow_is_manual_pinned_and_evidence_only() -> None:
     assert "PreparationApprovalSha256 = $approvalSha256" in build
     assert "minimal-modern-atlas" not in build
     assert "distribution/windows/build-evidence.ps1" in build
-    assert "tools/desktop_bundle_evidence.py verify" in build
+    assert "tools/desktop_bundle_evidence.py verify $bundle --require-mesh-filter-probe" in build
     assert build.count("Copy-Item -LiteralPath (Join-Path $bundle") == 2
     assert '"freeze-evidence.json"' in build
     assert '"freeze-evidence.sha256"' in build

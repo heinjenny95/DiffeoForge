@@ -11,17 +11,20 @@ from diffeoforge.project_checkpoint import CheckpointUnavailable, load_checkpoin
 from diffeoforge.surface_io import SurfaceMeshMetadata
 
 INSPECTION_VERSION = "surface-1"
+_VTK_RULES = "ordered-triangles-v1"
 LOG = logging.getLogger(__name__)
 
 
 def key(path, digest):
     from diffeoforge.mesh_quality import QUALITY_DEFINITIONS_VERSION
 
+    suffix = path.suffix.lower()
+    rules = f":{_VTK_RULES}" if suffix == ".vtk" else ""
     return (
         INSPECTION_VERSION
         + "-"
         + hashlib.sha256(
-            f"{digest}:{path.suffix.lower()}:{QUALITY_DEFINITIONS_VERSION}".encode()
+            f"{digest}:{suffix}:{QUALITY_DEFINITIONS_VERSION}{rules}".encode()
         ).hexdigest()
     )
 
@@ -74,17 +77,30 @@ def write(path, digest, row, roots):
             pass  # Unwritable cache never changes the source inspection result.
 
 
-def vtk_check(path, digest, roots):
-    """Read the existing VTK metadata/quality format without parsing geometry."""
-    from diffeoforge.mesh import MeshMetadata
+def vtk_key(digest, *, legacy=False):
+    """Keep the scalar schema while invalidating older connectivity checks."""
     from diffeoforge.mesh_quality import QUALITY_DEFINITIONS_VERSION
 
-    name = "vtk-1-" + hashlib.sha256(f"{digest}:{QUALITY_DEFINITIONS_VERSION}".encode()).hexdigest()
+    rules = "" if legacy else f":{_VTK_RULES}"
+    content = f"{digest}:{QUALITY_DEFINITIONS_VERSION}{rules}".encode()
+    return "vtk-1-" + hashlib.sha256(content).hexdigest()
+
+
+def vtk_check(path, digest, roots, *, require_current=False):
+    """Only advisory topology hints can reuse counts from older readers."""
+    from diffeoforge.mesh import MeshMetadata
+
+    name = vtk_key(digest)
     for root in roots:
         if root is None:
             continue
         try:
-            row = load_checkpoint(root, name)
+            try:
+                row = load_checkpoint(root, name)
+            except CheckpointUnavailable:
+                if require_current:
+                    continue
+                row = load_checkpoint(root, vtk_key(digest, legacy=True))
             if (
                 isinstance(row, tuple)
                 and len(row) == 2
@@ -108,7 +124,7 @@ def prime_vtk(paths, roots):
 
     for path in paths:
         digest = mesh.sha256_file(path)
-        row = vtk_check(path, digest, roots)
+        row = vtk_check(path, digest, roots, require_current=True)
         if row is None:
             continue
         with mesh._METADATA_LOCK:

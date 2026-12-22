@@ -5,7 +5,7 @@ from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
-from pilot_view_helpers import wait_pilot_view
+from pilot_view_helpers import close_pilot_dialog, wait_pilot_view
 from test_guided_feedback import attempted
 from test_guided_pilot import approve, run_batch
 from test_guided_suitable_dialog import panel as panel
@@ -109,13 +109,64 @@ def _forbid_optimizer(monkeypatch):
     )
 
 
-def _wait_for(app, dialog, ready):
-    deadline = time.monotonic() + 40
+def _wait_for(app, dialog, ready, *, timeout=40):
+    deadline = time.monotonic() + timeout
     while not ready() and time.monotonic() < deadline:
         app.processEvents()
         time.sleep(0.002)
-    assert ready(), dialog.operation_error.text()
-    wait_pilot_view(dialog, timeout=40)
+    assert ready(), (
+        f"Pilot wait exceeded {timeout}s (worker={dialog._worker is not None}, "
+        f"saving={dialog._review_saving}, loading={dialog._view_loading}): "
+        f"{dialog.operation_error.text()}"
+    )
+    wait_pilot_view(dialog, timeout=timeout)
+
+
+@pytest.mark.parametrize("busy", ["worker", "review"])
+def test_timed_out_pilot_closes_without_modal_prompt(tmp_path, monkeypatch, busy):
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QMessageBox
+
+    app, dialog = dialog_for(initial(tmp_path), monkeypatch)
+    prompts = []
+    monkeypatch.setattr(QMessageBox, "information", lambda _, title, text: prompts.append(title))
+    dialog.operation_error.setText("test deadline")
+    if busy == "worker":
+        # A guided preparation may finish atomically after the test deadline.
+        dialog._worker = SimpleNamespace(request_cancel=lambda: False)
+        QTimer.singleShot(0, lambda: setattr(dialog, "_worker", None))
+    else:
+        dialog._review_saving = True
+        QTimer.singleShot(0, lambda: setattr(dialog, "_review_saving", False))
+    try:
+        with pytest.raises(AssertionError, match="test deadline"):
+            try:
+                _wait_for(app, dialog, lambda: False, timeout=0)
+            finally:
+                close_pilot_dialog(app, dialog)
+        assert not prompts
+        assert not dialog.isVisible()
+    finally:
+        app.processEvents()
+        dialog.close()
+
+
+def test_stalled_worker_does_not_hide_the_original_timeout():
+    cancelled = []
+    worker = SimpleNamespace(request_cancel=lambda: cancelled.append(True))
+    dialog = SimpleNamespace(
+        _worker=worker, _review_saving=False, close=lambda: pytest.fail("Unsafe close")
+    )
+    with pytest.raises(AssertionError, match="original failure") as failure:
+        try:
+            raise AssertionError("original failure")
+        finally:
+            close_pilot_dialog(None, dialog, timeout=0)
+    assert cancelled == [True]
+    assert dialog._worker is worker
+    assert "worker" in failure.value.__notes__[-1]
+    with pytest.raises(AssertionError, match="pilot worker"):
+        close_pilot_dialog(None, dialog, timeout=0)
 
 
 def _click_and_wait(app, dialog, button):
@@ -159,8 +210,7 @@ def test_accept_prepare_and_reopen_without_computing(tmp_path, monkeypatch, comm
             assert progress.marker(child)["protocol"] != original["protocol"]
         _pending(dialog)
     finally:
-        dialog.close()
-        app.processEvents()
+        close_pilot_dialog(app, dialog)
 
     app, reopened = dialog_for(
         study.load_reference_calibration_study(child.study_directory), monkeypatch
@@ -169,8 +219,7 @@ def test_accept_prepare_and_reopen_without_computing(tmp_path, monkeypatch, comm
         _pending(reopened)
         assert guided.record(reopened.snapshot)["target"] == expected
     finally:
-        reopened.close()
-        app.processEvents()
+        close_pilot_dialog(app, reopened)
 
 
 def test_method_choice_chat_to_matching_preparation(tmp_path, monkeypatch):
@@ -201,8 +250,7 @@ def test_method_choice_chat_to_matching_preparation(tmp_path, monkeypatch):
         assert guided.record(dialog.snapshot)["strategy"]["baseline"] == event["preference"]
         _pending(dialog)
     finally:
-        dialog.close()
-        app.processEvents()
+        close_pilot_dialog(app, dialog)
 
 
 def test_pending_individual_then_rejected_resolves_to_visible_action(tmp_path, monkeypatch):
@@ -220,8 +268,7 @@ def test_pending_individual_then_rejected_resolves_to_visible_action(tmp_path, m
         assert [c.candidate_id for c in opened] == ["guided-varifold"]
         assert not dialog.snapshot.visual_reviews
     finally:
-        dialog.close()
-        app.processEvents()
+        close_pilot_dialog(app, dialog)
 
     rejected = reject(snapshot, "guided-varifold")
     app, dialog = dialog_for(rejected, monkeypatch)
@@ -250,5 +297,4 @@ def test_pending_individual_then_rejected_resolves_to_visible_action(tmp_path, m
         assert identifier == "guided-varifold"
         assert reference["directory"] == str(base.study_directory)
     finally:
-        dialog.close()
-        app.processEvents()
+        close_pilot_dialog(app, dialog)

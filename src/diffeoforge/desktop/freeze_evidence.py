@@ -14,6 +14,12 @@ from pathlib import Path, PurePosixPath
 
 from jsonschema import Draft202012Validator, FormatChecker
 
+from diffeoforge.desktop.mesh_filter_evidence import (
+    PYMESHLAB_VERSION,
+    run_mesh_filter_probe,
+    validate_mesh_filter_probe,
+)
+
 SCHEMA_VERSION = "0.5"
 SUPPORTED_SCHEMA_VERSIONS = ("0.1", "0.2", "0.3", "0.4", SCHEMA_VERSION)
 STATUS = "engineering_evidence_not_a_release"
@@ -50,12 +56,14 @@ _PACKAGE_DISTRIBUTIONS = (
     "diffeoforge",
     "jsonschema",
     "jsonschema-specifications",
+    "msvc-runtime",
     "numpy",
     "packaging",
     "pefile",
     "psutil",
     "pyinstaller",
     "pyinstaller-hooks-contrib",
+    "pymeshlab",
     "pyside6-essentials",
     "pywin32-ctypes",
     "pyyaml",
@@ -108,6 +116,19 @@ def _validate_schema(value: object) -> None:
         raise DesktopFreezeEvidenceError(
             f"Desktop freeze evidence schema violation at {location}: {first.message}"
         )
+    # Older v0.5 inventories predate the probe. Qualifying builds require it explicitly.
+    if "mesh_filter_probe" in value:
+        workers = [
+            row for row in value["bundle"]["files"] if row["path"] == WORKER_EXECUTABLE
+        ]
+        if len(workers) != 1 or value["runtime_packages"].get("pymeshlab") != PYMESHLAB_VERSION:
+            raise DesktopFreezeEvidenceError("Mesh worker or PyMeshLab version differs")
+        try:
+            validate_mesh_filter_probe(
+                value["mesh_filter_probe"], worker_sha256=workers[0]["sha256"], architecture="AMD64"
+            )
+        except ValueError as error:
+            raise DesktopFreezeEvidenceError(str(error)) from error
 
 
 def _sha256_file(path: Path) -> str:
@@ -323,6 +344,7 @@ def create_desktop_freeze_evidence(
     package_versions: Mapping[str, str] | None = None,
     python_version: str | None = None,
     platform_description: str | None = None,
+    probe_mesh_filter: bool = False,
 ) -> Path:
     """Create non-overwriting exact-file evidence for one Windows one-dir bundle."""
 
@@ -349,6 +371,8 @@ def create_desktop_freeze_evidence(
         raise ValueError("python_version must be a nonempty string")
     versions = _package_versions(package_versions)
     _require_entry_points(root, SCHEMA_VERSION)
+    if probe_mesh_filter:
+        probe = run_mesh_filter_probe(root / WORKER_EXECUTABLE)
     records = _inventory(root)
     manifest = {
         "schema_version": SCHEMA_VERSION,
@@ -383,6 +407,8 @@ def create_desktop_freeze_evidence(
         "missing_release_gates": list(MISSING_RELEASE_GATES),
         "scientific_boundary": SCIENTIFIC_BOUNDARY,
     }
+    if probe_mesh_filter:
+        manifest["mesh_filter_probe"] = probe
     _validate_schema(manifest)
     manifest_bytes = _json_bytes(manifest)
     try:

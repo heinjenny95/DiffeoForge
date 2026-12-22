@@ -12,7 +12,7 @@ import math
 import re
 from pathlib import Path
 
-from diffeoforge.mesh import sha256_file
+from diffeoforge.mesh import inspect_vtk, sha256_file
 
 VERSION = "regional-fit-v1"
 MATERIAL_TERMS = "independent-material-surfaces-v1"
@@ -120,12 +120,26 @@ def read_plan(config):
     return data
 
 
+def surface_names(plan):
+    """Regional VTKs include both triangle surfaces and cell-free landmark sets."""
+    names = {
+        obj[role]["copy"]
+        for obj in plan["objects"] if obj["kind"] == "SurfaceMesh"
+        for role in ("source", "target")
+    }
+    if plan.get("residual"):
+        names.add(plan["residual"]["source"]["copy"])
+    return names
+
+
 def assets(config):
     plan = read_plan(config)
     if plan is None:
         return []
     entry = declaration(config)
     root = Path(entry["manifest"]).parent
+    for name in surface_names(plan):
+        inspect_vtk(root / name)
     result = [(Path(entry["manifest"]), Path("input/regional/plan.json"), entry["sha256"])]
     if plan.get("residual"):
         row = plan["residual"]["source"]

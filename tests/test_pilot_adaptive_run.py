@@ -145,6 +145,7 @@ def action(tmp_path, monkeypatch):
         config_path.write_text(json.dumps(config))
         snapshot = SimpleNamespace(
             study_directory=root,
+            status="ready",
             attachment_comparison=record,
             candidates=[
                 SimpleNamespace(
@@ -172,6 +173,7 @@ def action(tmp_path, monkeypatch):
     np.savetxt(original / "controls.txt", [[0.0, 0, 0], [1.0, 0, 0]], fmt="%.17g")
     base = SimpleNamespace(
         study_directory=original,
+        status="awaiting_review",
         attachment_comparison=dict(controls=dict(copy="controls.txt", spacing=0.5)),
         candidates=[
             SimpleNamespace(candidate_id="guided-varifold", status="completed", attempts=1)
@@ -316,6 +318,7 @@ def action(tmp_path, monkeypatch):
             launches.append(mark["plan"]["iterations"])
             current.candidates[0].status = "completed"
             current.candidates[0].attempts = 1
+            current.status = "awaiting_review"
             return current
 
     return SimpleNamespace(

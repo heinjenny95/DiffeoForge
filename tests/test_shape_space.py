@@ -5,6 +5,7 @@ import pytest
 
 import diffeoforge.analysis.shape_space as shape_space
 from diffeoforge.analysis.pca import principal_component_analysis
+from diffeoforge.analysis.pca_stability import compare_pca_stability
 from diffeoforge.analysis.shape_space import (
     DIFFUSION_MAP_METHOD,
     ISOMAP_METHOD,
@@ -209,6 +210,9 @@ def test_lddmm_large_grid_uses_bounded_kernel_blocks(monkeypatch) -> None:
     result = lddmm_metric_momenta_pca(momenta, controls, deformation_kernel_width=1)
     assert sum(block_sizes) == n * n
     assert max(block_sizes) <= shape_space._MAX_DIAGNOSTIC_KERNEL_ELEMENTS
+    monkeypatch.setattr(shape_space, "_gaussian_block", forbidden)
+    stability = compare_pca_stability(result, result, component_count=3)
+    assert stability.principal_angles_degrees == (0.0, 0.0, 0.0)
     np.testing.assert_allclose(result.reconstruct_training_data(), momenta.reshape(4, -1),
                                atol=1e-11)
 

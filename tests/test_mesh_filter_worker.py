@@ -1,5 +1,6 @@
 """Native-plugin lifetime faults must not terminate the host Qt application."""
 
+import os
 import subprocess
 import sys
 
@@ -57,6 +58,38 @@ def test_child_failure_is_visible_and_child_reaped(monkeypatch, fail):
     assert children[0].poll() is not None
 
 
+def test_late_stderr_handle_cannot_mask_a_worker_timeout(tmp_path, monkeypatch):
+    """A launcher can still hold stderr while the supervisor cleans up."""
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(worker.tempfile, "tempdir", str(tmp_path))
+    if os.name == "nt":
+        from diffeoforge.desktop import windows_job
+
+        monkeypatch.setattr(windows_job, "WindowsKillOnCloseJob", Mock())
+    child = Mock()
+    child.communicate.side_effect = subprocess.TimeoutExpired("mesh", 0.1)
+    child.poll.return_value = None
+    held = []
+
+    def retain_error_handle(*args, **kwargs):
+        # Control the final OS handle directly, independent of process teardown timing.
+        held.append(os.dup(kwargs["stderr"].fileno()))
+        return child
+
+    monkeypatch.setattr(worker.subprocess, "Popen", retain_error_handle)
+    try:
+        with pytest.raises(RuntimeError, match="timed out"):
+            worker.run_mesh_filter("distances", timeout=0.1, vertices=np.zeros((3, 3)))
+        child.kill.assert_called_once_with()
+        child.wait.assert_called_once_with()
+        assert not list(tmp_path.glob("diffeoforge-mesh-filter-*"))
+    finally:
+        for handle in held:
+            os.close(handle)
+    assert not list(tmp_path.iterdir())
+
+
 def test_native_decimation_returns_valid_closed_geometry():
     # Public synthetic octahedron, no private geometry or engine run.
     vertices = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0],
@@ -89,7 +122,9 @@ def test_frozen_dispatch_does_not_construct_the_application(monkeypatch):
 
 def test_frozen_helper_uses_console_worker_hidden_by_parent(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(sys, "executable", str(tmp_path / "DiffeoForge.exe"))
-    (tmp_path / "DiffeoForgeWorker.exe").write_bytes(b"synthetic fixture")
-    assert worker._worker_command() == [str(tmp_path / "DiffeoForgeWorker.exe"),
-                                        "--mesh-filter-worker"]
+    helper = tmp_path / "DiffeoForgeWorker.exe"
+    helper.write_bytes(b"synthetic fixture")
+    helper.chmod(0o755)
+    assert worker._worker_command() == [str(helper.resolve()), "--mesh-filter-worker"]

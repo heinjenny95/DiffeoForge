@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import tempfile
 from dataclasses import replace
 from pathlib import Path
 
@@ -257,6 +258,8 @@ def register_previous_fit(snapshot, *, for_qualification=False):
     candidate_id = stage.stage_id + "-retained"
     if any(c.candidate_id == candidate_id for c in snapshot.candidates):
         return snapshot
+    if snapshot.status == "preparation_pending":
+        raise study.ReferenceCalibrationStudyError("Resume the recorded stage preparation first")
     if any(c.status == "orphaned" for c in snapshot.candidates):
         raise study.ReferenceCalibrationStudyError("Wait for the active candidate to finish")
     source_root, selection, candidate, completed = _previous(
@@ -300,18 +303,22 @@ def register_previous_fit(snapshot, *, for_qualification=False):
         ),
     )
     verify_reference(root, record)  # Check before writing any candidate/event.
-    directory = root / "retained-fits" / stage.stage_id
-    directory.mkdir(parents=True, exist_ok=True)
-    config_path = directory / "atlas.yaml"
-    study._write_yaml(config_path, config, overwrite=False)
-    record.update(
-        config=study._relative_path(root, config_path), config_sha256=sha256_file(config_path)
-    )
-    study._write_json(directory / "evidence.json", record, overwrite=False)
-    record.update(
-        evidence=study._relative_path(root, directory / "evidence.json"),
-        evidence_sha256=sha256_file(directory / "evidence.json"),
-    )
+    with tempfile.TemporaryDirectory(dir=root, prefix=".retaining-") as work:
+        staging = Path(work)
+        directory = staging / "retained-fits" / stage.stage_id
+        config_path = directory / "atlas.yaml"
+        study._write_yaml(config_path, config, overwrite=False)
+        record.update(
+            config=study._relative_path(staging, config_path),
+            config_sha256=sha256_file(config_path),
+        )
+        study._write_json(directory / "evidence.json", record, overwrite=False)
+        record.update(
+            evidence=study._relative_path(staging, directory / "evidence.json"),
+            evidence_sha256=sha256_file(directory / "evidence.json"),
+        )
+        run_directory = study._relative_path(staging, directory)
+        study._publish_preparation(root, staging)
     study._append_event(root, "stage_retained", record)
     study._append_event(
         root,
@@ -320,7 +327,7 @@ def register_previous_fit(snapshot, *, for_qualification=False):
             stage_id=stage.stage_id,
             candidate_id=candidate_id,
             attempt=0,
-            run_directory=study._relative_path(root, directory),
+            run_directory=run_directory,
             metrics=record["metrics"],
             retained=True,
         ),

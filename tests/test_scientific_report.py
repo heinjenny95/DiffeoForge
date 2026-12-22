@@ -25,6 +25,65 @@ from diffeoforge.scientific_report import (  # noqa: E402
 FIXED_TIME = "2026-08-30T12:00:00+00:00"
 
 
+@pytest.mark.parametrize(
+    "case,expected",
+    [
+        ("pass", "supported"),
+        ("reordered", "supported"),
+        ("missing", "partial"),
+        ("unreviewed", "partial"),
+        ("fail", "not_supported"),
+        ("uncertain", "partial"),
+        ("substituted", "unknown subject"),
+        ("extra", "unknown subject"),
+        ("duplicate", "duplicate subject"),
+    ],
+)
+def test_explicit_decisions_are_matched_to_verified_subjects(
+    tmp_path: Path, case: str, expected: str,
+) -> None:
+    run = _reference_run_with_pca(tmp_path, created_at=FIXED_TIME)
+    atlas = collect_scientific_atlas_report(run)
+    rows = [{"subject_name": s.subject, "decision": "pass"} for s in atlas.subjects]
+    if case == "reordered":
+        rows.reverse()
+    elif case == "missing":
+        rows.pop()
+    elif case == "substituted":
+        rows[-1]["subject_name"] = "foreign"
+    elif case == "extra":
+        rows.append({"subject_name": "foreign", "decision": "pass"})
+    elif case == "duplicate":
+        rows[-1] = rows[0]
+    else:
+        rows[-1]["decision"] = case
+    path = tmp_path / "decisions.json"
+    path.write_text(
+        json.dumps({"source": atlas.review.registration_source, "subjects": rows}),
+        encoding="utf-8",
+    )
+    if case in {"substituted", "extra", "duplicate"}:
+        with pytest.raises(ScientificReportError, match=expected):
+            collect_scientific_atlas_report(run, decision_review=path)
+        if case == "substituted":
+            output = tmp_path / "report"
+            assert main([
+                "scientific-report", str(run), "--decision-review", str(path),
+                "--output", str(output),
+            ]) == 2
+            assert not output.exists()
+        return
+    report = collect_scientific_atlas_report(run, decision_review=path)
+    claim = next(c for c in report.claims if c.claim_id == "registration_quality")
+    assert claim.status == expected
+    qc = report.as_manifest()["registration_qc"]
+    missing = int(case in {"missing", "unreviewed"})
+    assert qc["unreviewed_count"] == missing
+    assert qc["researcher_reviewed_count"] == len(atlas.subjects) - missing
+    if missing:
+        assert report.subjects[-1].researcher_decision == "unreviewed"
+
+
 def test_scientific_report_is_bounded_complete_and_source_verified(tmp_path: Path) -> None:
     run = _reference_run_with_pca(tmp_path, created_at=FIXED_TIME)
 
@@ -139,6 +198,10 @@ def test_publication_uses_reviewed_reference_cohort_and_preserves_legacy_report(
     assert method["pca_subject_count"] == len(all_names) - 1
     assert method["qc_cohort"]["excluded_subjects"] == [excluded]
     assert uncertain in method["qc_cohort"]["included_subjects"]
+    assert next(
+        c["status"] for c in payload["claim_matrix"] if c["claim_id"] == "registration_quality"
+    ) == "not_supported"
+    assert payload["registration_qc"]["subject_count"] == len(all_names)
     projected = destination / "tables-and-evidence" / "pca-scores.csv"
     assert projected.read_bytes() == selected.artifact("pca-scores").path.read_bytes()
     assert publication.manifest["source"]["analysis_manifest_sha256"] == (

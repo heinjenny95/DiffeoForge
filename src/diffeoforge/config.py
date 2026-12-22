@@ -8,6 +8,7 @@ import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from importlib.resources import files
+from numbers import Real
 from pathlib import Path
 from typing import Any
 
@@ -42,14 +43,57 @@ def _format_schema_error(error: Any) -> str:
     return f"{location}: {error.message}"
 
 
-def validate_schema(config: Mapping[str, Any]) -> None:
-    """Validate a configuration mapping against the bundled JSON Schema."""
+def validate_finite_numbers(value: object, path: str = "") -> None:
+    """Reject YAML special floats and overflow before schema comparisons or export."""
+    active: set[int] = set()
+    checked: set[int] = set()
 
-    validator = Draft202012Validator(_schema())
+    def visit(item: object, location: str) -> None:
+        if isinstance(item, (Mapping, list, tuple)):
+            identity = id(item)
+            if identity in active:
+                raise ConfigurationError(f"{location}: recursive data is not supported.")
+            if identity in checked:
+                return
+            active.add(identity)
+            if isinstance(item, Mapping):
+                for key, child in item.items():
+                    visit(child, f"{location}.{key}" if location else str(key))
+            else:
+                for index, child in enumerate(item):
+                    visit(child, f"{location}[{index}]")
+            active.remove(identity)
+            checked.add(identity)
+        elif isinstance(item, Real):
+            try:
+                if math.isfinite(item):
+                    return
+            except OverflowError:
+                pass
+            raise ConfigurationError(f"{location or '<root>'}: expected a finite number.")
+
+    visit(value, path)
+
+
+def _validate_mapping(config: Mapping[str, Any], schema: Mapping[str, Any]) -> None:
+    validate_finite_numbers(config)
+    validator = Draft202012Validator(schema)
     errors = sorted(validator.iter_errors(config), key=lambda error: list(error.absolute_path))
     if errors:
         details = "\n  - ".join(_format_schema_error(error) for error in errors)
         raise ConfigurationError(f"Configuration schema validation failed:\n  - {details}")
+
+
+def validate_schema(config: Mapping[str, Any]) -> None:
+    """Validate a configuration mapping against the bundled JSON Schema."""
+    _validate_mapping(config, _schema())
+
+
+def validate_engine_parameters(config: Mapping[str, Any]) -> None:
+    """Recheck the fields used for XML, including programmatic overrides on resume."""
+    sections = _schema()["properties"]
+    keys = ("model", "optimization", "runtime")
+    _validate_mapping(config, {"properties": {key: sections[key] for key in keys}})
 
 
 def load_config(path: Path | str) -> Mapping[str, Any]:
@@ -61,7 +105,7 @@ def load_config(path: Path | str) -> Mapping[str, Any]:
 
     try:
         loaded = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, yaml.YAMLError) as error:
+    except (OSError, ValueError, yaml.YAMLError) as error:
         raise ConfigurationError(f"Could not read YAML configuration: {error}") from error
 
     if not isinstance(loaded, dict):
@@ -85,18 +129,13 @@ def resolve_output_directory(config: Mapping[str, Any], config_path: Path | str)
 
 
 def _pilot_cohort_template(
-    config: Mapping[str, Any], directory: Path, template: Path, controls: Path | None
+    config: Mapping[str, Any], directory: Path,
 ) -> Path | None:
-    """Identify the original cohort template separately from a learned pilot seed."""
+    """Identify the original template only for cohort exclusion and alignment."""
 
     recommendation = config.get("project", {}).get("parameter_provenance", {}).get(
         "recommendation", {}
     )
-    initialization = recommendation.get("calibration_result", {}).get(
-        "full_cohort_initialization"
-    )
-    if not initialization:
-        return None
     plan = recommendation.get("calibration_plan", {})
     name = plan.get("template_filename")
     if (
@@ -107,31 +146,16 @@ def _pilot_cohort_template(
     original = directory / name
     # A separately staged probe/holdout does not contain the original full cohort.
     # Its explicit cohort remains authoritative; do not apply full-cohort exclusions.
-    if not original.exists():
+    if not original.exists() and not original.is_symlink():
         return None
     if original.is_symlink() or not original.is_file():
         raise ConfigurationError("Calibrated cohort template is not a regular file.")
 
-    def digest(path: Path) -> str:
-        with path.open("rb") as stream:
-            return hashlib.file_digest(stream, "sha256").hexdigest()
-
     try:
-        if digest(original) != plan.get("template_sha256"):
+        with original.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if digest != plan.get("template_sha256"):
             raise ConfigurationError("Original cohort template no longer matches pilot evidence.")
-        if (
-            initialization.get("method") not in {
-                "learned_pilot_template_and_controls_zero_full_cohort_momenta",
-                "preserved_pilot_momenta_fixed_basis_initialization",
-                "preserved_atlas_momenta_fixed_basis_refinement",
-            }
-            or template.is_symlink()
-            or digest(template) != initialization.get("template_sha256")
-            or controls is None
-            or controls.is_symlink()
-            or digest(controls) != initialization.get("control_points_sha256")
-        ):
-            raise ConfigurationError("Learned full-cohort seed no longer matches pilot evidence.")
     except OSError as error:
         raise ConfigurationError(
             f"Could not verify pilot cohort initialization: {error}"
@@ -206,15 +230,29 @@ def validate_input_paths(
                 f"Initial control-points file is empty: {initial_control_points}"
             )
 
-    pattern = input_config["subject_pattern"]
-    cohort_template = _pilot_cohort_template(
-        config, input_directory, template, initial_control_points
+    from diffeoforge.reference_atlas_handoff import (
+        cold_individual_start_enabled,
+        direct_joint_start_enabled,
+        initialization,
+        learned_seed,
+        verify_cold_individual_start,
+        verify_direct_joint_start,
+        verify_learned_seed,
+        verify_preserved_subjects,
     )
+
+    pattern = input_config["subject_pattern"]
+    seed = learned_seed(config)
+    handoff = initialization(config)
+    cohort_template = None
+    if seed:
+        verify_learned_seed(seed, template, initial_control_points, initial_momenta)
+        cohort_template = _pilot_cohort_template(config, input_directory)
     subjects = select_subject_files(
         input_directory, pattern, template=template, extensions=(".vtk",),
         cohort_template=cohort_template,
     )
-    if cohort_template is not None:
+    if cohort_template is not None or (seed and handoff):
         plan = config["project"]["parameter_provenance"]["recommendation"]["calibration_plan"]
         if len(subjects) != plan.get("subject_count"):
             raise ConfigurationError("Full-cohort subject count differs from the saved pilot plan.")
@@ -273,26 +311,9 @@ def validate_input_paths(
         except (OSError, UnicodeError, ValueError, IndexError) as error:
             raise ConfigurationError(f"Invalid initial momenta: {error}") from error
 
-    from diffeoforge.reference_atlas_handoff import (
-        cold_individual_start_enabled,
-        direct_joint_start_enabled,
-        initialization,
-        verify_cold_individual_start,
-        verify_direct_joint_start,
-    )
-
-    handoff = initialization(config)
     cold = cold_individual_start_enabled(handoff)
     if handoff and not cold:
-        if (
-            initial_momenta is None
-            or hashlib.sha256(initial_momenta.read_bytes()).hexdigest()
-            != handoff["initial_momenta_sha256"]
-            or handoff["subject_labels"] != [p.name for p in subjects]
-        ):
-            raise ConfigurationError(
-                "Preserved pilot initial momenta or subject identities changed."
-            )
+        verify_preserved_subjects(handoff, [p.name for p in subjects])
 
     result = InputSummary(
         input_directory=input_directory,

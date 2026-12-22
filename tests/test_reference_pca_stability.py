@@ -5,12 +5,18 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from test_reference_pca import _completed_reference_run
 
 import diffeoforge.reference_pca_stability as stability_module
 from diffeoforge.analysis import principal_component_analysis
+from diffeoforge.atlas_comparison import verify_atlas_comparison, write_atlas_comparison
 from diffeoforge.cli import main
 from diffeoforge.mesh import sha256_file
-from diffeoforge.reference_pca import REFERENCE_PCA_MANIFEST, ReferencePCABundle
+from diffeoforge.reference_pca import (
+    REFERENCE_PCA_MANIFEST,
+    ReferencePCABundle,
+    write_reference_pca_bundle,
+)
 from diffeoforge.reference_pca_stability import (
     REFERENCE_PCA_STABILITY_MANIFEST,
     REFERENCE_PCA_STABILITY_SIDECAR,
@@ -195,3 +201,21 @@ def test_reference_pca_stability_cli_creates_and_reverifies(
 
     assert main(["reference-pca-stability-verify", str(destination)]) == 0
     assert "exact stability calculation match" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("same_grid", [True, False])
+def test_metric_stability_recomputed_from_synthetic_bundles_and_atlases(tmp_path, same_grid):
+    first = _completed_reference_run(tmp_path / "left")
+    second = _completed_reference_run(
+        tmp_path / "right", second_control_x=1.0 if same_grid else 1.5,
+    )
+    bundles = [write_reference_pca_bundle(run) for run in (first, second)]
+    pair = write_reference_pca_stability(*bundles, tmp_path / "pair")
+    evidence = verify_reference_pca_stability(pair).evidence.as_manifest()
+    comparison = write_atlas_comparison(first, second, tmp_path / "atlas")
+    atlas = verify_atlas_comparison(comparison)["pca_stability"]
+    assert atlas == {"available": True, **evidence}
+    assert evidence["version"] == "0.2"
+    assert evidence["feature_subspace_available"] is same_grid
+    assert evidence["principal_angles_degrees"] == ([0.0] if same_grid else [])
+    assert evidence["score_linear_cka"] == pytest.approx(1.0)

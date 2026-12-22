@@ -214,7 +214,7 @@ def add_finer_resolution(directory):
     from diffeoforge.reference_adaptive_calibration import bind_learned_seed
     from diffeoforge.reference_calibration import CalibrationCandidate
 
-    with study._REVIEW_LOCK:
+    with study._review_writer(Path(directory)):
         snapshot = study.load_reference_calibration_study(directory)
         count = next_resolution(snapshot)
         if count is None:

@@ -1,6 +1,7 @@
 """Evidence-only PyInstaller one-directory build for Windows x86-64 CPU."""
 
 import os
+import runpy
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_submodules, copy_metadata
@@ -33,6 +34,13 @@ third_party_data = [
 # imageio resolves its version through importlib.metadata at import time. Its
 # plugin/resource hook alone does not collect that distribution metadata.
 media_metadata = copy_metadata("imageio") + copy_metadata("imageio-ffmpeg")
+mesh_bundle = runpy.run_path(str(repository / "distribution/mesh_filter_bundle.py"))
+mesh_package, mesh_modules = mesh_bundle["mesh_package"]()
+mesh_metadata = copy_metadata("pymeshlab")
+mesh_binaries = []
+if entrypoint_platform == "windows":
+    mesh_binaries = mesh_bundle["windows_binaries"](mesh_package)
+    mesh_metadata += copy_metadata("msvc-runtime")
 
 # savefig selects file backends dynamically; scanning matplotlib.use("Agg")
 # misses PDF/SVG exports even when the interactive canvas starts successfully.
@@ -52,6 +60,7 @@ builder_only_module_prefixes = (
     "diffeoforge.desktop.installer_build_evidence",
     "diffeoforge.desktop.installer_installation_evidence",
     "diffeoforge.desktop.installer_plan",
+    "diffeoforge.desktop.mesh_filter_evidence",
     "diffeoforge.desktop.sbom",
     "license_expression",
     "packageurl",
@@ -86,6 +95,7 @@ hidden_imports = [
     if not is_builder_only_module(module_name)
 ]
 excluded_modules = [
+    "pymeshlab",  # private native dependencies and worker-only PYZ below
     "IPython",
     "pip",
     "pytest",
@@ -129,18 +139,22 @@ desktop_executable = EXE(
 worker_analysis = Analysis(
     [str(entrypoints / "diffeoforge_worker.py")],
     pathex=[str(source)],
-    binaries=[],
-    datas=schema_data + native_source_data,
-    hiddenimports=hidden_imports,
+    binaries=mesh_binaries,
+    datas=schema_data + native_source_data + mesh_metadata,
+    # This executable exclusively handles mesh requests. PySide's startup
+    # hook loads Qt 6 before the entry point, colliding with MeshLab's Qt 5.
+    hiddenimports=[],
     hookspath=[],
     hooksconfig=matplotlib_hooks,
     runtime_hooks=[],
-    excludes=excluded_modules,
+    excludes=[*excluded_modules, "PySide6", "shiboken6", "matplotlib", "vtkmodules"],
     noarchive=False,
     optimize=0,
 )
 assert_builder_only_modules_absent(worker_analysis, "DiffeoForgeWorker")
-worker_pyz = PYZ(worker_analysis.pure)
+if any(name.startswith("pyi_rth_pyside") for name, *_ in worker_analysis.scripts):
+    raise RuntimeError("The mesh worker must not initialize PySide")
+worker_pyz = PYZ(worker_analysis.pure, mesh_modules)
 worker_executable = EXE(
     worker_pyz,
     worker_analysis.scripts,

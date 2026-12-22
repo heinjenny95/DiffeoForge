@@ -12,29 +12,19 @@ from collections.abc import Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, replace
+from io import BytesIO
 from numbers import Integral, Real
 from pathlib import Path
+from typing import BinaryIO
 
 from diffeoforge.config import ConfigurationError, InputSummary
 
-_HEADER_RE = re.compile(rb"\A# vtk DataFile Version\s+([^\r\n]+)", re.IGNORECASE)
-_ENCODING_RE = re.compile(rb"(?:\A|\r?\n)(ASCII|BINARY)\r?\n", re.IGNORECASE)
-_DATASET_RE = re.compile(rb"(?:\A|\r?\n)DATASET\s+(\S+)\r?\n", re.IGNORECASE)
-_POINTS_RE = re.compile(
-    rb"(?:\A|\r?\n)POINTS\s+(\d+)\s+(float|double)[ \t]*\r?\n",
-    re.IGNORECASE,
-)
-_POLYGONS_RE = re.compile(
-    rb"(?:\A|\r?\n)POLYGONS\s+(\d+)\s+(\d+)(?:\r?\n|\s)",
-    re.IGNORECASE,
-)
-_OFFSETS_RE = re.compile(
-    rb"OFFSETS\s+(vtktypeint32|vtktypeint64|int|long)[ \t]*\r?\n",
-    re.IGNORECASE,
-)
-_CONNECTIVITY_RE = re.compile(
-    rb"\r?\nCONNECTIVITY\s+(vtktypeint32|vtktypeint64|int|long)[ \t]*\r?\n",
-    re.IGNORECASE,
+_HEADER_RE = re.compile(rb"# vtk DataFile Version\s+([0-9]+\.[0-9]+)", re.IGNORECASE)
+_POINTS_RE = re.compile(rb"POINTS\s+(\d{1,20})\s+(float|double)", re.IGNORECASE)
+_POLYGONS_RE = re.compile(rb"POLYGONS\s+(\d{1,20})\s+(\d{1,20})", re.IGNORECASE)
+_FIELD_RE = re.compile(rb"FIELD\s+\S+\s+\d+", re.IGNORECASE)
+_ATTRIBUTES_RE = re.compile(
+    rb"(?:POINT_DATA|CELL_DATA)\s+\d+|METADATA", re.IGNORECASE,
 )
 _METADATA_CACHE: OrderedDict[str, MeshMetadata] = OrderedDict()
 _METADATA_LOCK = threading.Lock()
@@ -84,123 +74,207 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _bounds_from_values(values: list[float], path: Path) -> tuple[float, ...]:
-    if not values or len(values) % 3:
-        raise ConfigurationError(f"VTK point coordinates are incomplete: {path}")
+class _VTKReader:
+    """Read the exact declared arrays, hashing the same bytes as we validate.
 
-    minima = [math.inf, math.inf, math.inf]
-    maxima = [-math.inf, -math.inf, -math.inf]
-    for index, value in enumerate(values):
-        if not math.isfinite(value):
-            raise ConfigurationError(f"VTK mesh contains non-finite coordinates: {path}")
-        axis = index % 3
-        minima[axis] = min(minima[axis], value)
-        maxima[axis] = max(maxima[axis], value)
-    return (
-        minima[0],
-        maxima[0],
-        minima[1],
-        maxima[1],
-        minima[2],
-        maxima[2],
-    )
+    Inventory and topology checks discard unneeded rows as they go. In
+    particular, file-supplied counts never determine an allocation size.
+    """
 
+    _BLOCK = 64 * 1024
 
-def _read_point_values(
-    raw: bytes,
-    points_match: re.Match[bytes],
-    point_count: int,
-    scalar_type: str,
-    encoding: str,
-    path: Path,
-) -> list[float]:
-    start = points_match.end()
-    value_count = point_count * 3
-    if encoding == "BINARY":
-        width = 4 if scalar_type == "float" else 8
-        end = start + value_count * width
-        payload = raw[start:end]
-        if len(payload) != value_count * width:
-            raise ConfigurationError(f"Binary VTK point payload is truncated: {path}")
-        format_code = ">f" if scalar_type == "float" else ">d"
-        return [value[0] for value in struct.iter_unpack(format_code, payload)]
+    def __init__(self, stream: BinaryIO, path: Path):
+        self.stream = stream
+        self.path = path
+        self.digest = hashlib.sha256()
+        self.size = 0
 
-    polygons_match = _POLYGONS_RE.search(raw, start)
-    point_text_end = polygons_match.start() if polygons_match else len(raw)
-    try:
-        tokens = raw[start:point_text_end].decode("ascii").split()
-        values = [float(token) for token in tokens[:value_count]]
-    except (UnicodeDecodeError, ValueError) as error:
-        raise ConfigurationError(f"Could not parse ASCII VTK points: {path}") from error
-    if len(values) != value_count:
-        raise ConfigurationError(f"ASCII VTK point payload is truncated: {path}")
-    return values
+    def _read(self, size: int, *, line: bool = False) -> bytes:
+        data = self.stream.readline(size) if line else self.stream.read(size)
+        self.digest.update(data)
+        self.size += len(data)
+        return data
 
+    def _line(self, *, skip_blank=True) -> bytes:
+        while True:
+            data = self._read(self._BLOCK, line=True)
+            if len(data) == self._BLOCK and not data.endswith(b"\n"):
+                raise ConfigurationError(f"Overlong VTK section header: {self.path}")
+            if not data or data.strip() or not skip_blank:
+                return data.strip()
 
-def _integer_width(type_name: bytes, path: Path) -> int:
-    normalized = type_name.decode("ascii").lower()
-    if normalized in {"vtktypeint32", "int"}:
-        return 4
-    if normalized in {"vtktypeint64", "long"}:
-        return 8
-    raise ConfigurationError(f"Unsupported VTK integer type {normalized!r}: {path}")
+    def _ascii_values(self, count: int, label: str, convert):
+        # A writer may wrap arrays anywhere between values, or put the
+        # entire array on one line. Keep only the unfinished token.
+        carry = b""
+        while count:
+            block = self._read(self._BLOCK, line=True)
+            data = carry + block
+            if not data:
+                raise ConfigurationError(f"ASCII VTK {label} payload is truncated: {self.path}")
+            tokens = data.split()
+            carry = b""
+            if len(block) == self._BLOCK and not block[-1:].isspace():
+                carry = tokens.pop()
+                if len(carry) > self._BLOCK:
+                    raise ConfigurationError(f"Overlong VTK {label} value: {self.path}")
+            if len(tokens) > count or (len(tokens) == count and carry):
+                raise ConfigurationError(f"Excess values in VTK {label} payload: {self.path}")
+            count -= len(tokens)
+            if b"_" in data:
+                raise ConfigurationError(f"Invalid ASCII VTK {label} value: {self.path}")
+            try:
+                yield from map(convert, tokens)
+            except ValueError as error:
+                raise ConfigurationError(
+                    f"Could not parse ASCII VTK {label}: {self.path}"
+                ) from error
 
+    def _after_attributes(self, declaration):
+        # VTK writers can prepend FIELD data to POINTS or attach component
+        # metadata to a completed point array. Ignore these optional blocks
+        # only at section boundaries, never search the geometry payloads.
+        while True:
+            line = self._read(self._BLOCK, line=True)
+            if not line:
+                return None
+            if len(line) == self._BLOCK and not line.endswith(b"\n"):
+                while line and not line.endswith(b"\n"):
+                    line = self._read(self._BLOCK, line=True)
+                continue
+            match = declaration.fullmatch(line.strip())
+            if match:
+                return match
 
-def _read_vtk51_offsets(
-    raw: bytes,
-    polygons_match: re.Match[bytes],
-    offset_count: int,
-    connectivity_count: int,
-    encoding: str,
-    path: Path,
-) -> tuple[list[int], re.Match[bytes], bool] | None:
-    """Read and validate VTK 5.1 offsets, or return None for classic POLYGONS."""
+    def rows(self, count: int, columns: int, code: str, label: str):
+        if self.encoding == "ASCII":
+            convert = float if code in {"f", "d"} else int
+            values = self._ascii_values(count * columns, label, convert)
+            yield from zip(*([values] * columns), strict=True)
+            return
+        record = struct.Struct(f">{columns}{code}")
+        while count:
+            rows = min(count, self._BLOCK // record.size)
+            block = self._read(rows * record.size)
+            if len(block) != rows * record.size:
+                raise ConfigurationError(f"Binary VTK {label} payload is truncated: {self.path}")
+            yield from record.iter_unpack(block)
+            count -= rows
 
-    offsets_match = _OFFSETS_RE.match(raw, polygons_match.end())
-    if offsets_match is None:
-        return None
-    if offset_count < 2:
-        raise ConfigurationError(f"VTK 5.1 POLYGONS contain no cells: {path}")
+    def points(self, vertices):
+        header = _HEADER_RE.fullmatch(self._line(skip_blank=False))
+        self._line(skip_blank=False)  # Title, including an empty one.
+        encoding = self._line().upper()
+        dataset = self._line().upper().split()
+        line = self._line()
+        declaration = (self._after_attributes(_POINTS_RE) if _FIELD_RE.fullmatch(line)
+                       else _POINTS_RE.fullmatch(line))
+        if (header is None or encoding not in {b"ASCII", b"BINARY"}
+                or dataset != [b"DATASET", b"POLYDATA"] or declaration is None):
+            raise ConfigurationError(
+                f"VTK mesh must be legacy PolyData with a POINTS section: {self.path}"
+            )
+        self.version = header[1].decode("ascii").strip()
+        self.encoding = encoding.decode("ascii")
+        self.point_count = int(declaration[1])
+        if not self.point_count:
+            raise ConfigurationError(f"VTK mesh contains no points: {self.path}")
+        code = "f" if declaration[2].lower() == b"float" else "d"
+        minima = [math.inf] * 3
+        maxima = [-math.inf] * 3
+        for row in self.rows(self.point_count, 3, code, "POINTS"):
+            for axis, value in enumerate(row):
+                if not math.isfinite(value):
+                    raise ConfigurationError(f"Non-finite VTK coordinates: {self.path}")
+                minima[axis] = min(minima[axis], value)
+                maxima[axis] = max(maxima[axis], value)
+            if vertices is not None:
+                vertices.append(row)
+        return tuple(v for pair in zip(minima, maxima, strict=True) for v in pair)
 
-    if encoding == "BINARY":
-        width = _integer_width(offsets_match.group(1), path)
-        payload_start = offsets_match.end()
-        payload_end = payload_start + offset_count * width
-        payload = raw[payload_start:payload_end]
-        if len(payload) != offset_count * width:
-            raise ConfigurationError(f"Binary VTK OFFSETS payload is truncated: {path}")
-        format_code = ">i" if width == 4 else ">q"
-        offsets = [value[0] for value in struct.iter_unpack(format_code, payload)]
-        connectivity_match = _CONNECTIVITY_RE.match(raw, payload_end)
-    else:
-        connectivity_match = _CONNECTIVITY_RE.search(raw, offsets_match.end())
-        if connectivity_match is None:
-            raise ConfigurationError(f"VTK 5.1 CONNECTIVITY section is missing: {path}")
-        try:
-            offsets = [
-                int(token)
-                for token in raw[offsets_match.end() : connectivity_match.start()]
-                .decode("ascii")
-                .split()
-            ]
-        except (UnicodeDecodeError, ValueError) as error:
-            raise ConfigurationError(f"Could not parse ASCII VTK OFFSETS: {path}") from error
-
-    if connectivity_match is None:
-        raise ConfigurationError(f"VTK 5.1 CONNECTIVITY section is missing: {path}")
-    if len(offsets) != offset_count:
+    def _integer_type(self, name: bytes) -> str:
+        fields = self._line().lower().split()
+        if len(fields) == 2 and fields[0] == name:
+            if fields[1] in {b"vtktypeint32", b"int"}:
+                return "i"
+            if fields[1] in {b"vtktypeint64", b"long"}:
+                return "q"
         raise ConfigurationError(
-            f"VTK 5.1 expected {offset_count} offsets, found {len(offsets)}: {path}"
-        )
-    if offsets[0] != 0 or offsets[-1] != connectivity_count:
-        raise ConfigurationError(
-            f"VTK 5.1 offsets do not span the declared connectivity array: {path}"
+            f"Missing or invalid VTK 5.1 {name.decode().upper()} declaration: {self.path}"
         )
 
-    cell_sizes = [end - start for start, end in zip(offsets[:-1], offsets[1:], strict=True)]
-    if any(size <= 0 for size in cell_sizes):
-        raise ConfigurationError(f"VTK 5.1 contains invalid polygon offsets: {path}")
-    return offsets, connectivity_match, all(size == 3 for size in cell_sizes)
+    def polygons(self, triangles) -> int:
+        line = self._line()
+        declaration = (self._after_attributes(_POLYGONS_RE) if line.upper() == b"METADATA"
+                       else _POLYGONS_RE.fullmatch(line))
+        if declaration is None:
+            raise ConfigurationError(f"Expected POLYGONS after VTK point coordinates: {self.path}")
+        count, size = int(declaration[1]), int(declaration[2])
+        if count <= 0 or size <= 0:
+            raise ConfigurationError(f"VTK mesh contains no polygons: {self.path}")
+
+        if size == 4 * count:
+            # Classic cells prefix each row with its own vertex count.
+            records = self.rows(count, 4, "i", "POLYGONS")
+        elif size == 3 * (count - 1):
+            # In VTK 5.1 the first header count includes the final offset.
+            code = self._integer_type(b"offsets")
+            for index, (offset,) in enumerate(self.rows(count, 1, code, "OFFSETS")):
+                if offset != 3 * index:
+                    raise ConfigurationError(f"Invalid VTK triangle offsets: {self.path}")
+            count -= 1
+            code = self._integer_type(b"connectivity")
+            records = self.rows(count, 3, code, "CONNECTIVITY")
+        else:
+            raise ConfigurationError(
+                f"VTK POLYGONS are not exclusively triangular or size is invalid: {self.path}"
+            )
+        for row in records:
+            if len(row) == 4:
+                if row[0] != 3:
+                    raise ConfigurationError(
+                        f"VTK POLYGONS are not exclusively triangular: {self.path}"
+                    )
+                row = row[1:]
+            a, b, c = row
+            if min(row) < 0 or max(row) >= self.point_count:
+                raise ConfigurationError(f"VTK triangle index is out of range: {self.path}")
+            if a == b or b == c or c == a:
+                raise ConfigurationError(f"VTK triangle has a repeated vertex index: {self.path}")
+            if triangles is not None:
+                triangles.append(row)
+
+        # Attributes may follow the surface. Another number, binary record or
+        # geometry block would contradict the validated declarations.
+        tail = self._line()
+        if tail:
+            if not (_ATTRIBUTES_RE.fullmatch(tail) or _FIELD_RE.fullmatch(tail)):
+                raise ConfigurationError(f"Unexpected data after VTK connectivity: {self.path}")
+            while self._read(self._BLOCK):
+                pass
+        return count
+
+    def inspect(self, *, vertices=None, triangles=None) -> MeshMetadata:
+        bounds = self.points(vertices)
+        extents = (bounds[1] - bounds[0], bounds[3] - bounds[2], bounds[5] - bounds[4])
+        diagonal = math.sqrt(sum(value * value for value in extents))
+        if not math.isfinite(diagonal) or diagonal <= 0:
+            raise ConfigurationError(f"VTK mesh has a degenerate bounding box: {self.path}")
+        cells = self.polygons(triangles)
+        return MeshMetadata(
+            path=str(self.path),
+            bytes=self.size,
+            sha256=self.digest.hexdigest(),
+            vtk_version=self.version,
+            encoding=self.encoding,
+            dataset_type="POLYDATA",
+            points=self.point_count,
+            cells=cells,
+            triangular=True,
+            bounds=bounds,
+            bounding_box_extents=extents,
+            bounding_box_diagonal=diagonal,
+        )
 
 
 def _cache_vtk_metadata(metadata: MeshMetadata) -> None:
@@ -211,7 +285,7 @@ def _cache_vtk_metadata(metadata: MeshMetadata) -> None:
             _METADATA_CACHE.popitem(last=False)
 
 
-def inspect_vtk(path: Path | str) -> MeshMetadata:
+def inspect_vtk(path: Path | str, *, expected_sha256: str | None = None) -> MeshMetadata:
     """Reuse bounded scalar metadata after a fresh streaming content hash.
 
     Repeated project/pilot preparation never retains a mesh cohort or reparses
@@ -222,6 +296,8 @@ def inspect_vtk(path: Path | str) -> MeshMetadata:
     try:
         before = source.stat()
         digest = sha256_file(source)
+        if expected_sha256 is not None and digest != expected_sha256:
+            raise ConfigurationError(f"Protected artifact checksum mismatch: {source}")
         with _METADATA_LOCK:
             cached = _METADATA_CACHE.get(digest)
             if cached is not None:
@@ -238,23 +314,10 @@ def inspect_vtk(path: Path | str) -> MeshMetadata:
         raise ConfigurationError(f"Could not read VTK mesh {source}: {error}") from error
 
 
-def _inspect_vtk_uncached(path: Path | str) -> MeshMetadata:
-    """Validate and inventory one legacy VTK triangular PolyData mesh.
-
-    Legacy binary VTK coordinates are big-endian by specification. Reading the
-    coordinates directly keeps the core preflight independent from heavyweight
-    visualization packages while still checking real geometry rather than only
-    the filename or header.
-    """
-
-    mesh_path = Path(path).resolve()
-    try:
-        raw = mesh_path.read_bytes()
-    except OSError as error:
-        raise ConfigurationError(f"Could not read VTK mesh {mesh_path}: {error}") from error
-
-    metadata, _ = _inspect_vtk_bytes(raw, mesh_path)
-    return metadata
+def _inspect_vtk_uncached(path: Path, *, triangles=None) -> MeshMetadata:
+    """Inventory one legacy VTK surface without retaining the arrays."""
+    with path.open("rb") as stream:
+        return _VTKReader(stream, path).inspect(triangles=triangles)
 
 
 def _inspect_vtk_bytes(
@@ -263,216 +326,44 @@ def _inspect_vtk_bytes(
     *,
     with_geometry: bool = False,
 ) -> tuple[MeshMetadata, TriangleMesh | None]:
-    header = _HEADER_RE.search(raw)
-    encoding_match = _ENCODING_RE.search(raw[:1024])
-    dataset_match = _DATASET_RE.search(raw[:2048])
-    points_match = _POINTS_RE.search(raw)
-    polygons_match = _POLYGONS_RE.search(raw)
-    if not all((header, encoding_match, dataset_match, points_match, polygons_match)):
-        raise ConfigurationError(
-            f"VTK mesh must be legacy PolyData with POINTS and POLYGONS sections: {mesh_path}"
-        )
-
-    assert header is not None
-    assert encoding_match is not None
-    assert dataset_match is not None
-    assert points_match is not None
-    assert polygons_match is not None
-
-    dataset_type = dataset_match.group(1).decode("ascii").upper()
-    if dataset_type != "POLYDATA":
-        raise ConfigurationError(f"VTK dataset must be POLYDATA, got {dataset_type}: {mesh_path}")
-
-    encoding = encoding_match.group(1).decode("ascii").upper()
-    point_count = int(points_match.group(1))
-    polygon_header_count = int(polygons_match.group(1))
-    connectivity_size = int(polygons_match.group(2))
-    if point_count <= 0 or polygon_header_count <= 0:
-        raise ConfigurationError(f"VTK mesh contains no points or polygons: {mesh_path}")
-
-    scalar_type = points_match.group(2).decode("ascii").lower()
-    values = _read_point_values(
-        raw,
-        points_match,
-        point_count,
-        scalar_type,
-        encoding,
-        mesh_path,
-    )
-    bounds = _bounds_from_values(values, mesh_path)
-    extents = (
-        bounds[1] - bounds[0],
-        bounds[3] - bounds[2],
-        bounds[5] - bounds[4],
-    )
-    diagonal = math.sqrt(sum(value * value for value in extents))
-    if diagonal <= 0:
-        raise ConfigurationError(f"VTK mesh has a degenerate bounding box: {mesh_path}")
-
-    split_arrays = _read_vtk51_offsets(
-        raw,
-        polygons_match,
-        polygon_header_count,
-        connectivity_size,
-        encoding,
-        mesh_path,
-    )
-    if split_arrays is None:
-        cell_count = polygon_header_count
-        triangular = connectivity_size == cell_count * 4
-    else:
-        offsets, _, triangular = split_arrays
-        cell_count = len(offsets) - 1
-    if not triangular:
-        raise ConfigurationError(
-            "VTK POLYGONS are not exclusively triangular "
-            f"({cell_count} cells, connectivity size {connectivity_size}): {mesh_path}"
-        )
-
-    metadata = MeshMetadata(
-        path=str(mesh_path),
-        bytes=len(raw),
-        sha256=hashlib.sha256(raw).hexdigest(),
-        vtk_version=header.group(1).decode("ascii").strip(),
-        encoding=encoding,
-        dataset_type=dataset_type,
-        points=point_count,
-        cells=cell_count,
-        triangular=triangular,
-        bounds=tuple(float(value) for value in bounds),
-        bounding_box_extents=tuple(float(value) for value in extents),
-        bounding_box_diagonal=float(diagonal),
-    )
-    geometry = None
-    if with_geometry:
-        triangles = _read_vtk_triangles(
-            raw, polygons_match, point_count, encoding, mesh_path, split_arrays,
-        )
-        if len(triangles) != cell_count:
-            raise ConfigurationError(
-                f"VTK triangle count changed between inspection and parsing: {mesh_path}"
-            )
-        geometry = TriangleMesh(vertices=_point_rows(values), triangles=triangles)
-    return metadata, geometry
+    reader = _VTKReader(BytesIO(raw), mesh_path)
+    if not with_geometry:
+        return reader.inspect(), None
+    vertices, triangles = [], []
+    metadata = reader.inspect(vertices=vertices, triangles=triangles)
+    return metadata, TriangleMesh(vertices=tuple(vertices), triangles=tuple(triangles))
 
 
-def _point_rows(values: list[float]) -> tuple[tuple[float, float, float], ...]:
-    return tuple(
-        (values[index], values[index + 1], values[index + 2]) for index in range(0, len(values), 3)
-    )
+def read_vtk_topology(
+    path: Path | str,
+) -> tuple[MeshMetadata, tuple[tuple[int, int, int], ...]]:
+    """Read ordered triangles and metadata from the same stream, discarding coordinates."""
+    source = Path(path).resolve()
+    triangles = []
+    try:
+        before = source.stat()
+        metadata = _inspect_vtk_uncached(source, triangles=triangles)
+        after = source.stat()
+    except OSError as error:
+        raise ConfigurationError(f"Could not read VTK mesh {source}: {error}") from error
+    if metadata.bytes != after.st_size or (before.st_size, before.st_mtime_ns) != (
+        after.st_size, after.st_mtime_ns
+    ):
+        raise ConfigurationError(f"VTK mesh changed during inspection: {source}")
+    _cache_vtk_metadata(metadata)
+    return metadata, tuple(triangles)
 
 
 def read_vtk_points(path: Path | str) -> tuple[tuple[float, float, float], ...]:
-    """Return point coordinates from a supported legacy VTK PolyData mesh."""
-
-    mesh_path = Path(path).resolve()
+    """Read coordinates only, including landmark point clouds without cells."""
+    source = Path(path).resolve()
+    vertices = []
     try:
-        raw = mesh_path.read_bytes()
+        with source.open("rb") as stream:
+            _VTKReader(stream, source).points(vertices)
     except OSError as error:
-        raise ConfigurationError(f"Could not read VTK mesh {mesh_path}: {error}") from error
-
-    encoding_match = _ENCODING_RE.search(raw[:1024])
-    points_match = _POINTS_RE.search(raw)
-    if encoding_match is None or points_match is None:
-        raise ConfigurationError(f"VTK mesh has no readable POINTS section: {mesh_path}")
-
-    encoding = encoding_match.group(1).decode("ascii").upper()
-    point_count = int(points_match.group(1))
-    scalar_type = points_match.group(2).decode("ascii").lower()
-    values = _read_point_values(
-        raw,
-        points_match,
-        point_count,
-        scalar_type,
-        encoding,
-        mesh_path,
-    )
-    _bounds_from_values(values, mesh_path)
-    return _point_rows(values)
-
-
-def _read_integer_payload(
-    raw: bytes,
-    *,
-    start: int,
-    count: int,
-    width: int,
-    encoding: str,
-    path: Path,
-    label: str,
-) -> tuple[list[int], int]:
-    if encoding == "BINARY":
-        end = start + count * width
-        payload = raw[start:end]
-        if len(payload) != count * width:
-            raise ConfigurationError(f"Binary VTK {label} payload is truncated: {path}")
-        format_code = ">i" if width == 4 else ">q"
-        return [value[0] for value in struct.iter_unpack(format_code, payload)], end
-    try:
-        tokens = raw[start:].decode("ascii").split()
-        values = [int(token) for token in tokens[:count]]
-    except (UnicodeDecodeError, ValueError) as error:
-        raise ConfigurationError(f"Could not parse ASCII VTK {label}: {path}") from error
-    if len(values) != count:
-        raise ConfigurationError(f"ASCII VTK {label} payload is truncated: {path}")
-    return values, len(raw)
-
-
-def _read_vtk_triangles(
-    raw: bytes,
-    polygons_match: re.Match[bytes],
-    point_count: int,
-    encoding: str,
-    path: Path,
-    split_arrays: tuple[list[int], re.Match[bytes], bool] | None,
-) -> tuple[tuple[int, int, int], ...]:
-    header_count = int(polygons_match.group(1))
-    connectivity_count = int(polygons_match.group(2))
-    triangles: list[tuple[int, int, int]] = []
-
-    if split_arrays is None:
-        values, _ = _read_integer_payload(
-            raw,
-            start=polygons_match.end(),
-            count=connectivity_count,
-            width=4,
-            encoding=encoding,
-            path=path,
-            label="POLYGONS",
-        )
-        cursor = 0
-        for _ in range(header_count):
-            if cursor >= len(values) or values[cursor] != 3:
-                raise ConfigurationError(f"VTK POLYGONS are not exclusively triangular: {path}")
-            if cursor + 4 > len(values):
-                raise ConfigurationError(f"VTK POLYGONS payload is truncated: {path}")
-            triangles.append(tuple(values[cursor + 1 : cursor + 4]))
-            cursor += 4
-        if cursor != connectivity_count:
-            raise ConfigurationError(f"VTK POLYGONS size does not match the declared cells: {path}")
-    else:
-        offsets, connectivity_match, _ = split_arrays
-        connectivity_width = _integer_width(connectivity_match.group(1), path)
-        connectivity, _ = _read_integer_payload(
-            raw,
-            start=connectivity_match.end(),
-            count=connectivity_count,
-            width=connectivity_width,
-            encoding=encoding,
-            path=path,
-            label="CONNECTIVITY",
-        )
-        for start, end in zip(offsets[:-1], offsets[1:], strict=True):
-            triangles.append(tuple(connectivity[start:end]))
-
-    for triangle in triangles:
-        if min(triangle) < 0 or max(triangle) >= point_count:
-            raise ConfigurationError(f"VTK triangle index is out of range: {path}")
-        if len(set(triangle)) != 3:
-            raise ConfigurationError(f"VTK triangle contains a repeated vertex index: {path}")
-    if not triangles:
-        raise ConfigurationError(f"VTK mesh contains no triangles: {path}")
-    return tuple(triangles)
+        raise ConfigurationError(f"Could not read VTK mesh {source}: {error}") from error
+    return tuple(vertices)
 
 
 _PARSED = ContextVar("verified_vtk_snapshots", default=None)

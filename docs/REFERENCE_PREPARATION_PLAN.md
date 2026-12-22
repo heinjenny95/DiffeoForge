@@ -49,6 +49,13 @@ approval request. The command freshly recomputes the complete plan and refuses
 stale approval; see
 [reference preparation-only approval](REFERENCE_PREPARATION_APPROVAL.md).
 
+The platform label is included in the plan fingerprint. On Windows the planner
+reads the OS build and product type locally and uses the Python interpreter's
+release names without querying WMI. The kernel build in a run manifest can
+differ from this OS build. Saved plans and reports remain verifiable from their
+original bytes. If a freshly generated plan differs, review it and issue a new
+approval before preparation. Keep the original plan and approval unchanged.
+
 ## Versioned contents
 
 Schema `reference-preparation-plan-v0.1.json` records:

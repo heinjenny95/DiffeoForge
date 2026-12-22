@@ -85,6 +85,13 @@ without changing native equations or existing runtime files. Existing applicatio
 endpoint selection is repaired in v129 source with v0.2 native grid receipts;
 legacy exports remain unchanged and installed checks are tracked separately.
 
+At publication and on reopening, each Shooting endpoint, including the mean,
+must preserve the estimated atlas template's point count and ordered triangle
+indices. Coordinates may change. Reordering faces or reversing their winding
+breaks the correspondence check. The execution copy of the template must
+match the verified design's source hash. The same topology check applies to
+native display samples against their own display proxy.
+
 ## Heatmaps
 
 Measure corresponding-vertex displacement from the shot mean on verified shared
@@ -160,6 +167,13 @@ After explicit upload authorization, verify the complete uploaded bytes against
 the local export and check the requested file-specific read-only link scope.
 Keep file IDs, URLs and verification receipts in the private project; preserve
 other files' permissions and the separately tracked installer distribution.
+
+The prepared offline gallery retains up to the first three score columns.
+It offers pairs of the saved, varying components. With one such component it
+shows the meshes on a single axis. With none it explains why a plot is
+unavailable. The gallery identifies components with numerically zero variance
+and preserves the exact score rows in the archive. Media cache version 5 keeps
+these pages separate from previously sealed exports.
 
 ## Deferred follow-up — 19 October 2026
 

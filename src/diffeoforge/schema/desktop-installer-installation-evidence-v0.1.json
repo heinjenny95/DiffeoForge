@@ -118,6 +118,7 @@
         "observation": {"$ref": "#/$defs/file"},
         "exit_code": {"const": 0},
         "arguments": {"const": ["--smoke"]},
+        "mesh_filter_probe_passed": {"const": true},
         "process_network_connection_count": {"const": 0},
         "scope": {"const": "desktop_process_only_not_host_wide_isolation"}
       }

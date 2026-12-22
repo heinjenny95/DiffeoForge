@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 from dataclasses import replace
 from pathlib import Path
+from uuid import uuid4
 
 import numpy as np
 
@@ -26,18 +27,20 @@ def sequence_info(directory):
     return manifest.get("fit_search", {}).get("sequence")
 
 
+def _sequence_state(info):
+    root = Path(info["root"])
+    state = _read_checkpoint(root)
+    if sha256_file(root / study.STUDY_MANIFEST) != info["root_sha256"]:
+        raise ValueError("Specimen sequence source changed")
+    return root, state
+
+
 def sequence_progress(directory):
     """Cheap persisted UI summary; action dispatch verifies all referenced runs."""
     info = sequence_info(directory)
     if not info:
         return None
-    root = Path(info["root"])
-    envelope = study._read_json(root / STATE, "specimen sequence")
-    state = envelope["payload"]
-    if envelope["sha256"] != _canonical_hash(state) or state["version"] != VERSION:
-        raise ValueError("Specimen sequence checkpoint changed")
-    if sha256_file(root / study.STUDY_MANIFEST) != info["root_sha256"]:
-        raise ValueError("Specimen sequence source changed")
+    root, state = _sequence_state(info)
     count = len(state["approved"])
     return dict(
         approved=count,
@@ -49,19 +52,34 @@ def sequence_progress(directory):
     )
 
 
-def _needs_fresh_review(root, state):
+def pending_review_revision(directory, candidate_id, events):
+    """Only an inspection made after the active restoration can satisfy its QC."""
+    info = sequence_info(directory)
+    if not info or info["phase"] != "individual":
+        return None
+    root, state = _sequence_state(info)
+    pending = state.get("restored_review")
+    if (pending and pending["candidate_id"] == candidate_id
+            and (root / state["current"]).resolve() == directory.resolve()
+            and _needs_fresh_review(root, state, events)):
+        return _canonical_hash(pending)
+    return None
+
+
+def _needs_fresh_review(root, state, events=None):
     pending = state.get("restored_review")
     if not pending or pending["study"] != state["current"]:
         return False
     return (
-        _review_fingerprint(root / state["current"], pending["candidate_id"])
+        _review_fingerprint(root / state["current"], pending["candidate_id"], events)
         == pending["review_sha256"]
     )
 
 
-def _review_fingerprint(child, candidate_id):
-    series_root, _ = study._search_extension_series(child)
-    events = study._load_events(child) + study._read_review_journal(series_root)
+def _review_fingerprint(child, candidate_id, events=None):
+    if events is None:
+        series_root, _ = study._search_extension_series(child)
+        events = study._load_events(child) + study._read_review_journal(series_root)
     return _canonical_hash(
         [
             event
@@ -134,11 +152,16 @@ def _save(root, state):
     )
 
 
-def _read(root):
+def _read_checkpoint(root):
     envelope = study._read_json(root / STATE, "specimen sequence")
     state = envelope["payload"]
     if envelope["sha256"] != _canonical_hash(state) or state["version"] != VERSION:
         raise ValueError("Specimen sequence checkpoint changed")
+    return state
+
+
+def _read(root):
+    state = _read_checkpoint(root)
     parent = study._verify_manifest(root)
     names = {r["filename"] for r in parent["inputs"]["subjects"]}
     if len(state["order"]) != len(names) or set(state["order"]) != names:
@@ -484,13 +507,17 @@ def _run_specimen_sequence(
             if record is None:
                 raise ValueError("No Plan B is saved for this specimen")
             snapshot = _fallback_snapshot(root, state, record)
-            state["current"] = record["study"]
-            state["restored_review"] = dict(
-                study=record["study"],
-                candidate_id=record["candidate_id"],
-                review_sha256=_review_fingerprint(snapshot.study_directory, record["candidate_id"]),
-            )
-            _save(root, state)
+            with study._review_writer(snapshot.study_directory):
+                state["current"] = record["study"]
+                state["restored_review"] = dict(
+                    study=record["study"], restoration_id=uuid4().hex,
+                    candidate_id=record["candidate_id"],
+                    review_sha256=_review_fingerprint(
+                        snapshot.study_directory, record["candidate_id"]
+                    ),
+                )
+                _save(root, state)
+                snapshot = study.load_reference_calibration_study(snapshot.study_directory)
             runner.study_directory = snapshot.study_directory
             if event_callback:
                 event_callback(dict(event="specimen_sequence_changed", snapshot=snapshot))

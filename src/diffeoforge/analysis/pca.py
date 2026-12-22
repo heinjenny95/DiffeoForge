@@ -67,6 +67,15 @@ def _nonnegative_real(name: str, value: float) -> float:
 
 
 @dataclass(frozen=True)
+class PCAMetricIdentity:
+    """Identity of the ordered metric matrix or the controls defining its kernel."""
+
+    convention: str
+    values_sha256: str
+    kernel_width: float | None = None
+
+
+@dataclass(frozen=True)
 class PCAResult:
     """PCA products with declared sample/feature identity and spectral warnings."""
 
@@ -86,6 +95,9 @@ class PCAResult:
     projection_components: np.ndarray | None = None
     method: str = "centered linear PCA by deterministic float64 SVD"
     sign_convention: str = "largest-absolute loading is positive; ties use lowest feature index"
+    metric_identity: PCAMetricIdentity | None = None
+    control_points_sha256: str | None = None
+    coordinate_units: str | None = None
 
     def __post_init__(self) -> None:
         for name in (

@@ -1,6 +1,7 @@
 """A released pilot can reclaim only its own normally completed native fit."""
 
 import json
+import platform
 import shutil
 from types import SimpleNamespace
 
@@ -48,6 +49,24 @@ def interrupted_after_native(tmp_path, monkeypatch):
     offer = recovery.inspect(saved)
     assert offer and offer["candidate"] == candidate.candidate_id
     return saved, run, offer
+
+
+def test_windows_writer_and_recovery_use_same_hostname_without_wmi(tmp_path, monkeypatch):
+    # Force the Windows lookup even on Unix, where platform.node() uses os.uname().
+    monkeypatch.setattr(recovery, "sys", SimpleNamespace(platform="win32"), raising=False)
+    host = SimpleNamespace(gethostname=lambda: "Pilot-PC")
+    monkeypatch.setattr(recovery, "socket", host, raising=False)
+    monkeypatch.setattr(platform, "uname", lambda: pytest.fail("Windows lock queried uname"))
+    saved, _, offer = interrupted_after_native(tmp_path, monkeypatch)
+    marker = saved.study_directory / recovery.LOCK / "owner.json"
+    assert json.loads(marker.read_text(encoding="utf-8"))["host"] == "Pilot-PC"
+    host.gethostname = lambda: "Other-PC"
+    assert recovery.inspect(saved) is None
+    with pytest.raises(ValueError, match="writer identity changed"):
+        recovery.recover(saved.study_directory, offer)
+    assert marker.is_file()
+    host.gethostname = lambda: "Pilot-PC"
+    assert recovery.recover(saved.study_directory, offer).candidates[0].status == "interrupted"
 
 
 def test_explicit_saved_fit_recovery_uses_no_controller_and_is_replayable(tmp_path, monkeypatch):

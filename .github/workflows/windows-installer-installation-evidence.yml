@@ -193,7 +193,7 @@ jobs:
             "- Source commit: $($inputs.source_commit)"
             "- Installer build evidence SHA-256: $env:INSTALLER_BUILD_EVIDENCE_SHA256"
             "- Installation evidence SHA-256: $digest"
-            "- Current-user install, installed desktop smoke, and uninstall: observed"
+            "- Current-user install, installed desktop and mesh filter checks, and uninstall: observed"
             "- Project sentinel after uninstall: preserved"
             "- Setup Authenticode: NotSigned"
             "- Process network scope: desktop process only; no host-wide isolation claim"

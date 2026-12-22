@@ -20,12 +20,18 @@ from diffeoforge.reference_checkpoint_schedule import needs_adapter, new_run_con
 from diffeoforge.reference_initial_fit_screen import NATIVE_SCREEN, REVIEW_PRIORITY
 from diffeoforge.reference_initial_fit_screen import RECEIPT as INITIAL_SCREEN
 from diffeoforge.reference_initial_fit_screen import VERSION as INITIAL_SCREEN_VERSION
+from diffeoforge.reference_initialization_checkpoint import (
+    NATIVE_GENERATIONS,
+    PROGRESS,
+    select_generation,
+    verify_metadata,
+)
 from diffeoforge.strict_json import load_strict_json_object
 
 METHOD = "preserved_pilot_momenta_fixed_basis_initialization"
 REFINEMENT_METHOD = "preserved_atlas_momenta_fixed_basis_refinement"
+ZERO_METHOD = "learned_pilot_template_and_controls_zero_full_cohort_momenta"
 COLD_INDIVIDUAL_METHOD = "cold_individual_fixed_basis_initialization"
-PROGRESS = "atlas-initialization.json"
 EARLY_CHECK = "early-atlas-check.json"
 REVIEW = "early-atlas-review.json"
 REVIEW_CHOICE = "early-atlas-review-choice.json"
@@ -51,20 +57,51 @@ def early_review_enabled(plan):
     return enabled
 
 
-def initialization(config):
-    project = config.get("project", {})
-    value = (
-        project.get("parameter_provenance", {})
+def learned_seed(config):
+    """Include older learned bases which have no individual initialization phase."""
+    return (
+        config.get("project", {}).get("parameter_provenance", {})
         .get("recommendation", {})
         .get("calibration_result", {})
-        .get("full_cohort_initialization", {})
+        .get("full_cohort_initialization")
     )
-    cold = project.get("cold_individual_initialization")
+
+
+def initialization(config):
+    value = learned_seed(config)
+    cold = config.get("project", {}).get("cold_individual_initialization")
     if cold is not None:
         if value:
             raise ConfigurationError("Cold individual fitting cannot reuse a pilot atlas handoff.")
         return cold
-    return value if value.get("method") in {METHOD, REFINEMENT_METHOD} else None
+    return value if value and value.get("method") in {METHOD, REFINEMENT_METHOD} else None
+
+
+def verify_learned_seed(seed, template, controls, momenta):
+    """Check the files against the declared basis, independent of cohort selection."""
+    try:
+        if (seed["method"] not in {ZERO_METHOD, METHOD, REFINEMENT_METHOD}
+                or template.is_symlink() or sha256_file(template) != seed["template_sha256"]
+                or controls is None or controls.is_symlink()
+                or sha256_file(controls) != seed["control_points_sha256"]):
+            raise ConfigurationError("Learned full-cohort seed no longer matches pilot evidence.")
+        if seed["method"] == ZERO_METHOD:
+            if momenta is not None:
+                raise ConfigurationError("The learned pilot seed requires zero initial momenta.")
+        elif (momenta is None or momenta.is_symlink()
+              or sha256_file(momenta) != seed["initial_momenta_sha256"]):
+            raise ConfigurationError("Preserved pilot initial momenta changed.")
+    except OSError as error:
+        raise ConfigurationError(f"Could not verify pilot seed: {error}") from error
+
+
+def verify_preserved_subjects(seed, labels):
+    """Keep the saved pilot rows attached to their original subject names."""
+    indices = seed["pilot_indices"]
+    if (labels != seed["subject_labels"]
+            or any(type(i) is not int or i not in range(len(labels)) for i in indices)
+            or [labels[index] for index in indices] != seed["pilot_subject_labels"]):
+        raise ConfigurationError("Preserved pilot initial momenta or subject identities changed.")
 
 
 def cold_individual_start_enabled(plan):
@@ -417,6 +454,55 @@ def staged_direct_joint_source(receipt):
     return Path("config", "pilot-handoff", receipt["source_config_filename"])
 
 
+def _pilot_model_parameters(config):
+    # Preparation resolves file paths. Check the actual files by hash instead.
+    model = copy.deepcopy(config["model"])
+    for key in ("initial_control_points", "initial_momenta"):
+        if key in model["deformation"]:
+            model["deformation"][key] = True
+    return model
+
+
+def verify_prepared_learned_seed(run, manifest):
+    """Reconcile the protected copies with the saved handoff, even on an offline resume."""
+    config = manifest["effective_config"]
+    seed = learned_seed(config)
+    if not seed:
+        return
+    protected = {r["path"]: r["sha256"] for r in manifest["protected_artifacts"]}
+    source = load_config(run / "config/source-config.yaml")
+    saved = learned_seed(source)
+    # A resume can change review state, but preserves these initialization records.
+    if (protected.get("config/source-config.yaml") != manifest["source_config"]["sha256"]
+            or _pilot_model_parameters(source) != _pilot_model_parameters(config)
+            or not saved or any(saved.get(key) != seed.get(key) for key in (
+                "method", "source_run_manifest_sha256", "template_sha256",
+                "control_points_sha256", "initial_momenta_sha256", "pilot_momenta_sha256",
+                "source_momenta_sha256", "pilot_indices", "pilot_subject_labels",
+                "subject_labels", "subject_sha256",
+            ))):
+        raise ConfigurationError("Prepared model or seed differs from the saved handoff.")
+    for prefix, digests in (
+        ("input/template/", [seed["template_sha256"]]),
+        ("input/control-points/", [seed["control_points_sha256"]]),
+        ("input/momenta/", [] if seed["method"] == ZERO_METHOD
+         else [seed["initial_momenta_sha256"]]),
+    ):
+        if [digest for path, digest in protected.items() if path.startswith(prefix)] != digests:
+            raise ConfigurationError("Prepared pilot seed binding changed.")
+    for item in manifest["inputs"]:
+        if protected.get(item["staged_path"]) != item["geometry"]["sha256"]:
+            raise ConfigurationError("Prepared pilot mesh differs from the inspected geometry.")
+    if seed["method"] != ZERO_METHOD:
+        subjects = [item for item in manifest["inputs"] if item["role"] == "subject"]
+        labels = [Path(item["staged_path"]).name for item in subjects]
+        verify_preserved_subjects(seed, labels)
+        if (config["model"]["deformation"].get("initial_momenta_subjects") != labels
+                or {Path(s["staged_path"]).name: s["geometry"]["sha256"] for s in subjects}
+                != seed["subject_sha256"]):
+            raise ConfigurationError("Prepared pilot cohort geometry or order changed.")
+
+
 def verify_prepared_direct_joint_start(run, manifest):
     """Use the protected prepared copies without requiring the original pilot directory."""
     plan = initialization(manifest["effective_config"])
@@ -715,7 +801,10 @@ def record_early_review_choice(run_directory, *, enabled):
     write_text_safely(target, json.dumps(record, indent=2) + "\n", overwrite=True)
 
 
-def configure_resume(config, source_run):
+_AUTO_GENERATION = object()
+
+
+def configure_resume(config, source_run, *, generation=_AUTO_GENERATION):
     """Bind phase continuation to inventoried initialization and explicit review."""
     plan = initialization(config)
     if not plan or direct_joint_start_enabled(plan):
@@ -777,19 +866,35 @@ def configure_resume(config, source_run):
         else:
             plan["early_review_approved"] = True
             plan["early_review_binding"] = binding
-    elif (source_run / "output" / PROGRESS).exists():
+    else:
+        if generation is _AUTO_GENERATION:
+            generation = select_generation(source_run, plan)
+        if generation is not None:
+            plan["completed_initialization_indices"] = list(generation.indices)
+            return
         progress_path = source_run / "output" / PROGRESS
+        if not progress_path.exists():
+            return
         progress = load_strict_json_object(
             progress_path.read_bytes(), progress_path, label="Atlas initialization progress"
         )
+        joint = progress.get("version") == "0.2"
+        if joint:
+            verify_metadata(progress, plan, "joint")
+            initialized = source_run / "output/atlas-initialized-state.p"
+            if (not initialized.is_file() or initialized.is_symlink()
+                    or sha256_file(initialized) != progress.get("checkpoint_sha256")):
+                raise ConfigurationError("The initialized atlas checkpoint changed.")
+        elif progress.get("version") != "0.1":
+            raise ConfigurationError("Unknown initializer progress version.")
         if progress.get("subject_labels") != plan["subject_labels"]:
             raise ConfigurationError("Initializer progress is not bound to the saved checkpoint.")
-        indices = progress["completed_indices"]
-        if len(indices) != len(set(indices)) or any(
+        indices = progress.get("completed_indices")
+        if not isinstance(indices, list) or any(
             type(i) is not int or i not in range(len(plan["subject_labels"])) for i in indices
-        ):
+        ) or len(indices) != len(set(indices)):
             raise ConfigurationError("Initializer progress contains invalid subject indices.")
-        if progress.get("checkpoint_sha256") != sha256_file(
+        if not joint and progress.get("checkpoint_sha256") != sha256_file(
             source_run / "output/deformetrica-state.p"
         ):
             initialized = source_run / "output/atlas-initialized-state.p"
@@ -812,9 +917,12 @@ def configure_resume(config, source_run):
                 "check_sha256": sha256_file(screen_path),
                 "checkpoint_sha256": screened["checkpoint_sha256"],
             }
+        elif (joint and plan.get("initial_fit_screen")
+              and not plan.get("initial_fit_screen_binding")):
+            raise ConfigurationError("The required initial fit screen is missing.")
 
 
-def adapter_source(config):
+def adapter_source(config, *, resume_hashes=None):
     plan = initialization(config)
     if not plan:
         return ""
@@ -846,7 +954,9 @@ def adapter_source(config):
     if individual_tolerance is not None:
         adapter = adapter.replace("convergence_tolerance=self.convergence_tolerance,",
                                   f"convergence_tolerance={individual_tolerance!r},")
-    return "\n_DF_ATLAS_PLAN = " + repr(plan) + "\n" + screen + adapter
+    return ("\n_DF_ATLAS_PLAN = " + repr(plan)
+            + "\n_DF_ATLAS_RESUME_HASHES = " + repr(resume_hashes or {}) + "\n"
+            + screen + adapter)
 
 
 SCREEN_ADAPTER = """
@@ -930,7 +1040,7 @@ def _df_screen_initial_fits(estimator, labels, pilot):
 
 # Runs in the pinned reference interpreter. Native likelihood, gradient,
 # integration and optimizer update equations are reused unchanged.
-ADAPTER = """
+ADAPTER = NATIVE_GENERATIONS + """
 import copy as _df_copy
 import hashlib as _df_hashlib
 import json as _df_json
@@ -995,6 +1105,18 @@ def _df_atlas_update(self, *args, **kwargs):
     labels = _DF_ATLAS_PLAN["subject_labels"]
     if list(self.dataset.subject_ids) != labels:
         raise RuntimeError("Fixed-basis initialization subject order differs")
+    # A joint checkpoint can precede the early-review receipt. Keep the
+    # original pre-joint shapes and never re-serialize restored optimizer state.
+    if _DF_ATLAS_PLAN.get("early_review_enabled", True) and not screen_required:
+        progress = _df_resume_receipt(self, "atlas-initialization.json")
+        if progress.get("version") == "0.2" and progress.get("phase") == "joint":
+            resume = _df_os.path.join(self.output_dir, "..", "resume")
+            before = progress["before"]
+            for item in before:
+                _df_copy_initial_file(_df_os.path.join(resume, item["path"]),
+                                      _df_os.path.join(self.output_dir, item["path"]),
+                                      item["sha256"])
+            return _df_early_joint_update(self, labels, before, *args, **kwargs)
     model = self.statistical_model
     pilot = set(_DF_ATLAS_PLAN["pilot_indices"])
     preserved = model.get_momenta()[_DF_ATLAS_PLAN["pilot_indices"]].copy()
@@ -1007,7 +1129,8 @@ def _df_atlas_update(self, *args, **kwargs):
         # Use it directly in the common optimizer; do not refit other rows first.
         completed.update(range(len(labels)))
     self.current_parameters = self._get_parameters()
-    self._dump_state_file()
+    recent = []
+    receipt, state = _df_publish_initializer(self, labels, completed, recent)
     for index, label in enumerate(labels):
         if index in completed:
             continue
@@ -1064,39 +1187,33 @@ def _df_atlas_update(self, *args, **kwargs):
         model.get_momenta()[index] = field
         completed.add(index)
         self.current_parameters = self._get_parameters()
-        self._dump_state_file()
-        _df_json_atomic(_df_os.path.join(self.output_dir, "atlas-initialization.json"),
-                        {"version": "0.1", "subject_labels": labels,
-                         "completed_indices": sorted(completed),
-                         "checkpoint_sha256": _df_digest(self.state_file)})
+        receipt, state = _df_publish_initializer(self, labels, completed, recent)
     if not _df_np.array_equal(preserved, model.get_momenta()[_DF_ATLAS_PLAN["pilot_indices"]]):
         raise RuntimeError("Pilot momentum fields changed during individual initialization")
     review_enabled = _DF_ATLAS_PLAN.get("early_review_enabled", True)
     before = _df_pilot_shapes(self, "before") if review_enabled else None
-    self.current_parameters = self._get_parameters()
-    self._dump_state_file()
-    _df_json_atomic(_df_os.path.join(self.output_dir, "atlas-initialization.json"),
-                    {"version": "0.1", "subject_labels": labels,
-                     "completed_indices": sorted(completed),
-                     "checkpoint_sha256": _df_digest(self.state_file)})
-    original_state_file = self.state_file
-    self.state_file = _df_os.path.join(self.output_dir, "atlas-initialized-state.p")
-    try:
-        self._dump_state_file()
-    finally:
-        self.state_file = original_state_file
+    _df_copy_initial_file(state, self.state_file, receipt["checkpoint_sha256"])
+    _df_copy_initial_file(state, _df_os.path.join(self.output_dir, "atlas-initialized-state.p"),
+                          receipt["checkpoint_sha256"])
     if screen_required:
         if self.current_iteration != 0:
             raise RuntimeError("Initial fit screening requires the pre-joint checkpoint")
         _df_screen_initial_fits(self, labels, pilot)
+    _df_json_atomic(_df_os.path.join(self.output_dir, "atlas-initialization.json"),
+                    dict(receipt, phase="joint", before=before))
     if not review_enabled:
         _df_log.info("DiffeoForge joint atlas: initialized %s of %s specimens; "
                      "optional early review disabled; continuing native optimization",
                      len(completed), len(labels))
         return _df_atlas_base_update(self, *args, **kwargs)
+    return _df_early_joint_update(self, labels, before, *args, **kwargs)
+
+def _df_early_joint_update(self, labels, before, *args, **kwargs):
+    if self.current_iteration > _DF_ATLAS_PLAN["early_review_iteration"]:
+        raise RuntimeError("The checkpoint is past its required early review")
     _df_log.info("DiffeoForge joint atlas: initialized %s of %s specimens; "
                  "early review at iteration %s",
-                 len(completed), len(labels), _DF_ATLAS_PLAN["early_review_iteration"])
+                 len(labels), len(labels), _DF_ATLAS_PLAN["early_review_iteration"])
     previous_callback = self.callback
     def stop_for_review(*callback_args, **callback_kwargs):
         if self.current_iteration >= _DF_ATLAS_PLAN["early_review_iteration"]:
@@ -1104,13 +1221,24 @@ def _df_atlas_update(self, *args, **kwargs):
         if previous_callback is not None:
             return previous_callback(*callback_args, **callback_kwargs)
         return True
-    self.callback = stop_for_review
-    try:
-        _df_atlas_base_update(self, *args, **kwargs)
-    finally:
-        self.callback = previous_callback
-    self.current_parameters = self._get_parameters()
-    self._dump_state_file()
+    due = _df_resume_receipt(self, "early-atlas-pending.json")
+    if due:
+        if (due["iteration"] != self.current_iteration
+                or due["checkpoint_sha256"] != _df_digest(self.state_file)):
+            raise RuntimeError("The restored early-review checkpoint changed")
+    elif self.current_iteration < _DF_ATLAS_PLAN["early_review_iteration"]:
+        self.callback = stop_for_review
+        try:
+            _df_atlas_base_update(self, *args, **kwargs)
+        finally:
+            self.callback = previous_callback
+        self.current_parameters = self._get_parameters()
+        self._dump_state_file()
+    # Native convergence can precede the scheduled review iteration. Seal
+    # that stop before starting the potentially slow pilot mesh export.
+    _df_json_atomic(_df_os.path.join(self.output_dir, "early-atlas-pending.json"),
+                    dict(version="0.1", iteration=int(self.current_iteration),
+                         checkpoint_sha256=_df_digest(self.state_file)))
     after = _df_pilot_shapes(self, "after")
     _df_json_atomic(_df_os.path.join(self.output_dir, "early-atlas-check.json"),
                     {"version": "0.1", "subject_labels": labels,

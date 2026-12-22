@@ -65,6 +65,20 @@ def test_direct_cancel_refuses_unbound_or_finished_attempts(tmp_path, change):
     assert not (tmp_path / "logs/backend-cancel.json").exists()
 
 
+@pytest.mark.parametrize("event", ["other-token", "interrupted", "started"])
+def test_direct_cancel_checks_launch_and_terminal_event(tmp_path, event):
+    receipt = live_attempt(tmp_path)
+    record = dict(event="started", backend_token_sha256=receipt["token_sha256"])
+    if event == "other-token":
+        record["backend_token_sha256"] = "0" * 64
+    elif event == "interrupted":
+        record["event"] = event
+    (tmp_path / "events.jsonl").write_text(json.dumps(record) + "\n")
+    expected = event == "started"
+    assert request_live_cancel(tmp_path, run_id="owned", config_sha256="f" * 64) is expected
+    assert (tmp_path / "logs/backend-cancel.json").exists() is expected
+
+
 def test_control_source_is_standalone_and_native_math_is_not_imported():
     compile(CONTROL_SOURCE, "backend_control.py", "exec")
     assert "import numpy" not in CONTROL_SOURCE
