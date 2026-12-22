@@ -33,6 +33,7 @@ from diffeoforge.config import (
     validate_input_paths,
 )
 from diffeoforge.mesh import inspect_inputs, sha256_file
+from diffeoforge.preparation_platform import planner_platform
 from diffeoforge.runs import (
     effective_reference_config,
     normalize_run_id,
@@ -552,7 +553,7 @@ def plan_reference_preparation(
         "planner": {
             "diffeoforge": __version__,
             "python": platform.python_version(),
-            "platform": platform.platform(),
+            "platform": planner_platform(),
             "native_newline": "CRLF" if os.linesep == "\r\n" else "LF",
         },
         "directories": [
