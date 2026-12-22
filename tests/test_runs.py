@@ -1279,6 +1279,7 @@ def _execute_cap_fixture(run, monkeypatch, *, stop="", output_files=None,
     monkeypatch.setattr(runs, "ensure_launcher_available", lambda _config: None)
     monkeypatch.setattr(runs, "_probe_backend_environment", lambda _config: {
         "probe_status": "verified", "packages": {"deformetrica": "4.3.0"},
+        "probe_numerical_environment": {"MKL_DEBUG_CPU_TYPE": None},
     })
     monkeypatch.setattr(runs, "build_command", lambda _config, directory: CommandSpec(
         argv=(sys.executable, "-c", program), working_directory=str(directory),
