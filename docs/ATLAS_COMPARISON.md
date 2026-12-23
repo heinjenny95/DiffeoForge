@@ -16,14 +16,31 @@ Both complete sources are independently verified. The immutable comparison conta
 
 - optimizer completion/convergence and runtime evidence for each run;
 - separate residual median, p95, and maximum summaries;
-- paired per-subject residual wins when specimen identities match;
-- Jaccard overlap of the upper 10% residual inspection priorities;
+- paired per-subject lower and equal counts for comparable residuals;
+- Jaccard overlap of the upper 10% inspection priorities for those paired results;
 - corresponding-vertex template RMS, p95, and maximum displacement when topology matches;
 - paired sign/rotation-invariant PCA CKA and score-distance rank correlation;
 - a tidy subject-residual CSV plus machine-readable and human HTML reports.
 
-Cross-engine attachment-objective scales are never assumed equivalent. If topology or
-subject identity differs, the corresponding paired metric is marked unavailable rather
-than coerced. The report selects no automatic winner: lower residual, smoother template,
-faster runtime, and stable PCA can represent different tradeoffs and remain separate.
+## Reading version 0.2 comparisons
+
+The two residual columns and summaries retain their source units. Deformetrica
+reports the per-subject symmetric nearest-vertex distance p95. Archived Modern
+runs report an attachment residual. Pairing requires the same specimen set
+and measurement. Modern pairs also require matching attachment type, kernel
+width and coordinate units. If pairing is unavailable, the CSV leaves the
+difference blank and gives the reason. No subject counts toward both a tie
+and a lower residual.
+
+Template displacements require matching ordered topology. These displacements
+and paired distance differences use the first atlas's units, converting the
+second from micrometers, millimeters, centimeters or meters where needed.
+Unitless coordinates can only be compared with unitless coordinates. Unknown
+units block distance comparisons. PCA stability has separate cohort and
+feature-space checks. The report selects no automatic winner.
+
+The verifier can reproduce historical version 0.1 exports without modifying
+them. They may contain incompatible comparisons, overlapping tie counts or
+quoted negative values. Generate a new comparison in a separate directory
+before interpreting those results.
 

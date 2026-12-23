@@ -228,6 +228,115 @@ def _csv_rows(target):
         return list(csv.reader(stream, strict=True))
 
 
+@pytest.mark.parametrize(
+    ("unit", "factor"), [("centimeter", 10.0), ("micrometer", 0.001), ("meter", 1000.0)]
+)
+def test_distances_use_the_first_atlas_unit(tmp_path, monkeypatch, unit, factor):
+    a, b = _sources(tmp_path, monkeypatch, units=("millimeter", unit)).values()
+    mesh = read_vtk_polydata(TEMPLATE)
+    write_vtk_polydata(
+        b.run_directory / "scaled.vtk",
+        tuple(tuple(x / factor for x in vertex) for vertex in mesh.vertices),
+        mesh.triangles,
+    )
+    (b.run_directory / "scaled.vtk").replace(b.run_directory / "atlas.vtk")
+    for row in a.registration_qc:
+        row.residual_p95 = 2.0
+    for row in b.registration_qc:
+        row.residual_p95 = 2.0 / factor
+    b.registration_qc[-1].residual_p95 = 3.0 / factor
+    target = write_atlas_comparison(a.run_directory, b.run_directory, tmp_path / "pair")
+    report = verify_atlas_comparison(target)
+    template = report["estimated_template_distance"]
+    assert template["ordered_vertex_maximum"] == pytest.approx(0.0, abs=1e-12)
+    assert template["unit"] == "millimeter"
+    residuals = report["registration_residuals"]
+    assert residuals["first"]["unit"] == "millimeter"
+    assert residuals["second"]["unit"] == unit
+    assert residuals["paired"]["equal_count"] == 5
+    assert residuals["paired"]["first_lower_count"] == 1
+    assert residuals["paired"]["second_to_first_factor"] == factor
+    header, *rows = _csv_rows(target)
+    assert float(rows[-1][2]) == 3.0 / factor
+    assert float(rows[-1][3]) == -1.0
+    assert rows[-1][header.index("difference_unit")] == "millimeter"
+    assert all(float(row[3]) == 0 for row in rows[:-1])
+    html = (target / comparison_module.ATLAS_COMPARISON_HTML).read_text(encoding="utf-8")
+    assert "millimeter" in html and unit in html
+
+
+@pytest.mark.parametrize(
+    ("case", "geometry_available"),
+    [
+        ("cross_engine", True),
+        ("different_subjects", True),
+        ("unitless", False),
+        ("unknown", False),
+        ("both_unknown", False),
+        ("missing", False),
+    ],
+)
+def test_incompatible_residuals_are_unpaired_in_every_format(
+    tmp_path, monkeypatch, case, geometry_available,
+):
+    a, b = _sources(tmp_path, monkeypatch).values()
+    if case == "cross_engine":
+        a.engine_route = "modern"
+        _set_attachment(a)
+    elif case == "different_subjects":
+        b.registration_qc[-1].subject_name = "unmatched"
+    elif case == "both_unknown":
+        a.units = b.units = "unknown"
+    else:
+        b.units = None if case == "missing" else case
+    target = write_atlas_comparison(a.run_directory, b.run_directory, tmp_path / "pair")
+    report = verify_atlas_comparison(target)
+    residuals = report["registration_residuals"]
+    assert residuals["paired"] is None
+    assert residuals["first"]["median"] is not None
+    assert residuals["second"]["median"] is not None
+    assert report["high_residual_subject_overlap"] is None
+    assert report["estimated_template_distance"]["available"] is geometry_available
+    assert report["pca_stability"]["available"]
+    reason = residuals["unavailable_reason"]
+    assert reason in (target / comparison_module.ATLAS_COMPARISON_HTML).read_text(encoding="utf-8")
+    header, *rows = _csv_rows(target)
+    assert all(row[3] == "" and row[header.index("unavailable_reason")] == reason for row in rows)
+
+
+def _set_attachment(review, kind="varifold", width=1.5):
+    model = {"attachment_type": kind, "attachment_kernel_width": width}
+    review.bundle_manifest_path.write_text(json.dumps({"model": model}), encoding="utf-8")
+    review.bundle_manifest_sha256 = sha256_file(review.bundle_manifest_path)
+
+
+@pytest.mark.parametrize(
+    ("kind", "width", "units", "available"),
+    [
+        ("varifold", 1.5, "millimeter", True),
+        ("current", 1.5, "millimeter", False),
+        ("varifold", 2.0, "millimeter", False),
+        ("varifold", 1.5, "centimeter", False),
+    ],
+)
+def test_archived_attachment_residuals_require_matching_model_and_scale(
+    tmp_path, monkeypatch, kind, width, units, available,
+):
+    a, b = _sources(
+        tmp_path, monkeypatch, engines=("modern", "modern"), units=("millimeter", units)
+    ).values()
+    _set_attachment(a)
+    _set_attachment(b, kind, width)
+    target = write_atlas_comparison(a.run_directory, b.run_directory, tmp_path / "pair")
+    report = verify_atlas_comparison(target)
+    assert (report["registration_residuals"]["paired"] is not None) is available
+    assert report["estimated_template_distance"]["available"]
+    assert all(bool(row[3]) is available for row in _csv_rows(target)[1:])
+    b.bundle_manifest_path.write_text("{}", encoding="utf-8")
+    with pytest.raises(AtlasComparisonError, match="manifest changed"):
+        verify_atlas_comparison(target)
+
+
 def test_atlas_csv_keeps_signed_differences_numeric_and_text_safe(tmp_path, monkeypatch):
     first, second = _sources(tmp_path, monkeypatch).values()
     for review in (first, second):
@@ -244,6 +353,25 @@ def test_atlas_csv_keeps_signed_differences_numeric_and_text_safe(tmp_path, monk
         assert float(row[2]) == right.residual_p95
     assert rows[0][0] == "'-001"
     assert header[1:3] == ["'=first", "'+second"]
+
+
+def test_legacy_comparison_is_reverified_in_place_with_warning(tmp_path, monkeypatch, capsys):
+    a, b = _sources(tmp_path, monkeypatch, engines=("modern", "deformetrica_reference")).values()
+    b.registration_qc[0].residual_p95 = np.nextafter(0.1, 1)
+    with monkeypatch.context() as legacy:
+        legacy.setattr(comparison_module, "ATLAS_COMPARISON_VERSION", "0.1")
+        target = write_atlas_comparison(a.run_directory, b.run_directory, tmp_path / "old")
+    original = {p: p.read_bytes() for p in target.iterdir()}
+    assert _csv_rows(target)[1][3].startswith("'-")
+    old = verify_atlas_comparison(target)["registration_residuals"]["paired"]
+    assert old["first_lower_count"] == 6 and old["equal_count"] == 1
+    assert main(["atlas-compare-verify", str(target)]) == 0
+    assert "Legacy v0.1" in capsys.readouterr().out
+    assert original == {p: p.read_bytes() for p in target.iterdir()}
+    csv_path = target / comparison_module.ATLAS_COMPARISON_SUBJECTS
+    csv_path.write_bytes(original[csv_path].replace(b"'-", b"-"))
+    with pytest.raises(AtlasComparisonError, match="artifact changed"):
+        verify_atlas_comparison(target)
 
 
 @pytest.mark.parametrize(("controls", "units"), [("b", "mm"), ("a", "cm")])
