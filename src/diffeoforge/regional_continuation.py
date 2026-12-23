@@ -762,21 +762,21 @@ def configure(config, record):
     config["optimization"] = dict(
         copy.deepcopy(old["optimization"]), max_iterations=record["iterations"]
     )
-    config["project"]["parameter_provenance"]["regional_fit"] = record["regional_objective"]
-    config["project"]["parameter_provenance"]["finite_accepted_guard"] = copy.deepcopy(GUARD)
     from diffeoforge.reference_surface_gather import DOUBLE_GATHER
 
+    provenance = config["project"]["parameter_provenance"]
+    provenance["regional_fit"] = record["regional_objective"]
+    provenance["finite_accepted_guard"] = copy.deepcopy(GUARD)
     previous = old["project"]["parameter_provenance"]
+    if "surface_gather" in previous:
+        provenance["surface_gather"] = dict(previous["surface_gather"])
     if previous.get("surface_gather") == DOUBLE_GATHER:
         from diffeoforge.regional_coordinates import validate
 
         matrix = Path(seeds["initial_control_points"]).with_name("continuation-conditioning.npy")
         if "execution_profile" in previous:
-            config["project"]["parameter_provenance"]["execution_profile"] = previous[
-                "execution_profile"
-            ]
-        config["project"]["parameter_provenance"].update(
-            surface_gather=dict(DOUBLE_GATHER),
+            provenance["execution_profile"] = previous["execution_profile"]
+        provenance.update(
             python_child_isolation=dict(previous["python_child_isolation"]),
             regional_conditioning=dict(previous["regional_conditioning"], matrix=str(matrix)),
         )

@@ -86,6 +86,12 @@ def test_absent_marker_keeps_all_legacy_render_bytes(kind, tmp_path):
 
         mark(config)
     guard.mark_new_configuration(config)
+    if kind == "regional":
+        # Reconstruct the v1 declaration stored with the original protected files.
+        config["project"]["parameter_provenance"]["surface_gather"] = {
+            "version": "deterministic-cpu-surface-gather-v1"
+        }
+        validate_schema(config)
     assert isolation.declaration(config) is None
     actual = {name: hashlib.sha256(raw).hexdigest() for name, raw in render(config).items()}
     expected = LEGACY_HASHES[kind].copy()

@@ -11,13 +11,17 @@ from test_reference_finite_accepted_guard import config_fixture, render
 
 from diffeoforge.config import ConfigurationError, validate_schema
 from diffeoforge.reference_finite_accepted_guard import mark_new_configuration
-from diffeoforge.reference_surface_gather import DECLARATION, SOURCE
+from diffeoforge.reference_surface_gather import DECLARATION, LEGACY_DECLARATION, SOURCE
 
 
-def test_new_trial_declares_and_protects_exact_adapter(tmp_path):
+@pytest.mark.parametrize("legacy_seed", [False, True])
+def test_new_trial_declares_and_protects_exact_adapter(tmp_path, legacy_seed):
     config = config_fixture(tmp_path)
+    if legacy_seed:
+        config["project"]["parameter_provenance"]["surface_gather"] = dict(LEGACY_DECLARATION)
     mark_new_configuration(config)
     validate_schema(config)
+    assert DECLARATION == {"version": "deterministic-cpu-surface-gather-v3"}
     assert config["project"]["parameter_provenance"]["surface_gather"] == DECLARATION
     files = render(config)
     assert files["cpu_surface_gather.py"] == SOURCE
@@ -62,6 +66,7 @@ def generated_function():
     return torch, namespace
 
 
+@pytest.mark.filterwarnings("error:Using torch.cross without specifying the dim arg:UserWarning")
 @pytest.mark.parametrize("dtype", ["float32", "float64"])
 def test_exact_forward_geometry_and_repeated_backward(dtype):
     torch, namespace = generated_function()
@@ -81,6 +86,26 @@ def test_exact_forward_geometry_and_repeated_backward(dtype):
         if reference is None:
             reference = gradient
         assert reference.tobytes() == gradient.tobytes()
+
+
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+def test_three_faces_keep_independent_normals_and_gradients(dtype):
+    torch, namespace = generated_function()
+    dtype = getattr(torch, dtype)
+    points = torch.tensor([[0, 0, 0], [2, 0, 0], [0, 3, 0], [0, 0, 5]],
+                          dtype=dtype, requires_grad=True)
+    faces = torch.tensor([[0, 1, 2], [0, 2, 3], [0, 1, 3]])
+    # Both axes have length three. Each row must use only its own triangle.
+    _, normals = namespace["selected"](points, faces, tensor_scalar_type=dtype)
+    assert torch.equal(normals, points.new_tensor([[0, 0, 3], [7.5, 0, 0], [0, -5, 0]]))
+
+    independent = torch.stack([
+        torch.cross(b - a, c - a, dim=0) / 2 for a, b, c in points[faces]
+    ])
+    weights = points.new_tensor([[1, 2, 3], [4, 5, 6], [7, 8, 9]])
+    actual, = torch.autograd.grad(normals, points, weights)
+    expected, = torch.autograd.grad(independent, points, weights)
+    assert torch.equal(actual, expected)
 
 
 def test_gradient_matches_independent_finite_differences():

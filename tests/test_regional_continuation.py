@@ -440,6 +440,32 @@ def test_pilot_reopens_regional_successor_with_its_declared_allowance(
     assert guided_strategy.verify_strategy(info, record, manifest, root) is expected
 
 
+@pytest.mark.parametrize("legacy", [True, False])
+def test_same_objective_keeps_surface_gather_version(case, legacy):
+    from diffeoforge import reference_surface_gather as surface
+    from diffeoforge.reference_finite_accepted_guard import clear_runtime_markers
+
+    declaration = surface.LEGACY_DECLARATION if legacy else surface.DECLARATION
+    case.config["project"]["parameter_provenance"]["surface_gather"] = dict(declaration)
+    root, _, record, _ = prepared(case)
+    new = copy.deepcopy(case.config)
+    clear_runtime_markers(new)
+    new["model"]["deformation"].update(
+        initial_control_points=str(root / record["controls"]["copy"]),
+        initial_momenta=str(root / record["refinement"]["momenta"]["copy"]),
+        initial_momenta_subjects=["target.vtk"],
+    )
+    regional_pilot.configure(new, record)
+    surface.prepare_candidate(new, record)
+    assert new["project"]["parameter_provenance"]["surface_gather"] == declaration
+    files = render_engine_file_bytes(
+        new, Path("../input/template.vtk"), [Path("../input/target.vtk")],
+        Path("../input/controls.txt"), Path("../input/momenta.txt"),
+    )
+    expected = surface.LEGACY_SOURCE if legacy else surface.SOURCE
+    assert files["cpu_surface_gather.py"] == expected
+
+
 @pytest.mark.parametrize("allowance", [8, 300])
 def test_real_prepare_and_render_keep_all_geometry_prefix_basis_and_physics(
     case, monkeypatch, allowance,

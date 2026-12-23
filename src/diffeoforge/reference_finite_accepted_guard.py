@@ -135,18 +135,18 @@ def extend_engine_files(config, subject_count, rendered):
     }
     gather = config["project"].get("parameter_provenance", {}).get("surface_gather")
     if gather is not None:
-        from diffeoforge.reference_surface_gather import DECLARATION as GATHER
-        from diffeoforge.reference_surface_gather import DOUBLE_GATHER, DOUBLE_SOURCE
-        from diffeoforge.reference_surface_gather import SOURCE as GATHER_SOURCE
+        from diffeoforge import reference_surface_gather as surface
 
-        if gather == DOUBLE_GATHER:
+        if gather == surface.DOUBLE_GATHER:
             from diffeoforge.reference_python_child_isolation import declaration as isolation
 
             if not isolation(config) or config["runtime"]["precision"] != "float64":
                 raise ConfigurationError("Guarded Float64 surfaces require isolated Float64 runs")
-            source = DOUBLE_SOURCE
-        elif gather == GATHER:
-            source = GATHER_SOURCE
+            source = surface.DOUBLE_SOURCE
+        elif gather == surface.LEGACY_DECLARATION:
+            source = surface.LEGACY_SOURCE
+        elif gather == surface.DECLARATION:
+            source = surface.SOURCE
         else:
             raise ConfigurationError("Unsupported deterministic CPU surface gather declaration")
         result["cpu_surface_gather.py"] = source
