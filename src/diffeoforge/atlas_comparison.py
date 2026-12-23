@@ -34,6 +34,7 @@ from diffeoforge.reference_sensitivity_assessment import (
     compare_ordered_atlas_templates,
 )
 from diffeoforge.runs import publish_directory_exclusive
+from diffeoforge.scientific_csv import csv_number_cell, csv_text_cell, verify_numeric_cells
 from diffeoforge.strict_json import load_strict_json_object
 
 LEGACY_ATLAS_COMPARISON_VERSION = "0.1"
@@ -302,42 +303,37 @@ def _comparison_payload(
     return payload
 
 
-def _csv_safe(value: object) -> str:
-    text = str(value)
-    return f"'{text}" if text and text[0] in "=+-@\t\r" else text
-
-
 def _subject_csv(
     first: ModernResultReview,
     second: ModernResultReview,
-    first_label: str,
-    second_label: str,
+    payload: dict[str, Any],
 ) -> str:
     left = _residuals(first)
     right = _residuals(second)
     subjects = sorted(set(left) | set(right), key=str.casefold)
     buffer = StringIO(newline="")
     writer = csv.writer(buffer, lineterminator="\n")
-    writer.writerow(("subject", first_label, second_label, "first_minus_second"))
+    legacy = payload["comparison_version"] == LEGACY_ATLAS_COMPARISON_VERSION
+    labels = payload["labels"]
+    names = ("subject", labels["first"], labels["second"], "first_minus_second")
+    writer.writerow(names if legacy else map(csv_text_cell, names))
+    rows = []
     for subject in subjects:
         first_value = left.get(subject)
         second_value = right.get(subject)
         difference = (
-            ""
+            None
             if first_value is None or second_value is None
-            else format(first_value - second_value, ".17g")
+            else first_value - second_value
         )
-        writer.writerow(
-            tuple(
-                _csv_safe(value)
-                for value in (
-                    subject,
-                    "" if first_value is None else format(first_value, ".17g"),
-                    "" if second_value is None else format(second_value, ".17g"),
-                    difference,
-                )
-            )
-        )
+        values = (first_value, second_value, difference)
+        rows.append((subject, *values))
+        numbers = [csv_number_cell(value) for value in values]
+        if legacy:
+            numbers = [csv_text_cell(cell) for cell in numbers]
+        writer.writerow((csv_text_cell(subject), *numbers))
+    if not legacy:
+        verify_numeric_cells(buffer.getvalue(), rows)
     return buffer.getvalue()
 
 
@@ -417,9 +413,7 @@ def write_atlas_comparison(
     files = {
         ATLAS_COMPARISON_JSON: _canonical_json(payload),
         ATLAS_COMPARISON_HTML: _html_report(payload),
-        ATLAS_COMPARISON_SUBJECTS: _subject_csv(
-            first, second, first_label, second_label
-        ),
+        ATLAS_COMPARISON_SUBJECTS: _subject_csv(first, second, payload),
     }
     target = Path(destination).expanduser().resolve()
     if target.exists():
@@ -509,9 +503,7 @@ def verify_atlas_comparison(directory: Path | str) -> dict[str, Any]:
     files = {
         ATLAS_COMPARISON_JSON: _canonical_json(payload),
         ATLAS_COMPARISON_HTML: _html_report(payload),
-        ATLAS_COMPARISON_SUBJECTS: _subject_csv(
-            first, second, settings["first_label"], settings["second_label"]
-        ),
+        ATLAS_COMPARISON_SUBJECTS: _subject_csv(first, second, payload),
     }
     expected_records = [
         {

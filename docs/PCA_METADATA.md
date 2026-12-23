@@ -28,6 +28,13 @@ as categorical, and high-cardinality text as identifiers. It exports:
 - deterministic PC1–PC2 SVGs colored by every continuous or categorical variable;
 - a human HTML report and machine-readable analysis with exact source hashes.
 
+Version 0.2 preserves signed numeric fields, including scores, group statistics,
+continuous metadata and correlations. Blank numeric values stay empty. The
+writer reads these cells back to check numeric precision. Spreadsheet formula
+protection still applies to text and headings. Version 0.1 files are verified
+using their original formatting. For numeric import of those older results,
+generate a new export in a separate directory.
+
 No automatic hypothesis-test p-values or cluster labels are produced. Group summaries,
 correlations, and PCA-radius flags are descriptive. The radius rule prioritizes visual
 inspection; it is not a biological outlier definition or exclusion decision.

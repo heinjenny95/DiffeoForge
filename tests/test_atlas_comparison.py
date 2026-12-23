@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -218,6 +219,31 @@ def test_atlas_comparison_cli_makes_no_automatic_winner_claim(
     assert "No automatic winner was selected" in capsys.readouterr().out
     assert main(["atlas-compare-verify", str(destination)]) == 0
     assert "exactly recomputed" in capsys.readouterr().out
+
+
+def _csv_rows(target):
+    with (target / comparison_module.ATLAS_COMPARISON_SUBJECTS).open(
+        encoding="utf-8", newline=""
+    ) as stream:
+        return list(csv.reader(stream, strict=True))
+
+
+def test_atlas_csv_keeps_signed_differences_numeric_and_text_safe(tmp_path, monkeypatch):
+    first, second = _sources(tmp_path, monkeypatch).values()
+    for review in (first, second):
+        review.registration_qc[0].subject_name = "-001"
+    second.registration_qc[1].residual_p95 = 0.06
+    target = write_atlas_comparison(
+        first.run_directory, second.run_directory, tmp_path / "pair",
+        first_label="=first", second_label="+second",
+    )
+    header, *rows = _csv_rows(target)
+    for row, left, right in zip(rows, first.registration_qc, second.registration_qc, strict=True):
+        assert float(row[3]) == left.residual_p95 - right.residual_p95
+        assert float(row[1]) == left.residual_p95
+        assert float(row[2]) == right.residual_p95
+    assert rows[0][0] == "'-001"
+    assert header[1:3] == ["'=first", "'+second"]
 
 
 @pytest.mark.parametrize(("controls", "units"), [("b", "mm"), ("a", "cm")])
