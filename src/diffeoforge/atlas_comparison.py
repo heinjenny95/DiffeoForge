@@ -36,7 +36,8 @@ from diffeoforge.reference_sensitivity_assessment import (
 from diffeoforge.runs import publish_directory_exclusive
 from diffeoforge.strict_json import load_strict_json_object
 
-ATLAS_COMPARISON_VERSION = "0.1"
+LEGACY_ATLAS_COMPARISON_VERSION = "0.1"
+ATLAS_COMPARISON_VERSION = "0.2"
 ATLAS_COMPARISON_MANIFEST = "atlas-comparison-manifest.json"
 ATLAS_COMPARISON_SIDECAR = "atlas-comparison-manifest.sha256"
 ATLAS_COMPARISON_JSON = "atlas-comparison.json"
@@ -166,6 +167,7 @@ def _comparison_payload(
     second_label: str,
     variance_target: float,
     created_at: str,
+    version: str = ATLAS_COMPARISON_VERSION,
 ) -> dict[str, Any]:
     if not first_label.strip() or not second_label.strip() or first_label == second_label:
         raise AtlasComparisonError("Comparison labels must be nonempty and distinct")
@@ -191,12 +193,15 @@ def _comparison_payload(
         )
         first_high = set(_top_fraction(first_residuals))
         second_high = set(_top_fraction(second_residuals))
+        equal = np.isclose(differences, 0.0, rtol=1e-12, atol=1e-15)
+        # Reproduce historical counts only when checking an immutable v0.1 report.
+        ranked = differences if version == LEGACY_ATLAS_COMPARISON_VERSION else differences[~equal]
         paired_residuals = {
             "subject_count": len(shared_subjects),
             "median_first_minus_second": float(np.median(differences)),
-            "first_lower_count": int(np.sum(differences < 0.0)),
-            "equal_count": int(np.sum(np.isclose(differences, 0.0, rtol=1e-12, atol=1e-15))),
-            "second_lower_count": int(np.sum(differences > 0.0)),
+            "first_lower_count": int(np.sum(ranked < 0.0)),
+            "equal_count": int(np.sum(equal)),
+            "second_lower_count": int(np.sum(ranked > 0.0)),
         }
         outlier_overlap = {
             "selection_fraction": 0.10,
@@ -243,7 +248,7 @@ def _comparison_payload(
             "unavailable_reason": "PCA specimen identities differ; paired stability is undefined.",
         }
     payload = {
-        "comparison_version": ATLAS_COMPARISON_VERSION,
+        "comparison_version": version,
         "created_at": created_at,
         "labels": {"first": first_label, "second": second_label},
         "sources": {"first": _source(first), "second": _source(second)},
@@ -482,7 +487,8 @@ def verify_atlas_comparison(directory: Path | str) -> dict[str, Any]:
         raise AtlasComparisonError(f"Could not read atlas comparison manifest: {error}") from error
     if expected != sha256_file(manifest_path):
         raise AtlasComparisonError("Atlas comparison manifest SHA-256 differs")
-    if manifest.get("artifact_version") != ATLAS_COMPARISON_VERSION:
+    version = manifest.get("artifact_version")
+    if version not in (ATLAS_COMPARISON_VERSION, LEGACY_ATLAS_COMPARISON_VERSION):
         raise AtlasComparisonError("Atlas comparison version is unsupported")
     settings = manifest["settings"]
     first = _review_recorded_source(manifest["first_source"])
@@ -494,6 +500,7 @@ def verify_atlas_comparison(directory: Path | str) -> dict[str, Any]:
         second_label=settings["second_label"],
         variance_target=float(settings["variance_target"]),
         created_at=manifest["created_at"],
+        version=version,
     )
     if payload["sources"]["first"] != manifest["first_source"] or payload["sources"][
         "second"

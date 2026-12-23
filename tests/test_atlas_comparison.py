@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -22,7 +23,14 @@ ROOT = Path(__file__).parents[1]
 TEMPLATE = ROOT / "examples" / "synthetic" / "meshes" / "template.vtk"
 
 
-def _sources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, qc_selected: bool = False):
+def _sources(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    qc_selected: bool = False,
+    units=("millimeter", "millimeter"),
+    engines=("deformetrica_reference", "deformetrica_reference"),
+):
     labels = tuple(f"subject-{index:02d}.vtk" for index in range(6))
     features = np.asarray(
         [(index, index**2 * 0.1, (-1) ** index * 0.2) for index in range(6)],
@@ -61,7 +69,8 @@ def _sources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, qc_selected: bo
         reviews[run] = SimpleNamespace(
             run_directory=run,
             project_name=name,
-            engine_route="modern" if name == "first" else "deformetrica_reference",
+            engine_route=engines[source_index],
+            units=units[source_index],
             workflow_manifest_path=run / "workflow.json",
             workflow_manifest_sha256=("a" if name == "first" else "b") * 64,
             bundle_directory=bundle,
@@ -95,7 +104,7 @@ def _sources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, qc_selected: bo
     monkeypatch.setattr(
         comparison_module,
         "_pca",
-        lambda review: pcas[review.project_name],
+        lambda review: replace(pcas[review.project_name], coordinate_units=review.units),
     )
     monkeypatch.setattr(
         comparison_module,
@@ -116,7 +125,7 @@ def test_atlas_comparison_reports_templates_residuals_outliers_and_pca(
         tmp_path / "first",
         tmp_path / "second",
         destination,
-        first_label="Modern Sobolev",
+        first_label="Deformetrica baseline",
         second_label="Deformetrica more-local",
         created_at="2026-08-30T14:00:00+00:00",
     )
@@ -161,6 +170,25 @@ def test_atlas_comparison_rejects_changed_output(
 
     with pytest.raises(AtlasComparisonError, match="artifact changed"):
         verify_atlas_comparison(destination)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_paired_residual_counts_are_disjoint_at_roundoff(tmp_path, monkeypatch, reverse):
+    first, second = _sources(tmp_path, monkeypatch).values()
+    for row in first.registration_qc:
+        row.residual_p95 = 0.1
+    for row, value in zip(
+        second.registration_qc,
+        (0.1, np.nextafter(0.1, 0), np.nextafter(0.1, 1), 0.1 + 9e-16, 0.1 - 2e-15, 0.2),
+        strict=True,
+    ):
+        row.residual_p95 = value
+    left, right = (second, first) if reverse else (first, second)
+    target = write_atlas_comparison(left.run_directory, right.run_directory, tmp_path / "pair")
+    paired = verify_atlas_comparison(target)["registration_residuals"]["paired"]
+    assert paired["equal_count"] == 4
+    assert paired["first_lower_count"] == paired["second_lower_count"] == 1
+    assert sum(paired[k] for k in ("equal_count", "first_lower_count", "second_lower_count")) == 6
 
 
 def test_atlas_comparison_cli_makes_no_automatic_winner_claim(
