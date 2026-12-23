@@ -87,6 +87,12 @@ IDs, presets and numerical calculations are unchanged.
 These views do not establish groups, causation or good registration. Read the
 [complete method contract](REFERENCE_PCA.md).
 
+Opening another atlas or leaving the project requests cancellation of its
+running method comparison. The current numerical step can finish safely.
+Completed method caches remain available in the original run. The new view
+only accepts progress, results and report links for its own comparison.
+Closing the application waits for pending comparisons to stop.
+
 ## Explore and export
 
 Visualization separates five views of the saved PCA: **2D scores**, **PC shapes**
