@@ -1506,8 +1506,14 @@ def test_desktop_continues_existing_reference_project_instead_of_restarting_gpa(
     assert config_path.read_bytes() == original
     assert "New-project route selected" in window.status_label.text()
     window._show_setup_page()
-    window._run_result = object()
+    window._run_result = SimpleNamespace(completed=True)
     window._continue_to_parameter_setting()
+    from PySide6.QtTest import QTest
+
+    for _ in range(500):
+        if reviews:
+            break
+        QTest.qWait(10)
 
     assert loaded == [config_path.resolve()]
     assert window._result == result

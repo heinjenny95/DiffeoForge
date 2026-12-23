@@ -271,3 +271,65 @@ def test_narrow_pages_never_silently_clip_overwide_controls(application, width):
     assert "planned landmarks" in window.landmark_auto_advance_check.toolTip()
     window.close()
     application.processEvents()
+
+
+def test_mesh_activity_counts_only_finished_files_and_clears_on_failure(application):
+    from diffeoforge.mesh_check_progress import MeshCheck
+
+    owner = QWidget()
+    pool = ActivityPool(owner, pool=SimpleNamespace(start=lambda worker: None))
+    other = SimpleNamespace(signals=Signals())
+    worker = SimpleNamespace(signals=Signals())
+    pool.start(other)
+    pool.start(worker)
+    ui = pool.indicator
+    worker.signals.progress.emit(MeshCheck("Alignment", 8, 13, "skull.vtk", True))
+    assert not ui.mesh_progress.isHidden()
+    assert ui.mesh_progress.maximum() == 13 and ui.mesh_progress.value() == 8
+    assert "Checking mesh 9 of 13 · skull.vtk · 4 more to check" in ui.label.text()
+    assert ui.spinner.maximum() == 0 and not ui.spinner.isHidden()
+    worker.signals.progress.emit(MeshCheck("Alignment", 9, 13, "skull.vtk", False))
+    assert ui.mesh_progress.value() == 9
+    assert "Checked mesh 9 of 13" in ui.label.text()
+    worker.signals.failed.emit("interrupted")
+    assert ui.mesh_progress.isHidden() and "skull.vtk" not in ui.label.text()
+    assert ui.tasks
+    other.signals.succeeded.emit(None)
+    assert ui.isHidden()
+
+
+def test_reopen_checks_are_async_and_ignore_changed_project(application, tmp_path, monkeypatch):
+    from diffeoforge.desktop import widgets
+    from diffeoforge.mesh_check_progress import checking
+
+    (tmp_path / "atlas.yaml").write_text("test")
+    started, release = threading.Event(), threading.Event()
+
+    def load(_):
+        for _name in checking(["t.vtk", "a.vtk"], "Alignment"):
+            started.set()
+            assert release.wait(5)
+        return object()
+
+    window = widgets.DiffeoForgeWindow()
+    window.project_edit.setText(str(tmp_path))
+    accepted = []
+    monkeypatch.setattr(widgets, "load_existing_reference_project", load)
+    monkeypatch.setattr(window, "_project_succeeded", accepted.append)
+    monkeypatch.setattr(window, "_review_project", lambda: accepted.append("review"))
+    try:
+        window._continue_to_parameter_setting()
+        assert started.wait(5)
+        application.processEvents()
+        assert "t.vtk" in window._thread_pool.indicator.label.text()
+        window.project_edit.setText(str(tmp_path / "other"))
+        release.set()
+        for _ in range(500):
+            if window._worker is None:
+                break
+            QTest.qWait(10)
+        assert window._worker is None
+        assert not accepted and not window._thread_pool.indicator.tasks
+    finally:
+        release.set()
+        window.close()

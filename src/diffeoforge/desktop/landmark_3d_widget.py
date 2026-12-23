@@ -191,6 +191,7 @@ class InteractiveMeshCanvas3D(QWidget):
         self._pan = (0.0, 0.0)
         self._markers: dict[str, tuple[float, float, float]] = {}
         self._marker_colors: dict[str, str] = {}
+        self._marker_warnings: set[str] = set()
         self._surface_region = None
         self._region_colors = None
         self._press_position: QPointF | None = None
@@ -267,12 +268,14 @@ class InteractiveMeshCanvas3D(QWidget):
         self._presented_key = None
         self.update()
 
-    def set_markers(self, markers: dict[str, tuple[float, float, float]], *, colors=None) -> None:
+    def set_markers(self, markers: dict[str, tuple[float, float, float]], *, colors=None,
+                    warnings=()) -> None:
         # Also called on label changes, undo and clear: a delayed transfer must
         # never place a point under a different landmark label.
         self.cancel_pending_pick()
         self._markers = dict(markers)
         self._marker_colors = dict(colors or {})
+        self._marker_warnings = set(warnings)
         self.update()
 
     def set_surface_region(self, center, radius) -> None:
@@ -725,12 +728,14 @@ class InteractiveMeshCanvas3D(QWidget):
         for marker_number, (label, rendered) in enumerate(
             self._displayed_marker_positions().items(), start=1
         ):
-            painter.setPen(QPen(QColor("#ffffff"), 2.0))
+            warning = label in self._marker_warnings
+            painter.setPen(QPen(QColor("#ffb322" if warning else "#ffffff"),
+                                3.5 if warning else 2.0))
             marker_color = self._marker_colors.get(label)
             painter.setBrush(QColor(marker_color or "#d9481c"))
             painter.drawEllipse(rendered, 6.5, 6.5)
             text = label if marker_color else f"{marker_number}: {label}"
-            draw_marker_label(painter, rendered, text, palette)
+            draw_marker_label(painter, rendered, text + " !" if warning else text, palette)
 
         painter.setPen(palette.text().color())
         painter.drawText(

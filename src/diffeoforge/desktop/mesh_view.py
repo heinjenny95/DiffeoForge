@@ -378,6 +378,7 @@ class MeshViewController(QObject):
 
 
 def render_all_media(directory, rotation, name, cancelled, progress):
+    from diffeoforge.desktop.media_preview import mesh_thumbnail
     from diffeoforge.oriented_media import prepare_oriented_media
 
     path = prepare_oriented_media(
@@ -387,7 +388,7 @@ def render_all_media(directory, rotation, name, cancelled, progress):
     images = [QImage(str(path / f"PCA-Gallery/thumbnails/{item['id']}.png")) for item in items]
     if any(image.isNull() for image in images):
         raise ValueError("A prepared specimen view could not be decoded")
-    return images, path
+    return [mesh_thumbnail(image) for image in images], path
 
 
 class PreviewSession:

@@ -7,6 +7,7 @@ from diffeoforge.guided_feedback import verify_reference
 from diffeoforge.pilot_adaptive_fit import digest
 from diffeoforge.pilot_form_progress import is_common_check
 from diffeoforge.pilot_input_review import status as input_status
+from diffeoforge.pilot_regions import is_local_brush
 
 VERSION = "automatic-surface-discrepancies-v1"
 MANUAL_VERSION = "matched-manual-surface-regions-v1"
@@ -43,10 +44,7 @@ def offer(snapshot, context, chosen, *, manual=False):
     if manual:
         # Never discard a retention instruction, positional constraint or box.
         # The ordinary protected correction remains available for these edits.
-        if not brushes or any(
-            r.get("purpose", "problem") != "problem" or r.get("shape")
-            or r.get("symptom") in _INPUT_CONCERNS for r in brushes
-        ):
+        if not brushes or not all(map(is_local_brush, brushes)):
             return None
     elif any(marked.values()):
         return None
@@ -114,7 +112,7 @@ def _local_runtime(seed, ref):
     return runtime.get("device") == "cuda" and runtime.get("kernel_backend") == "keops"
 
 
-def propose(snapshot, identifier, goal):
+def propose(snapshot, identifier, goal, *, edited_areas=None):
     """Revalidate the review, detect on the retained field, and seal the resulting regions."""
     from diffeoforge import guided_search, guided_strategy, pilot_auto_regions
     from diffeoforge.guided_feedback import region_state
@@ -132,6 +130,16 @@ def propose(snapshot, identifier, goal):
         raise ValueError("The reviewed areas changed. Reopen this fit before preparing.")
     if not manual and saved:
         raise ValueError("Use the existing marked areas for this correction.")
+    if edited_areas is not None:
+        # A separate, explicitly requested replacement of an unstarted local
+        # action. Keep the visual journal intact and bind the new areas below.
+        if not current["local_residual"] or not edited_areas or not all(
+                map(is_local_brush, edited_areas)):
+            raise ValueError("Use red surface brushes for a local correction.")
+        saved = edited_areas
+        manual = True
+        current = dict(current, version=MANUAL_VERSION, trigger="manual_areas",
+                       manual_marks_sha256=digest(saved))
     seed = verify_reference(ref)
     key = ref["candidate_id"]
     candidate = next(c for c in seed.candidates if c.candidate_id == key)

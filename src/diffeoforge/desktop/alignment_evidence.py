@@ -89,8 +89,10 @@ def _verify_meshes(evidence: dict[str, Any], inputs: InputSummary) -> None:
         or set(names[1:]) != {path.name for path in cohort[1:]}
     ):
         raise ValueError("alignment evidence lists a different mesh cohort")
+    from diffeoforge.mesh_check_progress import checking
+
     by_name = {path.name: path for path in cohort}
-    for record in records:
+    for record in checking(records, "Alignment", name=lambda row: row["filename"]):
         input_path = by_name[record["filename"]]
         aligned_path = (
             directory / record["filename"]

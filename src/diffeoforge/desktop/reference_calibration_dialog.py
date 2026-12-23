@@ -676,6 +676,7 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
         read_only: bool = False,
         compare_preferences: bool = False,
         alternative_pairs: tuple = (),
+        reviewed_fit: str | None = None,
         compact_review: bool = False,
         guided_feedback_context: dict | None = None,
         detected_area_source: dict | None = None,
@@ -695,6 +696,11 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
         self._preview_cache = preview_cache or study_directory / "display-cache"
         self._joint_transfer_source = (study_directory, candidate.candidate_id)
         self._marking_candidate = candidate
+        self._brush_review = None
+        self._check_local_brushes = (
+            candidate.candidate_id == "guided-varifold" and not common_model and not joint_transfer
+            and not (guided_feedback_context or {}).get("local_correction_scope")
+        )
         self._mark_on_open: str | None = None
         self.display_scopes: dict[str, str] = {}
         self._fit = dict(subject_fit or {})
@@ -774,7 +780,7 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
         root.addWidget(self.body_scroll, 1)
         title = QLabel("Does the reconstruction preserve the original anatomy?")
         if read_only:
-            title.setText("Current fit (orange) / Plan B (blue)")
+            title.setText("Fit under review (orange) / Plan B (blue)")
         title.setObjectName("title")
         layout.addWidget(title)
         intro = QLabel(
@@ -908,7 +914,8 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
             layout.removeWidget(self.canvas)
             self.saved_comparison = SavedFitComparison(
                 self.canvas, alternative_pairs, self, cache_directory=self._preview_cache,
-                common_review=self._common_review, fit_review_viewport=True)
+                common_review=self._common_review, fit_review_viewport=True,
+                reviewed_fit=reviewed_fit)
             toggles.insertWidget(2, self.saved_comparison.toggle)
             layout.addWidget(self.saved_comparison, 1)
             self.finished.connect(self.saved_comparison.loader.cancel)
@@ -1107,7 +1114,7 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
             _set_action_emphasis(self.mark_region_button, True)
             self.mark_region_button.setAutoDefault(False)
             self.mark_region_button.setToolTip(
-                "Mark areas on the current fit. Review and save your marks separately.")
+                "Mark areas on this fit. Review and save your marks separately.")
             actions = (self.full_screen_button, self.mark_region_button, self.close_button)
             width = sum(b.sizeHint().width() for b in actions) + 4 * window_actions.spacing()
             if width > min(self.width(), self.screen().availableGeometry().width()) - (
@@ -1143,6 +1150,11 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
             self.complete_button.setToolTip(
                 "I inspected the required forms and their relevant shape features are "
                 "represented sufficiently.")
+            if reviewed_fit and len(self._required_pair_indexes) == 1:
+                self.complete_button.setText("Suitable fit · " + reviewed_fit.split(" · ")[1])
+                self.complete_button.setToolTip("Approve " + reviewed_fit)
+                if not alternative_pairs:
+                    title.setText(reviewed_fit)
             quality = QLabel(
                 "Check the overall shape and relevant local details. Missing or distorted "
                 "features mean Needs improvement; the method can still be a starting point.")
@@ -1599,10 +1611,16 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
             marking, self, regions=self.problem_regions.get(name, []), recovery_draft=draft,
             rotation=self.canvas.view_rotation(), fit_preview=fit_preview,
             pilot_cache=self._preview_cache, candidate=self._marking_candidate, subject=name,
+            check_local_brushes=self._check_local_brushes and not self._common_review,
         )
+        if self._compact_review:
+            dialog.cancel.setText("Back")
+            dialog.cancel.setToolTip("Return to the fit without applying these edits.")
         try:
             if dialog.exec() == QDialog.DialogCode.Accepted and dialog.regions is not None:
                 self._set_reviewed_regions(name, dialog.regions)
+                if dialog.coverage_confirmed or dialog.coverage_warning.text():
+                    self._brush_review = name, dialog.regions, dialog.coverage_warning.text()
         finally:
             dialog.deleteLater()
         self._update_review_progress()
@@ -1615,6 +1633,7 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
         self._update_review_progress()
 
     def _set_reviewed_regions(self, name, rows):
+        self._brush_review = None if rows else (name, [], "")
         changed = self.problem_regions.get(name, []) != rows
         if rows:
             self.problem_regions[name] = rows
@@ -1886,7 +1905,8 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
         if self._read_only:
             self.complete_button.hide()
             self.decision_panel.hide()
-            self.close_button.setText("Close comparison")
+            self.close_button.setText("Back" if self.property("editingStartingFit")
+                                      else "Close comparison")
         _set_action_emphasis(self.next_specimen_button, not all_pass)
         if not self._common_review:
             _set_action_emphasis(
@@ -1965,6 +1985,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self._mark_error_action = None
         self._mark_continuation = None
         self._manual_correction = None
+        self._brush_error = None
         self._review_saving = False
         self._review_save_loader = PreviewMeshLoader(self)
         self._review_save_loader.loaded.connect(self._review_saved)
@@ -2374,6 +2395,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
 
         self.next_step_button = QPushButton()
         self.interactive_button = interactive_button(self)
+        self.correction_back_button = interactive_button(self, back=True)
         self._guided_footer_action = None
         self._guided_footer_goal = None
         self._guided_review_target = None
@@ -2413,6 +2435,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         main_actions.addWidget(self.pilot_assistant_button)
         main_actions.addStretch()
         main_actions.addWidget(self.next_step_button)
+        main_actions.addWidget(self.correction_back_button)
         main_actions.addWidget(self.interactive_button)
         main_actions.addWidget(self.final_finish_button)
         main_actions.addWidget(self.final_retry_button)
@@ -2573,6 +2596,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 for control in (self.start_button, self.advance_button,
                                 self.review_next_button, self.keep_previous_button,
                                 self.next_step_button, self.interactive_button,
+                                self.correction_back_button,
                                 self.final_finish_button,
                                 self.final_retry_button, self.pilot_assistant_button,
                                 self.selection_combo, self.find_fit_button,
@@ -2602,6 +2626,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self.finer_resolution_button.hide()
         self.next_step_button.hide()
         self.interactive_button.hide()
+        self.correction_back_button.hide()
         self.final_finish_button.hide()
         self.final_retry_button.hide()
         self.final_check_summary.hide()
@@ -3608,6 +3633,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         for control in (self.advance_button, self.selection_combo, self.compare_options_button,
                         self.retry_screens_button, self.collect_evidence_button,
                         self.use_provisional_button, self.interactive_button,
+                        self.correction_back_button,
                         self.final_finish_button, self.final_retry_button):
             control.hide()
         self.progress.hide()
@@ -4871,6 +4897,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self._fit_search_stop_text = None
         self._mark_error_action = None
         self._mark_continuation = None
+        self._brush_error = None
         self.operation_error.clear()
         self.operation_error.setToolTip("")
         self.operation_error.hide()
@@ -4887,6 +4914,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self.finer_model_button.setEnabled(False)
         self.next_step_button.setEnabled(False)
         self.interactive_button.hide()
+        self.correction_back_button.hide()
         self.final_finish_button.setEnabled(False)
         self.final_retry_button.setEnabled(False)
         self.status.show()
@@ -4919,8 +4947,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             else "Finding areas to improve on the saved fit… Choose Run to start fitting."
             if guided_action and guided_action[0] == "adaptive_auto_correction"
             else "Preparing the marked-area search… Choose Run to start fitting."
-            if guided_action and guided_action[0] in {"adaptive_bounded_fit",
-                                                       "adaptive_restart_interrupted"}
+            if guided_action and guided_action[0] in {
+                "adaptive_bounded_fit", "adaptive_edit_prepared", "adaptive_restart_interrupted"}
             else "Saving your starting method…"
             if guided_action and guided_action[0] == "adaptive_prefer"
             else "Preparing Current and Varifold on the next specimen…"
@@ -5281,7 +5309,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         if action and action[0] in {
             "adaptive_auto_correction", "adaptive_bounded_fit", "adaptive_restart_interrupted",
             "adaptive_replace_failed_comparison", "adaptive_extend_bounded",
-            "adaptive_use_completed",
+            "adaptive_use_completed", "adaptive_edit_prepared",
         }:
             notice["prepared_correction"] = True
         previous_final_fit_ids = getattr(self._worker, "previous_final_fit_ids", None)
@@ -5377,10 +5405,20 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             if reference and feedback.get("selected") == reference:
                 recovery = self.study_directory, identifier, reference
         self._mark_error_action = recovery
-        self.operation_error.setText(
-            "The correction could not use a marked area on the reconstruction. "
-            "Review its position on the selected starting fit and replace the affected mark."
-            if recovery else f"Calibration stage could not continue: {message}")
+        self._brush_error = None
+        if (action and action[0] == "adaptive_auto_correction" and isinstance(action[2], dict)
+                and "manual_marks_sha256" in action[2]
+                and message.startswith("BrushCoverageError:")):
+            ref = action[2]["reference"]
+            hint = message.partition(":")[2].strip()
+            self._brush_error = Path(ref["directory"]), ref["candidate_id"], ref["target"], hint
+            self.operation_error.setText(hint)
+        elif recovery:
+            self.operation_error.setText(
+                "The correction could not use a marked area on the reconstruction. "
+                "Review its position on the selected starting fit and replace the affected mark.")
+        else:
+            self.operation_error.setText(f"Calibration stage could not continue: {message}")
         self.operation_error.setToolTip(message)
         self.operation_error.show()
         # A rejected guided preparation did not run an optimizer. The mark editor
@@ -5851,7 +5889,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
 
         request_inspection(self, ("guided-common", origin, reference), prepare)
 
-    def _open_completed_stage(self, target):
+    def _open_completed_stage(self, target, *, edit=False):
         if (self._view_loading or self._view_closed or self._review_saving or self._worker
                 or self._restoring_search or self.study_directory != target["root"]):
             return
@@ -5862,10 +5900,20 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             from diffeoforge.reference_calibration_study import calibration_verification_scope
 
             with calibration_verification_scope():
+                if edit:
+                    from diffeoforge.pilot_completed_review import edit_context
+
+                    parent, candidate, context = edit_context(origin, reference)
+                    return (parent, collect_calibration_qc_pairs(parent.study_directory, candidate),
+                            normalized_candidate_subject_fit(parent, candidate), candidate, context)
                 parent, candidate = load(origin, reference)
                 pairs = collect_calibration_qc_pairs(parent.study_directory, candidate)
                 return parent, pairs, normalized_candidate_subject_fit(parent, candidate)
 
+        if edit:
+            request_inspection(self, ("guided-working", origin, reference,
+                                      reference["candidate_id"]), prepare)
+            return
         request_inspection(self, ("completed-stage", origin, reference, target["trial_index"],
                                   tuple(target["warnings"]), target["initial_source"]), prepare)
 
@@ -5900,7 +5948,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                         raise ValueError("The starting fit changed. Recheck the saved pilot.")
                     choice = next(r for r in context["choices"] if r["reference"] == reference)
                     context.update(reference=reference, label=choice["label"],
-                                   target=reference["target"], view_hint=view_hint)
+                                   target=reference["target"], view_hint=view_hint,
+                                   open_editor=require_selected)
                     if expected_starting_choice is not None:
                         context["expected_starting_choice"] = expected_starting_choice
                     if restore_partial:
@@ -6043,7 +6092,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             dialog = CalibrationCandidateViewerDialog(
                 root, candidate, self, pairs=pairs, read_only=True
             )
-            dialog.setWindowTitle("Plan B comparison — current fit (orange) / Plan B (blue)")
+            dialog.setWindowTitle("Plan B comparison — fit under review (orange) / Plan B (blue)")
             try:
                 dialog.exec()
             finally:
@@ -6079,6 +6128,14 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
 
             guided_info = guided_record(reviewed_snapshot) or {}
             context = prepared[4] if len(prepared) >= 5 else None
+            reviewed_fit = None
+            if (guided_info.get("target") and not (context or {}).get("common_review")
+                    and key[0] not in {"guided-common", "guided-saved"}):
+                from diffeoforge.desktop.saved_fit_comparison import trial_label
+
+                role = ("Saved fit" if key[0] == "completed-stage" else
+                        "Latest fit" if len(reviewed_snapshot.candidates) == 1 else "Fit")
+                reviewed_fit = role + " · " + trial_label(reviewed_snapshot, candidate)
             if key[0] == "completed-stage":
                 context = {"adaptive_guidance": " ".join(key[4]),
                            "prepared_seed": key[5]}
@@ -6098,6 +6155,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 common_model=key[0] == "guided-common",
                 pairs=pairs,
                 alternative_pairs=prepared[3] if len(prepared) >= 4 else (),
+                reviewed_fit=reviewed_fit,
                 guided_feedback_context=context,
                 correction_warning_reasons=warnings,
                 detected_area_source=(guided_info if automatic_areas(guided_info)
@@ -6200,6 +6258,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 dialog._show_feature_check(dialog._pairs[int(index)])
             dialog._update_review_progress()
             if mark_target:
+                dialog.close_button.setText("Back")
+                dialog.close_button.setToolTip("Return to the pilot without changing this fit.")
                 dialog._mark_on_open = mark_target
                 # Canvas readiness is emitted while painting. Let the displayed pair
                 # settle and its inspection scope be recorded before loading the editor.
@@ -6288,12 +6348,14 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             self.pilot_tools.setEnabled(False)
             self.next_step_button.setEnabled(False)
             self.interactive_button.setEnabled(False)
+            self.correction_back_button.setEnabled(False)
             self.advance_button.setEnabled(False)
             self.selection_combo.setEnabled(False)
             self.status.setText("Saving your review in background…")
             self._review_save_loader.request_operation(
                 (origin, root, candidate.candidate_id,
-                 review["approved"] if record_review else None, keep, screen_parent, correction),
+                 review["approved"] if record_review else None, keep, screen_parent, correction,
+                 dialog._brush_review if self._brush_error else None),
                 save,
             )
         except (OSError, RuntimeError, TypeError, ValueError) as error:
@@ -6303,12 +6365,32 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             if dialog is not None:
                 dialog.deleteLater()
 
+    def _refresh_brush_error(self, root, candidate_id, edit, snapshot):
+        # A draft, an unrelated review or a failed save must not dismiss a warning.
+        target, rows, message = edit
+        if (self._brush_error != (root, candidate_id, target, self.operation_error.text())
+                or snapshot.study_directory != root
+                or snapshot.problem_regions.get(candidate_id, {}).get(target, []) != rows
+                or not rows and target not in snapshot.region_edits.get(
+                    candidate_id, {}).get("cleared", ())):
+            return
+        self.operation_error.setToolTip(message)
+        if message:
+            self._brush_error = (root, candidate_id, target, message)
+            self.operation_error.setText(message)
+        else:
+            self._brush_error = None
+            self.operation_error.clear()
+            self.operation_error.hide()
+
     @Slot(object, object)
     def _review_saved(self, key, snapshot) -> None:
         self._review_saving = False
         origin, root, candidate_id, approved, keep, screen_parent, *extra = key
         if self._view_closed or self.study_directory != origin:
             return
+        if self._brush_error and len(extra) > 1 and extra[1] and not keep and approved is not None:
+            self._refresh_brush_error(root, candidate_id, extra[1], snapshot)
         if self._mark_error_action:
             self._mark_error_action = None
             self.operation_error.hide()
@@ -6416,7 +6498,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             )
             compare = CalibrationQcPair(
                 pair_id="compare-plan-b",
-                label="Current fit / Plan B",
+                label="Fit under review / Plan B",
                 original_path=current_pair.reconstruction_path,
                 reconstruction_path=saved_pair.reconstruction_path,
                 required=False,

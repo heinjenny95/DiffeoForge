@@ -50,7 +50,7 @@ def test_interactive_opens_selected_arm_and_only_saves_explicit_corrections(
         ref = window._prepared_view.guidance["feedback"][identifier]["selected"]
         journal = window.study_directory / study.STUDY_EVENTS
         before = journal.read_bytes()
-        visited, marked = [], []
+        visited, marked, navigation = [], [], []
         show = CalibrationCandidateViewerDialog.exec
 
         def inspect(viewer):
@@ -65,6 +65,7 @@ def test_interactive_opens_selected_arm_and_only_saves_explicit_corrections(
 
         def edit(editor):
             viewer = editor.parent()
+            navigation.append((editor.cancel.text(), viewer.close_button.text()))
             marked.append((viewer._marking_candidate.candidate_id, viewer.canvas.comparison_ready,
                            editor.model.path.name, viewer.display_scopes.get(ref["target"])))
             viewer.canvas.fullResolutionReadyChanged.emit()
@@ -93,6 +94,7 @@ def test_interactive_opens_selected_arm_and_only_saves_explicit_corrections(
         _wait_for(app, window, lambda: bool(visited))
         assert visited == [(identifier, save)]
         assert len(marked) == 1
+        assert navigation == [("Back", "Back")]
         assert marked[0][:3] == (identifier, True, ref["target"])
         assert marked[0][3] in {"preview", "original"}
         if save:

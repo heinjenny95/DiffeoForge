@@ -104,6 +104,10 @@ def _material(row, face_ids, reconstruction_sha256, topology):
         sha256=reconstruction_sha256, topology_sha256=topology, face_ids=face_ids.tolist()))
 
 
+class BrushCoverageError(ValueError):
+    """At least one red area lacks triangle centres on one of the two meshes."""
+
+
 def bind_manual(original, reconstruction, brushes, *, source_sha256, reconstruction_sha256):
     """Translate reviewed brush locations to the detector's material representation.
 
@@ -116,20 +120,23 @@ def bind_manual(original, reconstruction, brushes, *, source_sha256, reconstruct
     topology = topology_sha256(*meshes[1])
     centres = [v[f].mean(axis=1) for v, f in meshes]
     bound = []
-    for row in rows:
+    missing = {}
+    for index, row in enumerate(rows):
         _check_cancelled(current_cancellation())
-        if (row.get("purpose", "problem") != "problem" or row.get("shape")
-                or row["symptom"] in {"alignment", "topology", "view", "gap", "position"}):
+        if not pilot_regions.is_local_brush(row):
             raise ValueError("Matched correction requires red surface brushes only")
         ids = [np.flatnonzero(mask(points, [row])) for points in centres]
-        if not all(map(len, ids)):
-            raise ValueError("Each brush must cover both surfaces. Enlarge the area "
-                             "or use the standard correction.")
+        if surface := pilot_regions.missing_brush_surface(len(ids[0]), len(ids[1])):
+            missing[chr(65 + index)] = surface
+            continue
         brush = dict(row, version=pilot_regions.EDIT_VERSION, purpose="problem", symptom="detail")
         material = _material(brush, ids[1], reconstruction_sha256, topology)
         if "reconstruction" in row and row["reconstruction"] != material["reconstruction"]:
             raise ValueError("The marked material changed. Review the saved reconstruction.")
         bound.append(material)
+    if missing:
+        raise BrushCoverageError("Each brush must cover both surfaces. "
+                                 + pilot_regions.brush_warning(missing))
     return pilot_regions.validate({"source": bound}, {"source": source_sha256})["source"]
 
 

@@ -1023,7 +1023,7 @@ def verify_strategy(info, record, manifest, study_root=None):
     return True
 
 
-def _plan_transition(snapshot, action, identifier, *, goal=None):
+def _plan_transition(snapshot, action, identifier, *, goal=None, edited_areas=None):
     """Read-only planning; the shared verification scope ends before any writes."""
     info = guided.record(snapshot)
     source, _ = guided._origin(snapshot.study_directory)
@@ -1088,7 +1088,11 @@ def _plan_transition(snapshot, action, identifier, *, goal=None):
         if action == "auto_correction":
             from diffeoforge.pilot_auto_correction import propose
 
-            proposed, declaration = propose(snapshot, identifier, goal)
+            if edited_areas is None:
+                proposed, declaration = propose(snapshot, identifier, goal)
+            else:
+                proposed, declaration = propose(snapshot, identifier, goal,
+                                               edited_areas=edited_areas)
             origin = ("matched_manual_regions" if "manual_marks_sha256" in declaration
                       else "automatic_regions")
             strategy[origin] = declaration

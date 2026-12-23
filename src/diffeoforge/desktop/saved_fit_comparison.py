@@ -116,7 +116,7 @@ def alternatives(snapshot, identifier, feedback=None):
                 continue
             is_start = bool(starting and starting["directory"] == str(other.study_directory)
                             and starting["candidate_id"] == candidate.candidate_id)
-            label = f"Test {record(other)['screen_trials_spent']} · {candidate.label}"
+            label = trial_label(other, candidate)
             paired = density_pair and other.study_directory == snapshot.study_directory
             prefix = "Matched density · " if paired else "Starting fit · " if is_start else ""
             result.append((other.visual_reviews.get(candidate.candidate_id) is True,
@@ -131,7 +131,7 @@ def alternatives(snapshot, identifier, feedback=None):
         pair = replace(pair, pair_id=(
             f"{other.study_directory.name}/{candidate.candidate_id}/{pair.pair_id}"))
         result.append((other.visual_reviews.get(candidate.candidate_id) is True,
-                       "Starting fit · " + candidate.label, pair))
+                       "Starting fit · " + trial_label(other, candidate), pair))
     # An explicit approval is preferred. Never label an unreviewed fit approved/best.
     return tuple(sorted(result, key=lambda r: (not r[1].startswith("Matched density · "),
                                                not r[1].startswith("Starting fit · "), not r[0])))
@@ -139,12 +139,13 @@ def alternatives(snapshot, identifier, feedback=None):
 
 class _SavedFitComparison(QWidget):
     def __init__(self, current, choices, parent=None, *, cache_directory, common_review=None,
-                 fit_review_viewport=False):
+                 fit_review_viewport=False, reviewed_fit=None):
         super().__init__(parent)
         self.current = current
         self.choices = choices
         self.cache_directory = cache_directory
         self.common_review = common_review
+        self._show_identity = bool(common_review or reviewed_fit)
         self.waiting_for_current = False
         self.loader = PreviewMeshLoader(self)
         self.loader.loaded.connect(self._loaded)
@@ -157,16 +158,20 @@ class _SavedFitComparison(QWidget):
         self.views = QGridLayout()
         self.views.setColumnStretch(0, 1)
         self.current_label = QLabel("Common-model check · " + common_review["current_label"]
-                                    if common_review else "Current fit")
+                                    if common_review else reviewed_fit or "Fit under review")
         self.current_label.setWordWrap(True)
         self.views.addWidget(self.current_label, 0, 0)
-        self.current_label.hide()
+        self.current_label.setVisible(self._show_identity)
         self.choice = QComboBox()
         self.choice.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.choice.setAccessibleName("Saved fit alternative")
         for approved, label, pair in choices:
-            prefix = "" if common_review else ("Approved · " if approved else "Alternative · ")
-            self.choice.addItem(prefix + label, pair)
+            if not common_review:
+                if not label.startswith(("Starting fit · ", "Matched density · ")):
+                    label = "Saved fit · " + label
+                if approved:
+                    label += " · Approved"
+            self.choice.addItem(label, pair)
         self.views.addWidget(self.choice, 0, 1)
         self.reference_widgets = [self.choice]
         if common_review:
@@ -191,7 +196,7 @@ class _SavedFitComparison(QWidget):
         self.views.addWidget(self.canvas, 2, 1)
         self.views.setRowStretch(2, 1)
         layout.addLayout(self.views, 1)
-        self.status = QLabel("Saved comparison; acceptance applies to the current fit on the left.")
+        self.status = QLabel("Approval applies to the fit on the left.")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         self.status.hide()
@@ -206,7 +211,7 @@ class _SavedFitComparison(QWidget):
         self.views.setColumnStretch(1, int(visible))
         for widget in self.reference_widgets:
             widget.setVisible(visible)
-        self.current_label.setVisible(visible or bool(self.common_review))
+        self.current_label.setVisible(visible or self._show_identity)
         self.status.setVisible(visible)
         if visible:
             self._request()
@@ -242,7 +247,7 @@ class _SavedFitComparison(QWidget):
             canvas.set_comparison_extent((low + high) / 2, float(np.max(high - low)),
                                          bounds_size=high - low)
         self.canvas.set_linked_camera(self.current.camera_state())
-        self.status.setText("Saved comparison. Acceptance applies to the current fit on the left.")
+        self.status.setText("Approval applies to the fit on the left.")
 
 
 class SavedFitComparison(FullSavedComparisonMixin, _SavedFitComparison):

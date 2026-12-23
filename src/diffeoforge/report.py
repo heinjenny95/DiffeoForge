@@ -304,11 +304,13 @@ def _cached_structural_quality(
     ))
     if shared_cache is not None:
         from diffeoforge.input_preflight import inspect_mesh_input_cohort
+        from diffeoforge.mesh_check_progress import checking
         from diffeoforge.mesh_inspection_cache import vtk_check
 
         roots = (project, shared_cache, *cache_sources)
         legacy = [
-            vtk_check(path, sha256_file(path), roots, require_current=True) for _, path in paths
+            vtk_check(path, sha256_file(path), roots, require_current=True)
+            for _, path in checking(paths, "Saved checks", name=lambda item: item[1])
         ]
         if project is not None and any(row is not None for row in legacy):
             for row in legacy:

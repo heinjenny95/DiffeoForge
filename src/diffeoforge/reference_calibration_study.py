@@ -1677,12 +1677,29 @@ def _verify_manifest_uncached(root: Path) -> tuple[dict[str, Any], str]:
         *manifest["inputs"]["subjects"],
         *manifest.get("adaptive_seed", {}).get("files", {}).values(),
     ]
-    for record in bound_files:
+    from diffeoforge.mesh_check_progress import mesh_check
+
+    phase = "Pilot inputs"
+    comparison = manifest.get("attachment_comparison")
+    if isinstance(comparison, dict) and isinstance(comparison.get("guided"), dict):
+        guided = comparison["guided"]
+        last = guided.get("screen_trials_spent")
+        methods = comparison.get("methods")
+        if (type(last) is int and isinstance(methods, dict) and 0 < len(methods) <= last
+                and guided.get("phase") != "joint"):
+            first = last - len(methods) + 1
+            phase = f"Pilot · Test {last}" if first == last else f"Pilot · Tests {first}–{last}"
+    mesh_count = len(manifest["inputs"]["subjects"]) + 1
+    for index, record in enumerate(bound_files):
         path = _safe_study_path(root, record["copy"])
+        if 1 <= index <= mesh_count:
+            mesh_check(phase, index - 1, mesh_count, path, checking=True)
         if not path.is_file() or sha256_file(path) != record["sha256"]:
             raise ReferenceCalibrationStudyError(
                 f"Calibration study input changed or is absent: {path}"
             )
+        if 1 <= index <= mesh_count:
+            mesh_check(phase, index, mesh_count, path, checking=False)
     if manifest.get("fit_search"):
         from diffeoforge.reference_fit_search import verify_search
 

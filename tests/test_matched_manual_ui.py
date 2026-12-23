@@ -32,6 +32,14 @@ def test_saved_red_review_defaults_to_matched_preparation(comparison, monkeypatc
         assert button.text() == "Prepare interactive correction"
         assert "same local fit" in dialog.status.text()
         assert dialog.interactive_button.isHidden()
+        back = dialog.correction_back_button
+        assert back.text() == "Back" and back.isVisible()
+        opened = []
+        monkeypatch.setattr(dialog, "_open_interactive_correction",
+                            lambda *args: opened.append(args))
+        back.click()
+        assert opened == [(offer["identifier"], offer["reference"])]
+        assert not calls
         assert not dialog.content.findChild(QPushButton, "matchedManualCorrection")
         assert dialog._guided_footer_action[1] == "adaptive_auto_correction"
         assert not any("adaptive correction" in b.text() and b.isVisible()

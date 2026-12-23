@@ -151,6 +151,28 @@ def prepared(action, monkeypatch):
     return child
 
 
+def test_replacement_retains_unstarted_history_and_validates_every_link(prepared, action):
+    root = prepared.study_directory
+    before = adaptive._context(adaptive.marker(prepared.attachment_comparison))[1]
+    link = dict(directory=str(root), manifest_sha256=completed.sha256_file(root / "study.json"))
+    plan = dict(action.arguments, previous=prepared, spent=3,
+                history=[*guided.record(prepared)["history"],
+                         dict(link, outcome="adaptive_edit_prepared")],
+                strategy=dict(action.arguments["strategy"], previous=link))
+    child = adaptive.prepare(plan)
+    study._append_event(child.study_directory, "stage_prepared", {"stage_id": "attachment"})
+    guided.record(child).update(origin=str(action.base.study_directory), phase="refine")
+    child.plan.pilot_subject_count = 1
+    child.current_stage = prepared.current_stage
+    assert completed.target(child)["trial_index"] == 2
+    assert completed.load(child.study_directory, action.seed)[0] is action.base
+    assert not action.launches and not before.spent and not before.held
+    assert adaptive._context(adaptive.marker(prepared.attachment_comparison))[1].head == before.head
+    prepared.candidates[0].attempts = 1
+    with pytest.raises(ValueError, match="unused preparation"):
+        completed.target(child)
+
+
 @pytest.fixture
 def cancelled_first(prepared, action):
     """Reserve and cancel the first fit. Its seed was rated Needs improvement."""

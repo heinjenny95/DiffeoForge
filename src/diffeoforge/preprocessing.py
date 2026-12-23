@@ -413,8 +413,10 @@ def verify_existing_aligned_conversion(
             or {path.name for path in vtk_directory.iterdir()} != set(names)
         ):
             raise ValueError("effective conversion cohort differs from its evidence")
+        from diffeoforge.mesh_check_progress import checking
+
         for source_name, source_hash, name, record in zip(
-            source_names, source_hashes, names, records, strict=True
+            source_names, source_hashes, checking(names, "Conversion"), records, strict=True
         ):
             vtk_path = vtk_directory / name
             if (

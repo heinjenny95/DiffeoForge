@@ -119,7 +119,7 @@ def test_legacy_unranked_sequence_can_select_an_older_better_attempt(tmp_path, m
 def test_attempt_labels_and_late_reference_delivery_cannot_mirror_current(tmp_path, monkeypatch):
     app, dialog, comparison, _ = setup_dialog(tmp_path, monkeypatch)
     wait(app, lambda: dialog.feedback_buttons["better"].isEnabled())
-    assert dialog.current_label.text() == "Current fit · specimen-01-03"
+    assert dialog.current_label.text() == "Fit under review · specimen-01-03"
     assert "specimen-01-01" in dialog.reference_label.text()
     dialog.reference_combo.setCurrentIndex(1)
     # The old saved-fit delivery arrives after the user selects the previous attempt.

@@ -171,7 +171,7 @@ class FullGeometryReviewMixin:
                 )
             if not self._relative_ready():
                 self.status.setText(
-                    "Current fit ready. Wait for the selected comparison preview "
+                    "Fit ready. Wait for the selected comparison preview "
                     "before relative feedback. "
                     "Hide alternatives to assess only this fit."
                 )
@@ -362,7 +362,7 @@ class FullSavedComparisonMixin:
         self.status.setText(
             "Selected comparison unavailable: "
             + message
-            + ". Retry this comparison or hide alternatives to assess the current fit."
+            + ". Retry this comparison or hide alternatives to assess this fit."
         )
 
 

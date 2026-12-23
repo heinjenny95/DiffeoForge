@@ -168,12 +168,31 @@ def test_every_medium_rerenders_without_native_execution_or_changed_scores(tmp_p
     assert len(rendering["views"]) == 6
     with zipfile.ZipFile(target / "PCA-Gallery.zip") as archive:
         assert "PCA-Gallery/figures/PC1-observed.pdf" in archive.namelist()
+        assert not any("plate-coverage" in name for name in archive.namelist())
         assert not any(
             name.endswith((".vtk", ".npy", ".npz", ".log")) for name in archive.namelist()
         )
         assert (
             json.loads(archive.read("PCA-Gallery/mesh-view.json"))["scope"] == "all visualizations"
         )
+    from PySide6.QtGui import QColor, QImage, QPalette
+
+    from diffeoforge.desktop.media_preview import plate_coverage, themed_plate
+
+    records = {record["path"]: record for record in data["files"]}
+    palette = QPalette()
+    palette.setColor(QPalette.ColorRole.Base, QColor("#29292e"))
+    for name in ("PC1-observed", "PC1-plus-displacement", "PC1-plus-normal-displacement"):
+        path = target / "PCA-Gallery/figures" / f"{name}.png"
+        image = QImage(str(path))
+        kind = "shape" if name.endswith("observed") else "map"
+        mask = plate_coverage(path, records)
+        assert mask is not None
+        preview = themed_plate(image, palette, kind=kind, coverage=mask)
+        assert preview.pixelColor(1, 260).alpha() == 0
+        assert image.pixelColor(1, 260) == QColor("white")
+        if kind == "map":
+            assert preview.pixelColor(980, 806) == image.pixelColor(980, 806)
     assert oriented.prepare_oriented_media(base, preset_views()[2][1], "Chosen surface") == target
     cancelled = threading.Event()
     cancelled.set()

@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from diffeoforge import pilot_regions
 from diffeoforge.desktop.landmark_3d_widget import InteractiveMeshCanvas3D
 from diffeoforge.desktop.preview_mesh_loader import PreviewMeshLoader
 from diffeoforge.pilot_regions import BOX_VERSION, EDIT_VERSION, MAX_REGIONS, SYMPTOMS, validate
@@ -40,7 +41,8 @@ _INSTRUCTIONS = SYMPTOMS | {
 
 class RegionFeedbackDialog(QDialog):
     def __init__(self, marking, parent=None, *, regions=(), rotation=None, recovery_draft=(),
-                 fit_preview=None, pilot_cache=None, candidate=None, subject=None):
+                 fit_preview=None, pilot_cache=None, candidate=None, subject=None,
+                 check_local_brushes=True):
         super().__init__(parent)
         self.setProperty("processRecordingPilotReview", True)
         self.setWindowTitle("Correct fit · click an area")
@@ -51,6 +53,9 @@ class RegionFeedbackDialog(QDialog):
         self._rows = deepcopy(list(regions))
         self._initial_rows = deepcopy(self._rows)
         self._area_counts = {}
+        self._check_local_brushes = check_local_brushes
+        self._coverage_cache = {}
+        self.coverage_confirmed = False
         self._had_rows = bool(self._rows)
         self.marking = marking
         self.model = model = marking.model
@@ -76,9 +81,15 @@ class RegionFeedbackDialog(QDialog):
         self.finished.connect(self._diagnosis_loader.cancel)
         self.center = None
         layout = QVBoxLayout(self)
-        intro = QLabel("Pick a tool and click the surface. Select a point to adjust its area.")
-        intro.setWordWrap(True)
-        layout.addWidget(intro)
+        self._intro = QLabel()
+        self._intro.setWordWrap(True)
+        layout.addWidget(self._intro)
+        self.coverage_warning = QLabel()
+        self.coverage_warning.setObjectName("statusWarning")
+        self.coverage_warning.setWordWrap(True)
+        self.coverage_warning.setMinimumWidth(0)
+        self.coverage_warning.hide()
+        layout.addWidget(self.coverage_warning)
         tools = QHBoxLayout()
         layout.addLayout(tools)
         self.click_modes = QButtonGroup(self)
@@ -212,7 +223,8 @@ class RegionFeedbackDialog(QDialog):
         self.size.setRange(1, 40)
         self.size.setValue(8)
         self.size.setAccessibleName("Region radius as percentage of original extent")
-        controls.addWidget(QLabel("Area size · smaller ← → larger"))
+        self.size_label = QLabel()
+        controls.addWidget(self.size_label)
         controls.addWidget(self.size)
         self.axes = []
         self.axis_rows = []
@@ -249,9 +261,9 @@ class RegionFeedbackDialog(QDialog):
         controls.addWidget(self.use_suggestion)
         controls.addWidget(self.canvas.original_detail)
         footer = QHBoxLayout()
-        cancel = QPushButton("Cancel")
-        cancel.clicked.connect(self.reject)
-        footer.addWidget(cancel)
+        self.cancel = QPushButton("Cancel")
+        self.cancel.clicked.connect(self.reject)
+        footer.addWidget(self.cancel)
         self.reuse = None
         if recovery_draft and not self._rows:
             self._draft = validate({"original": recovery_draft}, {"original": model.sha256})[
@@ -427,11 +439,12 @@ class RegionFeedbackDialog(QDialog):
             return
         self._fit_marking = marking
         self._area_counts.clear()
+        self._coverage_cache.clear()
         self._show_view()
 
     def _fit_failed(self, _key, message):
         self._fit_error = f"Fit inspection unavailable. {message}"
-        self._queue_diagnosis()
+        self._render()
 
     def _diagnosis_state(self):
         index = self.listing.currentRow()
@@ -613,7 +626,28 @@ class RegionFeedbackDialog(QDialog):
         return evidence and (self._fit_preview is None
                              or evidence["sha256"] != self._fit_preview.sha256)
 
-    def _display_regions(self, selected, counts):
+    def _brush_coverage(self, counts):
+        """Check exact indexed centroids, independent of the selected display layer.
+
+        A one-sided patch can still be saved for standard correction. Only
+        the matched local fit requires both surfaces at each red brush.
+        """
+        missing, cache = {}, {}
+        for i, (row, selected) in enumerate(zip(self._rows, counts, strict=True)):
+            key = (tuple(row["center"]), row["radius"])
+            if key in self._coverage_cache:
+                surface = self._coverage_cache[key]
+            else:
+                original = self.marking.count(row) if row.get("reconstruction") else selected
+                surface = pilot_regions.missing_brush_surface(
+                    original, self._fit_marking.count(row))
+            cache[key] = surface
+            if surface:
+                missing[chr(65 + i)] = surface
+        self._coverage_cache = cache
+        return missing
+
+    def _display_regions(self, selected, counts, missing):
         brushes, markers, colors = [], {}, {}
         selected_brush = None
         for i, (row, count) in enumerate(zip(self._rows, counts, strict=True)):
@@ -635,12 +669,14 @@ class RegionFeedbackDialog(QDialog):
             colors[letter] = (_CORRECT_COLOR if row.get("purpose", "problem") == "problem"
                               else _PROTECT_COLOR)
         self.canvas.set_surface_regions(brushes, selected_brush)
-        self.canvas.set_markers(markers, colors=colors)
+        self.canvas.set_markers(markers, colors=colors, warnings=missing)
 
     def _render(self):
         index = self.listing.currentRow()
         boxed = self.shape.currentData() == "box"
         self.size.setVisible(not boxed)
+        self.size_label.setVisible(not boxed)
+        self.size_label.setText(f"Area size · radius {self.size.value()}% of diagonal")
         for axis_row in self.axis_rows:
             axis_row.setVisible(boxed)
         counts = []
@@ -663,19 +699,38 @@ class RegionFeedbackDialog(QDialog):
             current_counts[key] = self._area_counts[key]
             counts.append(current_counts[key])
         self._area_counts = current_counts
-        self._display_regions(index, counts)
+        local = (self._check_local_brushes and self._fit_preview is not None and bool(self._rows)
+                 and all(pilot_regions.is_local_brush(r) and not self._earlier_material(r)
+                         for r in self._rows))
+        pending = local and self._fit_marking is None and not self._fit_error
+        checked = local and self._fit_marking is not None
+        missing = self._brush_coverage(counts) if checked else {}
+        self._intro.setVisible(not missing)
+        self._intro.setText("Checking both surfaces…" if pending else
+                            "Pick a tool and click the surface. Select a point to adjust its area.")
+        self.coverage_warning.setText(pilot_regions.brush_warning(missing) if missing else "")
+        self.coverage_warning.setVisible(bool(missing))
+        self._display_regions(index, counts, missing)
         valid = all(count > 0 for count in counts)
-        self.save.setEnabled(bool(self._rows) and valid or self._had_rows and not self._rows)
+        self.coverage_confirmed = checked and not missing and valid
+        self.save.setEnabled((bool(self._rows) and valid and not pending)
+                             or (self._had_rows and not self._rows))
         unmapped = []
         for i, (row, count) in enumerate(zip(self._rows, counts, strict=True)):
             letter = chr(65 + i)
             label = f"{letter} · {self._label(row)}"
+            if letter in missing:
+                label = f"{letter} ! · misses {missing[letter]} · {self._label(row)}"
             if count < 0:
                 label += " · place again on this reconstruction"
                 unmapped.append(letter)
             elif count > 0 and self._earlier_material(row):
                 label += " · tracked on the fit"
-            self.listing.item(i).setText(label)
+            item = self.listing.item(i)
+            item.setText(label)
+            font = item.font()
+            font.setBold(letter in missing)
+            item.setFont(font)
         if unmapped:
             labels = ", ".join(unmapped)
             self.status.setText(f"Could not locate {labels} on this reconstruction. "

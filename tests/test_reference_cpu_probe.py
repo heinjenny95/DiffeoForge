@@ -39,6 +39,9 @@ def test_backend_probe_records_cpu_and_only_allowlisted_numeric_environment(monk
     from diffeoforge.runs import _probe_backend_environment
 
     monkeypatch.setenv("MKL_CBWR", "AUTO")
+    monkeypatch.setenv("MKL_DEBUG_CPU_TYPE", "5")
+    monkeypatch.setenv("MKL_ENABLE_INSTRUCTIONS", "AVX2")
+    monkeypatch.setenv("MKL_NUM_THREADS", "1")
     monkeypatch.setenv("PRIVATE_PROBE_TEST", "must-not-be-reported")
     metadata = tmp_path / "deformetrica-4.3.0.dist-info"
     metadata.mkdir()
@@ -57,6 +60,9 @@ def test_backend_probe_records_cpu_and_only_allowlisted_numeric_environment(monk
     assert report["cpu_model"]
     assert report["probe_numerical_environment"]["MKL_CBWR"] == "COMPATIBLE"
     assert report["probe_numerical_environment"]["OMP_NUM_THREADS"] == "4"
+    assert report["probe_numerical_environment"]["MKL_DEBUG_CPU_TYPE"] == "5"
+    assert report["probe_numerical_environment"]["MKL_ENABLE_INSTRUCTIONS"] == "AVX2"
+    assert report["probe_numerical_environment"]["MKL_NUM_THREADS"] == "1"
     assert set(report["probe_numerical_environment"]) == {
         "MKL_CBWR",
         "MKL_ENABLE_INSTRUCTIONS",

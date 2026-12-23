@@ -324,6 +324,10 @@ def _completed_review(window, snapshot, saved):
     button.show()
     if seed:
         button.setText(f"Review saved fit · Test {number}")
+        if prepared and approved is not True and local_scope(record(snapshot)):
+            window._correction_snapshot = snapshot
+            window.correction_back_button.setEnabled(True)
+            window.correction_back_button.show()
         window.status.setText(f"Correction cancelled. Review Test {number} to change its rating."
                               if cancelled else
                               f"Test {number} is saved. The new correction has not started.")
@@ -401,14 +405,23 @@ def current_correction_choice(window):
     return None
 
 
-def interactive_button(window):
-    button = QPushButton("Interactive")
+def interactive_button(window, *, back=False):
+    button = QPushButton("Back" if back else "Interactive")
     button.setAutoDefault(False)
-    button.setToolTip("Mark areas to improve or protect on the selected fit.")
+    button.setToolTip("Return to the starting fit and edit areas. No fitting starts."
+                      if back else "Mark areas to improve or protect on the selected fit.")
     button.hide()
 
     def open_editor():
-        if button.isHidden():
+        if button.isHidden() or not button.isEnabled():
+            return
+        view = window._prepared_view
+        if back and view and (review := (view.guidance or {}).get("completed_review")):
+            target = window._guided_review_target or {}
+            if (view.snapshot is window._correction_snapshot
+                    and target.get("kind") == "completed_stage"
+                    and target.get("reference") == review["reference"]):
+                window._open_completed_stage(target, edit=True)
             return
         choice = current_correction_choice(window)
         if choice:
@@ -431,6 +444,7 @@ def _render(window, prepared):
     window._guided_footer_time = None
     window.next_step_button.hide()
     window.interactive_button.hide()
+    window.correction_back_button.hide()
     window._correction_snapshot = None
     # Let the scroll area grow its content rather than compressing recovery cards.
     window.content_layout.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
@@ -1167,6 +1181,9 @@ def _render(window, prepared):
                 if automatic:
                     window.interactive_button.setEnabled(True)
                     window.interactive_button.show()
+                else:
+                    window.correction_back_button.setEnabled(True)
+                    window.correction_back_button.show()
                 window.status.setText(offer["reason"] if matched else
                                       "Automatic finds areas. Interactive lets you mark them.")
                 window.status.show()

@@ -18,6 +18,36 @@ from diffeoforge.pilot_execution_recovery import LOCK, writer
 from diffeoforge.reference_qualification_resume import pending
 
 
+def _unstarted_lineage(snapshot, ref):
+    """Follow only superseded, untouched preparations back to the same seed."""
+    current = snapshot
+    expected = guided.record(snapshot)["history"]
+    while expected and expected[-1].get("outcome") == "adaptive_edit_prepared":
+        link = expected[-1]
+        root = Path(link["directory"])
+        if (root.resolve() != root or root.is_symlink() or (root / LOCK).exists()
+                or (root / "guided-transition-active.lock").exists()
+                or (root / "fit-search-latest.json").is_symlink()
+                or sha256_file(root / study.STUDY_MANIFEST) != link["manifest_sha256"]
+                or study._read_json(root / "fit-search-latest.json", "replacement") != dict(
+                    directory=str(current.study_directory),
+                    manifest_sha256=sha256_file(current.study_directory / study.STUDY_MANIFEST))):
+            raise ValueError("The previous correction changed. Reopen this pilot.")
+        prior = study.load_reference_calibration_study(root)
+        mark = adaptive.marker(prior.attachment_comparison)
+        _, state, context = adaptive._context(mark)
+        expected = expected[:-1]
+        if (len(prior.candidates) != 1 or prior.candidates[0].status != "pending"
+                or prior.candidates[0].attempts or state.stages or state.active or state.held
+                or state.spent or context["seed_reference"] != ref
+                or guided.record(prior)["history"] != expected
+                or guided.record(prior)["screen_trials_spent"] + 1
+                != guided.record(current)["screen_trials_spent"]):
+            raise ValueError("Only an unused preparation of the same fit can be replaced.")
+        current = prior
+    return current
+
+
 def _initial_source(snapshot, mark, ledger, state, context, *, preview):
     """Verify the immediate seed before launch or after a confirmed first cancellation."""
     root = snapshot.study_directory
@@ -26,22 +56,28 @@ def _initial_source(snapshot, mark, ledger, state, context, *, preview):
     info = guided.record(snapshot)
     if (snapshot.plan.pilot_subject_count != 1 or state.spent
             or state.contract.get("extension_of") or root.parent != ledger.parent
-            or context["initial_previous_directory"] != ref["directory"]
             or info["phase"] != "refine" or not info["history"]):
         return None
+    original = _unstarted_lineage(snapshot, ref)
+    original_info = guided.record(original)
     parent_root = Path(ref["directory"])
     previous = dict(directory=ref["directory"], manifest_sha256=ref["manifest_sha256"])
     pointer = parent_root / "fit-search-latest.json"
     if (parent_root == root or parent_root.is_symlink() or parent_root.resolve() != parent_root
             or (parent_root / LOCK).exists() or (parent_root / LOCK).is_symlink()
             or (parent_root / "guided-transition-active.lock").exists()
-            or pointer.is_symlink() or info["strategy"].get("previous") != previous
+            or pointer.is_symlink() or original_info["strategy"].get("previous") != previous
+            or context["initial_previous_directory"] != info["history"][-1]["directory"]
+            or info["strategy"].get("previous") != {
+                k: info["history"][-1].get(k) for k in previous}
             or info["history"] != context["history"]
-            or any(info["history"][-1].get(k) != v for k, v in previous.items())
+            or not original_info["history"]
+            or any(original_info["history"][-1].get(k) != v for k, v in previous.items())
             or mark["seed_reference"] != ref or mark["plan"]["seed"] != state.baseline
             or state.baseline["reference"] != ref
             or study._read_json(pointer, "prepared successor") != dict(
-                directory=str(root), manifest_sha256=sha256_file(root / study.STUDY_MANIFEST))):
+                directory=str(original.study_directory),
+                manifest_sha256=sha256_file(original.study_directory / study.STUDY_MANIFEST))):
         return None
     parent = adaptive._snapshot(ref)
     earlier = guided.record(parent)
@@ -49,7 +85,7 @@ def _initial_source(snapshot, mark, ledger, state, context, *, preview):
     if (not earlier or parent.plan.pilot_subject_count != 1 or candidate.status != "completed"
             or not (earlier["origin"] == info["origin"] == context["source_directory"])
             or not (earlier["target"] == info["target"] == ref["target"] == context["target"])
-            or earlier["screen_trials_spent"] != context["spent"]
+            or earlier["screen_trials_spent"] + 1 != original_info["screen_trials_spent"]
             or context["spent"] + 1 != info["screen_trials_spent"]
             or current.candidate_id != ref["candidate_id"]):
         return None
@@ -197,6 +233,80 @@ def load(directory, expected_reference, *, _writing=False):
         if not result or result[2] != expected_reference:
             raise ValueError("Reopen the latest test and inspect its saved fit.")
         return result[:2]
+
+
+def edit_context(directory, reference, *, writing=False):
+    """Reopen only a first local preparation without allocating or reserving work."""
+    from copy import deepcopy
+
+    from diffeoforge import guided_strategy, pilot_auto_correction
+
+    current = study.load_reference_calibration_study(directory)
+    result = _verified(current, writing=writing)
+    if (not result or result[2] != reference or current.candidates[0].status != "pending"):
+        raise ValueError("Reopen the latest unstarted correction.")
+    parent, candidate, ref, _ = result
+    info = guided.record(current)
+    strategy = info["strategy"]
+    selection = adaptive._region_selection(strategy)
+    if not selection or not selection.get("local_residual"):
+        raise ValueError("Only a local correction can be prepared again from here.")
+    context = guided_strategy.state(parent)
+    target = ref["target"]
+    reviewed = (context["feedback"].get(candidate.candidate_id) or {}).get("problem_regions")
+    offer = pilot_auto_correction.offer(
+        parent, context, guided_strategy._explicit_start(parent, context),
+        manual=bool((reviewed or {}).get(target)))
+    if not offer or offer["reference"] != ref or not offer["local_residual"]:
+        raise ValueError("The reviewed fit changed. Reopen this pilot.")
+    marks = deepcopy(info["feedback"]["regions"]) if strategy.get("matched_manual_regions") else []
+    for row in marks:
+        # A moved brush needs a new binding on the verified reconstruction.
+        row.pop("reconstruction", None)
+    manifest = sha256_file(current.study_directory / study.STUDY_MANIFEST)
+    number = guided.record(parent)["screen_trials_spent"]
+    return parent, candidate, dict(
+        reference=ref, label=f"Test {number} · {candidate.label}",
+        target=target, problem_regions={target: marks} if marks else {},
+        cleared_region_subjects=[], open_editor=True,
+        replace_prepared=dict(offer=offer, manifest=manifest))
+
+
+def replace_unstarted(snapshot, identifier, goal):
+    """Prepare a separate correction from an explicit edit. Never start the solver."""
+    from diffeoforge import guided_strategy
+
+    root = snapshot.study_directory
+    with writer(root), study.calibration_verification_scope():
+        parent, candidate, context = edit_context(root, goal["reference"], writing=True)
+        target = context["target"]
+        binding = context["replace_prepared"]
+        if (identifier != candidate.candidate_id or goal.get("replace_prepared") != binding
+                or goal.get("inspected_subjects") != [target]
+                or goal.get("display_scopes", {}).get(target) not in {"original", "preview"}
+                or set(goal.get("problem_regions", {})) != {target}):
+            raise ValueError("Review the starting fit and its new areas before preparing.")
+        plan = guided_strategy._plan_transition(
+            parent, "auto_correction", identifier, goal=binding["offer"],
+            edited_areas=goal["problem_regions"][target])
+        info = guided.record(snapshot)
+        if (plan["strategy"]["baseline"] != context["reference"]
+                or plan["approved"] != info["approved"]
+                or plan["feedback"]["regions"] == info["feedback"]["regions"]):
+            raise ValueError("Edit the areas on this starting fit or keep the prepared correction.")
+        previous = dict(directory=str(root), manifest_sha256=binding["manifest"])
+        plan["strategy"]["previous"] = previous
+        plan.update(previous=snapshot, spent=info["screen_trials_spent"],
+                    history=[*info["history"], dict(previous, outcome="adaptive_edit_prepared")])
+        seconds = info["strategy"]["adaptive_fit"]["contract"]["wall_seconds"]
+        adaptive._require_latest(root)
+        result = adaptive.prepare(plan, wall_seconds=int(seconds) if seconds else None)
+        study._append_event(root, "guided_pilot_decision", dict(
+            action="adaptive_edit_prepared", candidate_id=identifier, goal=plan["goal"],
+            next_directory=str(result.study_directory),
+            next_manifest_sha256=sha256_file(result.study_directory / study.STUDY_MANIFEST),
+            anatomical_approval_created=False, optimizer_started=False))
+        return result
 
 
 def save(directory, expected_reference, review):

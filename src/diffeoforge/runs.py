@@ -39,6 +39,7 @@ from diffeoforge.backends import (
     BACKEND_CONTRACT_VERSION,
     BACKEND_ID,
     ENGINE_CONSTANTS,
+    CommandSpec,
     build_command,
     ensure_launcher_available,
     generate_engine_files,
@@ -106,6 +107,13 @@ RESUME_CHECKPOINT_PATH = Path("resume") / "source-checkpoint.p"
 EXECUTION_CHECKPOINT_PATH = Path("output") / "deformetrica-state.p"
 RESUMABLE_STATES = frozenset({"failed", "interrupted"})
 REFERENCE_DEFORMETRICA_VERSION = "4.3.0"
+_NUMERICAL_ENVIRONMENT_KEYS = (
+    "MKL_CBWR",
+    "MKL_ENABLE_INSTRUCTIONS",
+    "MKL_DEBUG_CPU_TYPE",
+    "OMP_NUM_THREADS",
+    "MKL_NUM_THREADS",
+)
 NUMBER = r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][-+]?\d+)?"
 _LOG_NUMBER = rf"({NUMBER})(?![\w.+-])"
 CONVERGENCE_RE = re.compile(
@@ -1092,8 +1100,7 @@ def _probe_backend_environment(config: Mapping[str, Any]) -> Mapping[str, Any]:
         "if line.startswith('model name')),value['cpu_model'])\n"
         "except (OSError,UnicodeError): pass\n"
         "value['probe_numerical_environment']={key:os.environ.get(key) for key in "
-        "('MKL_CBWR','MKL_ENABLE_INSTRUCTIONS','MKL_DEBUG_CPU_TYPE',"
-        "'OMP_NUM_THREADS','MKL_NUM_THREADS')}\n"
+        f"{_NUMERICAL_ENVIRONMENT_KEYS!r}}}\n"
         "if runtime_device=='cuda':\n"
         "    import torch, pykeops\n"
         "    import pykeops.torch\n"
@@ -1236,12 +1243,63 @@ def _probe_backend_environment(config: Mapping[str, Any]) -> Mapping[str, Any]:
     return {"probe_status": "verified", **value}
 
 
+def _reject_mkl_debug_override(environment: Mapping[str, Any], *, context: str) -> None:
+    if not isinstance(environment, Mapping):
+        raise ConfigurationError(f"{context}: invalid CPU environment record.")
+    if environment.get("MKL_DEBUG_CPU_TYPE") not in (None, ""):
+        raise ConfigurationError(
+            f"{context}: MKL_DEBUG_CPU_TYPE can change CPU results even with "
+            "MKL_CBWR=COMPATIBLE. Unset it in the runtime and start a clean run. "
+            "A checkpoint computed with this override cannot be reused."
+        )
+
+
+def _checked_launch_environment(
+    config: Mapping[str, Any],
+    command: CommandSpec,
+    *,
+    probe: Mapping[str, Any] | None = None,
+) -> dict[str, str]:
+    """Check the native child or guest before atlas estimation or Shooting."""
+    runtime = config["runtime"]
+    environment = {**os.environ, **command.environment}
+    if runtime["device"] != "cpu":
+        return environment
+
+    native = runtime["launcher"]["type"] == "native"
+    if native:
+        # Also covers a PATH launcher with no probe. Pass this exact snapshot to Popen.
+        _reject_mkl_debug_override(environment, context="Native CPU launch")
+    elif probe is None:
+        # WSL and Docker need their own evidence. The host can have unrelated overrides.
+        probe = _probe_backend_environment(config)
+    if probe is not None:
+        numerical = probe.get("probe_numerical_environment", {})
+        _reject_mkl_debug_override(numerical, context="CPU runtime probe")
+        if not native and "MKL_DEBUG_CPU_TYPE" not in numerical:
+            raise ConfigurationError("CPU guest probe could not verify MKL_DEBUG_CPU_TYPE.")
+    return environment
+
+
+def _check_cpu_checkpoint_environment(record: Mapping[str, Any]) -> None:
+    """A COMPATIBLE command does not exclude inherited overrides in the receipt."""
+    command = record.get("command", {})
+    backend = record.get("backend_environment", {})
+    if not isinstance(command, Mapping) or not isinstance(backend, Mapping):
+        raise ConfigurationError("Invalid checkpoint source execution record.")
+    _reject_mkl_debug_override(command.get("environment", {}), context="Checkpoint command")
+    # Historical records may predate the allowlisted environment fields.
+    for key in ("probe_numerical_environment", "launch_numerical_environment"):
+        _reject_mkl_debug_override(backend.get(key, {}), context="Checkpoint source")
+
+
 def _require_current_cpu_command(
     config: Mapping[str, Any], command: Mapping[str, Any], *, context: str
 ) -> None:
     """Do not silently change the arithmetic of reviewed runs or checkpoints."""
     if config["runtime"]["device"] != "cpu":
         return
+    _reject_mkl_debug_override(command.get("environment", {}), context=context)
     if command.get("environment", {}).get("MKL_CBWR") != REFERENCE_CPU_MKL_MODE:
         raise ConfigurationError(
             f"{context} does not record MKL_CBWR={REFERENCE_CPU_MKL_MODE}. "
@@ -1861,6 +1919,12 @@ def execute_run(
             if (source.is_dir() and not source.is_symlink() and manifest_path.is_file()
                     and sha256_file(manifest_path) == resume["source_manifest"]["sha256"]):
                 leases.append(stack.enter_context(claim_run(source)))
+                # Previously prepared successors can still have an attached source receipt.
+                result = source / "result.json"
+                if (manifest["effective_config"]["runtime"]["device"] == "cpu"
+                        and result.is_file() and not result.is_symlink()
+                        and sha256_file(result) == resume["source_result"]["sha256"]):
+                    _check_cpu_checkpoint_environment(_read_json_object(result, "Source result"))
         return _execute_owned(
             run_path, manifest, resume, leases,
             line_callback=line_callback,
@@ -1899,6 +1963,15 @@ def _execute_owned(
                 or config["project"].get("atlas_stop", {}).get("mode") == "morphospace_stability"):
             raise ConfigurationError("Prepared optimizer differs from the tolerance continuation.")
     command = build_command(config, run_path)
+    environment = _checked_launch_environment(config, command, probe=environment_probe)
+    if (config["runtime"]["device"] == "cpu"
+            and environment_probe.get("probe_status") == "not_available"):
+        environment_probe = {
+            **environment_probe,
+            "launch_numerical_environment": {
+                key: environment.get(key) for key in _NUMERICAL_ENVIRONMENT_KEYS
+            },
+        }
     logs = run_path / "logs"
     if not logs.is_dir() or logs.is_symlink() or logs.resolve() != logs:
         raise ConfigurationError(f"Run log directory is missing or redirected: {logs}")
@@ -1943,8 +2016,6 @@ def _execute_owned(
                 run_path / EXECUTION_CHECKPOINT_PATH,
                 checkpoint["sha256"],
             )
-        environment = os.environ.copy()
-        environment.update(command.environment)
         process_group_options: dict[str, Any]
         process_group_creationflags = 0
         if os.name == "nt":
@@ -2665,6 +2736,11 @@ def inspect_resume_source(
         source_result.get("command", {}),
         context="Checkpoint source execution",
     )
+    if source_manifest["effective_config"]["runtime"]["device"] == "cpu":
+        _check_cpu_checkpoint_environment(source_result)
+        for event in events:
+            if event["event"] == "started":
+                _check_cpu_checkpoint_environment(event)
     if source_result.get("status") != terminal_status:
         raise ConfigurationError(
             "Source result status does not match the terminal lifecycle event."

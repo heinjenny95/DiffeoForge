@@ -1,5 +1,20 @@
 # Development continuity
 
+## dev292 — pilot editing, project checks and mesh previews
+
+The pilot checks red brushes against both surfaces during editing. Back
+returns to the saved fit before a local run starts. Replacing a prepared
+correction requires an explicit edit and preserves the earlier evidence.
+Fit labels distinguish the displayed test, comparison and approval target.
+Project verification reports mesh progress per check in the background.
+
+New mesh plates carry coverage data for preview compositing. Existing
+raster and movie edges use an approximation. Source media stay unchanged.
+This build also incorporates the CPU launch and checkpoint safeguards in
+PR #199 and explicit coordinate-axis normals from PR #200. Prepared legacy
+adapters keep their recorded behaviour. Desktop regression checks do not
+establish scientific validity or independent platform acceptance.
+
 ## dev291 — continue a paused search with its original areas
 
 When edits on a refined reconstruction cannot be mapped to the starting fit,

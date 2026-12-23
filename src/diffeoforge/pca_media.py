@@ -276,7 +276,10 @@ def _render_media(
 
     gallery = root / "PCA-Gallery"
     figures, videos, thumbs = (gallery / name for name in ("figures", "videos", "thumbnails"))
-    for folder in (figures, videos, thumbs):
+    # Keep exact MSAA coverage in the verified private cache. The shareable
+    # gallery, PDF and video still use publication-ready white paper.
+    coverage = root / "plate-coverage"
+    for folder in (figures, videos, thumbs, coverage):
         folder.mkdir(parents=True)
     phase("Preparing corresponding display surfaces")
     mean_record = next(r for r in endpoints if r["role"] == "mean")
@@ -424,7 +427,7 @@ def _render_media(
     renderer = SurfaceRenderer()
     font = ImageFont.truetype(findfont("DejaVu Sans"), 20)
 
-    def six_plate(values, title, scalars=None, signed=False, *, moving=False):
+    def six_plate(values, title, scalars=None, signed=False, *, moving=False, mask=None):
         mesh = with_points(proxy, values)
         image = Image.new("RGB", (1260, 840), "white")
         draw = ImageDraw.Draw(image)
@@ -436,6 +439,8 @@ def _render_media(
                 mesh, bounds, view, scalars, (-limits, limits) if signed else (0, limits), signed
             )
             image.paste(frame, (x, y), frame)
+            if mask is not None:
+                mask.paste(frame.getchannel("A"), (x, y))
             draw.text((x + 12, y - 26), view[0], fill="#3f5963", font=font)
         draw.text((20, 42), ("Six views at this score · reference: mean shape" if moving else
                             "Six views of this endpoint · reference: mean shape"),
@@ -486,6 +491,10 @@ def _render_media(
                     pc, scores, coordinates, labels, frames, font, standard_deviation=deviation
                 )
                 name = f"PC{pc}-{suffix}.png"
+                mask = Image.new("L", row.size, 0)
+                for index, frame in enumerate(frames):
+                    mask.paste(frame.getchannel("A"), (420 * index, 216))
+                mask.save(coverage / name)
                 row.save(figures / name)
                 row.save(figures / name.replace(".png", ".pdf"), resolution=180)
                 image_files.append((f"PC{pc} · {' / '.join(labels)}", name))
@@ -496,8 +505,10 @@ def _render_media(
                     ("normal-displacement", signed, True),
                 ):
                     label = f"PC{pc} · {'−2' if direction == 'minus' else '+2'} SD · {kind}"
-                    image = six_plate(value, label, scalar, diverging)
+                    mask = Image.new("L", (1260, 840), 0)
+                    image = six_plate(value, label, scalar, diverging, mask=mask)
                     name = f"PC{pc}-{direction}-{kind}.png"
+                    mask.save(coverage / name)
                     image.save(figures / name)
                     image.save(figures / name.replace(".png", ".pdf"), resolution=180)
                     image_files.append((label, name))

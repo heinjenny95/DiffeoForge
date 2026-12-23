@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import shutil
 import subprocess
 import time
@@ -29,7 +28,11 @@ from diffeoforge.reference_pca import (
     load_reference_momenta,
     verify_reference_pca_bundle,
 )
-from diffeoforge.runs import _backend_process_working_directory, publish_directory_exclusive
+from diffeoforge.runs import (
+    _backend_process_working_directory,
+    _checked_launch_environment,
+    publish_directory_exclusive,
+)
 from diffeoforge.strict_json import load_strict_json_object
 from diffeoforge.subprocess_policy import hidden_windows_process_kwargs
 
@@ -647,8 +650,7 @@ def execute_reference_pca_deformation_design(
         logs = temporary / "logs"
         logs.mkdir()
         command = build_shooting_command(config, temporary, verified_grid=True)
-        environment = os.environ.copy()
-        environment.update(command.environment)
+        environment = _checked_launch_environment(config, command)
         started = time.perf_counter()
         try:
             completed = process_runner(

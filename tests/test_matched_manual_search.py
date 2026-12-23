@@ -147,3 +147,63 @@ def test_fixed_area_cannot_be_dropped_for_a_matched_search(comparison):
     assert not offers["matched_manual_correction"]
     assert not offers["automatic_correction"]
     assert marked.problem_regions[ARM][guided.record(marked)["target"]] == brushes
+
+
+@pytest.mark.parametrize("manual", [True, False])
+def test_back_requires_an_explicit_bound_edit_and_remeasures_on_the_same_seed(
+    comparison, monkeypatch, tmp_path, manual,
+):
+    from types import SimpleNamespace
+
+    from diffeoforge import pilot_completed_review as review
+
+    snapshot, brushes, fitted = comparison
+    parent = _review(snapshot, brushes[:1]) if manual else snapshot
+    if not manual:
+        material = [dict(brushes[0], reconstruction=bind(brushes[0], fitted))]
+        monkeypatch.setattr(detector, "detect", lambda *_a, **_kw: material)
+    offer = _offers(parent)["matched_manual_correction" if manual else "automatic_correction"]
+    plan = _plan(parent, offer, monkeypatch)
+    ref = offer["reference"]
+    target = ref["target"]
+    candidate = next(c for c in parent.candidates if c.candidate_id == ARM)
+    root = tmp_path / "prepared"
+    root.mkdir()
+    (root / study.STUDY_MANIFEST).write_text("{}")
+    study._append_event(root, "study_created", {"fixture": True})
+    plan["strategy"]["adaptive_fit"] = dict(contract=dict(wall_seconds=3600))
+    child = SimpleNamespace(study_directory=root, candidates=[SimpleNamespace(status="pending")],
+                            attachment_comparison=dict(guided=dict(
+                                plan, screen_trials_spent=plan["spent"] + 1)))
+    load = study.load_reference_calibration_study
+    monkeypatch.setattr(study, "load_reference_calibration_study",
+                        lambda d: child if d == root else load(d))
+    monkeypatch.setattr(review, "_verified",
+                        lambda *_a, **_kw: (parent, candidate, ref, None))
+    called = []
+
+    class Prepared(Exception):
+        pass
+
+    def prepare(new, *, wall_seconds):
+        called.append((new, wall_seconds))
+        raise Prepared
+
+    monkeypatch.setattr(adaptive, "prepare", prepare)
+    before = (parent.study_directory / study.STUDY_EVENTS).read_bytes()
+    _, _, context = review.edit_context(root, ref)
+    assert not called and context["open_editor"]
+    assert len(context["problem_regions"].get(target, [])) == int(manual)
+    decision = dict(reference=ref, replace_prepared=context["replace_prepared"],
+                    inspected_subjects=[target], display_scopes={target: "preview"},
+                    problem_regions={target: brushes})
+    with pytest.raises(ValueError):
+        review.replace_unstarted(child, ARM, dict(decision, display_scopes={}))
+    with pytest.raises(Prepared):
+        review.replace_unstarted(child, ARM, decision)
+    [(new, seconds)] = called
+    assert seconds == 3600 and new["previous"] is child
+    assert new["strategy"]["baseline"] == ref and new["approved"] == plan["approved"]
+    assert new["strategy"]["matched_manual_regions"]["manual_marks_sha256"] == digest(brushes)
+    assert len(new["feedback"]["regions"]) == 2 and len(plan["feedback"]["regions"]) == 1
+    assert (parent.study_directory / study.STUDY_EVENTS).read_bytes() == before

@@ -13,6 +13,7 @@ from diffeoforge.input_preflight import (
     inspect_mesh_input_cohort,
 )
 from diffeoforge.mesh import sha256_file
+from diffeoforge.mesh_check_progress import checking, mesh_check
 from diffeoforge.mesh_quality import QUALITY_DEFINITIONS_VERSION
 from diffeoforge.preprocessing import PREPROCESSING_VERSION, LandmarkAlignmentPreview
 from diffeoforge.project_checkpoint import (
@@ -81,7 +82,7 @@ def restore_setup_checkpoint(
             and len(report.mesh_scale_metrics) == len(mesh_paths)
             and report.landmark_path == landmark_csv):
         current_report = (
-            tuple(sha256_file(path) for path in mesh_paths)
+            tuple(sha256_file(path) for path in checking(mesh_paths, "Saved checks"))
             == tuple(item.sha256 for item in report.metadata)
             and (sha256_file(landmark_csv) if landmark_csv else None) == report.landmark_sha256
         )
@@ -96,6 +97,10 @@ def restore_setup_checkpoint(
                 scale_to_unit_centroid_size=bool(form["remove_size"]),
                 scaling_mode=form["scaling_mode"], cache_project=project, cache_only=True,
                 shared_cache=shared, cache_sources=sources,
+                inspection_callback=lambda n, total, path, state: mesh_check(
+                    "Validation", n, total, path,
+                    checking=state in {"Checking file content", "Inspecting surface geometry"},
+                ),
             )
         except CheckpointUnavailable as error:
             return RestoredSetup(None, None, None, False, str(error))

@@ -139,7 +139,13 @@ def test_approved_gpa_survives_restart_and_app_version_change(cohort, monkeypatc
     monkeypatch.setattr("diffeoforge.__version__", "0.0.0.dev999")
     monkeypatch.setattr("diffeoforge.preprocessing.fit_landmark_guided_alignment", forbid)
     monkeypatch.setattr("diffeoforge.input_preflight.load_surface_mesh", forbid)
-    restored = restore_setup_checkpoint(project, form, paths, landmarks)
+    from diffeoforge.mesh_check_progress import observe_mesh_checks
+
+    steps = []
+    with observe_mesh_checks(steps.append):
+        restored = restore_setup_checkpoint(project, form, paths, landmarks)
+    assert [s.name for s in steps if s.checking] == [p.name for p in paths]
+    assert steps[-1].completed == steps[-1].total == len(paths)
     assert restored.preflight == report
     assert restored.preview.fingerprint == preview.fingerprint
     assert restored.reviewed_fingerprint == preview.fingerprint and restored.approved
@@ -439,7 +445,13 @@ def test_existing_project_resume_does_not_require_raw_setup_again(cohort, monkey
     assert not window._data_inputs_ready()
     assert window.continue_parameter_button.isEnabled()
     window.continue_parameter_button.click()
-    app.processEvents()
+    from PySide6.QtTest import QTest
+
+    for _ in range(500):
+        app.processEvents()
+        if reviews:
+            break
+        QTest.qWait(10)
     assert window._result == result and reviews == [True]
     assert config.read_bytes() == config_before
     window.close()

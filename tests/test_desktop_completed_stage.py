@@ -180,3 +180,21 @@ def test_unstarted_correction_reopens_seed_independently_of_run(pilot, decision)
     else:
         assert w.start_button.isVisible() and w.start_button.isEnabled()
         assert w.start_button.text() == "Run correction · ≤100 iterations, then review"
+
+
+def test_back_from_pending_local_fit_opens_only_the_saved_seed(pilot):
+    w = pilot.window
+    pilot.candidate.status = "pending"
+    pilot.candidate.metrics = None
+    ref = retained_reference(w.study_directory)
+    pilot.info["strategy"] = dict(matched_manual_regions=dict(local_residual=True))
+    pilot.guidance.update(
+        proposals={}, bounded_adaptive=dict(bounded(), first_stage=True, stage_iterations=100),
+        completed_review=dict(reference=ref, identifier=pilot.candidate.candidate_id,
+                              trial_index=5, approved=False, warnings=[]))
+    w._open_completed_stage = lambda t, *, edit: pilot.inspected.append((t["reference"], edit))
+    pilot.render()
+    assert w.correction_back_button.isVisible() and w.correction_back_button.isEnabled()
+    w.correction_back_button.click()
+    assert pilot.inspected == [(ref, True)]
+    assert not pilot.invoked

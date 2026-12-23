@@ -631,6 +631,10 @@ def _next_action(directory, action, candidate_id=None, *, goal=None):
         raise ValueError("This is not an active guided comparison")
     if (snapshot.study_directory / "fit-search-latest.json").exists():
         raise ValueError("A newer prepared batch exists; reopen the current pilot")
+    if action == "adaptive_edit_prepared":
+        from diffeoforge.pilot_completed_review import replace_unstarted
+
+        return replace_unstarted(snapshot, candidate_id, goal)
     returning = (action == "adaptive_use_completed" and len(snapshot.candidates) == 1
                  and snapshot.candidates[0].status == "pending")
     if not returning and any(c.status not in {"completed", "failed", "interrupted"}

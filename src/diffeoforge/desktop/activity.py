@@ -10,9 +10,11 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QProgressBar, QWidget
 from shiboken6 import isValid
 
 from diffeoforge.desktop.notifications import notify
+from diffeoforge.mesh_check_progress import MeshCheck
 
 _LABELS = {
     "_ProjectWorker": "Preparing project",
+    "_ResumeProjectWorker": "Opening project",
     "_QcRecalibrationWorker": "Preparing a revised calibration",
     "_PilotAtlasHandoffWorker": "Preparing the atlas starting parameters",
     "_EarlyAtlasCheckWorker": "Loading the early atlas check",
@@ -82,9 +84,17 @@ class ActivityIndicator(QWidget):
         self.spinner.setTextVisible(False)
         self.spinner.setFixedSize(64, 12)
         self.spinner.setAccessibleName("Work in progress; duration unknown")
+        self.mesh_progress = QProgressBar()
+        self.mesh_progress.setAccessibleName("Meshes verified in this step")
+        self.mesh_progress.setFixedSize(144, 12)
+        self.mesh_progress.setTextVisible(False)
+        self.mesh_progress.hide()
+        self._checks: dict[object, MeshCheck] = {}
         self.label = QLabel()
+        self.label.setTextFormat(Qt.TextFormat.PlainText)
         self.label.setWordWrap(True)
         row.addWidget(self.spinner)
+        row.addWidget(self.mesh_progress)
         row.addWidget(self.label, 1)
         self.hide()
 
@@ -92,10 +102,16 @@ class ActivityIndicator(QWidget):
         binding = _LoaderBinding(self, loader, label)
         loader.activity_changed.connect(binding.update)
 
+    def mesh_checked(self, key: object, check: MeshCheck) -> None:
+        if key in self.tasks and check.total > 0:
+            self._checks[key] = check
+            self._refresh()
+
     def set_task(self, key: object, label: str | None) -> None:
         owner = self._owner()
         if owner is None or not isValid(owner):
             return
+        self._checks.pop(key, None)
         if label is None:
             self.tasks.pop(key, None)
         else:
@@ -111,10 +127,25 @@ class ActivityIndicator(QWidget):
             else:
                 owner.unsetCursor()
             self._previous_cursor = None
-        labels = list(self.tasks.values())
-        suffix = f" (+{len(labels) - 1} other task(s))" if len(labels) > 1 else ""
-        self.label.setText((labels[0] + "…" + suffix) if labels else "")
+        self._refresh()
         self.setVisible(active)
+
+    def _refresh(self):
+        check = next(reversed(self._checks.values()), None)
+        self.mesh_progress.setVisible(check is not None)
+        if check is None:
+            label = next(iter(self.tasks.values()), "")
+            text = label + "…" if label else ""
+        else:
+            self.mesh_progress.setRange(0, check.total)
+            self.mesh_progress.setValue(check.completed)
+            position = check.completed + int(check.checking)
+            verb = "Checking" if check.checking else "Checked"
+            left = check.total - position
+            text = (f"{check.phase} · {verb} mesh {position} of {check.total} · "
+                    f"{check.name} · {left} more to check")
+        count = len(self.tasks)
+        self.label.setText(text + (f" (+{count - 1} other task(s))" if count > 1 else ""))
 
 
 class _Ticket(QObject):
@@ -130,7 +161,19 @@ class _Ticket(QObject):
         pool = self._pool()
         if pool is None or self.key not in pool._tickets:
             return
-        if isinstance(value, tuple) and len(value) == 3:
+        if isinstance(value, MeshCheck):
+            pool.indicator.mesh_checked(self.key, value)
+        elif (
+            isinstance(value, tuple)
+            and len(value) == 4
+            and type(self.worker).__name__ == "_InputPreflightWorker"
+        ):
+            completed, total, filename, stage = value
+            pool.indicator.mesh_checked(self.key, MeshCheck(
+                "Validation", completed, total, filename,
+                stage in {"Checking file content", "Inspecting surface geometry"},
+            ))
+        elif isinstance(value, tuple) and len(value) == 3:
             completed, total, message = value
             if isinstance(completed, int) and isinstance(total, int) and 0 <= completed <= total:
                 count = f"{completed} of {total}: " if total else ""

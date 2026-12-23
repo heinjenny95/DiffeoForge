@@ -191,6 +191,7 @@ from diffeoforge.input_preflight import (
     inspect_mesh_input_cohort,
 )
 from diffeoforge.mesh import sha256_file
+from diffeoforge.mesh_check_progress import observe_mesh_checks
 from diffeoforge.pca_metadata import (
     PCA_METADATA_HTML,
     PCAMetadataArtifact,
@@ -519,6 +520,25 @@ class _WorkerSignals(QObject):
     progress = Signal(object)
 
 
+class _ResumeProjectWorker(QRunnable):
+    """Check configuration ownership and aligned meshes off the GUI thread."""
+
+    def __init__(self, path, signature):
+        super().__init__()
+        self.path, self.signature = path, signature
+        self.signals = _WorkerSignals()
+
+    @Slot()
+    def run(self):
+        try:
+            with observe_mesh_checks(self.signals.progress.emit):
+                result = load_existing_reference_project(self.path)
+        except (OSError, RuntimeError, TypeError, ValueError, KeyError) as error:
+            self.signals.failed.emit(str(error))
+            return
+        self.signals.succeeded.emit(result)
+
+
 class _ProjectWorker(QRunnable):
     def __init__(
         self,
@@ -584,7 +604,8 @@ class _ReviewWorker(QRunnable):
     @Slot()
     def run(self) -> None:
         try:
-            review = review_project(self.result.config_path, self.result.engine)
+            with observe_mesh_checks(self.signals.progress.emit):
+                review = review_project(self.result.config_path, self.result.engine)
         except (OSError, RuntimeError, TypeError, ValueError) as error:
             self.signals.failed.emit(str(error))
             return
@@ -799,7 +820,7 @@ class _ReferenceCalibrationOpenWorker(QRunnable):
             from diffeoforge.reference_guided_pilot import _pointer, enabled, prepare
             from diffeoforge.reference_sequential_fit import current_sequence_directory
 
-            with calibration_verification_scope():
+            with observe_mesh_checks(self.signals.progress.emit), calibration_verification_scope():
                 directory = latest_reference_calibration_search_extension_directory(directory)
                 config = load_config(self.config_path)
                 bootstrap = False
@@ -897,12 +918,10 @@ class _SetupRestoreWorker(QRunnable):
     @Slot()
     def run(self) -> None:
         try:
-            result = restore_setup_checkpoint(
-                self.project,
-                self.form,
-                self.paths,
-                self.landmarks,
-            )
+            with observe_mesh_checks(self.signals.progress.emit):
+                result = restore_setup_checkpoint(
+                    self.project, self.form, self.paths, self.landmarks,
+                )
         except (OSError, RuntimeError, TypeError, ValueError) as error:
             self.signals.failed.emit(str(error))
             return
@@ -1819,6 +1838,8 @@ class _FormControlWheelGuard(QObject):
 class DiffeoForgeWindow(QMainWindow):
     """Project creation window backed by the Qt-independent setup service."""
 
+    _pilot_mesh_progress = Signal(object, object)
+
     def __init__(self) -> None:
         super().__init__()
         self.setObjectName("diffeoforgeWindow")
@@ -1839,6 +1860,7 @@ class DiffeoForgeWindow(QMainWindow):
         self._close_after_shape_space_comparison = False
         self._worker: (
             _ProjectWorker
+            | _ResumeProjectWorker
             | _ReviewWorker
             | _TemplatePreviewWorker
             | _ProcrustesPreviewWorker
@@ -1886,6 +1908,8 @@ class DiffeoForgeWindow(QMainWindow):
         self._reference_calibration_study_directory: Path | None = None
         self._reference_calibration_dialog: ReferenceCalibrationDialog | None = None
         self._reference_calibrated_config_path: Path | None = None
+        self._pilot_check_request = None
+        self._pilot_mesh_progress.connect(self._pilot_mesh_checked)
         self._pilot_status_loader = PreviewMeshLoader(self)
         self._pilot_status_loader.loaded.connect(self._pilot_status_loaded)
         self._pilot_status_loader.failed.connect(self._pilot_status_failed)
@@ -9010,7 +9034,7 @@ class DiffeoForgeWindow(QMainWindow):
                 for path in sorted((media / "PCA-Gallery/figures").glob("PC*-SD.png")):
                     from diffeoforge.desktop.visualization_panel import ResponsiveMediaImage
 
-                    label = ResponsiveMediaImage(path)
+                    label = ResponsiveMediaImage(path, records=self.visualization_panel._records)
                     previews.addWidget(label)
                 self.reference_pca_sd_previews.setProperty("media", str(media))
         elif (self._worker is None and self._registration_results_released()
@@ -9038,7 +9062,8 @@ class DiffeoForgeWindow(QMainWindow):
         from diffeoforge.desktop.visualization_panel import ResponsiveMediaImage
 
         for path in sorted((media / "PCA-Gallery/figures").glob("PC*-SD.png")):
-            previews.addWidget(ResponsiveMediaImage(path))
+            label = ResponsiveMediaImage(path, records=self.visualization_panel._records)
+            previews.addWidget(label)
         self.reference_pca_sd_previews.setProperty("media", str(media))
 
     @Slot(str, object)
@@ -9822,6 +9847,12 @@ class DiffeoForgeWindow(QMainWindow):
         )
         return tuple((path, self._pilot_file_stamp(path)) for path in paths)
 
+    @Slot(object, object)
+    def _pilot_mesh_checked(self, request, step):
+        if request is self._pilot_check_request and self._pilot_status_loading:
+            key = ("loader", id(self._pilot_status_loader))
+            self._thread_pool.indicator.mesh_checked(key, step)
+
     def _saved_pilot_status(self, context):
         """Cached UI status only; explicit opening and execution still verify evidence."""
         key = self._pilot_status_context_key(context)
@@ -9840,12 +9871,17 @@ class DiffeoForgeWindow(QMainWindow):
         self._pilot_status_snapshot = None
         self._pilot_status_error = None
         self._pilot_status_loading = True
+        self._pilot_check_request = request = object()
+        progress = self._pilot_mesh_progress
+
+        def report(step):
+            progress.emit(request, step)
 
         def inspect():
             from diffeoforge.reference_calibration_study import _search_extension_series
             from diffeoforge.reference_sequential_fit import current_sequence_directory
 
-            with calibration_verification_scope():
+            with observe_mesh_checks(report), calibration_verification_scope():
                 resolved = latest_reference_calibration_search_extension_directory(directory)
                 resolved = current_sequence_directory(resolved)
                 snapshot = load_reference_calibration_study(resolved)
@@ -13419,17 +13455,41 @@ class DiffeoForgeWindow(QMainWindow):
                 return
             self._navigate_to_step(1)
             return
-        try:
-            result = load_existing_reference_project(config_path)
-        except (OSError, RuntimeError, TypeError, ValueError) as error:
-            self.data_status_label.setObjectName("statusError")
-            self.data_status_label.setStyleSheet("")
-            self.data_status_label.setText(
-                f"The existing DiffeoForge project could not be resumed safely: {error}"
-            )
-            self._sync_navigation_state()
-            return
+        worker = _ResumeProjectWorker(config_path, self._parameter_project_form_signature())
+        worker.signals.succeeded.connect(self._resume_project_ready)
+        worker.signals.failed.connect(self._resume_project_failed)
+        self._worker = worker
+        self._sync_ready_state()
+        self._thread_pool.start(worker)
 
+    def _take_project_resume(self) -> bool:
+        worker = self._worker
+        if not isinstance(worker, _ResumeProjectWorker) or self.sender() is not worker.signals:
+            return False
+        self._worker = None
+        if (
+            worker.signature != self._parameter_project_form_signature()
+            or worker.path != self._existing_configuration_path_from_form()
+        ):
+            self._sync_ready_state()
+            return False
+        return True
+
+    @Slot(str)
+    def _resume_project_failed(self, error: str) -> None:
+        if not self._take_project_resume():
+            return
+        self._sync_ready_state()
+        self.data_status_label.setObjectName("statusError")
+        self.data_status_label.setStyleSheet("")
+        self.data_status_label.setText(
+            f"The existing DiffeoForge project could not be resumed safely: {error}"
+        )
+
+    @Slot(object)
+    def _resume_project_ready(self, result: ProjectSetupResult) -> None:
+        if not self._take_project_resume():
+            return
         self._clear_engine_project_state()
         self._project_succeeded(result)
         self.status_label.setObjectName("statusSuccess")
@@ -13607,6 +13667,9 @@ class DiffeoForgeWindow(QMainWindow):
             )
             event.ignore()
             return
+        if isinstance(self._worker, _ResumeProjectWorker):
+            # A late read must never trigger project review after close.
+            self._worker = None
         self.result_registration_surface_review.cancel()
         self._result_mesh_loader.cancel()
         self._pilot_status_loader.cancel()

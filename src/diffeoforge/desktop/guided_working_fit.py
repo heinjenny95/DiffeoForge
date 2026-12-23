@@ -3,7 +3,7 @@
 from copy import deepcopy
 from dataclasses import replace
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QDialog, QLabel, QPushButton
 
 
@@ -65,6 +65,12 @@ def viewer(window, origin, parent, candidate, pairs, fit, context):
             dialog.layout().addWidget(label)
     dialog.problem_regions = deepcopy(context["problem_regions"])
     dialog.cleared_region_subjects = set(context["cleared_region_subjects"])
+    if context.get("open_editor"):
+        dialog.setProperty("editingStartingFit", True)
+        dialog.close_button.setText("Back")
+        dialog._mark_on_open = context["target"]
+        dialog.canvas.fullResolutionReadyChanged.connect(
+            dialog._mark_when_presented, Qt.ConnectionType.QueuedConnection)
     edit = QPushButton(MARK_IMPROVEMENT)
     edit.setAutoDefault(False)
     edit.setToolTip("Mark or edit areas on this saved starting fit.")
@@ -72,6 +78,12 @@ def viewer(window, origin, parent, candidate, pairs, fit, context):
     edit.clicked.connect(dialog._mark_region)
     dialog.layout().addWidget(edit)
     save = QPushButton("Use this fit and save marked areas → next steps")
+    replacement = context.get("replace_prepared")
+    if replacement:
+        save.setText("Prepare interactive correction")
+        retention_hint.setText("Edit red surface brushes to prepare a separate local correction. "
+                               "Back keeps the existing preparation. No fit starts.")
+        dialog._comparison_intro.setText("Orange: original · Blue: saved reconstruction")
     save.setObjectName("secondary")
     dialog.layout().addWidget(save)
     dialog.working_decision = None
@@ -80,6 +92,20 @@ def viewer(window, origin, parent, candidate, pairs, fit, context):
         target = context["target"]
         enabled = dialog.canvas.comparison_ready and bool(dialog.display_scopes.get(target))
         edit.setEnabled(enabled)
+        if replacement:
+            from diffeoforge.pilot_regions import is_local_brush
+
+            marks = dialog.problem_regions.get(target)
+            checked = dialog._brush_review == (target, marks, "")
+            valid = bool(marks and all(map(is_local_brush, marks)))
+            enabled = bool(enabled and checked and valid
+                           and marks != context["problem_regions"].get(target))
+            if dialog._brush_review and not checked:
+                retention_hint.setText(dialog._brush_review[2] or
+                                       "Check the edited areas on both surfaces.")
+            elif checked and valid:
+                retention_hint.setText("Prepare a separate correction or go back to keep "
+                                       "the original preparation. No fit starts.")
         save.setEnabled(enabled)
 
     def accept():
@@ -94,6 +120,8 @@ def viewer(window, origin, parent, candidate, pairs, fit, context):
         if context.get("expected_starting_choice") is not None:
             dialog.working_decision["expected_starting_choice"] = deepcopy(
                 context["expected_starting_choice"])
+        if replacement:
+            dialog.working_decision["replace_prepared"] = deepcopy(replacement)
         dialog.accept()
 
     save.clicked.connect(accept)
@@ -111,7 +139,13 @@ def show(window, key, prepared):
     dialog = viewer(window, key[1], parent, candidate, pairs, fit, context)
     try:
         if dialog.exec() == QDialog.DialogCode.Accepted and dialog.working_decision:
+            action = "adaptive_working_start"
+            if context.get("replace_prepared"):
+                if (window.study_directory != key[1] or window._view_closed or window._view_loading
+                        or window._review_saving or window._worker or window._restoring_search):
+                    return
+                action = "adaptive_edit_prepared"
             window._start_pilot(adaptive=False,
-                guided_action=("adaptive_working_start", key[3], dialog.working_decision))
+                guided_action=(action, key[3], dialog.working_decision))
     finally:
         dialog.deleteLater()

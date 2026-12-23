@@ -27,6 +27,31 @@ MAX_REGIONS = 8
 MEASUREMENT_VERSION = "surface-region-measurement-v3"
 
 
+def is_local_brush(row):
+    """Only these red brushes participate in matched local fitting."""
+    return (row.get("purpose", "problem") == "problem" and not row.get("shape")
+            and row.get("symptom") not in {"alignment", "topology", "view", "gap", "position"})
+
+
+def missing_brush_surface(original_count, reconstruction_count):
+    if not original_count:
+        return "original" if reconstruction_count else "both surfaces"
+    return None if reconstruction_count else "reconstruction"
+
+
+def brush_warning(missing):
+    """Use editor order for both the live hint and preparation failure."""
+    groups = {}
+    for letter, surface in missing.items():
+        groups.setdefault(surface, []).append(letter)
+    lines = []
+    for surface, letters in groups.items():
+        label = "both surfaces" if surface == "both surfaces" else "the " + surface
+        verb = "misses" if len(letters) == 1 else "miss"
+        lines.append(f"{', '.join(letters)} {verb} {label}.")
+    return " ".join(lines + ["Enlarge or move the marked areas for local fitting."])
+
+
 def validate(regions, sources):
     """Reject stale identities and malformed feedback before journalling/reuse."""
     if not isinstance(regions, dict) or set(regions) - set(sources):

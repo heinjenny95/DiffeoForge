@@ -13,6 +13,7 @@ import pytest
 
 from diffeoforge import reference_fixed_shooting as shooting
 from diffeoforge import regional_evaluation, regional_fit
+from diffeoforge.config import ConfigurationError
 from diffeoforge.desktop import windows_job
 from diffeoforge.mesh import read_vtk_polydata, sha256_file
 from diffeoforge.regional_fit import _save
@@ -34,7 +35,7 @@ def flow(tmp_path, monkeypatch):
     (engine / "optimization_parameters.xml").write_text("<optimization-parameters/>")
     for role in ("control_points", "momenta"):
         (tmp_path / role).write_text(role)
-    config = dict(runtime=dict(launcher=dict(type="native")))
+    config = dict(runtime=dict(device="cpu", launcher=dict(type="native")))
     state = SimpleNamespace(change=None, modes=[], source=source, points=points, faces=faces)
 
     def run(name, template=source, count=37):
@@ -123,6 +124,13 @@ def flow(tmp_path, monkeypatch):
     return state
 
 
+def test_fixed_cpu_shooting_stops_before_launch_with_mkl_debug_override(flow, monkeypatch):
+    monkeypatch.setenv("MKL_DEBUG_CPU_TYPE", "5")
+    with pytest.raises(ConfigurationError, match="MKL_DEBUG_CPU_TYPE"):
+        flow.run("blocked")
+    assert not flow.modes
+
+
 def test_collapsed_only_in_single_precision_preserves_order_through_two_grids(flow, tmp_path):
     original = sha256_file(flow.source)
     path, protected = flow.run("coarse")
@@ -168,7 +176,8 @@ def test_ordered_transport_covers_prefix_and_cached_residual(flow, tmp_path, mon
 
     def field_inputs(run, _cache):
         config = dict(model=dict(object_id="mesh"), optimization=dict(freeze_template=True),
-                      runtime=dict(launcher=dict(type="native")), residual=run == child)
+                      runtime=dict(device="cpu", launcher=dict(type="native")),
+                      residual=run == child)
         manifest = dict(effective_config=config,
                         inputs=[dict(role="template", staged_path=str(flow.source))])
         return SimpleNamespace(

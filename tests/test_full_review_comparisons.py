@@ -97,7 +97,9 @@ def case(tmp_path, monkeypatch, request):
         tmp_path,
         candidate,
         pairs=(pair,),
-        alternative_pairs=tuple((False, "alternative " + str(i), p) for i, p in enumerate(choices)),
+        alternative_pairs=tuple((False, "Starting fit · Test 2 · Varifold" if i == 0
+                                 else "Test 3 · Current", p) for i, p in enumerate(choices)),
+        reviewed_fit="Latest fit · Test 5 · Varifold" if not common_case else None,
         guided_feedback_context=context,
         compact_review=True,
         read_only=common_case == "read_only",
@@ -144,6 +146,10 @@ def deliver(case, index, *, proxy=True, path=None):
 
 
 def test_alternatives_are_optional_selected_only_and_switches_reject_stale_geometry(case):
+    assert case.saved.current_label.text() == "Latest fit · Test 5 · Varifold"
+    assert case.saved.choice.currentText() == "Starting fit · Test 2 · Varifold"
+    assert case.saved.choice.itemText(1) == "Saved fit · Test 3 · Current"
+    assert case.v.complete_button.text() == "Suitable fit · Test 5"
     assert relative_enabled(case) and case.v.complete_button.isEnabled()
     assert len(case.requests) == 1  # main pair only; no history/specimen geometry preload
     assert not case.saved.toggle.isChecked()

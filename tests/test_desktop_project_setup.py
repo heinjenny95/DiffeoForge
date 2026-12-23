@@ -154,8 +154,16 @@ def test_reopening_gpa_rechecks_evidence_instead_of_rediscovering_it(tmp_path, m
     ))
     evidence = project.preprocessing_report_path
     assert evidence is not None
-    reopened = load_existing_reference_project(project.config_path)
+    from diffeoforge.mesh_check_progress import observe_mesh_checks
+
+    steps = []
+    with observe_mesh_checks(steps.append):
+        reopened = load_existing_reference_project(project.config_path)
     assert reopened.preprocessing_report_path == evidence
+    count = project.subject_count + 1
+    assert [s.completed for s in steps if s.checking] == list(range(count))
+    assert [s.completed for s in steps if not s.checking] == list(range(1, count + 1))
+    assert all(s.total == count and s.name.endswith(".vtk") for s in steps)
     original = evidence.read_bytes()
     evidence.write_bytes(original + b"\n")
     with pytest.raises(ConfigurationError, match="checksum"):

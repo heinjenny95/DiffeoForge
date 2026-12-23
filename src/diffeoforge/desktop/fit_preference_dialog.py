@@ -36,7 +36,7 @@ class _FitPreferencePanel(QWidget):
         self._ready = False
         self._same_surface = False
         layout = QVBoxLayout(self)
-        title = QLabel("Inspect current fit and compare with your best")
+        title = QLabel("Compare this fit with your best")
         title.setObjectName("heading")
         title.setVisible(not self._shared_canvas)
         layout.addWidget(title)
@@ -71,7 +71,7 @@ class _FitPreferencePanel(QWidget):
         right_panel = QWidget()
         right = QVBoxLayout(right_panel)
         right.setContentsMargins(0, 0, 0, 0)
-        self.current_label = QLabel("Current fit")
+        self.current_label = QLabel("Fit under review")
         right.addWidget(self.current_label)
         self.current_canvas = current_canvas or CalibrationComparisonCanvas3D()
         right.addWidget(self.current_canvas, 1)
@@ -174,7 +174,7 @@ class _FitPreferencePanel(QWidget):
             root = Path(descriptor["root"])
             state = _read(root)
             if state["current"] != descriptor["current"]["study"]:
-                raise ValueError("Current fit changed; reopen the comparison")
+                raise ValueError("The fit under review changed. Reopen the comparison.")
             current = verified_fit(root, state, descriptor["current"])
             candidate = next(
                 c
@@ -237,7 +237,7 @@ class _FitPreferencePanel(QWidget):
             return
         if key == "choices":
             self._descriptor = result
-            self.current_label.setText("Current fit · " + result["current"]["study"])
+            self.current_label.setText("Fit under review · " + result["current"]["study"])
             self.reference_combo.blockSignals(True)
             self.reference_combo.clear()
             best = result["best"]

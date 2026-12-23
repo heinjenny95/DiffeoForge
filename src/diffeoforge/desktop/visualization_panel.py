@@ -37,7 +37,7 @@ from diffeoforge.desktop.axis_shape_view import AxisShapeView
 from diffeoforge.desktop.info_disclosure import InfoDisclosure
 from diffeoforge.desktop.media_comparison import MoviePreview, VideoComparison
 from diffeoforge.desktop.media_export import export_media
-from diffeoforge.desktop.media_preview import themed_plate
+from diffeoforge.desktop.media_preview import mesh_thumbnail, plate_coverage, themed_plate
 from diffeoforge.desktop.mesh_view import MeshViewController, mesh_view_button
 from diffeoforge.desktop.morphospace_3d import Morphospace3D
 from diffeoforge.desktop.notifications import notify
@@ -54,6 +54,7 @@ class MediaView(QGraphicsView):
         super().__init__(parent)
         self._kind = kind
         self._plates = []
+        self._coverage = []
         self._theme = None
         self.setScene(QGraphicsScene(self))
         self.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -72,8 +73,8 @@ class MediaView(QGraphicsView):
         self.setBackgroundBrush(palette.base())
         theme = palette.base().color().rgb(), palette.text().color().rgb()
         if self._theme != theme:
-            for item, original in self._plates:
-                image = themed_plate(original, palette, kind=self._kind)
+            for (item, original), mask in zip(self._plates, self._coverage, strict=True):
+                image = themed_plate(original, palette, kind=self._kind, coverage=mask)
                 item.setPixmap(QPixmap.fromImage(image))
             self._theme = theme
         for item in self.scene().items():
@@ -137,11 +138,12 @@ class MediaView(QGraphicsView):
 
     def clear_images(self):
         self._plates.clear()
+        self._coverage.clear()
         self._theme = None
         self.scene().clear()
         self.scene().setSceneRect(QRectF())
 
-    def show_images(self, entries):
+    def show_images(self, entries, *, records=None):
         self.clear_images()
         self.auto_fit = True
         self.fit_width = len(entries) > 1
@@ -150,10 +152,12 @@ class MediaView(QGraphicsView):
             if image.isNull():
                 self.clear_images()
                 raise ValueError("Visualization image could not be decoded")
+            mask = plate_coverage(path, records)
             item = self.scene().addPixmap(QPixmap())
             item.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
             item.setToolTip(title)
             self._plates.append((item, image))
+            self._coverage.append(mask)
         self.apply_palette()
         self.fit_content()
 
@@ -224,9 +228,10 @@ class MediaView(QGraphicsView):
 class ResponsiveMediaImage(QLabel):
     """Keep inline SD rows in the available card width at every window size/DPI."""
 
-    def __init__(self, path, parent=None):
+    def __init__(self, path, parent=None, *, records=None):
         super().__init__(parent)
         self.original = QImage(str(path))
+        self._coverage = plate_coverage(path, records)
         self.setMinimumWidth(1)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
@@ -242,7 +247,9 @@ class ResponsiveMediaImage(QLabel):
     def _refresh_image(self):
         if self.original.isNull():
             return
-        image = themed_plate(self.original, canvas_palette(self), kind="shape")
+        image = themed_plate(
+            self.original, canvas_palette(self), kind="shape", coverage=self._coverage
+        )
         scaled = image.scaledToWidth(
             max(1, self.width()), Qt.TransformationMode.SmoothTransformation
         )
@@ -730,6 +737,7 @@ class VisualizationPanel(QWidget):
             image.loadFromData(base64.b64decode(item["image"].split(",", 1)[1]))
             if image.isNull():
                 raise ValueError("Mesh PCA thumbnail could not be decoded")
+            image = mesh_thumbnail(image)
             full_images.append(image)
             self._thumbnails[item["id"]] = QPixmap.fromImage(image)
         self._full_images = full_images
@@ -1056,7 +1064,7 @@ class VisualizationPanel(QWidget):
             self._saved_map_pair = True
             self.map_pair.hide()
             self.heat_view.show()
-            self.heat_view.show_images(entries)
+            self.heat_view.show_images(entries, records=self._records)
             self.map_notice.setText("Showing both saved maps. Interactive rotation is unavailable.")
         else:
             self.interactive_maps.setChecked(False)
@@ -1071,9 +1079,9 @@ class VisualizationPanel(QWidget):
                        if combo.itemData(i) not in (None, "all")]
             if combo is self.heat_combo:
                 entries.sort(key=lambda entry: (entry[1].stem.split("-", 1)[-1], entry[1].stem))
-            view.show_images(entries)
+            view.show_images(entries, records=self._records)
         elif combo.currentData() is not None:
-            view.show_images([(combo.currentText(), combo.currentData())])
+            view.show_images([(combo.currentText(), combo.currentData())], records=self._records)
         else:
             view.clear_images()
         self._update_export_state()

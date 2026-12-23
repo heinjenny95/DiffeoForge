@@ -184,6 +184,7 @@ def _reference_alignment_items(preflight) -> tuple[ReviewItem, ...]:
 
 def _reference_review(config_path: Path, config_sha256: str) -> ProjectReviewResult:
     from diffeoforge.config import load_config
+    from diffeoforge.mesh_check_progress import mesh_check
     from diffeoforge.mesh_inspection_cache import desktop_locations
     from diffeoforge.reference_atlas_handoff import (
         COLD_INDIVIDUAL_METHOD,
@@ -203,8 +204,13 @@ def _reference_review(config_path: Path, config_sha256: str) -> ProjectReviewRes
     )
 
     shared, sources = desktop_locations()
-    preflight = collect_preflight(config_path, cache_project=config_path.parent,
-                                 shared_cache=shared, cache_sources=sources)
+    preflight = collect_preflight(
+        config_path, cache_project=config_path.parent, shared_cache=shared, cache_sources=sources,
+        progress_callback=lambda step: mesh_check(
+            "Validation", step.completed, step.total, step.path,
+            checking=step.state in {"hashing", "checking"},
+        ),
+    )
     production_readiness = assess_reference_production_readiness(preflight)
     config = preflight.config
     stop_mode = atlas_stop_choice(config)

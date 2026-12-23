@@ -19,6 +19,7 @@ import numpy as np
 from diffeoforge.backends.deformetrica_reference import build_shooting_command
 from diffeoforge.mesh import read_vtk_points, read_vtk_polydata, sha256_file
 from diffeoforge.reference_pca_deformations import _render_shooting_model
+from diffeoforge.runs import _checked_launch_environment
 from diffeoforge.subprocess_policy import hidden_windows_process_kwargs
 
 # Deformetrica 4.3's Shooting accepts number_of_time_points but constructs a
@@ -285,7 +286,7 @@ def _single_process(command, config, destination, count, cancelled, progress):
 
     engine = destination / "engine"
     argv = list(command.argv)
-    env = {**os.environ, **command.environment}
+    env = _checked_launch_environment(config, command)
     if argv[0].lower().endswith("wsl.exe"):
         from diffeoforge.backends.deformetrica_reference import _windows_to_wsl
 

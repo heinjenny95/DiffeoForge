@@ -84,7 +84,9 @@ def test_native_display_sample_extrema_use_exact_saved_scores(tmp_path, monkeypa
         lambda *_args, **_kwargs: SimpleNamespace(argv=[], environment={}, working_directory=root),
     )
     grid, observed = samples.native_axis_samples(
-        root, endpoint_root=origin, pca=pca, config={"runtime": {"precision": "float64"}},
+        root, endpoint_root=origin, pca=pca, config={"runtime": {
+            "precision": "float64", "device": "cpu", "launcher": {"type": "native"},
+        }},
         template_proxy=mesh, components=[1],
         anchors={(1, "minus"): endpoint(-2), (1, "mean"): endpoint(2),
                  (1, "plus"): endpoint(6)}, scale=2.0, process_runner=runner,

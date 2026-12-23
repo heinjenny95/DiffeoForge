@@ -96,7 +96,9 @@ class SurfaceRenderer:
     def __init__(self, size=(420, 360)):
         self.size = size
         self.renderer = vtk.vtkRenderer()
-        self.renderer.SetBackground(1, 1, 1)
+        # MSAA resolves colour and coverage separately. Resolving against
+        # transparent black gives premultiplied samples, even at inner edges.
+        self.renderer.SetBackground(0, 0, 0)
         self.renderer.SetBackgroundAlpha(0)
         self.window = vtk.vtkRenderWindow()
         self.window.SetOffScreenRendering(1)
@@ -170,7 +172,9 @@ class SurfaceRenderer:
         image = self.capture.GetOutput()
         w, h, _ = image.GetDimensions()
         pixels = vtk_to_numpy(image.GetPointData().GetScalars()).reshape(h, w, 4)
-        return Image.fromarray(np.flipud(pixels).copy())
+        # PIL, PNG and Qt RGBA8888 expect straight alpha. Never blend an
+        # already white-matted silhouette a second time during composition.
+        return Image.frombytes("RGBa", (w, h), np.flipud(pixels).tobytes()).convert("RGBA")
 
     def close(self):
         self.window.Finalize()
