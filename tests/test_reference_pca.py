@@ -93,6 +93,7 @@ def _completed_reference_run(
     config_path: Path | None = None,
     run_id: str = "reference-pca-test",
     linear_momenta: bool = False,
+    identical_last_pair: bool = False,
     second_control_x: float = 1.0,
     launcher: dict[str, str] | None = None,
     three_components: bool = False,
@@ -131,6 +132,9 @@ def _completed_reference_run(
                      else subject_index * 0.4) + point_index**2 * 0.3,
                 )
             )
+    if identical_last_pair:
+        # Two control-point rows per subject, before the fixture inventory is sealed.
+        momenta_rows[-2:] = momenta_rows[-4:-2]
     momenta_path.write_text(
         f"{len(subjects)} 2 3\n\n"
         + "\n".join(" ".join(format(value, ".17g") for value in row) for row in momenta_rows)

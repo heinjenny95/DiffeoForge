@@ -19,7 +19,7 @@ from typing import Any
 import jsonschema
 import numpy as np
 
-from diffeoforge.analysis.pca import PCAResult, momenta_pca
+from diffeoforge.analysis.pca import PCAResult, PCAUnavailableError, momenta_pca
 from diffeoforge.analysis.pca_artifacts import (
     pca_csv_label,
     pca_float,
@@ -90,6 +90,10 @@ SCIENTIFIC_BOUNDARY = (
 
 class ReferencePCAError(RuntimeError):
     """Raised when reference momenta or their derived PCA evidence are invalid."""
+
+
+class ReferencePCAUnavailableError(ReferencePCAError):
+    """A fresh PCA fit was blocked by the memory estimate or zero variance."""
 
 
 @dataclass(frozen=True)
@@ -758,6 +762,8 @@ def _write_reference_pca_bundle_from_inputs(
             pca_components=pca_components,
             cohort_rows=cohort_rows,
         )
+    except PCAUnavailableError as error:
+        raise ReferencePCAUnavailableError(f"Could not compute momenta PCA: {error}") from error
     except (TypeError, ValueError, np.linalg.LinAlgError) as error:
         raise ReferencePCAError(f"Could not compute momenta PCA: {error}") from error
     target = (

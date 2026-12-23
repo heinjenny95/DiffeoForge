@@ -12632,13 +12632,15 @@ class DiffeoForgeWindow(QMainWindow):
         )
         self.result_qc_warning_label.setVisible(has_concerns)
         released = self._registration_results_released()
+        matches_snapshot = False
         try:
             finalized = load_finalized_registration_qc_review(review)
         except ModernResultReviewError as error:
             status = f"Finalized-review verification failed: {error}"
             status_style = "statusError"
         else:
-            if finalized is not None and dict(finalized.decisions) == current:
+            matches_snapshot = finalized is not None and dict(finalized.decisions) == current
+            if matches_snapshot:
                 status = (
                     "Finalized and bound to scientific reports; required review complete."
                     if released
@@ -12687,6 +12689,8 @@ class DiffeoForgeWindow(QMainWindow):
                 and len(review.registration_qc) - counts["fail"] < 2):
             eligible = False
             release_hint = "PCA needs at least two included specimens. The QC decisions are saved."
+        elif eligible and matches_snapshot and review.pca_pending and review.pca_blocked_reason:
+            release_hint = review.pca_blocked_reason
         self.result_qc_finalize_button.setText(
             "Finish review && compute PCA"
             if review.registration_manifest_path is not None
@@ -13114,7 +13118,9 @@ class DiffeoForgeWindow(QMainWindow):
             self.result_pca_scree_plot.hide()
             self.result_pc1_pc2_plot.hide()
             self.result_pc2_pc3_plot.hide()
-            self.result_pca_scree_plot_status.setText("PCA is awaiting visual review.")
+            self.result_pca_scree_plot_status.setText(
+                review.pca_blocked_reason or "PCA is awaiting visual review."
+            )
             return
         scree = verify_result_artifact(review, "pca-scree")
         self.result_pca_scree_plot.load(str(scree))

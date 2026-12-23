@@ -22,7 +22,12 @@ from diffeoforge._atlas_distance_metric import (
     _squared_distances_from_gram,
     gaussian_control_point_kernel,
 )
-from diffeoforge.analysis.pca import PCAMetricIdentity, PCAResult, principal_component_analysis
+from diffeoforge.analysis.pca import (
+    PCAMetricIdentity,
+    PCAResult,
+    PCAUnavailableError,
+    principal_component_analysis,
+)
 
 LDDMM_KERNEL_CONVENTION = "exp(-squared_distance / width^2) tensor I3"
 LDDMM_METRIC_PCA_METHOD = "LDDMM deformation-kernel metric tangent PCA"
@@ -165,7 +170,7 @@ def _check_lddmm_memory(
         # Simultaneous parsed and recomputed CSVs, labels and the original fit.
         estimated += 512 * features + 224 * retained * (features + samples)
     if estimated > _PCA_MEMORY_LIMIT_BYTES:
-        raise ValueError(
+        raise PCAUnavailableError(
             f"LDDMM PCA for {samples} samples and {points} control points has an "
             f"estimated peak of {math.ceil(estimated / 2**20)} MiB, exceeding the "
             f"{_PCA_MEMORY_LIMIT_BYTES / 2**20:g} MiB memory limit"
