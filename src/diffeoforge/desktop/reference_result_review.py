@@ -670,7 +670,8 @@ def review_reference_result(
             deformation_result = verify_reference_pca_deformation_result(
                 deformation_result_directory,
                 source_run=run,
-                source_pca_bundle=bundle_directory if cohort is not None else None,
+                # The shared non-QC destination can also hold another PCA method's endpoints.
+                source_pca_bundle=bundle_directory,
             )
         except (
             OSError,

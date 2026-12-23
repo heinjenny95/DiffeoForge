@@ -20,6 +20,11 @@ Subject reconstructions remain in the verified source run by default because a
 large cohort can make a handoff unnecessarily large. The CLI flag
 `--include-reconstructions` explicitly includes their verified VTK copies.
 
+The mean shape and PC endpoints must come from the exact PCA bundle selected
+for the report. This also applies to the shared Shooting output directory in
+runs without a QC-selected cohort. If the source differs, export stops before
+copying any files. Keep separate Shooting results for different analyses.
+
 ```powershell
 diffeoforge publication-export C:\study\runs\atlas-v50
 diffeoforge publication-verify C:\study\runs\atlas-v50-publication

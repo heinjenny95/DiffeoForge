@@ -3,6 +3,7 @@
 from dataclasses import replace
 
 import pytest
+from test_pca_endpoint_topology import _execute as _synthetic_shooting
 from test_reference_pca import _completed_reference_run
 
 from diffeoforge.desktop import reference_result_review as results
@@ -18,7 +19,10 @@ from diffeoforge.reference_pca import (
     DEFAULT_REFERENCE_PCA_DIRECTORY,
     load_reference_momenta,
     verify_reference_pca_bundle,
+    write_reference_pca_bundle,
 )
+from diffeoforge.reference_pca_deformations import create_reference_pca_deformation_design
+from diffeoforge.scientific_report import ScientificReportError, collect_scientific_atlas_report
 
 
 @pytest.fixture
@@ -92,6 +96,24 @@ def test_flagged_case_waits_then_excludes_only_implausible_from_pca(atlas):
     assert not revised.pca_excluded_subjects
     assert revised.bundle_directory != ready.bundle_directory
     assert sha256_file(ready.bundle_manifest_path) == original_hash
+
+
+def test_reviewed_cohort_rejects_full_cohort_shooting(atlas, monkeypatch):
+    inputs, residuals = atlas
+    run = inputs.run_directory
+    excluded = inputs.subject_labels[0]
+    residuals[excluded] = 100.0
+    full = write_reference_pca_bundle(run)
+    _finish(results.review_desktop_reference_result(run), {excluded: "fail"})
+    selected = results.review_desktop_reference_result(run)
+    assert selected.pca_excluded_subjects == (excluded,)
+
+    design = create_reference_pca_deformation_design(run, pca_bundle=full, components=1)
+    bundle = selected.bundle_directory
+    target = bundle.with_name(bundle.name + "-deformations-result")
+    _synthetic_shooting(design, target, monkeypatch)
+    with pytest.raises(ScientificReportError, match="different PCA"):
+        collect_scientific_atlas_report(run)
 
 
 def test_review_with_fewer_than_two_included_stays_available_without_pca(atlas):
