@@ -54,3 +54,18 @@ can reuse the first entry only after its method and scores match exactly.
 Existing v0.3 and v0.4 comparisons without the new field still verify against
 their original v0.3 cache. Keep that cache alongside those comparisons. New
 exports compute their own entries on first use and leave the old files intact.
+
+## Linear and nonlinear dimensions
+
+Each control point contributes three momentum features. With `n` subjects and
+`p` control points, both linear PCA methods can retain at most
+`min(n - 1, 3 * p)` axes. The deformation kernel can reduce the metric rank
+further when control points coincide. The comparison fits the full available
+metric space for its reference checks, even when only a few axes are exported.
+It evaluates each method at its own available dimension.
+
+For eight subjects and two control points the linear limit is six. An RBF
+kernel embedding can still provide seven axes. The comparison keeps the
+overall limit of seven and validates each method separately. Agreement metrics
+use row-major scores on first computation and on reload so array layout cannot
+change the ordering of tied pairs. The numerical tolerances are unchanged.

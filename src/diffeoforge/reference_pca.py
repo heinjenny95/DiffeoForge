@@ -41,6 +41,7 @@ from diffeoforge.analysis.shape_space import (
     _check_lddmm_memory,
     _component_count,
     _legacy_lddmm_metric_momenta_pca,
+    _momenta_pca_dimension_limit,
     lddmm_metric_momenta_pca,
 )
 from diffeoforge.config import ConfigurationError
@@ -677,7 +678,7 @@ def _reference_pca(
     if method_id == LDDMM_REFERENCE_PCA_METHOD_ID:
         samples = len(labels) if cohort_rows is None else len(cohort_rows)
         points = inputs.control_point_count
-        retained = _component_count(pca_components, min(samples - 1, 3 * points))
+        retained = _component_count(pca_components, _momenta_pca_dimension_limit(samples, points))
         _check_lddmm_memory(samples, points, retained, bundle=True)
     if cohort_rows is not None:
         labels = tuple(labels[i] for i in cohort_rows)

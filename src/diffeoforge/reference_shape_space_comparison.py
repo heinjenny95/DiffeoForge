@@ -22,6 +22,7 @@ import numpy as np
 
 from diffeoforge.analysis.pca import momenta_pca
 from diffeoforge.analysis.shape_space import (
+    _momenta_pca_dimension_limit,
     diffusion_map_from_squared_distances,
     isomap_from_squared_distances,
     lddmm_metric_momenta_pca,
@@ -33,7 +34,11 @@ from diffeoforge.analysis.shape_space import (
 from diffeoforge.atomic_io import write_text_safely
 from diffeoforge.config import ConfigurationError
 from diffeoforge.mesh import sha256_file
-from diffeoforge.reference_pca import ReferenceMomentaInput, load_reference_momenta
+from diffeoforge.reference_pca import (
+    REFERENCE_PCA_METHOD_IDS,
+    ReferenceMomentaInput,
+    load_reference_momenta,
+)
 from diffeoforge.reference_shape_space_visualization import (
     agreement_heatmap_svg,
     default_profile_svg,
@@ -413,6 +418,7 @@ def _read_method_cache(
         method,
         method_id=method_id,
         subject_count=inputs.subject_count,
+        control_point_count=inputs.control_point_count,
         deformation_kernel_width=_deformation_kernel_width(inputs),
     )
     _validate_cached_score_shape(
@@ -452,6 +458,7 @@ def _write_method_cache(
         method,
         method_id=method_id,
         subject_count=inputs.subject_count,
+        control_point_count=inputs.control_point_count,
         deformation_kernel_width=_deformation_kernel_width(inputs),
     )
     _validate_cached_score_shape(
@@ -978,6 +985,7 @@ def _validate_method_document(
     *,
     method_id: str,
     subject_count: int,
+    control_point_count: int,
     deformation_kernel_width: float,
 ) -> None:
     required = {
@@ -1005,11 +1013,16 @@ def _validate_method_document(
             f"Shape-space method identity differs: {method_id}"
         )
     available = method.get("available_dimensions")
+    maximum = (
+        _momenta_pca_dimension_limit(subject_count, control_point_count)
+        if method_id in REFERENCE_PCA_METHOD_IDS
+        else subject_count - 1
+    )
     if (
         isinstance(available, bool)
         or not isinstance(available, int)
         or available < 1
-        or available > subject_count - 1
+        or available > maximum
     ):
         raise ReferenceShapeSpaceComparisonError(
             f"Shape-space method dimension is invalid: {method_id}"
@@ -1169,14 +1182,12 @@ def _comparison_decision(
     methods: list[dict[str, object]],
     selected: tuple[str, ...],
     *,
-    full_components: int,
     metric_reconstruction_verified: bool,
 ) -> dict[str, object]:
     validated = False
     if DEFAULT_METHOD_ID in selected and TANGENT_PCOA_METHOD_ID in selected:
-        full_metric = next(item for item in methods if item["method_id"] == DEFAULT_METHOD_ID)[
-            "evaluations"
-        ][str(full_components)]
+        metric_method = next(item for item in methods if item["method_id"] == DEFAULT_METHOD_ID)
+        full_metric = metric_method["evaluations"][str(metric_method["available_dimensions"])]
         pcoa_method = next(item for item in methods if item["method_id"] == TANGENT_PCOA_METHOD_ID)
         pcoa_full = pcoa_method["evaluations"][str(pcoa_method["available_dimensions"])]
         validated = bool(
@@ -1238,7 +1249,6 @@ def _finalize_comparison_payload(
     decision = _comparison_decision(
         methods,
         selected,
-        full_components=full_components,
         metric_reconstruction_verified=metric_reconstruction_verified,
     )
     manifest: dict[str, object] = {
@@ -1312,6 +1322,9 @@ def _finalize_comparison_payload(
         ),
     }
     if artifact_version == COMPARISON_VERSION:
+        # Match the row-major layout read from CSV and cache. Otherwise BLAS
+        # roundoff can change which tied method pair ranks first on verification.
+        scores = {key: np.ascontiguousarray(values) for key, values in scores.items()}
         manifest["agreement_analysis"] = _agreement_analysis(
             scores,
             selected,
@@ -1377,6 +1390,7 @@ def _comparison_payload(
             document,
             method_id=method_id,
             subject_count=count,
+            control_point_count=inputs.control_point_count,
             deformation_kernel_width=width,
         )
         _validate_cached_score_shape(
@@ -1424,11 +1438,12 @@ def _comparison_payload(
         controls,
         deformation_kernel_width=width,
     )
+    # Fit the full available metric space even for a small export. Coincident
+    # controls can reduce its rank below the linear feature bound.
     metric_pca = lddmm_metric_momenta_pca(
         momenta,
         controls,
         deformation_kernel_width=width,
-        n_components=full_components,
         subject_labels=labels,
     )
     check_cancel()
@@ -1487,7 +1502,7 @@ def _comparison_payload(
         if not restore_cached("cartesian_momenta_pca"):
             cartesian = momenta_pca(
                 momenta,
-                n_components=full_components,
+                n_components=_momenta_pca_dimension_limit(count, inputs.control_point_count),
                 subject_labels=labels,
             )
             scores["cartesian_momenta_pca"] = cartesian.scores[:, :exported]
@@ -2173,6 +2188,7 @@ def _verify_selection_structure_and_documents(
             method,
             method_id=method_id,
             subject_count=inputs.subject_count,
+            control_point_count=inputs.control_point_count,
             deformation_kernel_width=width,
         )
 
@@ -2208,7 +2224,6 @@ def _verify_selection_structure_and_documents(
     expected_decision = _comparison_decision(
         methods,
         method_ids,
-        full_components=full_components,
         metric_reconstruction_verified=True,
     )
     if manifest.get("default_decision") != expected_decision:
