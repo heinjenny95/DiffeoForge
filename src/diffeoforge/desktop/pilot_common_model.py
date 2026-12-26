@@ -40,7 +40,9 @@ def pin_recovery(window, snapshot, choice, *, current_target=None):
     goal = None
     if mode == "project_approved" and choice["available"]:
         action, identifier = "project_approved", choice
-        tooltip = "Open the saved-anatomy transfer. Each fitting step starts explicitly."
+        tooltip = ("Open the shared check. When you run both steps, the second starts "
+                   "automatically if the first passes. Review the fit to the original "
+                   "before approving it.")
     elif mode == "inspect_alignment":
         action, identifier = "fit_direction_inputs", choice["reference"]
         tooltip = "Open the template and original in the saved coordinate frame."

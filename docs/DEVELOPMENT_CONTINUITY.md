@@ -8,6 +8,11 @@ original areas and remaining budget. Editing regions, recording feedback
 and approving a fit remain separate choices. See the
 [review workflow](BOUNDED_ADAPTIVE_CORRECTION.md).
 
+Before switching shared models, the pilot shows the current and proposed
+approval counts and the number of control points when verified. The
+sidebar follows the active model. Individual approvals remain separate.
+Running both transfer steps proceeds to the second only if the first passes.
+
 This build integrates the scientific review through cd82174. Atlas
 comparison format 0.3 distinguishes measurement protocols, cohorts and
 units and counts paired ties once. Earlier reports retain their original

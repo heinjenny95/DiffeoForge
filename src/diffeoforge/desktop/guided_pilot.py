@@ -576,7 +576,10 @@ def _render(window, prepared):
     revisiting = bool(next_shared and review and review.get("deferred") and not running)
     shared = bool(is_common_check(info) or next_shared or (following or {}).get("joint")
                   or info.get("goal") == "shared_check" or guidance.get("common_recovery"))
-    show_steps(window, info, progress_summary, shared=shared)
+    # A pending revision is an offer. Keep the sidebar on the active protocol until adoption.
+    active_progress = (guidance.get("form_progress_summary") if approved_common_revision
+                       else progress_summary)
+    show_steps(window, info, active_progress, shared=shared, guidance=guidance)
     capacity = reuse.get("capacity_request") if next_shared else None
     prepared_controls = strategy.get("common_capacity_request")
     accepted_to_common = bool(regional_accepted and valid_next

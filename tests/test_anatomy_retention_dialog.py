@@ -186,6 +186,8 @@ def test_transfer_primary_action_passes_the_exact_choice(tmp_path):
         pin_recovery(window, snapshot, choice)
         assert window._guided_footer_action == (tmp_path, "project_approved", choice)
         assert button.text() == choice["label"]
+        assert "if the first passes" in button.toolTip()
+        assert "Review the fit to the original" in button.toolTip()
     finally:
         button.close()
         app.processEvents()

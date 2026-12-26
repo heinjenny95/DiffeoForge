@@ -8,7 +8,42 @@ from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 from diffeoforge.pilot_form_progress import is_common_check
 
 
-def progress_widget(stage, shapes=None, checked=None, total=None):
+def _controls(guidance, marker):
+    """Use only the verified case for this protocol, never the latest trial or its seed."""
+    ref = ((marker or {}).get("protocol") or {}).get("reference")
+    if not ref:
+        return None
+    counts = {case.get("control_count") for case in guidance.get("cases", ())
+              if case.get("fit") == ref}
+    if len(counts) == 1:
+        count = counts.pop()
+        if type(count) is int and count > 0:
+            return count
+    return None
+
+
+def _revision_summary(info, guidance, identifier):
+    current = guidance.get("form_progress_summary") or {}
+    proposed = guidance.get("common_revision", {}).get(identifier) or {}
+    total = current.get("total")
+    if (not total or proposed.get("total") != total
+            or any(row.get("checked") is None for row in (current, proposed))):
+        return None
+
+    def coverage(row, marker):
+        count = _controls(guidance, marker)
+        suffix = f" at {count:,} control points" if count else ""
+        return f"{row['checked']}/{total} approved{suffix}"
+
+    active = coverage(current, (info.get("strategy") or {}).get("form_progress"))
+    new = coverage(proposed, proposed.get("marker"))
+    left = total - proposed["checked"]
+    hint = (f"{left} specimen{'s' if left != 1 else ''} still to check. " if left else "")
+    return (f"Current model: {active}. Proposed model: {new}. "
+            f"{hint}Your individual fits stay saved.")
+
+
+def progress_widget(stage, shapes=None, checked=None, total=None, *, controls=None):
     """Report anatomical decisions for the active protocol, never trial completion."""
     panel = QWidget(objectName="pilotSteps")
     layout = QVBoxLayout(panel)
@@ -26,12 +61,14 @@ def progress_widget(stage, shapes=None, checked=None, total=None):
         text = f"{icon}   {name}"
         if known:
             text += f"   {count}/{total}"
+            if key == "shared" and controls:
+                text += f"\n    {controls:,} control points"
         label = QLabel(text)
         label.setObjectName("pilotStep-" + key)
         label.setWordWrap(True)
         label.setTextFormat(Qt.TextFormat.PlainText)
-        label.setAccessibleName(name + (" · current step" if active else
-                                       " · complete" if done else " · pending"))
+        label.setAccessibleName(text[len(icon):].strip() + (
+            " · current step" if active else " · complete" if done else " · pending"))
         font = label.font()
         font.setBold(active)
         label.setFont(font)
@@ -49,7 +86,7 @@ def reset_steps(window):
     window.pilot_details.show()
 
 
-def show_steps(window, info, summary, *, shared):
+def show_steps(window, info, summary, *, shared, guidance):
     """The details pane survives successive renderings, unlike the trial cards."""
     if not hasattr(window, "details_pane"):
         return
@@ -58,7 +95,9 @@ def show_steps(window, info, summary, *, shared):
         return
     summary = summary or {}
     window._shared_counts = tuple(summary.get(k) for k in ("shapes", "checked", "total"))
-    widget = progress_widget(stage, *window._shared_counts)
+    marker = summary.get("marker", (info.get("strategy") or {}).get("form_progress"))
+    controls = _controls(guidance, marker) if stage == "shared" else None
+    widget = progress_widget(stage, *window._shared_counts, controls=controls)
     window._steps_widget = widget
     window.details_pane.layout().insertWidget(1, widget)
     if stage != "individual":
@@ -141,6 +180,13 @@ def guide_action(window, view):
     if decision.role != "next" or not footer or button is not window.next_step_button:
         return
     _, action, identifier = footer
+    if action == "adaptive_adopt_common_model":
+        info = snapshot.attachment_comparison.get("guided") or {}
+        notice = _revision_summary(info, view.guidance, identifier)
+        if notice:
+            window.status.setText(notice)
+            window.status.show()
+        return
     plan = view.guidance.get("paired_screen")
     if plan and action == "adaptive_defer_common" and plan.get("summary"):
         window.status.setText(plan["summary"]["message"] + " This fit stays open.")

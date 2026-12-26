@@ -228,7 +228,17 @@ def action(tmp_path, monkeypatch):
     monkeypatch.setattr(
         guided_feedback, "verify_reference", lambda reference: states[Path(reference["directory"])]
     )
-    monkeypatch.setattr(config, "load_config", lambda path: json.loads(Path(path).read_text()))
+    # A module first imported during this fixture can retain the loader by name.
+    # Only the synthetic candidate configs in this test bypass ordinary validation.
+    load_config = config.load_config
+
+    def load_fixture_config(path, *args, **kwargs):
+        source = Path(path)
+        if source.name == "config.json" and source.is_relative_to(tmp_path):
+            return json.loads(source.read_text())
+        return load_config(path, *args, **kwargs)
+
+    monkeypatch.setattr(config, "load_config", load_fixture_config)
     monkeypatch.setattr(pilot_iteration_accounting, "branch_total", lambda *_: 100)
 
     def baseline(snapshot, identifier, contract, *, red_errors, regions, recipe=None):

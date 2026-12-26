@@ -65,6 +65,12 @@ the fit under review. Closing the window starts no work. See
 [correction areas and review](BOUNDED_ADAPTIVE_CORRECTION.md) for the
 distinction between the original search and a new correction.
 
+**Shared model** counts approvals for the active settings. Before switching
+models, compare the two counts. A denser model can have fewer approvals even
+when every individual fit is saved. Review the remaining specimens with the
+new settings. When you select **Run shared check**, the second step starts
+automatically only if the transfer passes its checks.
+
 Compare methods and contrasting forms before using settings for the cohort.
 Matching settled previews suffice for approving, rejecting and comparing pilot
 fits; full detail is optional. Mark problem areas and explain the error, while
