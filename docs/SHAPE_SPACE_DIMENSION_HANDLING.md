@@ -35,3 +35,22 @@ deterministically verifiable with the corrected code.
 
 This corrects software handling; it does not validate a biological interpretation
 or make agreement between methods a parameter-selection oracle.
+
+## Multiple exports from one run
+
+The effective export limit is the smaller of `--exported-components` and
+`subjects - 1`. For five subjects, requests for four and ten axes share a
+cache entry. A request for two axes uses a separate entry, even for a method
+that returns only one axis. A non-default effective limit adds `-kN` to the
+automatic comparison directory and the PDF stem. Explicit destinations remain
+immutable.
+
+New v0.4 comparisons record `analysis.method_cache_version` and use the v0.4
+method cache. Each entry is keyed by method, effective limit and a fingerprint
+of the input manifest, result and inventory hashes. Every read checks the full
+source record and parameters. If two writers publish the same key, the second
+can reuse the first entry only after its method and scores match exactly.
+
+Existing v0.3 and v0.4 comparisons without the new field still verify against
+their original v0.3 cache. Keep that cache alongside those comparisons. New
+exports compute their own entries on first use and leave the old files intact.

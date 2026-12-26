@@ -409,7 +409,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help=(
             "New immutable comparison directory (default: "
-            "a selection-specific RUN/analysis/reference-shape-space-comparison-v0.4 path)."
+            "a selection-specific RUN/analysis/reference-shape-space-comparison-v0.4 path "
+            "with a -kN suffix for a non-default effective export limit)."
         ),
     )
     reference_shape_space_parser.add_argument(
