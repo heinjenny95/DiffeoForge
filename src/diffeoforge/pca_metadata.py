@@ -10,6 +10,7 @@ import math
 import re
 import shutil
 import uuid
+import xml.etree.ElementTree as ET
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -392,7 +393,7 @@ def _scatter_svg(
     categories: Sequence[str],
 ) -> str:
     if pca.number_of_components < 2:
-        return ""
+        raise PCAMetadataError("A PC1–PC2 scatter plot requires two principal components")
     x = pca.scores[:, 0]
     y = pca.scores[:, 1]
     x_min, x_max = float(np.min(x)), float(np.max(x))
@@ -456,6 +457,24 @@ font-size="14">PC2</text>{''.join(points)}<g font-family="Segoe UI,Arial">{''.jo
 <text x="725" y="610" font-family="Segoe UI,Arial" font-size="11" fill="#566">
 Post-PCA metadata only</text>
 </svg>"""
+
+
+def _validate_scatter_svg(content: str, column: str, subject_count: int) -> None:
+    """Check the generated SVG before linking it, excluding legend markers."""
+    namespace = "{http://www.w3.org/2000/svg}"
+    try:
+        root = ET.fromstring(content)
+        if root.tag != f"{namespace}svg":
+            raise ValueError("expected an SVG root")
+        points = root.findall(f"{namespace}circle[{namespace}title]")
+        if len(points) != subject_count:
+            raise ValueError("expected one point per PCA subject")
+        for point in points:
+            x, y, radius = (float(point.attrib[key]) for key in ("cx", "cy", "r"))
+            if not all(map(math.isfinite, (x, y, radius))) or radius <= 0:
+                raise ValueError("invalid point coordinates or radius")
+    except (ET.ParseError, KeyError, ValueError) as error:
+        raise PCAMetadataError(f"Invalid PCA metadata SVG for {column!r}: {error}") from error
 
 
 def _render_files(
@@ -548,11 +567,26 @@ def _render_files(
     for group in analysis["categorical_group_summaries"]:
         categories.setdefault(group["variable"], []).append(group["group"])
     plot_links = []
-    for column in columns:
-        if kinds[column] not in {"categorical", "continuous"}:
-            continue
+    plot_columns = [column for column in columns if kinds[column] in {"categorical", "continuous"}]
+    if pca.number_of_components < 2:
+        if analysis["analysis_version"] in ARCHIVED_METADATA_VERSIONS:
+            if plot_columns:
+                raise PCAMetadataError(
+                    "This historical one-component report has empty SVG plots. "
+                    "Export the metadata report again in a separate directory."
+                )
+        else:
+            plot_links.append(
+                "<p>This PCA contains only one principal component. "
+                "A PC1–PC2 scatter plot requires two. "
+                "The PC1 scores and descriptive statistics are available in the CSV files.</p>"
+            )
+        plot_columns = []
+    for column in plot_columns:
         relative = f"plots/{_slug(column)}.svg"
-        files[relative] = _scatter_svg(pca, rows, column, kinds[column], categories.get(column, ()))
+        svg = _scatter_svg(pca, rows, column, kinds[column], categories.get(column, ()))
+        _validate_scatter_svg(svg, column, len(pca.sample_labels))
+        files[relative] = svg
         plot_links.append(
             f'<figure><img src="{relative}" alt="PC scatter colored by {html.escape(column)}">'
             f"<figcaption>{html.escape(column)} ({kinds[column]})</figcaption></figure>"

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import os
+import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -363,3 +364,176 @@ def test_pca_metadata_cli_states_post_pca_boundary(
     assert "joined after PCA" in capsys.readouterr().out
     assert main(["pca-metadata-verify", str(destination)]) == 0
     assert "figures, tables, and hashes match" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("count", "components"), [(2, None), (6, 1)])
+def test_metadata_svg_omitted_for_one_component_with_tables_preserved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, count: int, components: int | None
+) -> None:
+    labels, bundle = _source(tmp_path, monkeypatch)
+    _, source = metadata_module._source_bundle(bundle)
+    labels = labels[:count]
+    x = np.arange(count, dtype=np.float64)
+    pca = principal_component_analysis(
+        np.column_stack((x, x**2)),
+        feature_space="test-shape-features",
+        sample_labels=labels,
+        n_components=components,
+    )
+    assert pca.number_of_components == 1
+    monkeypatch.setattr(metadata_module, "_source_bundle", lambda path: (pca, source))
+    root = tmp_path / "analysis"
+    metadata = _metadata(tmp_path / "metadata.csv", labels)
+    artifact = write_pca_metadata_analysis(bundle, metadata, root)
+    assert verify_pca_metadata_analysis(root) == artifact
+    assert not list(root.rglob("*.svg"))
+    assert not any(item["path"].endswith(".svg") for item in artifact.manifest["artifacts"])
+    report = (root / metadata_module.PCA_METADATA_HTML).read_text(encoding="utf-8").lower()
+    assert "<img" not in report and ".svg" not in report
+    assert "only one principal component" in report
+
+    joined = _read_table(root, metadata_module.PCA_METADATA_JOINED)
+    assert [row["subject"] for row in joined] == list(labels)
+    assert [float(row["PC1"]) for row in joined] == list(pca.scores[:, 0])
+    assert "PC2" not in joined[0]
+    groups = _read_table(root, metadata_module.PCA_METADATA_GROUPS)
+    assert {row["component"] for row in groups} == {"1"}
+    assert {row["group"] for row in groups if row["variable"] == "sex"} == {"female", "male"}
+    (association,) = _read_table(root, metadata_module.PCA_METADATA_CONTINUOUS)
+    assert association["variable"] == "body_size"
+    assert association["component"] == "1"
+    assert int(association["complete_case_count"]) == count
+    assert float(association["pearson_correlation"]) == pytest.approx(
+        np.corrcoef(x, pca.scores[:, 0])[0, 1]
+    )
+
+
+@pytest.mark.parametrize("component_limit", [1, 10])
+def test_metadata_svg_references_match_drawable_plots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, component_limit: int
+) -> None:
+    labels, bundle = _source(tmp_path, monkeypatch)
+    root = tmp_path / "analysis"
+    metadata = _metadata(tmp_path / "metadata.csv", labels)
+    artifact = write_pca_metadata_analysis(bundle, metadata, root, component_limit=component_limit)
+    assert verify_pca_metadata_analysis(root) == artifact
+    report = (root / metadata_module.PCA_METADATA_HTML).read_text(encoding="utf-8")
+    references = re.findall(r'<img\b[^>]*\bsrc="([^"]+)"', report)
+    plots = [
+        item["path"] for item in artifact.manifest["artifacts"] if item["path"].endswith(".svg")
+    ]
+    assert len(plots) == 3
+    assert sorted(references) == sorted(plots)
+    svg = "{http://www.w3.org/2000/svg}"
+    for relative in references:
+        chart = ET.parse(root / relative).getroot()
+        assert chart.tag == f"{svg}svg"
+        points = chart.findall(f".//{svg}circle[{svg}title]")
+        assert [point.findtext(f"{svg}title").split(" | ")[0] for point in points] == list(labels)
+        for point in points:
+            assert float(point.attrib["r"]) > 0
+            assert np.isfinite([float(point.attrib[key]) for key in ("cx", "cy")]).all()
+
+
+@pytest.mark.parametrize(
+    "invalid_plot",
+    ["", "<svg", '<svg xmlns="http://www.w3.org/2000/svg"><title>PC1 PC2</title></svg>'],
+    ids=["empty", "malformed", "no-points"],
+)
+def test_metadata_svg_invalid_renderer_prevents_publication(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, invalid_plot: str
+) -> None:
+    labels, bundle = _source(tmp_path, monkeypatch)
+    metadata = _metadata(tmp_path / "metadata.csv", labels)
+    root = tmp_path / "analysis"
+    monkeypatch.setattr(metadata_module, "_scatter_svg", lambda *args, **kwargs: invalid_plot)
+    with pytest.raises(PCAMetadataError, match=r"(?i)svg|plot"):
+        write_pca_metadata_analysis(bundle, metadata, root)
+    assert not root.exists()
+
+
+@pytest.mark.parametrize(("field", "value"), [("cx", "NaN"), ("cy", "inf"), ("r", "0")])
+def test_metadata_svg_rejects_undrawable_subject_point(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str, value: str
+) -> None:
+    labels, bundle = _source(tmp_path, monkeypatch)
+    metadata = _metadata(tmp_path / "metadata.csv", labels)
+    render = metadata_module._scatter_svg
+
+    def broken_point(*args, **kwargs):
+        svg = render(*args, **kwargs)
+        return re.sub(rf'\b{field}="[^"]+"', f'{field}="{value}"', svg, count=1)
+
+    monkeypatch.setattr(metadata_module, "_scatter_svg", broken_point)
+    with pytest.raises(PCAMetadataError, match="invalid point"):
+        write_pca_metadata_analysis(bundle, metadata, tmp_path / "invalid")
+    assert not (tmp_path / "invalid").exists()
+
+
+def _refresh_metadata_inventory(root: Path, manifest: dict) -> None:
+    sidecar_path = root / metadata_module.PCA_METADATA_SIDECAR
+    manifest_path = root / metadata_module.PCA_METADATA_MANIFEST
+    manifest["artifacts"] = [
+        {
+            "path": path.relative_to(root).as_posix(),
+            "bytes": path.stat().st_size,
+            "sha256": metadata_module.sha256_file(path),
+        }
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and path not in {manifest_path, sidecar_path}
+    ]
+    manifest_path.write_bytes(metadata_module._canonical_json(manifest).encode("utf-8"))
+    sidecar_path.write_bytes((metadata_module.sha256_file(manifest_path) + "\n").encode("ascii"))
+
+
+@pytest.mark.parametrize("remove", [False, True], ids=["empty", "missing"])
+@pytest.mark.parametrize("rehash", [False, True], ids=["original", "updated"])
+def test_metadata_svg_verification_rejects_broken_references(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, remove: bool, rehash: bool
+) -> None:
+    labels, bundle = _source(tmp_path, monkeypatch)
+    metadata = _metadata(tmp_path / "metadata.csv", labels)
+    root = tmp_path / "analysis"
+    artifact = write_pca_metadata_analysis(bundle, metadata, root)
+    report = (root / metadata_module.PCA_METADATA_HTML).read_text(encoding="utf-8")
+    plot = next((root / "plots").glob("*.svg"))
+    assert plot.relative_to(root).as_posix() in report
+    if remove:
+        plot.unlink()
+    else:
+        plot.write_bytes(b"")
+    if rehash:
+        _refresh_metadata_inventory(root, artifact.manifest)
+    with pytest.raises(PCAMetadataError, match=r"(?i)svg|plot|inventory"):
+        verify_pca_metadata_analysis(root)
+
+
+def test_metadata_svg_legacy_empty_plots_require_separate_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    labels, bundle = _source(tmp_path, monkeypatch)
+    metadata = _metadata(tmp_path / "metadata.csv", labels)
+    # Version 0.2 used the same report links regardless of retained dimensions.
+    template = tmp_path / "two-dimensional"
+    write_pca_metadata_analysis(bundle, metadata, template)
+    pca, source = metadata_module._source_bundle(bundle)
+    single = principal_component_analysis(
+        pca.scores, feature_space=pca.feature_space, sample_labels=labels, n_components=1
+    )
+    monkeypatch.setattr(metadata_module, "_source_bundle", lambda path: (single, source))
+    root = tmp_path / "archived"
+    manifest = write_pca_metadata_analysis(bundle, metadata, root).manifest
+    manifest["artifact_version"] = manifest["analysis"]["analysis_version"] = "0.2"
+    (root / metadata_module.PCA_METADATA_ANALYSIS).write_bytes(
+        metadata_module._canonical_json(manifest["analysis"]).encode("utf-8")
+    )
+    report = metadata_module.PCA_METADATA_HTML
+    (root / report).write_bytes((template / report).read_bytes())
+    (root / "plots").mkdir(exist_ok=True)
+    for plot in (template / "plots").glob("*.svg"):
+        (root / "plots" / plot.name).write_bytes(b"")
+    _refresh_metadata_inventory(root, manifest)
+    before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+    with pytest.raises(PCAMetadataError, match=r"(?i)empty.*(?:separate|new)"):
+        verify_pca_metadata_analysis(root)
+    assert before == {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
