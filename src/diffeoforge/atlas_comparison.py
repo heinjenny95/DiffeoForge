@@ -34,11 +34,17 @@ from diffeoforge.reference_sensitivity_assessment import (
     compare_ordered_atlas_templates,
 )
 from diffeoforge.runs import publish_directory_exclusive
-from diffeoforge.scientific_csv import csv_number_cell, csv_text_cell, verify_numeric_cells
+from diffeoforge.scientific_csv import (
+    csv_number_cell,
+    csv_text_cell,
+    ordered_labels,
+    verify_numeric_cells,
+)
 from diffeoforge.strict_json import load_strict_json_object
 
 LEGACY_ATLAS_COMPARISON_VERSION = "0.1"
-ATLAS_COMPARISON_VERSION = "0.2"
+_ARCHIVED_VERSIONS = (LEGACY_ATLAS_COMPARISON_VERSION, "0.2")
+ATLAS_COMPARISON_VERSION = "0.3"
 ATLAS_COMPARISON_MANIFEST = "atlas-comparison-manifest.json"
 ATLAS_COMPARISON_SIDECAR = "atlas-comparison-manifest.sha256"
 ATLAS_COMPARISON_JSON = "atlas-comparison.json"
@@ -376,14 +382,40 @@ def _comparison_payload(
     return payload
 
 
+def _archived_subject_order(path: Path, subjects: list[str]) -> list[str]:
+    # Match escaped cells only within their expected casefold group. A literal
+    # leading apostrophe can otherwise look like an escaped formula prefix.
+    by_cell = {(name.casefold(), csv_text_cell(name)): name for name in subjects}
+    try:
+        with path.open(encoding="utf-8", newline="") as stream:
+            reader = csv.reader(stream, strict=True)
+            next(reader, None)
+            return [
+                by_cell[(name.casefold(), row[0])]
+                for name, row in zip(subjects, reader, strict=True)
+            ]
+    except (OSError, ValueError, csv.Error, IndexError, KeyError) as error:
+        raise AtlasComparisonError("Invalid archived atlas comparison subject CSV") from error
+
+
 def _subject_csv(
     first: ModernResultReview,
     second: ModernResultReview,
     payload: dict[str, Any],
+    *,
+    archived_csv: Path | None = None,
 ) -> str:
     left = _residuals(first)
     right = _residuals(second)
-    subjects = sorted(set(left) | set(right), key=str.casefold)
+    subjects = ordered_labels(left.keys() | right.keys())
+    if (
+        archived_csv is not None
+        and payload["comparison_version"] in _ARCHIVED_VERSIONS
+        and len({name.casefold() for name in subjects}) < len(subjects)
+    ):
+        # Old sets broke ties by hash seed. Recover only the order and regenerate every cell.
+        order = _archived_subject_order(archived_csv, subjects)
+        subjects = ordered_labels(subjects, archived_order=order)
     buffer = StringIO(newline="")
     writer = csv.writer(buffer, lineterminator="\n")
     legacy = payload["comparison_version"] == LEGACY_ATLAS_COMPARISON_VERSION
@@ -600,7 +632,7 @@ def verify_atlas_comparison(directory: Path | str) -> dict[str, Any]:
     if expected != sha256_file(manifest_path):
         raise AtlasComparisonError("Atlas comparison manifest SHA-256 differs")
     version = manifest.get("artifact_version")
-    if version not in (ATLAS_COMPARISON_VERSION, LEGACY_ATLAS_COMPARISON_VERSION):
+    if version not in (ATLAS_COMPARISON_VERSION, *_ARCHIVED_VERSIONS):
         raise AtlasComparisonError("Atlas comparison version is unsupported")
     settings = manifest["settings"]
     first = _review_recorded_source(manifest["first_source"])
@@ -621,7 +653,9 @@ def verify_atlas_comparison(directory: Path | str) -> dict[str, Any]:
     files = {
         ATLAS_COMPARISON_JSON: _canonical_json(payload),
         ATLAS_COMPARISON_HTML: _html_report(payload),
-        ATLAS_COMPARISON_SUBJECTS: _subject_csv(first, second, payload),
+        ATLAS_COMPARISON_SUBJECTS: _subject_csv(
+            first, second, payload, archived_csv=root / ATLAS_COMPARISON_SUBJECTS
+        ),
     }
     expected_records = [
         {

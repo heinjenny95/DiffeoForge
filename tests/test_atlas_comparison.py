@@ -228,6 +228,68 @@ def _csv_rows(target):
         return list(csv.reader(stream, strict=True))
 
 
+def _set_fixture_csv(target, rows, *, rehash=True):
+    """Optionally update the synthetic inventory so verification must recompute the rows."""
+    path = target / comparison_module.ATLAS_COMPARISON_SUBJECTS
+    with path.open("w", encoding="utf-8", newline="") as stream:
+        csv.writer(stream, lineterminator="\n").writerows(rows)
+    if not rehash:
+        return
+    manifest_path = target / comparison_module.ATLAS_COMPARISON_MANIFEST
+    manifest = json.loads(manifest_path.read_bytes())
+    record = next(item for item in manifest["artifacts"] if item["path"] == path.name)
+    record.update(bytes=path.stat().st_size, sha256=sha256_file(path))
+    manifest_path.write_bytes(comparison_module._canonical_json(manifest).encode("utf-8"))
+    sidecar = target / comparison_module.ATLAS_COMPARISON_SIDECAR
+    sidecar.write_bytes((sha256_file(manifest_path) + "\n").encode("ascii"))
+
+
+@pytest.mark.parametrize("version", ["0.1", "0.2", "0.3"])
+def test_unpaired_subject_casefold_ties_preserve_exact_csv(tmp_path, monkeypatch, version):
+    first, second = _sources(tmp_path, monkeypatch).values()
+    first.registration_qc[0].subject_name = "=A,one.vtk"
+    second.registration_qc[0].subject_name = "=a,one.vtk"
+    with monkeypatch.context() as fixture:
+        if version != "0.3":
+            fixture.setattr(comparison_module, "ATLAS_COMPARISON_VERSION", version)
+        target = write_atlas_comparison(
+            first.run_directory, second.run_directory, tmp_path / "pair"
+        )
+    report = verify_atlas_comparison(target)
+    assert report["comparison_version"] == version
+    assert report["registration_residuals"]["paired"] is None
+    rows = _csv_rows(target)
+    assert [row[0] for row in rows[1:3]] == ["'=A,one.vtk", "'=a,one.vtk"]
+    assert rows[1][2:4] == ["", ""] and rows[2][1] == rows[2][3] == ""
+
+    # Older exports could put the lower-case spelling first under another hash seed.
+    rows[1], rows[2] = rows[2], rows[1]
+    _set_fixture_csv(target, rows, rehash=False)
+    with pytest.raises(AtlasComparisonError, match="inventory|artifact changed"):
+        verify_atlas_comparison(target)
+    _set_fixture_csv(target, rows)
+    if version == "0.3":
+        with pytest.raises(AtlasComparisonError, match="inventory"):
+            verify_atlas_comparison(target)
+        return
+    original = {p: p.read_bytes() for p in target.iterdir()}
+    assert verify_atlas_comparison(target) == report
+    assert original == {p: p.read_bytes() for p in target.iterdir()}
+
+    rows[1], rows[3] = rows[3], rows[1]
+    _set_fixture_csv(target, rows)
+    with pytest.raises(AtlasComparisonError, match="subject CSV"):
+        verify_atlas_comparison(target)
+    rows[1], rows[3] = rows[3], rows[1]
+    rows[1][2] = "99"
+    _set_fixture_csv(target, rows)
+    with pytest.raises(AtlasComparisonError, match="inventory"):
+        verify_atlas_comparison(target)
+    (target / comparison_module.ATLAS_COMPARISON_SUBJECTS).unlink()
+    with pytest.raises(AtlasComparisonError, match="subject CSV"):
+        verify_atlas_comparison(target)
+
+
 @pytest.mark.parametrize(
     ("unit", "factor"), [("centimeter", 10.0), ("micrometer", 0.001), ("meter", 1000.0)]
 )

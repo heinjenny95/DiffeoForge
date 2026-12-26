@@ -4,10 +4,16 @@ from __future__ import annotations
 
 import csv
 import math
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from io import StringIO
 
 CSVValue = str | int | float | None
+
+
+def ordered_labels(values: Iterable[str], *, archived_order: Sequence[str] = ()) -> list[str]:
+    """Order distinct spellings reproducibly, preserving historical casefold ties only."""
+    positions = {label: index for index, label in enumerate(archived_order)}
+    return sorted(values, key=lambda value: (value.casefold(), positions.get(value, 0), value))
 
 
 def csv_text_cell(value: str) -> str:

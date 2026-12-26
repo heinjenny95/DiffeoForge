@@ -22,7 +22,11 @@ Both complete sources are independently verified. The immutable comparison conta
 - paired sign/rotation-invariant PCA CKA and score-distance rank correlation;
 - a tidy subject-residual CSV plus machine-readable and human HTML reports.
 
-## Reading version 0.2 comparisons
+## Reading version 0.3 comparisons
+
+The subject CSV sorts names case-insensitively and uses the exact spelling
+to break ties. If one atlas lists `A.vtk` and the other lists `a.vtk`, the
+CSV keeps both rows in that order. The names remain distinct for pairing.
 
 The two residual columns and summaries retain their source units. Deformetrica
 reports the per-subject symmetric nearest-vertex distance p95. Archived Modern
@@ -39,8 +43,10 @@ Unitless coordinates can only be compared with unitless coordinates. Unknown
 units block distance comparisons. PCA stability has separate cohort and
 feature-space checks. The report selects no automatic winner.
 
-The verifier can reproduce historical version 0.1 exports without modifying
-them. They may contain incompatible comparisons, overlapping tie counts or
-quoted negative values. Generate a new comparison in a separate directory
-before interpreting those results.
+For versions 0.1 and 0.2, the verifier uses the archived row order only to
+resolve ties in the case-insensitive sort. It regenerates all CSV cells from
+the verified sources and checks the exact file hashes without modifying the
+archive. Version 0.1 may contain incompatible comparisons, overlapping tie
+counts or quoted negative values. Generate a new comparison in a separate
+directory before interpreting those results.
 
