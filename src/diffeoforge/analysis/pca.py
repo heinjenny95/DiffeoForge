@@ -9,6 +9,10 @@ from numbers import Integral, Real
 import numpy as np
 
 
+class PCAUnavailableError(ValueError):
+    """A valid cohort cannot produce PCA under the current analysis limits."""
+
+
 def _readonly(values: np.ndarray) -> np.ndarray:
     result = np.array(values, dtype=np.float64, copy=True)
     result.setflags(write=False)
@@ -197,7 +201,12 @@ def principal_component_analysis(
     variance_denominator = values.shape[0] - 1
     all_explained_variance = all_singular_values**2 / variance_denominator
     total_variance = float(np.sum(all_explained_variance))
-    if not math.isfinite(total_variance) or total_variance <= 0:
+    if total_variance == 0:
+        raise PCAUnavailableError(
+            "The selected specimens show no measurable variation. "
+            "PCA features must contain positive total sample variance"
+        )
+    if not math.isfinite(total_variance) or total_variance < 0:
         raise ValueError("features must contain positive total sample variance")
 
     singular_values = all_singular_values[:retained_components].copy()

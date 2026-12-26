@@ -1529,18 +1529,36 @@ class _ShapeSpaceComparisonResult:
     comparison: ReferenceShapeSpaceComparison
     pdf_export: ReferenceShapeSpacePdfExport
 
+    def matches(self, review: ModernResultReview | None) -> bool:
+        """Bind both report links to the verified atlas currently on screen."""
+        if review is None or review.engine_route != "deformetrica_reference":
+            return False
+        try:
+            source = self.comparison.manifest["source"]
+            pdf_source = self.pdf_export.provenance["source_comparison_directory"]
+            return (
+                Path(source["run_directory"]) == review.run_directory
+                and source["manifest_sha256"] == review.workflow_manifest_sha256
+                and Path(pdf_source) == self.comparison.artifact_directory
+                and sha256_file(review.workflow_manifest_path) == review.workflow_manifest_sha256
+                and sha256_file(review.bundle_manifest_path) == review.bundle_manifest_sha256
+            )
+        except (KeyError, OSError, TypeError, ValueError):
+            return False
+
 
 class _ReferenceShapeSpaceComparisonWorker(QRunnable):
     """Create or reverify one selected post-hoc shape-space method comparison."""
 
     def __init__(
         self,
-        run_directory: Path,
+        review: ModernResultReview,
         method_ids: tuple[str, ...],
         project_directory: Path,
     ) -> None:
         super().__init__()
-        self.run_directory = run_directory.expanduser().resolve()
+        self.review = review
+        self.run_directory = review.run_directory
         self.method_ids = method_ids
         self.project_directory = project_directory.expanduser().resolve()
         self._cancel_requested = threading.Event()
@@ -1575,6 +1593,10 @@ class _ReferenceShapeSpaceComparisonWorker(QRunnable):
             )
             if self._cancel_requested.is_set():
                 raise RuntimeError("Shape-space comparison cancelled before PDF export")
+            source = artifact.manifest["source"]
+            if (Path(source["run_directory"]) != self.run_directory
+                    or source["manifest_sha256"] != self.review.workflow_manifest_sha256):
+                raise RuntimeError("Comparison source differs from the open atlas.")
             result = _ShapeSpaceComparisonResult(
                 comparison=artifact,
                 pdf_export=write_reference_shape_space_pdf(
@@ -1582,7 +1604,7 @@ class _ReferenceShapeSpaceComparisonWorker(QRunnable):
                     self.project_directory,
                 ),
             )
-        except (OSError, RuntimeError, TypeError, ValueError) as error:
+        except (KeyError, OSError, RuntimeError, TypeError, ValueError) as error:
             self.signals.failed.emit(str(error))
             return
         self.signals.succeeded.emit(result)
@@ -1855,7 +1877,7 @@ class DiffeoForgeWindow(QMainWindow):
         self._result_mesh_loader.loaded.connect(self._atlas_mesh_loaded)
         self._result_mesh_loader.failed.connect(self._atlas_mesh_load_failed)
         self._shape_space_comparison_worker: _ReferenceShapeSpaceComparisonWorker | None = None
-        self._shape_space_selected_method_ids: tuple[str, ...] = ()
+        self._retired_comparison_signals: set[_WorkerSignals] = set()
         self._shape_space_comparison_result: _ShapeSpaceComparisonResult | None = None
         self._close_after_shape_space_comparison = False
         self._worker: (
@@ -7360,10 +7382,9 @@ class DiffeoForgeWindow(QMainWindow):
         self._reference_preparation_status = None
         self._reference_run_request = None
         self._run_result = None
-        self._result_review = None
+        self._replace_result_review(None)
         self._parameter_project_form_binding = None
         self.active_parameter_project_label.hide()
-        self.method_results_panel.clear()
         self.result_card.hide()
         self._refresh_convergence_advice(None)
         self.run_live_optimizer_plot.clear()
@@ -8465,7 +8486,7 @@ class DiffeoForgeWindow(QMainWindow):
         self.review_early_atlas_button.hide()
         self._result = None
         self._run_result = None
-        self._result_review = None
+        self._replace_result_review(None)
         self._reference_readiness = None
         self._reference_run_request = request
         self.run_live_optimizer_plot.clear()
@@ -8647,6 +8668,45 @@ class DiffeoForgeWindow(QMainWindow):
                 return candidate
         raise RuntimeError("Could not locate the DiffeoForge project folder containing atlas.yaml")
 
+    def _replace_result_review(self, review: ModernResultReview | None) -> None:
+        """Retire the outgoing view's job even when reopening the same atlas."""
+        worker = self._shape_space_comparison_worker
+        if worker is not None:
+            worker.request_cancel()
+            self._retired_comparison_signals.add(worker.signals)
+            self._shape_space_comparison_worker = None
+        self._result_review = review
+        self._shape_space_comparison_result = None
+        self.cancel_shape_space_comparison_button.hide()
+        self.open_shape_space_pdf_button.hide()
+        self.open_shape_space_html_button.hide()
+        self.shape_space_comparison_progress.setRange(0, 1)
+        self.shape_space_comparison_progress.setValue(0)
+        self.shape_space_comparison_progress.setFormat("No comparison running")
+        self.shape_space_comparison_status_label.setToolTip("")
+        self.shape_space_comparison_details.clear()
+        self.shape_space_comparison_disclosure.hide()
+        if review is None:
+            self.method_results_panel.clear()
+            self.shape_space_comparison_card.hide()
+
+    def _finish_shape_space_comparison(self) -> bool:
+        # Every job owns a distinct signal object. Queued deliveries can outlive
+        # cancellation, including when a second job targets the same directory.
+        sender = self.sender()
+        worker = self._shape_space_comparison_worker
+        active = worker is not None and sender is worker.signals
+        if active:
+            self._shape_space_comparison_worker = None
+        else:
+            self._retired_comparison_signals.discard(sender)
+        if self._close_after_shape_space_comparison:
+            if not self._retired_comparison_signals and self._shape_space_comparison_worker is None:
+                self._close_after_shape_space_comparison = False
+                self.close()
+            return False
+        return active and worker.review is self._result_review
+
     @Slot()
     def _start_shape_space_comparison(self) -> None:
         if not self._ensure_results_released():
@@ -8657,6 +8717,7 @@ class DiffeoForgeWindow(QMainWindow):
             or review.engine_route != "deformetrica_reference"
             or review.pca_excluded_subjects
             or self._shape_space_comparison_worker is not None
+            or self._close_after_shape_space_comparison
         ):
             return
         subject_count = len(review.registration_qc)
@@ -8674,14 +8735,21 @@ class DiffeoForgeWindow(QMainWindow):
         dialog = _ShapeSpaceComparisonDialog(subject_count, self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
+        if (
+            review is not self._result_review
+            or self._shape_space_comparison_worker is not None
+            or self._close_after_shape_space_comparison
+            or not self._registration_results_released()
+        ):
+            return
         method_ids = dialog.method_ids
         try:
             project_directory = self._shape_space_project_directory(review.run_directory)
         except RuntimeError as error:
-            self._shape_space_comparison_failed(str(error))
+            self._show_shape_space_comparison_error(str(error))
             return
         worker = _ReferenceShapeSpaceComparisonWorker(
-            review.run_directory,
+            review,
             method_ids,
             project_directory,
         )
@@ -8689,8 +8757,10 @@ class DiffeoForgeWindow(QMainWindow):
         worker.signals.failed.connect(self._shape_space_comparison_failed)
         worker.signals.progress.connect(self._shape_space_comparison_progressed)
         self._shape_space_comparison_worker = worker
-        self._shape_space_selected_method_ids = method_ids
         self._shape_space_comparison_result = None
+        self.shape_space_comparison_details.clear()
+        self.shape_space_comparison_disclosure.hide()
+        self.shape_space_comparison_status_label.setToolTip("")
         self.open_shape_space_pdf_button.hide()
         self.open_shape_space_html_button.hide()
         self.create_shape_space_comparison_button.setEnabled(False)
@@ -8708,10 +8778,18 @@ class DiffeoForgeWindow(QMainWindow):
             "Computing only the selected ordinations from the completed momenta. The atlas "
             "is not being rerun or modified; registration QC remains available."
         )
-        self._thread_pool.start(worker)
+        try:
+            self._thread_pool.start(worker)
+        except RuntimeError as error:
+            self._shape_space_comparison_worker = None
+            self._show_shape_space_comparison_error(str(error))
 
     @Slot(object)
     def _shape_space_comparison_progressed(self, progress: object) -> None:
+        worker = self._shape_space_comparison_worker
+        if (worker is None or self.sender() is not worker.signals
+                or worker.review is not self._result_review or worker._cancel_requested.is_set()):
+            return
         if not isinstance(progress, dict):
             return
         try:
@@ -8726,7 +8804,7 @@ class DiffeoForgeWindow(QMainWindow):
             f"{completed} of {total}: {METHOD_LABELS.get(method_id, method_id)}"
         )
         lines = ["Per-method status:"]
-        for index, selected_id in enumerate(self._shape_space_selected_method_ids):
+        for index, selected_id in enumerate(worker.method_ids):
             marker = "✓ completed" if index < completed else "○ pending"
             lines.append(f"{marker} — {METHOD_LABELS[selected_id]}")
         self.shape_space_comparison_status_label.setObjectName("status")
@@ -8749,8 +8827,11 @@ class DiffeoForgeWindow(QMainWindow):
 
     @Slot(object)
     def _shape_space_comparison_succeeded(self, result: _ShapeSpaceComparisonResult) -> None:
-        self._shape_space_comparison_worker = None
-        self._shape_space_selected_method_ids = ()
+        if not self._finish_shape_space_comparison():
+            return
+        if not result.matches(self._result_review):
+            self._show_shape_space_comparison_error("Report source differs from the open atlas.")
+            return
         self._shape_space_comparison_result = result
         self.create_shape_space_comparison_button.setEnabled(self._registration_results_released())
         self.cancel_shape_space_comparison_button.hide()
@@ -8790,24 +8871,28 @@ class DiffeoForgeWindow(QMainWindow):
             self.shape_space_comparison_status_label.setStyleSheet("")
         if self._result_review is not None:
             self.method_results_panel.load(artifact, self._result_review)
-        if self._close_after_shape_space_comparison:
-            self._close_after_shape_space_comparison = False
-            self.close()
+
+    def _current_comparison_reports(self) -> _ShapeSpaceComparisonResult | None:
+        if not self._ensure_results_released():
+            return None
+        result = self._shape_space_comparison_result
+        if result is None:
+            return None
+        if result.matches(self._result_review):
+            return result
+        self._show_shape_space_comparison_error("The atlas source changed. Reopen the result.")
+        return None
 
     @Slot()
     def _open_shape_space_pdf_report(self) -> None:
-        if not self._ensure_results_released():
-            return
-        result = self._shape_space_comparison_result
+        result = self._current_comparison_reports()
         if result is None:
             return
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(result.pdf_export.pdf_path)))
 
     @Slot()
     def _open_shape_space_html_report(self) -> None:
-        if not self._ensure_results_released():
-            return
-        result = self._shape_space_comparison_result
+        result = self._current_comparison_reports()
         if result is None:
             return
         report_path = result.comparison.artifact_directory / REPORT_HTML
@@ -8823,10 +8908,15 @@ class DiffeoForgeWindow(QMainWindow):
 
     @Slot(str)
     def _shape_space_comparison_failed(self, message: str) -> None:
-        self._shape_space_comparison_worker = None
-        self._shape_space_selected_method_ids = ()
+        if self._finish_shape_space_comparison():
+            self._show_shape_space_comparison_error(message)
+
+    def _show_shape_space_comparison_error(self, message: str) -> None:
         self._shape_space_comparison_result = None
-        self.create_shape_space_comparison_button.setEnabled(True)
+        self.shape_space_comparison_status_label.setToolTip("")
+        self.shape_space_comparison_details.clear()
+        self.shape_space_comparison_disclosure.hide()
+        self.create_shape_space_comparison_button.setEnabled(self._registration_results_released())
         self.cancel_shape_space_comparison_button.hide()
         self.open_shape_space_pdf_button.hide()
         self.open_shape_space_html_button.hide()
@@ -8842,9 +8932,6 @@ class DiffeoForgeWindow(QMainWindow):
             f"Shape-space comparison stopped: {message} The completed atlas was not rerun "
             "or modified; any verified method caches remain available."
         )
-        if self._close_after_shape_space_comparison:
-            self._close_after_shape_space_comparison = False
-            self.close()
 
     @Slot()
     def _start_reference_pca_deformations(self) -> None:
@@ -9419,7 +9506,7 @@ class DiffeoForgeWindow(QMainWindow):
         self._reference_preparation_status = None
         self._reference_run_request = None
         self._run_result = None
-        self._result_review = None
+        self._replace_result_review(None)
         self._reference_calibration_study_directory = None
         self.template_preview_card.hide()
         self.reference_preparation_status_card.hide()
@@ -11207,7 +11294,7 @@ class DiffeoForgeWindow(QMainWindow):
         worker.signals.failed.connect(self._atlas_failed)
         worker.signals.cancel_failed.connect(self._atlas_cancel_failed)
         self._worker = worker
-        self._result_review = None
+        self._replace_result_review(None)
         self._refresh_convergence_advice(None)
         self.run_live_optimizer_plot.clear()
         self.run_live_optimizer_plot.show()
@@ -11712,7 +11799,7 @@ class DiffeoForgeWindow(QMainWindow):
             while previews.count():
                 previews.takeAt(0).widget().deleteLater()
             self.reference_pca_sd_previews.setProperty("media", None)
-        self._result_review = review
+        self._replace_result_review(review)
         if (review.engine_route == "deformetrica_reference"
                 and not review.pca_pending and not review.pca_excluded_subjects):
             self.method_results_panel.load_saved(review)
@@ -11931,11 +12018,6 @@ class DiffeoForgeWindow(QMainWindow):
         )
         reference_result = (review.engine_route == "deformetrica_reference"
                             and not review.pca_pending and not review.pca_excluded_subjects)
-        self._shape_space_comparison_result = None
-        self.open_shape_space_pdf_button.hide()
-        self.open_shape_space_html_button.hide()
-        self.shape_space_comparison_details.clear()
-        self.shape_space_comparison_disclosure.hide()
         self.shape_space_comparison_card.setVisible(reference_result)
         self.create_shape_space_comparison_button.setEnabled(reference_result)
         if reference_result:
@@ -11993,17 +12075,13 @@ class DiffeoForgeWindow(QMainWindow):
     def _completed_result_review_failed(self, message: str) -> None:
         notify(self, "Result review needs attention", "Open the results for details.", warning=True)
         self._worker = None
-        self._result_review = None
+        self._replace_result_review(None)
         self.open_validation_lab_button.setEnabled(False)
         self.create_scientific_report_button.setEnabled(False)
         self.create_publication_bundle_button.setEnabled(False)
         self.create_pca_metadata_button.setEnabled(False)
         self.compare_atlas_groups_button.setEnabled(False)
         self.create_shape_space_comparison_button.setEnabled(False)
-        self._shape_space_comparison_result = None
-        self.open_shape_space_pdf_button.hide()
-        self.open_shape_space_html_button.hide()
-        self.shape_space_comparison_card.hide()
         self._sync_reference_pca_deformation_action(None)
         visible_message = (
             f"Completed run could not be opened because full verification failed: {message}"
@@ -12673,13 +12751,15 @@ class DiffeoForgeWindow(QMainWindow):
         )
         self.result_qc_warning_label.setVisible(has_concerns)
         released = self._registration_results_released()
+        matches_snapshot = False
         try:
             finalized = load_finalized_registration_qc_review(review)
         except ModernResultReviewError as error:
             status = f"Finalized-review verification failed: {error}"
             status_style = "statusError"
         else:
-            if finalized is not None and dict(finalized.decisions) == current:
+            matches_snapshot = finalized is not None and dict(finalized.decisions) == current
+            if matches_snapshot:
                 status = (
                     "Finalized and bound to scientific reports; required review complete."
                     if released
@@ -12728,6 +12808,8 @@ class DiffeoForgeWindow(QMainWindow):
                 and len(review.registration_qc) - counts["fail"] < 2):
             eligible = False
             release_hint = "PCA needs at least two included specimens. The QC decisions are saved."
+        elif eligible and matches_snapshot and review.pca_pending and review.pca_blocked_reason:
+            release_hint = review.pca_blocked_reason
         self.result_qc_finalize_button.setText(
             "Finish review && compute PCA"
             if review.registration_manifest_path is not None
@@ -13155,7 +13237,9 @@ class DiffeoForgeWindow(QMainWindow):
             self.result_pca_scree_plot.hide()
             self.result_pc1_pc2_plot.hide()
             self.result_pc2_pc3_plot.hide()
-            self.result_pca_scree_plot_status.setText("PCA is awaiting visual review.")
+            self.result_pca_scree_plot_status.setText(
+                review.pca_blocked_reason or "PCA is awaiting visual review."
+            )
             return
         scree = verify_result_artifact(review, "pca-scree")
         self.result_pca_scree_plot.load(str(scree))
@@ -13208,7 +13292,7 @@ class DiffeoForgeWindow(QMainWindow):
     def _result_review_failed(self, message: str) -> None:
         notify(self, "Result review needs attention", "Open the results for details.", warning=True)
         self._worker = None
-        self._result_review = None
+        self._replace_result_review(None)
         self.open_validation_lab_button.setEnabled(False)
         self.create_scientific_report_button.setEnabled(False)
         self.create_publication_bundle_button.setEnabled(False)
@@ -13531,7 +13615,7 @@ class DiffeoForgeWindow(QMainWindow):
         self._reference_preparation_status = None
         self._reference_run_request = None
         self._run_result = None
-        self._result_review = None
+        self._replace_result_review(None)
         self.result_card.hide()
         self.template_preview_card.hide()
         self.reference_preparation_status_card.hide()
@@ -13658,7 +13742,7 @@ class DiffeoForgeWindow(QMainWindow):
                 )
             event.ignore()
             return
-        if self._shape_space_comparison_worker is not None:
+        if self._shape_space_comparison_worker is not None or self._retired_comparison_signals:
             self._close_after_shape_space_comparison = True
             self._cancel_shape_space_comparison()
             self.shape_space_comparison_status_label.setText(

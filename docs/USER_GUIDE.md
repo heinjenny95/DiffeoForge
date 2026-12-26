@@ -51,11 +51,19 @@ previous preview. See [alignment contracts](PROCRUSTES_ALIGNMENT.md).
 
 ## Test the pilot
 
-The practical goal is captured important projections and the right overall shape;
-small surface differences can remain. Newly prepared guarded regional fits offer
-an [intermediate review after ten active minutes](PILOT_INTERMEDIATE_REVIEW.md).
-Allow another ten minutes in the same optimizer, or finish fitting and let the
-normal export/QC complete. This does not silently change existing prepared studies.
+Look for the right overall shape and the projections that matter for your
+study. Small surface differences can remain.
+
+When an adaptive correction pauses after the first trial, open **Inspect fit**.
+If the same areas still need work, choose **Continue with the same areas**.
+The next trial starts without requiring a rating. Check the starting test
+shown beside the button. The search can try different settings from an
+earlier fit and run further trials within its original budget.
+
+Choose **Edit areas** to change the marks or **Suitable fit** to approve
+the fit under review. Closing the window starts no work. See
+[correction areas and review](BOUNDED_ADAPTIVE_CORRECTION.md) for the
+distinction between the original search and a new correction.
 
 Compare methods and contrasting forms before using settings for the cohort.
 Matching settled previews suffice for approving, rejecting and comparing pilot
@@ -86,6 +94,12 @@ IDs, presets and numerical calculations are unchanged.
 
 These views do not establish groups, causation or good registration. Read the
 [complete method contract](REFERENCE_PCA.md).
+
+Opening another atlas or leaving the project requests cancellation of its
+running method comparison. The current numerical step can finish safely.
+Completed method caches remain available in the original run. The new view
+only accepts progress, results and report links for its own comparison.
+Closing the application waits for pending comparisons to stop.
 
 ## Explore and export
 

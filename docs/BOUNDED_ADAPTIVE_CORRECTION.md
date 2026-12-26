@@ -1,5 +1,20 @@
 # Bounded adaptive correction
 
+## Continue from the first review in dev293
+
+When the first trial pauses, **Inspect fit** shows the original area count,
+the starting test for the next trial and its iteration cap. **Continue with
+the same areas** starts the next comparison directly. Later trials can
+follow automatically within the remaining search budget. The displayed
+fit stays available. This action records no rating or approval.
+
+Use **Edit areas** to revise the marks. A changed set of areas belongs to
+a separate correction. If you have unsaved edits, you can return to them
+before deciding whether to discard them and use the original areas.
+**Suitable fit** remains a separate decision about the displayed result.
+Closing the review or pressing Escape leaves the search paused.
+The pilot window also retains **Continue adaptive search**.
+
 ## Edited areas at the first review in dev291
 
 The original areas define every comparison in a search. A later review may

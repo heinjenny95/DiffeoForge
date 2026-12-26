@@ -11,6 +11,8 @@ from pathlib import Path
 
 from diffeoforge import __version__
 from diffeoforge.atlas_comparison import (
+    LEGACY_ATLAS_COMPARISON_VERSION,
+    SURFACE_ATLAS_COMPARISON_VERSION,
     verify_atlas_comparison,
     write_atlas_comparison,
 )
@@ -408,7 +410,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help=(
             "New immutable comparison directory (default: "
-            "a selection-specific RUN/analysis/reference-shape-space-comparison-v0.4 path)."
+            "a selection-specific RUN/analysis/reference-shape-space-comparison-v0.4 path "
+            "with a -kN suffix for a non-default effective export limit)."
         ),
     )
     reference_shape_space_parser.add_argument(
@@ -3177,12 +3180,20 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "atlas-compare-verify":
         try:
-            verify_atlas_comparison(args.comparison_directory)
+            report = verify_atlas_comparison(args.comparison_directory)
         except (ConfigurationError, OSError, RuntimeError, TypeError, ValueError) as error:
             print(f"ERROR: {error}", file=sys.stderr)
             return 2
         print(f"Atlas comparison verified: {args.comparison_directory.resolve()}")
         print("Both source runs and every comparison field were exactly recomputed.")
+        if report["comparison_version"] in (
+            LEGACY_ATLAS_COMPARISON_VERSION, SURFACE_ATLAS_COMPARISON_VERSION,
+        ):
+            print(
+                f"Legacy v{report['comparison_version']} comparison. "
+                "Regenerate in a new directory before interpreting "
+                "residual differences, tie counts or template distances."
+            )
         return 0
 
     if args.command == "compare-reference":

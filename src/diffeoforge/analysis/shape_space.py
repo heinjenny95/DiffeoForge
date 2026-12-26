@@ -22,7 +22,12 @@ from diffeoforge._atlas_distance_metric import (
     _squared_distances_from_gram,
     gaussian_control_point_kernel,
 )
-from diffeoforge.analysis.pca import PCAMetricIdentity, PCAResult, principal_component_analysis
+from diffeoforge.analysis.pca import (
+    PCAMetricIdentity,
+    PCAResult,
+    PCAUnavailableError,
+    principal_component_analysis,
+)
 
 LDDMM_KERNEL_CONVENTION = "exp(-squared_distance / width^2) tensor I3"
 LDDMM_METRIC_PCA_METHOD = "LDDMM deformation-kernel metric tangent PCA"
@@ -41,6 +46,11 @@ def _ordered_sha256(values: np.ndarray) -> str:
 
 def _lddmm_metric_identity(controls: np.ndarray, width: float) -> PCAMetricIdentity:
     return PCAMetricIdentity(LDDMM_KERNEL_CONVENTION, _ordered_sha256(controls), width)
+
+
+def _momenta_pca_dimension_limit(subject_count: int, control_point_count: int) -> int:
+    """Upper bound for centered linear PCA of three-axis momenta, before metric rank."""
+    return min(subject_count - 1, 3 * control_point_count)
 
 
 def _component_count(value: int | None, maximum: int) -> int:
@@ -165,7 +175,7 @@ def _check_lddmm_memory(
         # Simultaneous parsed and recomputed CSVs, labels and the original fit.
         estimated += 512 * features + 224 * retained * (features + samples)
     if estimated > _PCA_MEMORY_LIMIT_BYTES:
-        raise ValueError(
+        raise PCAUnavailableError(
             f"LDDMM PCA for {samples} samples and {points} control points has an "
             f"estimated peak of {math.ceil(estimated / 2**20)} MiB, exceeding the "
             f"{_PCA_MEMORY_LIMIT_BYTES / 2**20:g} MiB memory limit"
@@ -180,7 +190,7 @@ def _checked_fields(
     if isinstance(momenta, np.ndarray) and momenta.ndim == 3 and momenta.shape[2] == 3:
         samples, points, _ = momenta.shape
         if samples >= 2 and points > 0:
-            maximum = min(samples - 1, 3 * points)
+            maximum = _momenta_pca_dimension_limit(samples, points)
             retained = 0 if distances else _component_count(n_components, maximum)
             _check_lddmm_memory(samples, points, retained, legacy=legacy)
     return _momenta_and_controls(momenta, controls)

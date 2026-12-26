@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from diffeoforge.desktop import pilot_same_areas
 from diffeoforge.desktop.activity import ActivityPool
 from diffeoforge.desktop.calibration_comparison_widget import (
     CalibrationComparisonCanvas3D,
@@ -1826,6 +1827,8 @@ class _CalibrationCandidateViewerDialog(_FullscreenPilotDialog):
                     "Select the starting fit in the comparison or hide the comparison."
                     if wrong_pair else self._correction_warning_text)
         self.mark_region_button.setEnabled(current_seen)
+        if hasattr(self, "continue_areas_button"):
+            self.continue_areas_button.setEnabled(current_seen)
         if self._review_prepared_seed:
             # The successor already has sealed search areas. This review can
             # change the visual decision, never the prepared correction.
@@ -5835,6 +5838,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                     normalized_candidate_subject_fit(snapshot, current),
                     alternatives(snapshot, current.candidate_id, context),
                     context,
+                    pilot_same_areas.prepare(snapshot, bounded, context)
+                    if interactive_reference is None else None,
                 )
 
         key = ((root, candidate, interactive_reference) if interactive_reference is not None
@@ -6265,7 +6270,14 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 # settle and its inspection scope be recorded before loading the editor.
                 dialog.canvas.fullResolutionReadyChanged.connect(
                     dialog._mark_when_presented, Qt.ConnectionType.QueuedConnection)
+            offer = (prepared[5] if key[0] == self.study_directory and len(key) == 2
+                     and len(prepared) >= 6 else None)
+            scope = pilot_same_areas.show(self, dialog, key, offer) if offer else None
             dialog.exec()
+            if scope is not None and dialog.result() == pilot_same_areas.CONTINUE_SEARCH:
+                if pilot_same_areas.available(self, scope, key, offer):
+                    self._start_pilot(adaptive=False, adaptive_continuation=offer.token)
+                return
             if key[0] == "guided-saved" and len(prepared) >= 6 and prepared[5]:
                 if key[1] == self.study_directory and not self._view_closed:
                     selector = self.content.findChild(

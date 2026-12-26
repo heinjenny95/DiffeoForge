@@ -1,5 +1,25 @@
 # Development continuity
 
+## dev293 — continue a correction from the fit review
+
+The first paused adaptive trial offers **Continue with the same areas**
+in **Inspect fit**. The next comparison uses the verified starting field,
+original areas and remaining budget. Editing regions, recording feedback
+and approving a fit remain separate choices. See the
+[review workflow](BOUNDED_ADAPTIVE_CORRECTION.md).
+
+This build integrates the scientific review through cd82174. Atlas
+comparison format 0.3 distinguishes measurement protocols, cohorts and
+units and counts paired ties once. Earlier reports retain their original
+verification rules. CSV exports preserve signed numbers and consistent
+label ordering. Shooting endpoints are checked against the selected PCA.
+Method comparisons respect rank and component limits and stay bound to
+the active project. Verified visual QC remains accessible if a new PCA
+cannot be computed because of memory or insufficient variance.
+
+Existing scientific results are preserved. Independent first-use,
+platform and scientific acceptance remain open.
+
 ## dev292 — pilot editing, project checks and mesh previews
 
 The pilot checks red brushes against both surfaces during editing. Back

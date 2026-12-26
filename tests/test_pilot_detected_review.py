@@ -28,15 +28,16 @@ def review(tmp_path, monkeypatch):
     target = "specimen.vtk"
     pair = CalibrationQcPair("subject", target, tmp_path / target, tmp_path / "fit.vtk",
                              True, "0" * 64, "0" * 64)
-    candidate = SimpleNamespace(candidate_id="guided-varifold", run_directory=tmp_path,
-                                status="completed", metrics={"invalid_face_count": 0})
+    candidate = SimpleNamespace(candidate_id="guided-varifold", label="Varifold",
+                                run_directory=tmp_path, status="completed",
+                                metrics={"invalid_face_count": 0})
     seed = _mesh(n=20)
     brush = patch(pair.original_sha256, version=pilot_regions.EDIT_VERSION,
                   center=[0.25, 0.5, 0.0], radius=0.15, purpose="problem")
     brush["reconstruction"] = bind(brush, seed)
     source = dict(version=pilot_auto_correction.VERSION, source_sha256=pair.original_sha256,
                   marks_sha256=digest([brush]), reconstruction_sha256=seed.sha256)
-    info = dict(target=target, strategy=dict(automatic_regions=source),
+    info = dict(target=target, screen_trials_spent=3, strategy=dict(automatic_regions=source),
                 feedback=dict(target=target, regions=[brush]))
     return app, candidate, pair, info
 
@@ -57,7 +58,7 @@ def test_real_review_uses_snapshot_and_keeps_the_manual_editor_separate(
     manual = {pair.label: [patch(pair.original_sha256, center=[0.6, 0.5, 0.0])]}
     snapshot = SimpleNamespace(
         attachment_comparison={"guided": info}, visual_review_notes={}, feature_observations={},
-        visual_display_scopes={}, problem_regions={})
+        visual_display_scopes={}, problem_regions={}, candidates=(candidate,))
     window = QWidget()
     window._view_closed = window._review_saving = False
     window.study_directory = tmp_path

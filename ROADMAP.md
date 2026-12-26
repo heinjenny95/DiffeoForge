@@ -1,5 +1,11 @@
 # Roadmap
 
+## Continue an adaptive search from the first fit review (26 December 2026)
+
+- [x] Show **Continue with the same areas** in the current paused review.
+  Identify the next starting test and trial cap. Keep approval and changes
+  to the areas separate. The independent first-use check below stays open.
+
 ## Compare pilot feedback under a shared objective (16 December 2026)
 
 - [x] Offer an explicitly matched local correction for red brushes on

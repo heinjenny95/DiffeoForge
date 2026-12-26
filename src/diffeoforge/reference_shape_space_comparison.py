@@ -22,6 +22,7 @@ import numpy as np
 
 from diffeoforge.analysis.pca import momenta_pca
 from diffeoforge.analysis.shape_space import (
+    _momenta_pca_dimension_limit,
     diffusion_map_from_squared_distances,
     isomap_from_squared_distances,
     lddmm_metric_momenta_pca,
@@ -33,7 +34,11 @@ from diffeoforge.analysis.shape_space import (
 from diffeoforge.atomic_io import write_text_safely
 from diffeoforge.config import ConfigurationError
 from diffeoforge.mesh import sha256_file
-from diffeoforge.reference_pca import ReferenceMomentaInput, load_reference_momenta
+from diffeoforge.reference_pca import (
+    REFERENCE_PCA_METHOD_IDS,
+    ReferenceMomentaInput,
+    load_reference_momenta,
+)
 from diffeoforge.reference_shape_space_visualization import (
     agreement_heatmap_svg,
     default_profile_svg,
@@ -46,7 +51,9 @@ LEGACY_COMPARISON_VERSION = "0.1"
 FULL_COMPARISON_VERSION = "0.2"
 SELECTION_COMPARISON_VERSION = "0.3"
 COMPARISON_VERSION = "0.4"
-METHOD_CACHE_VERSION = "0.3"
+LEGACY_METHOD_CACHE_VERSION = "0.3"
+METHOD_CACHE_VERSION = "0.4"
+DEFAULT_EXPORTED_COMPONENTS = 10
 SUPPORTED_COMPARISON_VERSIONS = (
     LEGACY_COMPARISON_VERSION,
     FULL_COMPARISON_VERSION,
@@ -77,7 +84,8 @@ V04_DOCUMENT_NAMES = (
     REPORT_HTML,
 )
 DEFAULT_COMPARISON_DIRECTORY = Path("analysis") / "reference-shape-space-comparison-v0.4"
-CACHE_DIRECTORY = Path("analysis") / "reference-shape-space-method-cache-v0.3"
+LEGACY_CACHE_DIRECTORY = Path("analysis") / "reference-shape-space-method-cache-v0.3"
+CACHE_DIRECTORY = Path("analysis") / f"reference-shape-space-method-cache-v{METHOD_CACHE_VERSION}"
 DEFAULT_METHOD_ID = "lddmm_deformation_kernel_pca"
 TANGENT_PCOA_METHOD_ID = "lddmm_tangent_pcoa"
 METHOD_IDS = (
@@ -258,6 +266,13 @@ def comparison_directory_for_methods(
     return Path("analysis") / f"reference-shape-space-comparison-v0.4-{fingerprint}"
 
 
+def _export_suffix(exported_components: int, full_components: int) -> str:
+    """Keep the original default paths while separating smaller or larger exports."""
+    if exported_components == min(DEFAULT_EXPORTED_COMPONENTS, full_components):
+        return ""
+    return f"-k{exported_components}"
+
+
 def _canonical_json(value: object) -> str:
     return (
         json.dumps(
@@ -310,8 +325,23 @@ def _source_record(inputs: ReferenceMomentaInput) -> dict[str, object]:
     }
 
 
-def _method_cache_directory(inputs: ReferenceMomentaInput, method_id: str) -> Path:
-    return inputs.run_directory / CACHE_DIRECTORY / method_id
+def _method_cache_directory(
+    inputs: ReferenceMomentaInput,
+    method_id: str,
+    *,
+    exported_components: int,
+    cache_version: str = METHOD_CACHE_VERSION,
+) -> Path:
+    if cache_version == LEGACY_METHOD_CACHE_VERSION:
+        return inputs.run_directory / LEGACY_CACHE_DIRECTORY / method_id
+    if cache_version != METHOD_CACHE_VERSION:
+        raise ReferenceShapeSpaceComparisonError("Unsupported comparison method cache version")
+    # The manifest binds the deformation parameters and the inventory binds the
+    # input arrays. The directory key only selects a candidate for full verification.
+    source = _canonical_json(dict(inputs.source_hashes))
+    fingerprint = hashlib.sha256(source.encode("utf-8")).hexdigest()[:20]
+    key = f"{method_id}-k{exported_components}-{fingerprint}"
+    return inputs.run_directory / CACHE_DIRECTORY / key
 
 
 def _read_method_cache(
@@ -319,15 +349,21 @@ def _read_method_cache(
     method_id: str,
     *,
     exported_components: int,
+    cache_version: str = METHOD_CACHE_VERSION,
 ) -> tuple[dict[str, object], np.ndarray] | None:
-    root = _method_cache_directory(inputs, method_id)
+    root = _method_cache_directory(
+        inputs, method_id, exported_components=exported_components, cache_version=cache_version
+    )
+    if root.is_symlink() or root.parent.is_symlink():
+        raise ReferenceShapeSpaceComparisonError(
+            f"Cached shape-space method has an invalid inventory: {method_id}"
+        )
     if not root.exists():
         return None
     document_path = root / "method.json"
     sidecar_path = root / "method.sha256"
     if (
         not root.is_dir()
-        or root.is_symlink()
         or {path.name for path in root.iterdir()} != {"method.json", "method.sha256"}
         or any(path.is_symlink() for path in root.iterdir())
     ):
@@ -361,9 +397,10 @@ def _read_method_cache(
             f"Cached shape-space method fields differ: {method_id}"
         )
     if (
-        value["cache_version"] != METHOD_CACHE_VERSION
+        value["cache_version"] != cache_version
         or value["source"] != _source_record(inputs)
         or value["method_id"] != method_id
+        or type(value["exported_score_dimensions"]) is not int
         or value["exported_score_dimensions"] != exported_components
         or not isinstance(value["method"], dict)
     ):
@@ -381,6 +418,7 @@ def _read_method_cache(
         method,
         method_id=method_id,
         subject_count=inputs.subject_count,
+        control_point_count=inputs.control_point_count,
         deformation_kernel_width=_deformation_kernel_width(inputs),
     )
     _validate_cached_score_shape(
@@ -420,6 +458,7 @@ def _write_method_cache(
         method,
         method_id=method_id,
         subject_count=inputs.subject_count,
+        control_point_count=inputs.control_point_count,
         deformation_kernel_width=_deformation_kernel_width(inputs),
     )
     _validate_cached_score_shape(
@@ -428,16 +467,20 @@ def _write_method_cache(
         subject_count=inputs.subject_count,
         exported_components=exported_components,
     )
-    target = _method_cache_directory(inputs, method_id)
+    target = _method_cache_directory(inputs, method_id, exported_components=exported_components)
+
+    def verify_published() -> None:
+        cached = _read_method_cache(inputs, method_id, exported_components=exported_components)
+        if cached is None or cached[0] != method or not np.array_equal(cached[1], scores):
+            raise ReferenceShapeSpaceComparisonError(
+                f"Published method cache differs from computed method: {method_id}"
+            )
+
     if target.exists():
-        _read_method_cache(
-            inputs,
-            method_id,
-            exported_components=exported_components,
-        )
+        verify_published()
         return
     target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.parent / f".{target.name}.tmp-{uuid.uuid4().hex}"
+    temporary = target.parent / f".tmp-{uuid.uuid4().hex}"
     temporary.mkdir()
     try:
         value = {
@@ -458,16 +501,16 @@ def _write_method_cache(
             sha256_file(temporary / "method.json") + "\n",
             overwrite=False,
         )
-        publish_directory_exclusive(temporary, target)
-        _read_method_cache(
-            inputs,
-            method_id,
-            exported_components=exported_components,
-        )
-    except Exception:
+        try:
+            publish_directory_exclusive(temporary, target)
+        except ConfigurationError:
+            # Another writer can win between lookup and atomic publication.
+            if not target.exists():
+                raise
+        verify_published()
+    finally:
         if temporary.exists() and temporary.parent == target.parent:
             shutil.rmtree(temporary)
-        raise
 
 
 def _squared_distances(values: np.ndarray) -> np.ndarray:
@@ -942,6 +985,7 @@ def _validate_method_document(
     *,
     method_id: str,
     subject_count: int,
+    control_point_count: int,
     deformation_kernel_width: float,
 ) -> None:
     required = {
@@ -969,11 +1013,16 @@ def _validate_method_document(
             f"Shape-space method identity differs: {method_id}"
         )
     available = method.get("available_dimensions")
+    maximum = (
+        _momenta_pca_dimension_limit(subject_count, control_point_count)
+        if method_id in REFERENCE_PCA_METHOD_IDS
+        else subject_count - 1
+    )
     if (
         isinstance(available, bool)
         or not isinstance(available, int)
         or available < 1
-        or available > subject_count - 1
+        or available > maximum
     ):
         raise ReferenceShapeSpaceComparisonError(
             f"Shape-space method dimension is invalid: {method_id}"
@@ -1133,14 +1182,12 @@ def _comparison_decision(
     methods: list[dict[str, object]],
     selected: tuple[str, ...],
     *,
-    full_components: int,
     metric_reconstruction_verified: bool,
 ) -> dict[str, object]:
     validated = False
     if DEFAULT_METHOD_ID in selected and TANGENT_PCOA_METHOD_ID in selected:
-        full_metric = next(item for item in methods if item["method_id"] == DEFAULT_METHOD_ID)[
-            "evaluations"
-        ][str(full_components)]
+        metric_method = next(item for item in methods if item["method_id"] == DEFAULT_METHOD_ID)
+        full_metric = metric_method["evaluations"][str(metric_method["available_dimensions"])]
         pcoa_method = next(item for item in methods if item["method_id"] == TANGENT_PCOA_METHOD_ID)
         pcoa_full = pcoa_method["evaluations"][str(pcoa_method["available_dimensions"])]
         validated = bool(
@@ -1202,7 +1249,6 @@ def _finalize_comparison_payload(
     decision = _comparison_decision(
         methods,
         selected,
-        full_components=full_components,
         metric_reconstruction_verified=metric_reconstruction_verified,
     )
     manifest: dict[str, object] = {
@@ -1214,6 +1260,11 @@ def _finalize_comparison_payload(
             "deformation_kernel_width": deformation_kernel_width,
             "full_dimensions": full_components,
             "exported_score_dimensions": exported_components,
+            **(
+                {"method_cache_version": METHOD_CACHE_VERSION}
+                if artifact_version == COMPARISON_VERSION
+                else {}
+            ),
             "outlier_definition": f"top {outlier_count} mean squared tangent distances",
         },
         **(
@@ -1271,6 +1322,9 @@ def _finalize_comparison_payload(
         ),
     }
     if artifact_version == COMPARISON_VERSION:
+        # Match the row-major layout read from CSV and cache. Otherwise BLAS
+        # roundoff can change which tied method pair ranks first on verification.
+        scores = {key: np.ascontiguousarray(values) for key, values in scores.items()}
         manifest["agreement_analysis"] = _agreement_analysis(
             scores,
             selected,
@@ -1336,6 +1390,7 @@ def _comparison_payload(
             document,
             method_id=method_id,
             subject_count=count,
+            control_point_count=inputs.control_point_count,
             deformation_kernel_width=width,
         )
         _validate_cached_score_shape(
@@ -1383,11 +1438,12 @@ def _comparison_payload(
         controls,
         deformation_kernel_width=width,
     )
+    # Fit the full available metric space even for a small export. Coincident
+    # controls can reduce its rank below the linear feature bound.
     metric_pca = lddmm_metric_momenta_pca(
         momenta,
         controls,
         deformation_kernel_width=width,
-        n_components=full_components,
         subject_labels=labels,
     )
     check_cancel()
@@ -1446,7 +1502,7 @@ def _comparison_payload(
         if not restore_cached("cartesian_momenta_pca"):
             cartesian = momenta_pca(
                 momenta,
-                n_components=full_components,
+                n_components=_momenta_pca_dimension_limit(count, inputs.control_point_count),
                 subject_labels=labels,
             )
             scores["cartesian_momenta_pca"] = cartesian.scores[:, :exported]
@@ -2102,13 +2158,21 @@ def _verify_selection_structure_and_documents(
         raise ReferenceShapeSpaceComparisonError("Comparison exported score dimension is invalid")
     outlier_count = max(3, int(math.ceil(0.10 * inputs.subject_count)))
     width = _deformation_kernel_width(inputs)
-    if analysis != {
+    # Historical 0.3 and 0.4 comparisons only used the unpartitioned 0.3
+    # cache. Never fall back to another layout when a bound entry is missing.
+    cache_version = LEGACY_METHOD_CACHE_VERSION
+    if manifest["artifact_version"] == COMPARISON_VERSION and "method_cache_version" in analysis:
+        cache_version = METHOD_CACHE_VERSION
+    expected_analysis = {
         "target_geometry": "LDDMM initial-momenta tangent metric K(q,q) tensor I3",
         "deformation_kernel_width": width,
         "full_dimensions": full_components,
         "exported_score_dimensions": exported,
         "outlier_definition": f"top {outlier_count} mean squared tangent distances",
-    }:
+    }
+    if cache_version == METHOD_CACHE_VERSION:
+        expected_analysis["method_cache_version"] = cache_version
+    if analysis != expected_analysis:
         raise ReferenceShapeSpaceComparisonError("Comparison analysis record differs")
 
     methods = manifest.get("methods")
@@ -2124,6 +2188,7 @@ def _verify_selection_structure_and_documents(
             method,
             method_id=method_id,
             subject_count=inputs.subject_count,
+            control_point_count=inputs.control_point_count,
             deformation_kernel_width=width,
         )
 
@@ -2159,7 +2224,6 @@ def _verify_selection_structure_and_documents(
     expected_decision = _comparison_decision(
         methods,
         method_ids,
-        full_components=full_components,
         metric_reconstruction_verified=True,
     )
     if manifest.get("default_decision") != expected_decision:
@@ -2179,6 +2243,7 @@ def _verify_selection_structure_and_documents(
             inputs,
             method_id,
             exported_components=exported,
+            cache_version=cache_version,
         )
         if cached is None:
             raise ReferenceShapeSpaceComparisonError(
@@ -2294,7 +2359,7 @@ def write_reference_shape_space_comparison(
     run_directory: Path | str,
     destination: Path | str | None = None,
     *,
-    maximum_exported_components: int = 10,
+    maximum_exported_components: int = DEFAULT_EXPORTED_COMPONENTS,
     created_at: str | None = None,
     method_ids: tuple[str, ...] | list[str] | None = None,
     progress_callback: Callable[[str, int, int], None] | None = None,
@@ -2312,11 +2377,13 @@ def write_reference_shape_space_comparison(
         )
     inputs = load_reference_momenta(run_directory)
     normalized_methods = normalize_method_ids(method_ids)
-    target = (
-        inputs.run_directory / comparison_directory_for_methods(normalized_methods)
-        if destination is None
-        else Path(destination).expanduser().resolve()
-    )
+    full_components = inputs.subject_count - 1
+    exported_components = min(int(maximum_exported_components), full_components)
+    if destination is None:
+        target = inputs.run_directory / comparison_directory_for_methods(normalized_methods)
+        target = target.with_name(target.name + _export_suffix(exported_components, full_components))
+    else:
+        target = Path(destination).expanduser().resolve()
     if target.exists():
         raise FileExistsError(f"Shape-space comparison destination already exists: {target}")
     timestamp = created_at or datetime.now(UTC).isoformat(timespec="seconds")
@@ -2328,10 +2395,6 @@ def write_reference_shape_space_comparison(
         ) from error
     if parsed.tzinfo is None:
         raise ReferenceShapeSpaceComparisonError("created_at must include a timezone offset")
-    exported_components = min(
-        int(maximum_exported_components),
-        inputs.subject_count - 1,
-    )
     cached_methods = {
         method_id: cached
         for method_id in normalized_methods

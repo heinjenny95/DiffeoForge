@@ -157,9 +157,13 @@ def _run_source(run, inputs: ReferenceMomentaInput, atlas: Path, atlas_record) -
     }
 
 
-def compare_ordered_atlas_templates(first: Path, second: Path) -> dict[str, float]:
+def compare_ordered_atlas_templates(
+    first: Path, second: Path, *, second_to_first_factor: float = 1.0,
+) -> dict[str, float]:
     """Compare corresponding vertices of two verified same-topology atlas templates."""
 
+    if not math.isfinite(second_to_first_factor) or second_to_first_factor <= 0:
+        raise ValueError("Template coordinate conversion must be finite and positive")
     left = read_vtk_polydata(first)
     right = read_vtk_polydata(second)
     if left.triangles != right.triangles or len(left.vertices) != len(right.vertices):
@@ -169,7 +173,7 @@ def compare_ordered_atlas_templates(first: Path, second: Path) -> dict[str, floa
         )
     displacement = np.linalg.norm(
         np.asarray(left.vertices, dtype=np.float64)
-        - np.asarray(right.vertices, dtype=np.float64),
+        - np.asarray(right.vertices, dtype=np.float64) * second_to_first_factor,
         axis=1,
     )
     return {

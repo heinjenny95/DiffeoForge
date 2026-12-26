@@ -1,9 +1,15 @@
 from __future__ import annotations
 
+import csv
+import os
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import numpy as np
 import pytest
+from test_reference_pca import _completed_reference_run
 
 import diffeoforge.pca_metadata as metadata_module
 from diffeoforge.analysis.pca import principal_component_analysis
@@ -13,6 +19,7 @@ from diffeoforge.pca_metadata import (
     verify_pca_metadata_analysis,
     write_pca_metadata_analysis,
 )
+from diffeoforge.reference_pca import verify_reference_pca_bundle, write_reference_pca_bundle
 
 
 def _source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -93,6 +100,230 @@ def test_metadata_requires_exact_subject_identity(
 
     with pytest.raises(PCAMetadataError, match="exactly match"):
         write_pca_metadata_analysis(bundle, source, tmp_path / "analysis")
+
+
+def _read_table(directory: Path, name: str) -> list[dict[str, str]]:
+    with (directory / name).open(encoding="utf-8", newline="") as stream:
+        return list(csv.DictReader(stream))
+
+
+def test_metadata_category_order_survives_independent_processes(tmp_path: Path) -> None:
+    run = _completed_reference_run(tmp_path, three_components=True)
+    bundle = write_reference_pca_bundle(run, pca_components=2)
+    labels = verify_reference_pca_bundle(bundle).pca.sample_labels
+    expected = {
+        "letter": ["A", "a", "B"],
+        "category": ["GROUP", "Group"],
+        "street": ["STRASSE", "Straße"],
+        "fruit": ["Äpfel", "äpfel"],
+    }
+    source = tmp_path / "source.csv"
+    rows = [
+        (label, *(values[-1 - i % len(values)] for values in expected.values()))
+        for i, label in enumerate(labels)
+    ]
+
+    def write_rows(records):
+        with source.open("w", encoding="utf-8", newline="") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(("subject", *expected))
+            writer.writerows(records)
+
+    write_rows(rows)
+    script = """
+import sys
+from diffeoforge.pca_metadata import write_pca_metadata_analysis, verify_pca_metadata_analysis
+bundle, source, target, original = sys.argv[1:]
+if original:
+    verify_pca_metadata_analysis(original)
+write_pca_metadata_analysis(bundle, source, target, created_at="2026-09-01T10:00:00+00:00")
+"""
+    original = tmp_path / "seed-1"
+    for seed in ("1", "4", "43"):
+        target = tmp_path / f"seed-{seed}"
+        subprocess.run(
+            [sys.executable, "-c", script, bundle, source, target, original if seed != "1" else ""],
+            env={**os.environ, "PYTHONHASHSEED": seed},
+            check=True,
+        )
+        if target != original:
+            assert _metadata_bytes(target) == _metadata_bytes(original)
+
+    artifact = verify_pca_metadata_analysis(original)
+    summaries = artifact.manifest["analysis"]["categorical_group_summaries"]
+    groups = _read_table(original, metadata_module.PCA_METADATA_GROUPS)
+    for column, categories in expected.items():
+        assert [row["group"] for row in summaries if row["variable"] == column] == categories
+        assert [
+            row["group"] for row in groups
+            if row["variable"] == column and row["component"] == "1"
+        ] == categories
+        plot = original / "plots" / f"{metadata_module._slug(column)}.svg"
+        legend = ET.parse(plot).findall(".//{*}g/{*}text")
+        assert [node.text for node in legend] == categories
+
+    # Reordering the CSV changes its bound digest, but not the joined data or figures.
+    write_rows(reversed(rows))
+    reordered = tmp_path / "reordered"
+    other = write_pca_metadata_analysis(bundle, source, reordered)
+    original_digest = artifact.manifest["metadata_source"]["sha256"]
+    assert other.manifest["metadata_source"]["sha256"] != original_digest
+    assert other.manifest["analysis"]["categorical_group_summaries"] == summaries
+    for name, content in _metadata_bytes(original).items():
+        if name.endswith((".csv", ".svg", ".html")):
+            assert (reordered / name).read_bytes() == content
+
+
+def _metadata_bytes(root: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in root.rglob("*") if path.is_file()
+    }
+
+
+@pytest.mark.parametrize("version", ["0.1", "0.2", "0.3"])
+def test_metadata_only_archived_versions_can_replay_casefold_ties(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: str
+) -> None:
+    labels, bundle = _source(tmp_path, monkeypatch)
+    source = tmp_path / "source.csv"
+    source.write_text(
+        "subject,group\n" + "".join(
+            f"{label},{group}\n"
+            for label, group in zip(labels, ["a", "A", "B"] * 2, strict=True)
+        ),
+        encoding="utf-8",
+    )
+    target = tmp_path / "archive"
+    with monkeypatch.context() as old:
+        # Reproduce a historical writer that encountered lowercase 'a' before 'A'.
+        old.setattr(metadata_module, "PCA_METADATA_VERSION", version)
+        old.setattr(metadata_module, "ordered_labels", lambda *args, **kwargs: ["a", "A", "B"])
+        artifact = write_pca_metadata_analysis(bundle, source, target)
+    before = _metadata_bytes(target)
+    if version == "0.3":
+        with pytest.raises(PCAMetadataError, match="analysis differs"):
+            verify_pca_metadata_analysis(target)
+    else:
+        assert verify_pca_metadata_analysis(target) == artifact
+    assert _metadata_bytes(target) == before
+
+    # Even a fully rehashed archive cannot change the order of unrelated groups.
+    with monkeypatch.context() as old:
+        old.setattr(metadata_module, "PCA_METADATA_VERSION", version)
+        old.setattr(metadata_module, "ordered_labels", lambda *args, **kwargs: ["B", "a", "A"])
+        write_pca_metadata_analysis(bundle, source, tmp_path / "invalid")
+    with pytest.raises(PCAMetadataError, match="analysis differs"):
+        verify_pca_metadata_analysis(tmp_path / "invalid")
+
+
+def test_metadata_csv_preserves_numeric_scores_groups_and_correlations(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    labels, bundle = _source(tmp_path, monkeypatch)
+    pca, _ = metadata_module._source_bundle(bundle)
+    source = tmp_path / "metadata.csv"
+    with source.open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(("subject", "=group", "inverse_pc1", "height", "identifier"))
+        for index, label in enumerate(labels):
+            writer.writerow(
+                (
+                    label,
+                    "-group" if index == 0 else "+other",
+                    -pca.scores[index, 0],
+                    ("-0.2500", "", "+2.500", "-1e-12", "0", "7")[index],
+                    ("-001", "+id", "@tag", "=abc", "plain", "other")[index],
+                )
+            )
+    root = tmp_path / "analysis"
+    artifact = write_pca_metadata_analysis(bundle, source, root)
+    assert verify_pca_metadata_analysis(root) == artifact
+    joined = _read_table(root, metadata_module.PCA_METADATA_JOINED)
+    assert [row["subject"] for row in joined] == list(labels)
+    assert joined[0]["'=group"] == "'-group"
+    assert joined[1]["'=group"] == "'+other"
+    assert [row["identifier"] for row in joined] == [
+        "'-001", "'+id", "'@tag", "'=abc", "plain", "other",
+    ]
+    assert np.min(pca.scores) < 0 < np.max(pca.scores)
+    for row, scores in zip(joined, pca.scores, strict=True):
+        assert [float(row[f"PC{i + 1}"]) for i in range(len(scores))] == list(scores)
+        assert float(row["inverse_pc1"]) == -scores[0]
+    assert [float(row["height"]) if row["height"] else None for row in joined] == [
+        -0.25, None, 2.5, -1e-12, 0.0, 7.0,
+    ]
+    groups = _read_table(root, metadata_module.PCA_METADATA_GROUPS)
+    means = []
+    for row in groups:
+        assert row["variable"] == "'=group"
+        scores = pca.scores[:1] if row["group"] == "'-group" else pca.scores[1:]
+        component = int(row["component"]) - 1
+        means.append(float(row["mean"]))
+        assert means[-1] == np.mean(scores[:, component])
+        assert int(row["count"]) == len(scores)
+        if len(scores) == 1:
+            assert row["standard_deviation"] == ""
+        else:
+            assert float(row["standard_deviation"]) == np.std(scores[:, component], ddof=1)
+    assert min(means) < 0 < max(means)
+    associations = _read_table(root, metadata_module.PCA_METADATA_CONTINUOUS)
+    inverse = next(
+        row for row in associations
+        if row["variable"] == "inverse_pc1" and row["component"] == "1"
+    )
+    assert float(inverse["pearson_correlation"]) == pytest.approx(-1)
+    assert float(inverse["spearman_rank_correlation"]) == pytest.approx(-1)
+    for row, expected in zip(
+        associations, artifact.manifest["analysis"]["continuous_pc_associations"], strict=True
+    ):
+        for field in ("pearson_correlation", "spearman_rank_correlation"):
+            assert float(row[field]) == expected[field]
+
+
+def test_legacy_pca_metadata_csv_verifies_without_rewriting_old_numbers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    labels, bundle = _source(tmp_path, monkeypatch)
+    source = _metadata(tmp_path / "metadata.csv", labels)
+    source.write_text(
+        source.read_text(encoding="utf-8").replace(",10.0,", ",-0.5000,"),
+        encoding="utf-8",
+    )
+    root = tmp_path / "legacy"
+    with monkeypatch.context() as legacy:
+        legacy.setattr(metadata_module, "PCA_METADATA_VERSION", "0.1")
+        artifact = write_pca_metadata_analysis(bundle, source, root)
+    joined = _read_table(root, metadata_module.PCA_METADATA_JOINED)
+    assert joined[0]["body_size"] == "'-0.5000"
+    assert any(row["PC1"].startswith("'-") for row in joined)
+    before = {path: path.read_bytes() for path in root.rglob("*") if path.is_file()}
+    assert verify_pca_metadata_analysis(root) == artifact
+    assert all(path.read_bytes() == contents for path, contents in before.items())
+    path = root / metadata_module.PCA_METADATA_JOINED
+    path.write_bytes(before[path].replace(b"'-", b"-"))
+    with pytest.raises(PCAMetadataError, match="artifact changed"):
+        verify_pca_metadata_analysis(root)
+
+
+def test_metadata_verifier_catches_broken_numeric_writer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    labels, bundle = _source(tmp_path, monkeypatch)
+    source = _metadata(tmp_path / "metadata.csv", labels)
+    root = tmp_path / "analysis"
+    write_pca_metadata_analysis(bundle, source, root)
+    format_number = metadata_module.csv_number_cell
+    monkeypatch.setattr(
+        metadata_module,
+        "csv_number_cell",
+        lambda value: metadata_module.csv_text_cell(format_number(value)),
+    )
+    with pytest.raises(PCAMetadataError, match="numeric round-trip"):
+        verify_pca_metadata_analysis(root)
+    with pytest.raises(PCAMetadataError, match="numeric round-trip"):
+        write_pca_metadata_analysis(bundle, source, tmp_path / "invalid")
+    assert not (tmp_path / "invalid").exists()
 
 
 def test_metadata_verification_rejects_changed_source_csv(

@@ -73,9 +73,9 @@ from diffeoforge.reference_shape_space_comparison import (
     SELECTION_COMPARISON_VERSION,
     ReferenceShapeSpaceComparisonError,
     _artifact_documents,
+    _method_cache_directory,
     _metrics_csv,
     _pairwise_agreement_record,
-    _write_method_cache,
     verify_reference_shape_space_comparison,
     write_reference_shape_space_comparison,
 )
@@ -93,6 +93,7 @@ def _completed_reference_run(
     config_path: Path | None = None,
     run_id: str = "reference-pca-test",
     linear_momenta: bool = False,
+    identical_last_pair: bool = False,
     second_control_x: float = 1.0,
     launcher: dict[str, str] | None = None,
     three_components: bool = False,
@@ -131,6 +132,9 @@ def _completed_reference_run(
                      else subject_index * 0.4) + point_index**2 * 0.3,
                 )
             )
+    if identical_last_pair:
+        # Two control-point rows per subject, before the fixture inventory is sealed.
+        momenta_rows[-2:] = momenta_rows[-4:-2]
     momenta_path.write_text(
         f"{len(subjects)} 2 3\n\n"
         + "\n".join(" ".join(format(value, ".17g") for value in row) for row in momenta_rows)
@@ -982,26 +986,134 @@ def test_pairwise_shape_space_metrics_ignore_axis_ambiguity_and_scale() -> None:
     assert record["agreement_grade"] == "very_high"
 
 
-def test_reference_shape_space_v03_selection_bundle_remains_verifiable(
-    tmp_path: Path,
+def test_reference_shape_space_export_caps_coexist_and_reuse_effective_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = _completed_reference_run(tmp_path, three_components=True)
+    artifacts = {
+        cap: write_reference_shape_space_comparison(
+            run, tmp_path / f"export-{cap}", maximum_exported_components=cap,
+            method_ids=ALL_METHOD_IDS,
+        )
+        for cap in (1, 2, 3, 10)
+    }
+
+    def no_recompute(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("A matching export cap must reuse completed methods")
+
+    monkeypatch.setattr(comparison_module, "lddmm_momenta_squared_distances", no_recompute)
+    for cap, artifact in artifacts.items():
+        verified = verify_reference_shape_space_comparison(artifact)
+        effective = min(cap, 4)
+        assert verified.manifest["analysis"]["exported_score_dimensions"] == effective
+        repeat = write_reference_shape_space_comparison(
+            run, tmp_path / f"repeat-{cap}", maximum_exported_components=effective,
+            method_ids=ALL_METHOD_IDS,
+        )
+        assert (repeat / "scores.csv").read_bytes() == (artifact / "scores.csv").read_bytes()
+
+
+@pytest.mark.parametrize("conflict", (False, True))
+def test_reference_shape_space_concurrent_cache_publication(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, conflict: bool,
+) -> None:
+    run = _completed_reference_run(tmp_path)
+    target = tmp_path / "comparison"
+    publish = comparison_module.publish_directory_exclusive
+    winners = {}
+
+    def publish_after_competitor(source: Path, destination: Path) -> None:
+        if destination.parent == run / CACHE_DIRECTORY:
+            shutil.copytree(source, destination)
+            path = destination / "method.json"
+            if conflict:
+                cached = json.loads(path.read_text(encoding="utf-8"))
+                cached["scores"][0][0] += 1
+                path.write_text(json.dumps(cached), encoding="utf-8")
+                (destination / "method.sha256").write_text(sha256_file(path) + "\n")
+            winners[path] = path.read_bytes()
+        publish(source, destination)
+
+    monkeypatch.setattr(comparison_module, "publish_directory_exclusive", publish_after_competitor)
+    if conflict:
+        with pytest.raises(ReferenceShapeSpaceComparisonError, match="differs from computed"):
+            write_reference_shape_space_comparison(run, target)
+        assert not target.exists()
+    else:
+        write_reference_shape_space_comparison(run, target)
+        verify_reference_shape_space_comparison(target)
+    assert winners
+    assert all(path.read_bytes() == contents for path, contents in winners.items())
+    assert set((run / CACHE_DIRECTORY).iterdir()) == {path.parent for path in winners}
+
+
+def test_reference_shape_space_rejects_cache_from_a_different_cap(tmp_path: Path) -> None:
+    run = _completed_reference_run(tmp_path, linear_momenta=True)
+    inputs = load_reference_momenta(run)
+    method = comparison_module.TANGENT_PCOA_METHOD_ID
+    # This method has just one axis for both caps. Shape alone cannot distinguish them.
+    first = write_reference_shape_space_comparison(run, maximum_exported_components=1)
+    second = write_reference_shape_space_comparison(run, maximum_exported_components=2)
+    one = _method_cache_directory(inputs, method, exported_components=1)
+    two = _method_cache_directory(inputs, method, exported_components=2)
+    shutil.copytree(one, two, dirs_exist_ok=True)
+    with pytest.raises(ReferenceShapeSpaceComparisonError, match="source or parameters differ"):
+        verify_reference_shape_space_comparison(second)
+    with pytest.raises(ReferenceShapeSpaceComparisonError, match="source or parameters differ"):
+        write_reference_shape_space_comparison(run, tmp_path / "new", maximum_exported_components=2)
+    verify_reference_shape_space_comparison(first)
+
+
+def test_reference_shape_space_distinct_default_outputs_per_cap(tmp_path: Path) -> None:
+    run = _completed_reference_run(tmp_path)
+    small = write_reference_shape_space_comparison(run, maximum_exported_components=1)
+    standard = write_reference_shape_space_comparison(run)
+    assert standard == run / comparison_module.DEFAULT_COMPARISON_DIRECTORY
+    assert small != standard
+    small_pdf = write_reference_shape_space_pdf(small, tmp_path)
+    standard_pdf = write_reference_shape_space_pdf(standard, tmp_path)
+    assert small_pdf.pdf_path != standard_pdf.pdf_path
+    for pdf in (small_pdf, standard_pdf):
+        assert verify_reference_shape_space_pdf(pdf.pdf_path) == pdf
+    with pytest.raises(FileExistsError):
+        write_reference_shape_space_comparison(run, maximum_exported_components=4)
+    with pytest.raises(FileExistsError):
+        write_reference_shape_space_comparison(run, small, maximum_exported_components=2)
+
+
+@pytest.mark.parametrize("version", (SELECTION_COMPARISON_VERSION, COMPARISON_VERSION))
+def test_reference_shape_space_historical_selection_bundle_remains_verifiable(
+    tmp_path: Path, version: str,
 ) -> None:
     run = _completed_reference_run(tmp_path)
     inputs = load_reference_momenta(run)
+
+    def write_legacy_entry(method_id: str, method: dict, scores: np.ndarray) -> None:
+        root = run / "analysis" / "reference-shape-space-method-cache-v0.3" / method_id
+        root.mkdir(parents=True)
+        document = {
+            "cache_version": "0.3",
+            "source": comparison_module._source_record(inputs),
+            "method_id": method_id,
+            "exported_score_dimensions": 2,
+            "method": method,
+            "scores": scores.tolist(),
+        }
+        path = root / "method.json"
+        path.write_text(comparison_module._canonical_json(document), encoding="utf-8")
+        (root / "method.sha256").write_text(sha256_file(path) + "\n", encoding="ascii")
+
     manifest, documents = _artifact_documents(
         inputs,
         created_at="2026-09-02T12:00:00+00:00",
         maximum_exported_components=2,
-        artifact_version=SELECTION_COMPARISON_VERSION,
+        artifact_version=version,
         method_ids=QUICK_METHOD_IDS,
-        method_completed_callback=lambda method_id, method, scores: _write_method_cache(
-            inputs,
-            method_id,
-            method,
-            scores,
-            exported_components=2,
-        ),
+        method_completed_callback=write_legacy_entry,
     )
-    artifact = tmp_path / "selection-comparison-v0.3"
+    manifest["analysis"].pop("method_cache_version", None)
+    documents[COMPARISON_MANIFEST] = comparison_module._canonical_json(manifest)
+    artifact = tmp_path / f"selection-comparison-v{version}"
     artifact.mkdir()
     for name, contents in documents.items():
         (artifact / name).write_text(contents, encoding="utf-8", newline="\n")
@@ -1011,16 +1123,23 @@ def test_reference_shape_space_v03_selection_bundle_remains_verifiable(
         newline="\n",
     )
 
-    verified = verify_reference_shape_space_comparison(artifact)
-
-    assert verified.manifest == manifest
-    assert {path.name for path in artifact.iterdir()} == {
-        COMPARISON_MANIFEST,
-        COMPARISON_SIDECAR,
-        "method-metrics.csv",
-        "scores.csv",
-        "README.md",
-    }
+    assert verify_reference_shape_space_comparison(artifact).manifest == manifest
+    if version == SELECTION_COMPARISON_VERSION:
+        assert {path.name for path in artifact.iterdir()} == {
+            COMPARISON_MANIFEST,
+            COMPARISON_SIDECAR,
+            "method-metrics.csv",
+            "scores.csv",
+            "README.md",
+        }
+    modern = write_reference_shape_space_comparison(run, maximum_exported_components=2)
+    write_reference_shape_space_comparison(run, maximum_exported_components=1)
+    assert verify_reference_shape_space_comparison(artifact).manifest == manifest
+    key = _method_cache_directory(inputs, QUICK_METHOD_IDS[0], exported_components=2)
+    key.rename(key.with_name("unavailable"))
+    with pytest.raises(ReferenceShapeSpaceComparisonError, match="method cache is missing"):
+        verify_reference_shape_space_comparison(modern)
+    assert verify_reference_shape_space_comparison(artifact).manifest == manifest
 
 
 @pytest.mark.parametrize("export_cap", (1, 2, 4))
@@ -1044,11 +1163,11 @@ def test_reference_shape_space_preserves_method_specific_dimensions(
     assert methods["lddmm_tangent_pcoa"]["available_dimensions"] == (1 if linear_momenta else 2)
     with (first / "scores.csv").open(encoding="utf-8", newline="") as handle:
         rows = list(csv.DictReader(handle))
+    inputs = load_reference_momenta(run)
     for method_id, method in methods.items():
         dimensions = min(export_cap, method["available_dimensions"])
-        cache = json.loads(
-            (run / CACHE_DIRECTORY / method_id / "method.json").read_text(encoding="utf-8")
-        )
+        root = _method_cache_directory(inputs, method_id, exported_components=export_cap)
+        cache = json.loads((root / "method.json").read_text(encoding="utf-8"))
         assert np.asarray(cache["scores"]).shape == (5, dimensions)
         assert len([row for row in rows if row["method_id"] == method_id]) == 5 * dimensions
     project = tmp_path / "project"
@@ -1085,7 +1204,8 @@ def test_reference_shape_space_lower_rank_cache_still_rejects_missing_scores(
 ) -> None:
     run = _completed_reference_run(tmp_path)
     artifact = write_reference_shape_space_comparison(run, method_ids=ALL_METHOD_IDS)
-    cache_path = run / CACHE_DIRECTORY / "isomap" / "method.json"
+    root = _method_cache_directory(load_reference_momenta(run), "isomap", exported_components=4)
+    cache_path = root / "method.json"
     cache = json.loads(cache_path.read_text(encoding="utf-8"))
     assert cache["method"]["available_dimensions"] == 3
     cache["scores"] = [row[:-1] for row in cache["scores"]]
@@ -1162,10 +1282,10 @@ def test_reference_shape_space_quick_selection_is_cached_and_reused(
     assert {item["method_id"] for item in first_verified.manifest["methods"]} == set(
         QUICK_METHOD_IDS
     )
-    assert all(
-        (run / CACHE_DIRECTORY / method_id / "method.json").is_file()
-        for method_id in QUICK_METHOD_IDS
-    )
+    inputs = load_reference_momenta(run)
+    for method_id in QUICK_METHOD_IDS:
+        root = _method_cache_directory(inputs, method_id, exported_components=2)
+        assert (root / "method.json").is_file()
 
     monkeypatch.setattr(
         "diffeoforge.reference_shape_space_comparison.principal_coordinates_analysis",
@@ -1327,7 +1447,10 @@ def test_reference_shape_space_cancellation_preserves_completed_method_cache(
             created_at="2026-09-02T12:00:00+00:00",
         )
 
-    assert (run / CACHE_DIRECTORY / QUICK_METHOD_IDS[0] / "method.json").is_file()
+    root = _method_cache_directory(
+        load_reference_momenta(run), QUICK_METHOD_IDS[0], exported_components=2
+    )
+    assert (root / "method.json").is_file()
     assert not (tmp_path / "cancelled-comparison").exists()
 
 

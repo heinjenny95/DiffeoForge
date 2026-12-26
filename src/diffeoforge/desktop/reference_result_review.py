@@ -45,6 +45,7 @@ from diffeoforge.reference_pca import (
     DEFAULT_REFERENCE_PCA_DIRECTORY,
     REFERENCE_PCA_MANIFEST,
     ReferencePCAError,
+    ReferencePCAUnavailableError,
     _reference_optimization_input,
     _verify_reference_pca_bundle,
     _write_reference_pca_bundle_from_inputs,
@@ -733,7 +734,8 @@ def review_reference_result(
             deformation_result = verify_reference_pca_deformation_result(
                 deformation_result_directory,
                 source_run=run,
-                source_pca_bundle=bundle_directory if cohort is not None else None,
+                # The shared non-QC destination can also hold another PCA method's endpoints.
+                source_pca_bundle=bundle_directory,
             )
         except (
             OSError,
@@ -1534,6 +1536,15 @@ def _review_qc_selected_reference(run, *, publish, progress_callback=None, legac
         return replace(pending, pca_blocked_reason=(
             f"PCA needs two included specimens. The visual review currently leaves {n_included}."
         ))
+
+    def require_unchanged_review() -> None:
+        require_registration_release(pending, *load_visual_review_draft(pending))
+        current = load_finalized_registration_qc_review(pending)
+        if current is None or current.sha256 != finalized.sha256:
+            raise ModernResultReviewError(
+                "The visual review changed while PCA was prepared. Reload it."
+            )
+
     bundle = pending.run_directory / "analysis" / f"reference-pca-qc-{finalized.sha256}"
     if bundle.is_symlink():
         raise ModernResultReviewError("The saved QC-selected PCA path is symbolic.")
@@ -1542,10 +1553,14 @@ def _review_qc_selected_reference(run, *, publish, progress_callback=None, legac
             return replace(pending, pca_blocked_reason="Open the atlas in DF to prepare its PCA.")
         if progress_callback is not None:
             progress_callback(0, 0, f"Computing PCA for {n_included} included specimens")
-        _write_reference_pca_bundle_from_inputs(
-            load_reference_momenta(run), bundle,
-            qc_cohort={"decisions": decisions, "review_sha256": finalized.sha256},
-        )
+        try:
+            _write_reference_pca_bundle_from_inputs(
+                load_reference_momenta(run), bundle,
+                qc_cohort={"decisions": decisions, "review_sha256": finalized.sha256},
+            )
+        except ReferencePCAUnavailableError as error:
+            require_unchanged_review()
+            return replace(pending, pca_blocked_reason=f"{error}. Your QC decisions are saved.")
     review = review_reference_result(
         run, create_pca_if_missing=False, bundle_directory=bundle,
         progress_callback=progress_callback, legacy_qc=legacy_qc, _qc_cache=qc_cache,
@@ -1556,14 +1571,7 @@ def _review_qc_selected_reference(run, *, publish, progress_callback=None, legac
     cohort = manifest.get("qc_cohort") or {}
     if cohort.get("review_sha256") != finalized.sha256 or cohort.get("decisions") != decisions:
         raise ModernResultReviewError("The verified PCA belongs to a different visual review.")
-    require_registration_release(
-        pending, *load_visual_review_draft(pending),
-    )
-    current = load_finalized_registration_qc_review(pending)
-    if current is None or current.sha256 != finalized.sha256:
-        raise ModernResultReviewError(
-            "The visual review changed while PCA was prepared. Reload it."
-        )
+    require_unchanged_review()
     return replace(
         review,
         registration_manifest_path=pending.registration_manifest_path,

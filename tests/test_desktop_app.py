@@ -3389,32 +3389,30 @@ def test_desktop_can_select_a_saved_completed_run(monkeypatch, tmp_path, referen
     application.processEvents()
 
 
-def test_shape_space_comparison_uses_dedicated_worker_without_locking_qc(
-    monkeypatch,
-    tmp_path: Path,
-) -> None:
+@pytest.fixture
+def comparison_window(monkeypatch, tmp_path):
     pytest.importorskip("PySide6")
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication, QDialog
 
     from diffeoforge.desktop.result_review import ModernResultReview
-    from diffeoforge.desktop.widgets import (
-        DiffeoForgeWindow,
-        _ReferenceShapeSpaceComparisonWorker,
-    )
+    from diffeoforge.desktop.widgets import DiffeoForgeWindow
+    from diffeoforge.mesh import sha256_file
     from diffeoforge.reference_shape_space_comparison import QUICK_METHOD_IDS
 
     application = QApplication.instance() or QApplication(["shape-space-worker-test"])
     (tmp_path / "atlas.yaml").write_text("project: test\n", encoding="utf-8")
+    (tmp_path / "manifest.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "bundle.json").write_text("{}", encoding="utf-8")
     review = ModernResultReview(
         run_directory=tmp_path,
         bundle_directory=tmp_path,
         project_name="Comparison",
         created_at="2026-09-03T00:00:00+00:00",
         workflow_manifest_path=tmp_path / "manifest.json",
-        workflow_manifest_sha256="a" * 64,
+        workflow_manifest_sha256=sha256_file(tmp_path / "manifest.json"),
         bundle_manifest_path=tmp_path / "bundle.json",
-        bundle_manifest_sha256="b" * 64,
+        bundle_manifest_sha256=sha256_file(tmp_path / "bundle.json"),
         optimizer_converged=None,
         optimizer_termination_reason="test",
         optimizer_cycles_completed=1,
@@ -3449,10 +3447,30 @@ def test_shape_space_comparison_uses_dedicated_worker_without_locking_qc(
     )
     window = DiffeoForgeWindow()
     window._thread_pool = FakePool()  # type: ignore[assignment]
-    window._result_review = review
-    window.result_qc_pass_button.setEnabled(True)
     monkeypatch.setattr(window, "_registration_results_released", lambda: True)
+    monkeypatch.setattr(window, "_populate_atlas_viewer", lambda _: None)
+    monkeypatch.setattr(window, "_load_verified_optimizer_plot", lambda _: None)
+    monkeypatch.setattr(window, "_load_verified_pca_plots", lambda _: None)
+    monkeypatch.setattr(window, "_sync_reference_pca_deformation_action", lambda _: None)
+    monkeypatch.setattr(window.method_results_panel, "load_saved", lambda _: None)
+    loaded = []
+    monkeypatch.setattr(window.method_results_panel, "load", lambda a, r: loaded.append((a, r)))
+    window._result_review_succeeded(review)
+    yield window, review, queued, loaded, application
+    for worker in queued:
+        worker.signals.failed.emit("cleanup")
+    window.close()
+    application.processEvents()
 
+
+def test_shape_space_comparison_uses_dedicated_worker_without_locking_qc(
+    comparison_window, tmp_path,
+) -> None:
+    from diffeoforge.desktop.widgets import _ReferenceShapeSpaceComparisonWorker
+    from diffeoforge.reference_shape_space_comparison import QUICK_METHOD_IDS
+
+    window, _, queued, _, _ = comparison_window
+    window.result_qc_pass_button.setEnabled(True)
     window._start_shape_space_comparison()
 
     assert window._worker is None
@@ -3464,49 +3482,38 @@ def test_shape_space_comparison_uses_dedicated_worker_without_locking_qc(
     assert window.cancel_shape_space_comparison_button.isHidden() is False
     window._cancel_shape_space_comparison()
     assert queued[0]._cancel_requested.is_set()
-    window._shape_space_comparison_failed("cancelled")
+    queued[0].signals.failed.emit("cancelled")
     assert window.shape_space_comparison_progress.format() == (
         "Comparison stopped; completed method caches were preserved"
     )
     assert "completed atlas was not rerun or modified" in (
         window.shape_space_comparison_status_label.text()
     )
-    window.close()
-    application.processEvents()
 
 
-def test_completed_shape_space_comparison_displays_in_app_and_keeps_explicit_reports(
-    monkeypatch,
-    tmp_path: Path,
-) -> None:
-    pytest.importorskip("PySide6")
-    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtGui import QDesktopServices
-    from PySide6.QtWidgets import QApplication
-
-    from diffeoforge.desktop.widgets import DiffeoForgeWindow, _ShapeSpaceComparisonResult
+def _comparison_result(review):
+    from diffeoforge.desktop.widgets import _ShapeSpaceComparisonResult
     from diffeoforge.reference_shape_space_comparison import (
+        DEFAULT_COMPARISON_DIRECTORY,
         REPORT_HTML,
         ReferenceShapeSpaceComparison,
     )
     from diffeoforge.reference_shape_space_pdf import ReferenceShapeSpacePdfExport
 
-    application = QApplication.instance() or QApplication(["shape-space-report-test"])
-    artifact_directory = tmp_path / "comparison"
-    artifact_directory.mkdir()
+    tmp_path = review.run_directory
+    artifact_directory = tmp_path / DEFAULT_COMPARISON_DIRECTORY
+    artifact_directory.mkdir(parents=True, exist_ok=True)
     report = artifact_directory / REPORT_HTML
     report.write_text("<!doctype html><title>Comparison</title>\n", encoding="utf-8")
     pdf = tmp_path / "shape-space-comparison.pdf"
     pdf.write_bytes(b"%PDF-1.4\n")
-    opened: list[Path] = []
-    monkeypatch.setattr(
-        QDesktopServices,
-        "openUrl",
-        lambda url: opened.append(Path(url.toLocalFile())) or True,
-    )
     artifact = ReferenceShapeSpaceComparison(
         artifact_directory=artifact_directory,
         manifest={
+            "source": {
+                "run_directory": str(tmp_path),
+                "manifest_sha256": review.workflow_manifest_sha256,
+            },
             "default_decision": {
                 "status": "validated_for_default",
                 "reason": "Test evidence passed.",
@@ -3520,13 +3527,28 @@ def test_completed_shape_space_comparison_displays_in_app_and_keeps_explicit_rep
             pdf_path=pdf,
             provenance_path=tmp_path / "shape-space-comparison.pdf.provenance.json",
             sidecar_path=tmp_path / "shape-space-comparison.pdf.provenance.sha256",
-            provenance={},
+            provenance={"source_comparison_directory": str(artifact_directory)},
         ),
     )
-    window = DiffeoForgeWindow()
+    return result, pdf, report
 
-    monkeypatch.setattr(window, "_registration_results_released", lambda: True)
-    window._shape_space_comparison_succeeded(result)
+
+def test_completed_shape_space_comparison_displays_in_app_and_keeps_explicit_reports(
+    comparison_window, monkeypatch,
+) -> None:
+    from PySide6.QtGui import QDesktopServices
+
+    window, review, queued, loaded, _ = comparison_window
+    result, pdf, report = _comparison_result(review)
+    opened: list[Path] = []
+    monkeypatch.setattr(
+        QDesktopServices,
+        "openUrl",
+        lambda url: opened.append(Path(url.toLocalFile())) or True,
+    )
+    window._start_shape_space_comparison()
+    queued[-1].signals.succeeded.emit(result)
+    assert loaded == [(result.comparison, review)]
 
     assert opened == []
     assert window.open_shape_space_pdf_button.isHidden() is False
@@ -3538,12 +3560,173 @@ def test_completed_shape_space_comparison_displays_in_app_and_keeps_explicit_rep
     assert "Select a method below" in window.shape_space_comparison_status_label.text()
     assert "validate registration" in window.shape_space_comparison_status_label.toolTip()
     assert "Test evidence passed" in window.shape_space_comparison_details.text()
-    artifact.manifest["default_decision"]["status"] = "not_supported"
-    window._shape_space_comparison_succeeded(result)
+    result.comparison.manifest["default_decision"]["status"] = "not_supported"
+    window._start_shape_space_comparison()
+    queued[-1].signals.succeeded.emit(result)
     assert window.shape_space_comparison_status_label.objectName() == "statusWarning"
     assert "check incomplete" in window.shape_space_comparison_status_label.text()
-    window.close()
-    application.processEvents()
+
+    review.workflow_manifest_path.write_text("changed", encoding="utf-8")
+    window._open_shape_space_pdf_report()
+    window._open_shape_space_html_report()
+    assert opened == [pdf, report]
+
+
+@pytest.mark.parametrize("event", ["progress", "failed", "succeeded"])
+def test_late_comparison_cannot_change_another_atlas(comparison_window, event):
+    from threading import Thread
+
+    window, review, queued, loaded, app = comparison_window
+    window._start_shape_space_comparison()
+    old = queued[-1]
+    result, _, _ = _comparison_result(review)
+    other = replace(review, run_directory=review.run_directory / "second")
+    other.run_directory.mkdir()
+    # Queue the actual Qt signal before the switch and deliver it after the switch.
+    payload = {
+        "succeeded": result,
+        "failed": "old error",
+        "progress": {"method_id": old.method_ids[0], "completed": 1, "total": 2},
+    }[event]
+    thread = Thread(target=getattr(old.signals, event).emit, args=(payload,))
+    thread.start()
+    thread.join()
+    window._result_review_succeeded(other)
+    status = window.shape_space_comparison_status_label.text()
+    app.processEvents()
+    assert window.shape_space_comparison_status_label.text() == status
+    assert window.shape_space_comparison_progress.value() == 0
+    assert not window.shape_space_comparison_details.text()
+    assert not loaded
+    assert window._shape_space_comparison_result is None
+    assert window.open_shape_space_pdf_button.isHidden()
+    assert window.open_shape_space_html_button.isHidden()
+    assert window.cancel_shape_space_comparison_button.isHidden()
+    assert window.create_shape_space_comparison_button.isEnabled()
+    assert old._cancel_requested.is_set()
+
+
+@pytest.mark.parametrize("old_first", [False, True])
+def test_reopening_same_run_rejects_old_job_even_during_close(comparison_window, old_first):
+    window, review, queued, loaded, app = comparison_window
+    window._start_shape_space_comparison()
+    previous = queued[-1]
+    result, _, _ = _comparison_result(review)
+    window._begin_new_project_from_current_inputs()
+    window._result_review_succeeded(review)
+    window._start_shape_space_comparison()
+    current = queued[-1]
+    assert previous is not current
+    previous.signals.progress.emit({"method_id": "old", "completed": 1, "total": 2})
+    assert window.shape_space_comparison_progress.value() == 0
+    current.signals.progress.emit({"method_id": current.method_ids[0], "completed": 1, "total": 2})
+    assert window.shape_space_comparison_progress.value() == 1
+    window.show()
+    assert not window.close()
+    assert current._cancel_requested.is_set() and previous._cancel_requested.is_set()
+    if old_first:
+        previous.signals.succeeded.emit(result)
+        assert window._shape_space_comparison_worker is current
+        assert window.isVisible()
+        current.signals.failed.emit("cancelled")
+    else:
+        current.signals.failed.emit("cancelled")
+        assert window.isVisible()
+        previous.signals.succeeded.emit(result)
+    app.processEvents()
+    assert not loaded
+    assert not window.isVisible()
+
+
+def test_comparison_worker_uses_the_current_atlas_after_returning_to_a(comparison_window):
+    window, a, queued, loaded, _ = comparison_window
+    result, _, _ = _comparison_result(a)
+    window._start_shape_space_comparison()
+    old = queued[-1]
+    b = replace(a, run_directory=a.run_directory / "second")
+    b.run_directory.mkdir()
+    window._result_review_succeeded(b)
+    window._result_review_succeeded(a)
+    window._start_shape_space_comparison()
+    new = queued[-1]
+    assert new is not old
+    old.signals.failed.emit("late failure after returning to A")
+    assert window._shape_space_comparison_worker is new
+    assert not window.cancel_shape_space_comparison_button.isHidden()
+    new.signals.succeeded.emit(result)
+    assert loaded == [(result.comparison, a)]
+    assert window._shape_space_comparison_result is result
+
+
+def test_comparison_worker_dispatch_error_allows_close(comparison_window, monkeypatch):
+    window, _, _, _, _ = comparison_window
+
+    def reject(_worker):
+        raise RuntimeError("comparison pool unavailable")
+
+    monkeypatch.setattr(window._thread_pool, "start", reject)
+    window._start_shape_space_comparison()
+    assert "pool unavailable" in window.shape_space_comparison_status_label.text()
+    assert window._shape_space_comparison_worker is None
+    assert window.create_shape_space_comparison_button.isEnabled()
+    assert window.close()
+
+
+@pytest.mark.parametrize("mismatch", ["manifest", "run", "pdf"])
+def test_comparison_worker_rejects_mismatched_report_sources(comparison_window, mismatch):
+    window, review, queued, loaded, _ = comparison_window
+    result, _, _ = _comparison_result(review)
+    if mismatch == "manifest":
+        result.comparison.manifest["source"]["manifest_sha256"] = "0" * 64
+    elif mismatch == "run":
+        result.comparison.manifest["source"]["run_directory"] = str(review.run_directory / "other")
+    else:
+        result.pdf_export.provenance["source_comparison_directory"] = str(review.run_directory)
+    window._start_shape_space_comparison()
+    queued[-1].signals.succeeded.emit(result)
+    assert not loaded
+    assert window._shape_space_comparison_result is None
+    assert window.shape_space_comparison_status_label.objectName() == "statusError"
+    assert window.open_shape_space_pdf_button.isHidden()
+    assert window.open_shape_space_html_button.isHidden()
+
+
+def test_comparison_worker_delivers_verified_reports_from_background(
+    comparison_window, tmp_path, monkeypatch,
+):
+    from threading import Thread
+
+    from PySide6.QtGui import QDesktopServices
+    from test_reference_pca import _completed_reference_run
+
+    from diffeoforge.desktop.reference_result_review import review_reference_result
+    from diffeoforge.reference_shape_space_comparison import REPORT_HTML
+
+    window, _, queued, loaded, app = comparison_window
+    review = review_reference_result(_completed_reference_run(tmp_path / "atlas"))
+    window._result_review_succeeded(review)
+    window._start_shape_space_comparison()
+    thread = Thread(target=queued[-1].run)
+    thread.start()
+    thread.join()
+    assert not loaded
+    app.processEvents()
+    result = window._shape_space_comparison_result
+    assert result is not None, window.shape_space_comparison_status_label.text()
+    assert loaded == [(result.comparison, review)]
+    opened = []
+    monkeypatch.setattr(
+        QDesktopServices, "openUrl", lambda url: opened.append(Path(url.toLocalFile())) or True,
+    )
+    window.open_shape_space_html_button.click()
+    window.open_shape_space_pdf_button.click()
+    assert opened == [
+        result.comparison.artifact_directory / REPORT_HTML, result.pdf_export.pdf_path,
+    ]
+    review.bundle_manifest_path.write_text("changed", encoding="utf-8")
+    window.open_shape_space_html_button.click()
+    assert len(opened) == 2
+    assert window._shape_space_comparison_result is None
 
 
 def test_reference_pca_deformation_worker_reuses_a_verified_design(

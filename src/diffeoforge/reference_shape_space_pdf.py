@@ -26,6 +26,7 @@ from diffeoforge.reference_shape_space_comparison import (
     REPORT_HTML,
     SCORE_OVERVIEW_SVG,
     ReferenceShapeSpaceComparison,
+    _export_suffix,
     _profile_evaluation,
     verify_reference_shape_space_comparison,
 )
@@ -97,7 +98,11 @@ def default_reference_shape_space_pdf_path(
         )
     run_id = _slug(source.get("run_id", "run"))
     fingerprint = _slug(selection.get("selection_fingerprint", "selection"))[:12]
-    return project / f"shape-space-comparison-{run_id}-{fingerprint}.pdf"
+    analysis = manifest["analysis"]
+    suffix = ""
+    if "method_cache_version" in analysis:
+        suffix = _export_suffix(analysis["exported_score_dimensions"], analysis["full_dimensions"])
+    return project / f"shape-space-comparison-{run_id}-{fingerprint}{suffix}.pdf"
 
 
 def _reportlab_dependencies() -> tuple[Any, ...]:

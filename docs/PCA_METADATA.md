@@ -28,6 +28,20 @@ as categorical, and high-cardinality text as identifiers. It exports:
 - deterministic PC1–PC2 SVGs colored by every continuous or categorical variable;
 - a human HTML report and machine-readable analysis with exact source hashes.
 
+Version 0.2 preserves signed numeric fields, including scores, group statistics,
+continuous metadata and correlations. Blank numeric values stay empty. The
+writer reads these cells back to check numeric precision. Spreadsheet formula
+protection still applies to text and headings. Version 0.1 files are verified
+using their original formatting. For numeric import of those older results,
+generate a new export in a separate directory.
+
+Version 0.3 keeps distinct spellings such as `A` and `a` in separate groups.
+It sorts categories by Unicode casefolded text, breaking ties by the original
+spelling. The tables and legends use the same order. Reordering source rows
+changes the source CSV hash while preserving the subject join and plot order.
+For versions 0.1 and 0.2, verification uses the recorded order only for ties
+in the casefolded text and recomputes all values and files from the sources.
+
 No automatic hypothesis-test p-values or cluster labels are produced. Group summaries,
 correlations, and PCA-radius flags are descriptive. The radius rule prioritizes visual
 inspection; it is not a biological outlier definition or exclusion decision.
