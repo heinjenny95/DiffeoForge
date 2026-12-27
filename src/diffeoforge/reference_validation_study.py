@@ -44,6 +44,7 @@ from diffeoforge.reference_calibration_study import (
 )
 from diffeoforge.reference_runtime import launcher_identity
 from diffeoforge.reference_study_budget import set_study_iteration_budget, study_launch_request
+from diffeoforge.reference_study_report import publish_study_reports
 from diffeoforge.reference_validation import (
     VALIDATION_ASSESSMENT_VERSION,
     ReferenceValidationAssessment,
@@ -1285,21 +1286,21 @@ def _finalize_study(root: Path) -> ReferenceValidationStudySnapshot:
         snapshot.plan, tuple(run.evidence for run in snapshot.runs if run.evidence is not None)
     )
     report = _report_payload(snapshot, assessment)
-    json_path = root / VALIDATION_REPORT_JSON
-    html_path = root / VALIDATION_REPORT_HTML
-    json_path.parent.mkdir(parents=True, exist_ok=True)
-    _write_json(json_path, report, overwrite=False)
-    write_text_safely(html_path, _report_html(report), overwrite=False)
+    reports = publish_study_reports(
+        root,
+        json_name=VALIDATION_REPORT_JSON,
+        json_text=_canonical_json(report, indent=2),
+        html_name=VALIDATION_REPORT_HTML,
+        html_text=_report_html(report),
+        error_type=ReferenceValidationStudyError,
+    )
     _append_event(
         root,
         "study_completed",
         {
             "assessment_status": assessment.status,
             "recommended_finalist_id": assessment.recommended_finalist_id,
-            "report_json": _relative(root, json_path),
-            "report_json_sha256": sha256_file(json_path),
-            "report_html": _relative(root, html_path),
-            "report_html_sha256": sha256_file(html_path),
+            **reports,
         },
     )
     return load_reference_validation_study(root)

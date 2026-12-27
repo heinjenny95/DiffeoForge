@@ -42,6 +42,7 @@ from diffeoforge.reference_sensitivity_assessment import (
     verified_atlas_from_momenta_input,
 )
 from diffeoforge.reference_study_budget import set_study_iteration_budget, study_launch_request
+from diffeoforge.reference_study_report import publish_study_reports
 from diffeoforge.reference_validation import ValidationRunEvidence
 from diffeoforge.reference_validation_metrics import (
     collect_reference_validation_run_evidence,
@@ -858,20 +859,20 @@ def _finalize(root: Path) -> ReferenceTemplateRobustnessSnapshot:
     manifest = _verify_manifest(root)
     assessment = _assess(snapshot, manifest)
     report = _report_payload(snapshot, manifest, assessment)
-    json_path = root / TEMPLATE_ROBUSTNESS_REPORT_JSON
-    html_path = root / TEMPLATE_ROBUSTNESS_REPORT_HTML
-    json_path.parent.mkdir(parents=True, exist_ok=True)
-    _write_json(json_path, report, overwrite=False)
-    write_text_safely(html_path, _report_html(report), overwrite=False)
+    reports = publish_study_reports(
+        root,
+        json_name=TEMPLATE_ROBUSTNESS_REPORT_JSON,
+        json_text=_canonical_json(report, indent=2),
+        html_name=TEMPLATE_ROBUSTNESS_REPORT_HTML,
+        html_text=_report_html(report),
+        error_type=ReferenceTemplateRobustnessError,
+    )
     _append_event(
         root,
         "study_completed",
         {
             "assessment_status": assessment["status"],
-            "report_json": _relative(root, json_path),
-            "report_json_sha256": sha256_file(json_path),
-            "report_html": _relative(root, html_path),
-            "report_html_sha256": sha256_file(html_path),
+            **reports,
         },
     )
     return load_reference_template_robustness_study(root)

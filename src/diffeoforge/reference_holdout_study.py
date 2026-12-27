@@ -27,6 +27,7 @@ from diffeoforge.desktop.reference_prelaunch import DesktopReferenceLaunchReques
 from diffeoforge.desktop.reference_worker_protocol import DesktopReferenceWorkerEvent
 from diffeoforge.mesh import sha256_file
 from diffeoforge.reference_study_budget import set_study_iteration_budget, study_launch_request
+from diffeoforge.reference_study_report import publish_study_reports
 from diffeoforge.reference_validation import (
     VALIDATION_ASSESSMENT_VERSION,
     ReferenceValidationError,
@@ -939,21 +940,21 @@ def _finalize_study(root: Path) -> ReferenceHoldoutStudySnapshot:
         tuple(run.evidence for run in snapshot.runs if run.evidence is not None),
     )
     report = _report_payload(snapshot, manifest, assessment)
-    json_path = root / HOLDOUT_REPORT_JSON
-    html_path = root / HOLDOUT_REPORT_HTML
-    json_path.parent.mkdir(parents=True, exist_ok=True)
-    _write_json(json_path, report, overwrite=False)
-    write_text_safely(html_path, _report_html(report), overwrite=False)
+    reports = publish_study_reports(
+        root,
+        json_name=HOLDOUT_REPORT_JSON,
+        json_text=_canonical_json(report, indent=2),
+        html_name=HOLDOUT_REPORT_HTML,
+        html_text=_report_html(report),
+        error_type=ReferenceHoldoutStudyError,
+    )
     _append_event(
         root,
         "study_completed",
         {
             "assessment_status": assessment.status,
             "preferred_finalist_id": assessment.preferred_finalist_id,
-            "report_json": _relative(root, json_path),
-            "report_json_sha256": sha256_file(json_path),
-            "report_html": _relative(root, html_path),
-            "report_html_sha256": sha256_file(html_path),
+            **reports,
         },
     )
     return load_reference_holdout_study(root)
