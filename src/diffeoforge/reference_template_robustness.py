@@ -41,6 +41,7 @@ from diffeoforge.reference_sensitivity_assessment import (
     identity_bound_momenta_pca,
     verified_atlas_from_momenta_input,
 )
+from diffeoforge.reference_study_budget import set_study_iteration_budget, study_launch_request
 from diffeoforge.reference_validation import ValidationRunEvidence
 from diffeoforge.reference_validation_metrics import (
     collect_reference_validation_run_evidence,
@@ -297,7 +298,7 @@ def _arm_configuration(
     ).replace("\\", "/")
     config["input"]["subject_pattern"] = "*.vtk"
     config["output"]["directory"] = "./runs"
-    config["optimization"]["max_iterations"] = maximum_iterations
+    set_study_iteration_budget(config, maximum_iterations)
     validate_schema(config)
     return config
 
@@ -880,21 +881,16 @@ def _launch_request(
     manifest: Mapping[str, Any],
     state: TemplateRobustnessRunState,
 ) -> DesktopReferenceLaunchRequest:
-    attempt = state.attempts + 1
-    attempt_id = f"attempt-{attempt:02d}"
-    destination = (state.config_path.parent / "runs" / attempt_id).resolve()
-    launcher = manifest["launcher"]
-    return DesktopReferenceLaunchRequest(
+    return study_launch_request(
         request_id=f"template-robustness-{uuid4().hex}",
         config_path=state.config_path,
-        destination=destination,
-        run_id=attempt_id,
-        expected_config_sha256=sha256_file(state.config_path),
-        launcher_engine=launcher.get("engine"),
-        launcher_image=launcher.get("image"),
-        launcher_type=str(launcher["type"]),
-        launcher_distribution=launcher.get("distribution"),
-        launcher_executable=launcher.get("executable"),
+        manifest=manifest,
+        attempts=state.attempts,
+        previous_run=state.run_directory,
+        error_type=ReferenceTemplateRobustnessError,
+        expected_config_sha256=next(
+            item["config_sha256"] for item in manifest["arms"] if item["arm_id"] == state.arm_id
+        ),
     )
 
 
@@ -991,8 +987,9 @@ class ReferenceTemplateRobustnessRunner:
                         {
                             "arm_id": state.arm_id,
                             "attempt": state.attempts + 1,
-                            "run_directory": _relative(
-                                self.study_directory, request.destination
+                            "run_directory": (
+                                None if getattr(result, "outcome", None) == "stopped_before_prepare"
+                                else _relative(self.study_directory, request.destination)
                             ),
                             "error": "Template-robustness execution was cancelled safely.",
                         },

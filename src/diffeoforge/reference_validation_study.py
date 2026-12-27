@@ -38,6 +38,7 @@ from diffeoforge.reference_calibration_study import (
     load_reference_calibration_study,
 )
 from diffeoforge.reference_runtime import launcher_identity
+from diffeoforge.reference_study_budget import set_study_iteration_budget, study_launch_request
 from diffeoforge.reference_validation import (
     VALIDATION_ASSESSMENT_VERSION,
     ReferenceValidationAssessment,
@@ -272,7 +273,7 @@ def _validation_configuration(
     ).replace("\\", "/")
     config["input"]["subject_pattern"] = "*.vtk"
     config["output"]["directory"] = "./runs"
-    config["optimization"]["max_iterations"] = maximum_iterations
+    set_study_iteration_budget(config, maximum_iterations)
     result = config["project"]["parameter_provenance"]["recommendation"]["calibration_result"]
     if result.pop("full_cohort_initialization", None):
         deformation = config["model"]["deformation"]
@@ -1303,23 +1304,16 @@ def _launch_request(
     manifest: Mapping[str, Any],
     state: ValidationStudyRunState,
 ) -> DesktopReferenceLaunchRequest:
-    attempt = state.attempts + 1
-    attempt_id = f"attempt-{attempt:02d}"
-    destination = (state.config_path.parent / "runs" / attempt_id).resolve()
-    launcher = manifest["launcher"]
-    return DesktopReferenceLaunchRequest(
+    return study_launch_request(
         request_id=f"validation-{uuid4().hex}",
         config_path=state.config_path,
-        destination=destination,
-        run_id=attempt_id,
+        manifest=manifest,
+        attempts=state.attempts,
+        previous_run=state.run_directory,
+        error_type=ReferenceValidationStudyError,
         expected_config_sha256=next(
             item["config_sha256"] for item in manifest["runs"] if item["run_id"] == state.run_id
         ),
-        launcher_engine=launcher.get("engine"),
-        launcher_image=launcher.get("image"),
-        launcher_type=str(launcher["type"]),
-        launcher_distribution=launcher.get("distribution"),
-        launcher_executable=launcher.get("executable"),
     )
 
 
@@ -1446,8 +1440,9 @@ class ReferenceValidationStudyRunner:
                         {
                             "run_id": state.run_id,
                             "attempt": state.attempts + 1,
-                            "run_directory": _relative(
-                                self.study_directory, request.destination
+                            "run_directory": (
+                                None if getattr(result, "outcome", None) == "stopped_before_prepare"
+                                else _relative(self.study_directory, request.destination)
                             ),
                             "error": "Validation execution was cancelled safely.",
                         },

@@ -26,6 +26,7 @@ from diffeoforge.desktop.reference_execution_controller import (
 from diffeoforge.desktop.reference_prelaunch import DesktopReferenceLaunchRequest
 from diffeoforge.desktop.reference_worker_protocol import DesktopReferenceWorkerEvent
 from diffeoforge.mesh import sha256_file
+from diffeoforge.reference_study_budget import set_study_iteration_budget, study_launch_request
 from diffeoforge.reference_validation import (
     VALIDATION_ASSESSMENT_VERSION,
     ReferenceValidationError,
@@ -184,7 +185,7 @@ def _holdout_configuration(
     ).replace("\\", "/")
     config["optimization"]["freeze_template"] = True
     config["optimization"]["freeze_control_points"] = True
-    config["optimization"]["max_iterations"] = maximum_iterations
+    set_study_iteration_budget(config, maximum_iterations)
     config["output"]["directory"] = "./runs"
     validate_schema(config)
     return config
@@ -963,23 +964,16 @@ def _launch_request(
     manifest: Mapping[str, Any],
     state: ValidationStudyRunState,
 ) -> DesktopReferenceLaunchRequest:
-    attempt = state.attempts + 1
-    attempt_id = f"attempt-{attempt:02d}"
-    destination = (state.config_path.parent / "runs" / attempt_id).resolve()
-    launcher = manifest["launcher"]
-    return DesktopReferenceLaunchRequest(
+    return study_launch_request(
         request_id=f"holdout-{uuid4().hex}",
         config_path=state.config_path,
-        destination=destination,
-        run_id=attempt_id,
+        manifest=manifest,
+        attempts=state.attempts,
+        previous_run=state.run_directory,
+        error_type=ReferenceHoldoutStudyError,
         expected_config_sha256=next(
             item["config_sha256"] for item in manifest["runs"] if item["run_id"] == state.run_id
         ),
-        launcher_engine=launcher.get("engine"),
-        launcher_image=launcher.get("image"),
-        launcher_type=str(launcher["type"]),
-        launcher_distribution=launcher.get("distribution"),
-        launcher_executable=launcher.get("executable"),
     )
 
 
@@ -1094,7 +1088,10 @@ class ReferenceHoldoutStudyRunner:
                         {
                             "run_id": state.run_id,
                             "attempt": state.attempts + 1,
-                            "run_directory": _relative(self.study_directory, request.destination),
+                            "run_directory": (
+                                None if getattr(result, "outcome", None) == "stopped_before_prepare"
+                                else _relative(self.study_directory, request.destination)
+                            ),
                             "error": "Holdout execution was cancelled safely.",
                         },
                     )

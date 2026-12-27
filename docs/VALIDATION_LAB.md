@@ -168,6 +168,14 @@ planning ranges, and safe-cancellation behavior. During execution it shows the
 active run, first-iteration activity, logged optimizer iteration, elapsed time,
 and a live ETA. Cancellation retains completed immutable runs.
 
+Each training, resampling, holdout and starting-template run uses its frozen
+iteration cap and optimizer convergence tolerance. A joint atlas stop rule,
+including an unlimited one, stays with the source atlas. Reaching the cap
+alone does not demonstrate convergence. After an interrupted optimization,
+the lab checks the saved checkpoint against the same absolute cap. It refuses
+to restart from zero if the checkpoint cannot be verified or the budget is
+exhausted. A cancellation before the optimizer started consumes no iterations.
+
 ## Reproducible command-line workflow
 
 ```powershell
