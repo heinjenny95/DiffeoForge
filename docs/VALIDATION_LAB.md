@@ -22,13 +22,26 @@ Validation Lab therefore:
 5. repeats the comparison on predeclared deterministic training resamples; and
 6. produces one scoped uncertainty report only after every frozen run finishes.
 
-If the completed pilot added candidates during calibration, Validation Lab
-verifies the original plan, the effective plan reconstructed from the pilot
-journal, and the saved selection. Keep the completed pilot study with the atlas
-configuration so these records can be checked. For a pilot-initialized atlas,
+Before starting any new validation, Validation Lab verifies the original plan,
+the effective plan reconstructed from the pilot journal, and the saved selection.
+This also applies when the plan stayed unchanged and no learned field was saved.
+Keep the completed pilot study with the atlas configuration so the selected
+model values can be checked. If the records are missing, restore the study
+before starting a new validation. For a pilot-initialized atlas,
 each validation cohort starts from the verified original template. Each finalist
 builds a control grid at its declared spacing. The learned full-cohort field
 stays bound to the source atlas.
+
+Validation Lab rejects byte-identical subject meshes before splitting the
+cohort. Check the reported filenames against the specimen inventory, resolve
+any duplicates explicitly and prepare a new study. File hashes alone cannot
+identify the same geometry encoded in two different ways. Previous studies
+remain available for inspection. Duplicated cohorts cannot be resumed or
+extended to produce new evidence.
+
+The exact VTK filenames and content hashes are fixed for every training,
+resampling and holdout cohort. Added, missing or changed meshes block the
+study. Distance measurements use the verified inputs staged for each run.
 
 After the training/resampling comparison completes, DiffeoForge creates a
 separate SHA-bound holdout study. For each finalist it copies the estimated

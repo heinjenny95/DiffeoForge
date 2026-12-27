@@ -12,6 +12,7 @@ import pytest
 import yaml
 
 import diffeoforge.reference_holdout_study as holdout_study_module
+import diffeoforge.reference_validation as validation_module
 import diffeoforge.reference_validation_study as validation_study_module
 from diffeoforge.cli import main
 from diffeoforge.config import load_config, validate_input_paths
@@ -220,6 +221,34 @@ def test_duplicate_legacy_subjects_cannot_seed_an_extension(tmp_path: Path) -> N
     new = replace(plan.finalists[0], finalist_id="new-width")
     with pytest.raises(ReferenceValidationError, match="identical"):
         extend_reference_validation_plan(legacy, new)
+
+
+def test_legacy_duplicate_cohort_is_readable_but_cannot_resume(tmp_path, monkeypatch):
+    final = _calibrated_project(tmp_path)
+    config = load_config(final)
+    inputs = validate_input_paths(config, final)
+    pilot = config["project"]["parameter_provenance"]["recommendation"][
+        "calibration_plan"
+    ]["selected_pilot_subjects"]
+    pilot_names = {subject["filename"] for subject in pilot}
+    targets = [p for p in inputs.subjects if p.name not in pilot_names]
+    sources = [p for p in inputs.subjects if p.name in pilot_names]
+    pairs = list(zip(sources[:2], targets[:2], strict=True))
+    for source, target in pairs:
+        shutil.copyfile(source, target)
+    with pytest.raises(ReferenceValidationError, match="identical") as error:
+        build_reference_validation_plan(final)
+    assert all(p.name in str(error.value) for pair in pairs for p in pair)
+
+    # Simulate the former planner, which only considered filenames.
+    root = tmp_path / "legacy"
+    with monkeypatch.context() as legacy:
+        legacy.setattr(validation_module, "_require_unique_subject_hashes", lambda _: None)
+        original = create_reference_validation_study(final, root, resample_count=1)
+    assert load_reference_validation_study(root) == original
+    with pytest.raises(ReferenceValidationError, match="identical"):
+        ReferenceValidationStudyRunner(root, controller_factory=_CompletedController).run_all()
+    assert load_reference_validation_study(root) == original
 
 
 def test_validation_plan_requires_completed_calibration(tmp_path: Path) -> None:
@@ -596,7 +625,9 @@ def test_validation_runner_resumes_runs_and_publishes_scoped_report(
     )
     winner = snapshot.plan.finalists[0].finalist_id
 
-    def collect(run_directory: Path, *, run_id: str, finalist_id: str, cohort_id: str):
+    def collect(
+        run_directory: Path, *, run_id: str, finalist_id: str, cohort_id: str, expected_subjects
+    ):
         winning = finalist_id == winner
         return ValidationRunEvidence(
             run_id=run_id,
@@ -609,6 +640,7 @@ def test_validation_runner_resumes_runs_and_publishes_scoped_report(
             distortion_p95=0.04 if winning else 0.15,
             runtime_seconds=10.0,
             atlas_path=str(run_directory / "atlas.vtk"),
+            subject_residual_p95=tuple((name, 0.1) for name in expected_subjects),
         )
 
     monkeypatch.setattr(
@@ -650,7 +682,9 @@ def test_width_refinement_extension_reuses_parent_and_runs_only_new_finalist(
     parent_winner = parent_snapshot.plan.finalists[0].finalist_id
     collected_run_ids: list[str] = []
 
-    def collect(run_directory: Path, *, run_id: str, finalist_id: str, cohort_id: str):
+    def collect(
+        run_directory: Path, *, run_id: str, finalist_id: str, cohort_id: str, expected_subjects
+    ):
         collected_run_ids.append(run_id)
         winning = finalist_id in {parent_winner, "width-refined"}
         return ValidationRunEvidence(
@@ -664,6 +698,7 @@ def test_width_refinement_extension_reuses_parent_and_runs_only_new_finalist(
             distortion_p95=0.04 if winning else 0.15,
             runtime_seconds=10.0,
             atlas_path=str(run_directory / "atlas.vtk"),
+            subject_residual_p95=tuple((name, 0.1) for name in expected_subjects),
         )
 
     monkeypatch.setattr(
@@ -735,7 +770,9 @@ def _completed_parent_validation(
     )
     winner = snapshot.plan.finalists[0].finalist_id
 
-    def collect(run_directory: Path, *, run_id: str, finalist_id: str, cohort_id: str):
+    def collect(
+        run_directory: Path, *, run_id: str, finalist_id: str, cohort_id: str, expected_subjects
+    ):
         winning = finalist_id == winner
         return ValidationRunEvidence(
             run_id=run_id,
@@ -748,6 +785,7 @@ def _completed_parent_validation(
             distortion_p95=0.04 if winning else 0.15,
             runtime_seconds=10.0,
             atlas_path=str(run_directory / "atlas.vtk"),
+            subject_residual_p95=tuple((name, 0.1) for name in expected_subjects),
         )
 
     monkeypatch.setattr(
@@ -860,7 +898,9 @@ def test_holdout_runner_reports_paired_subject_support(
     snapshot = create_reference_holdout_study(parent.study_directory)
     winner = parent.plan.finalists[0].finalist_id
 
-    def collect(run_directory: Path, *, run_id: str, finalist_id: str, cohort_id: str):
+    def collect(
+        run_directory: Path, *, run_id: str, finalist_id: str, cohort_id: str, expected_subjects
+    ):
         winning = finalist_id == winner
         value = 0.01 if winning else 0.25
         return ValidationRunEvidence(
@@ -873,7 +913,7 @@ def test_holdout_runner_reports_paired_subject_support(
             external_residual_p95=value,
             distortion_p95=0.02 if winning else 0.2,
             runtime_seconds=5.0,
-            subject_residual_p95=tuple((name, value) for name in snapshot.heldout_subjects),
+            subject_residual_p95=tuple((name, value) for name in expected_subjects),
         )
 
     monkeypatch.setattr(

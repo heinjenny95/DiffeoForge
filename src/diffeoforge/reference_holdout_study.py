@@ -29,6 +29,7 @@ from diffeoforge.mesh import sha256_file
 from diffeoforge.reference_validation import (
     ReferenceValidationError,
     ValidationRunEvidence,
+    require_unique_validation_subjects,
 )
 from diffeoforge.reference_validation_metrics import (
     collect_reference_validation_run_evidence,
@@ -42,6 +43,7 @@ from diffeoforge.reference_validation_study import (
     _load_events,
     _relative,
     _safe_path,
+    _verify_frozen_cohort,
     load_reference_validation_study,
     validation_study_writer_lock,
 )
@@ -439,6 +441,7 @@ def create_reference_holdout_study(
         raise ReferenceHoldoutStudyError(
             "Fixed-template holdout requires a completed Validation Lab training study"
         )
+    require_unique_validation_subjects(parent_snapshot.plan.subjects)
     parent_manifest = _verify_parent_manifest(parent_root)
     root = parent_root / HOLDOUT_DIRECTORY_NAME
     if root.exists():
@@ -619,7 +622,11 @@ def create_reference_holdout_study(
     return load_reference_holdout_study(root)
 
 
-def _verify_manifest(root: Path) -> dict[str, Any]:
+def _holdout_hashes(manifest: Mapping[str, Any]) -> dict[str, str]:
+    return {record["filename"]: record["sha256"] for record in manifest["subjects"]}
+
+
+def _verify_manifest(root: Path, *, for_execution: bool = False) -> dict[str, Any]:
     try:
         manifest = json.loads((root / HOLDOUT_MANIFEST).read_text(encoding="utf-8"))
         expected = (root / HOLDOUT_DIGEST).read_text(encoding="utf-8").strip()
@@ -633,6 +640,8 @@ def _verify_manifest(root: Path) -> dict[str, Any]:
         raise ReferenceHoldoutStudyError("Holdout study manifest SHA-256 differs")
     parent_root = Path(manifest["parent"]["study_directory"]).expanduser().resolve()
     parent_snapshot = load_reference_validation_study(parent_root)
+    if for_execution:
+        require_unique_validation_subjects(parent_snapshot.plan.subjects)
     if parent_snapshot.study_id != manifest["parent"]["study_id"]:
         raise ReferenceHoldoutStudyError("Parent Validation Lab identity differs")
     if sha256_file(parent_root / "validation-study.json") != manifest["parent"]["manifest_sha256"]:
@@ -642,8 +651,25 @@ def _verify_manifest(root: Path) -> dict[str, Any]:
         or sha256_file(parent_snapshot.report_json_path) != manifest["parent"]["report_json_sha256"]
     ):
         raise ReferenceHoldoutStudyError("Parent Validation Lab report changed")
+    heldout_hashes = _holdout_hashes(manifest)
+    reserved = set(parent_snapshot.plan.heldout_subjects)
+    reserved_hashes = {
+        s.filename: s.sha256 for s in parent_snapshot.plan.subjects if s.filename in reserved
+    }
+    if (
+        len(heldout_hashes) != len(manifest["subjects"])
+        or tuple(manifest["heldout_subjects"]) != parent_snapshot.plan.heldout_subjects
+        or heldout_hashes != reserved_hashes
+        or any(
+            item["copy"] != f"inputs/heldout-subjects/{item['filename']}"
+            for item in manifest["subjects"]
+        )
+    ):
+        raise ReferenceHoldoutStudyError("Holdout cohort differs from the frozen reservation")
+    _verify_frozen_cohort(
+        root / "inputs" / "heldout-subjects", heldout_hashes, error=ReferenceHoldoutStudyError
+    )
     bound = [
-        *manifest["subjects"],
         *(
             artifact
             for model in manifest["trained_models"]
@@ -854,7 +880,7 @@ def _finalize_study(root: Path) -> ReferenceHoldoutStudySnapshot:
         raise ReferenceHoldoutStudyError(
             "Holdout report requires every predeclared run to complete"
         )
-    manifest = _verify_manifest(root)
+    manifest = _verify_manifest(root, for_execution=True)
     assessment = assess_reference_holdout(
         manifest,
         tuple(run.evidence for run in snapshot.runs if run.evidence is not None),
@@ -894,7 +920,9 @@ def _launch_request(
         config_path=state.config_path,
         destination=destination,
         run_id=attempt_id,
-        expected_config_sha256=sha256_file(state.config_path),
+        expected_config_sha256=next(
+            item["config_sha256"] for item in manifest["runs"] if item["run_id"] == state.run_id
+        ),
         launcher_engine=launcher.get("engine"),
         launcher_image=launcher.get("image"),
         launcher_type=str(launcher["type"]),
@@ -939,7 +967,9 @@ class ReferenceHoldoutStudyRunner:
         snapshot = load_reference_holdout_study(self.study_directory)
         if snapshot.status == "completed":
             return snapshot
-        manifest = _verify_manifest(self.study_directory)
+        manifest = _verify_manifest(self.study_directory, for_execution=True)
+        directory = self.study_directory / "inputs" / "heldout-subjects"
+        expected = _holdout_hashes(manifest)
         recovery_required = []
         for state in snapshot.runs:
             if state.status == "completed" or self._cancel_requested:
@@ -964,9 +994,6 @@ class ReferenceHoldoutStudyRunner:
             )
             if event_callback is not None:
                 event_callback(started)
-            controller = self._controller_factory(request)
-            self._active_controller = controller
-
             def forward(
                 event: DesktopReferenceWorkerEvent,
                 holdout_run_id: str = state.run_id,
@@ -981,15 +1008,20 @@ class ReferenceHoldoutStudyRunner:
                     )
 
             try:
+                _verify_frozen_cohort(directory, expected, error=ReferenceHoldoutStudyError)
+                controller = self._controller_factory(request)
+                self._active_controller = controller
                 result = controller.run(event_callback=forward)
                 if result.completed:
                     if event_callback is not None:
                         event_callback({"event": "backend_completed", "run_id": state.run_id})
+                    _verify_frozen_cohort(directory, expected, error=ReferenceHoldoutStudyError)
                     evidence = collect_reference_validation_run_evidence(
                         request.destination,
                         run_id=state.run_id,
                         finalist_id=state.finalist_id,
                         cohort_id=state.cohort_id,
+                        expected_subjects=expected,
                     )
                     terminal = _append_event(
                         self.study_directory,
@@ -1030,6 +1062,10 @@ class ReferenceHoldoutStudyRunner:
                         "error": str(error),
                     },
                 )
+                if isinstance(error, ReferenceHoldoutStudyError):
+                    if event_callback is not None:
+                        event_callback(terminal)
+                    raise
             finally:
                 self._active_controller = None
             if event_callback is not None:

@@ -44,10 +44,12 @@ from diffeoforge.reference_validation import (
     ReferenceValidationPlan,
     ValidationFinalist,
     ValidationRunEvidence,
+    _extended_validation_plan,
     _plan_and_inputs,
     assess_reference_validation,
     extend_reference_validation_plan,
     reference_validation_plan_from_manifest,
+    require_unique_validation_subjects,
 )
 from diffeoforge.reference_validation_metrics import (
     collect_reference_validation_run_evidence,
@@ -765,6 +767,55 @@ def create_reference_validation_width_refinement_extension_study(
     return load_reference_validation_study(root)
 
 
+def _cohort_hashes(plan: ReferenceValidationPlan) -> dict[str, dict[str, str]]:
+    training = set(plan.training_subjects)
+    hashes = {subject.filename: subject.sha256 for subject in plan.subjects}
+    cohorts = {}
+    for cohort in plan.cohorts:
+        names = set(cohort.subject_filenames)
+        if (
+            not names
+            or not names <= training
+            or not names <= hashes.keys()
+            or len(names) != len(cohort.subject_filenames)
+            or cohort.cohort_id in cohorts
+            or not cohort.cohort_id
+            or Path(cohort.cohort_id).name != cohort.cohort_id
+            or cohort.cohort_id == ".."
+        ):
+            raise ReferenceValidationStudyError(f"Invalid training cohort: {cohort.cohort_id}")
+        cohorts[cohort.cohort_id] = {name: hashes[name] for name in cohort.subject_filenames}
+    return cohorts
+
+
+def _verify_frozen_cohort(
+    directory: Path,
+    expected: Mapping[str, str],
+    *,
+    error: type[ReferenceValidationError] = ReferenceValidationStudyError,
+) -> None:
+    """Require the exact mesh inventory. The worker expands *.vtk at launch."""
+    try:
+        if directory.resolve() != directory:
+            raise error(f"Frozen cohort directory is redirected: {directory}")
+        names = {
+            entry.name for entry in directory.iterdir()
+            if entry.name.casefold().endswith(".vtk") and entry.is_file()
+        }
+        if names != expected.keys():
+            raise error(
+                f"Frozen cohort {directory.name} differs: "
+                f"missing={sorted(expected.keys() - names)}, "
+                f"unexpected={sorted(names - expected.keys())}"
+            )
+        for name, digest in expected.items():
+            path = directory / name
+            if path.is_symlink() or sha256_file(path) != digest:
+                raise error(f"Frozen cohort input changed: {path}")
+    except OSError as exc:
+        raise error(f"Could not verify frozen cohort {directory}: {exc}") from exc
+
+
 def _verify_manifest(root: Path) -> dict[str, Any]:
     try:
         manifest = json.loads((root / VALIDATION_MANIFEST).read_text(encoding="utf-8"))
@@ -800,17 +851,10 @@ def _verify_manifest(root: Path) -> dict[str, Any]:
         str(record["filename"]): str(record["sha256"])
         for record in manifest["inputs"]["subjects"]
     }
-    for cohort in plan.cohorts:
-        for filename in cohort.subject_filenames:
-            path = root / "cohorts" / cohort.cohort_id / filename
-            if (
-                filename not in subject_hashes
-                or not path.is_file()
-                or sha256_file(path) != subject_hashes[filename]
-            ):
-                raise ReferenceValidationStudyError(
-                    f"Validation cohort input changed or is absent: {path}"
-                )
+    if subject_hashes != {subject.filename: subject.sha256 for subject in plan.subjects}:
+        raise ReferenceValidationStudyError("Validation cohort input hashes differ from the plan")
+    for cohort_id, hashes in _cohort_hashes(plan).items():
+        _verify_frozen_cohort(root / "cohorts" / cohort_id, hashes)
     extension_source = manifest.get("extension_source")
     refinement_source = manifest.get("pilot_refinement_source")
     inherited = manifest.get("inherited_runs")
@@ -850,7 +894,7 @@ def _verify_manifest(root: Path) -> dict[str, Any]:
             raise ReferenceValidationStudyError(
                 "Width-refinement pilot provenance differs from the frozen extension"
             )
-        if plan != extend_reference_validation_plan(parent.plan, expected_finalist):
+        if plan != _extended_validation_plan(parent.plan, expected_finalist):
             raise ReferenceValidationStudyError(
                 "Validation extension plan differs from its verified parent and pilot"
             )
@@ -968,6 +1012,7 @@ def load_reference_validation_study(
             raise ReferenceValidationStudyError(
                 "Inherited validation event ledger differs from its manifest"
             )
+    cohorts = _cohort_hashes(plan)
     run_states: list[ValidationStudyRunState] = []
     for record in manifest["runs"]:
         run_id = str(record["run_id"])
@@ -1024,6 +1069,14 @@ def load_reference_validation_study(
             evidence = None
             error = None
             run_directory = None
+        expected = cohorts.get(record["cohort_id"])
+        if expected is None or list(expected) != record["subject_filenames"]:
+            raise ReferenceValidationStudyError(f"Run differs from frozen cohort: {run_id}")
+        if evidence is not None and (
+            evidence.cohort_id != record["cohort_id"]
+            or dict(evidence.subject_residual_p95).keys() != expected.keys()
+        ):
+            raise ReferenceValidationStudyError(f"Evidence differs from frozen cohort: {run_id}")
         run_states.append(
             ValidationStudyRunState(
                 run_id=run_id,
@@ -1176,6 +1229,7 @@ def _finalize_study(root: Path) -> ReferenceValidationStudySnapshot:
     snapshot = load_reference_validation_study(root)
     if snapshot.status == "completed":
         return snapshot
+    require_unique_validation_subjects(snapshot.plan.subjects)
     if any(run.evidence is None for run in snapshot.runs):
         raise ReferenceValidationStudyError(
             "Validation report requires every predeclared run to complete"
@@ -1218,7 +1272,9 @@ def _launch_request(
         config_path=state.config_path,
         destination=destination,
         run_id=attempt_id,
-        expected_config_sha256=sha256_file(state.config_path),
+        expected_config_sha256=next(
+            item["config_sha256"] for item in manifest["runs"] if item["run_id"] == state.run_id
+        ),
         launcher_engine=launcher.get("engine"),
         launcher_image=launcher.get("image"),
         launcher_type=str(launcher["type"]),
@@ -1265,6 +1321,8 @@ class ReferenceValidationStudyRunner:
         snapshot = load_reference_validation_study(self.study_directory)
         if snapshot.status == "completed":
             return snapshot
+        require_unique_validation_subjects(snapshot.plan.subjects)
+        cohorts = _cohort_hashes(snapshot.plan)
         manifest = _verify_manifest(self.study_directory)
         recovery_required: list[str] = []
         for state in snapshot.runs:
@@ -1296,9 +1354,6 @@ class ReferenceValidationStudyRunner:
             )
             if event_callback is not None:
                 event_callback(started)
-            controller = self._controller_factory(request)
-            self._active_controller = controller
-
             def forward(
                 event: DesktopReferenceWorkerEvent,
                 validation_run_id: str = state.run_id,
@@ -1313,15 +1368,22 @@ class ReferenceValidationStudyRunner:
                     )
 
             try:
+                directory = self.study_directory / "cohorts" / state.cohort_id
+                expected = cohorts[state.cohort_id]
+                _verify_frozen_cohort(directory, expected)
+                controller = self._controller_factory(request)
+                self._active_controller = controller
                 result = controller.run(event_callback=forward)
                 if result.completed:
                     if event_callback is not None:
                         event_callback({"event": "backend_completed", "run_id": state.run_id})
+                    _verify_frozen_cohort(directory, expected)
                     evidence = collect_reference_validation_run_evidence(
                         request.destination,
                         run_id=state.run_id,
                         finalist_id=state.finalist_id,
                         cohort_id=state.cohort_id,
+                        expected_subjects=expected,
                     )
                     terminal = _append_event(
                         self.study_directory,
@@ -1366,6 +1428,10 @@ class ReferenceValidationStudyRunner:
                         "error": str(error),
                     },
                 )
+                if isinstance(error, ReferenceValidationStudyError):
+                    if event_callback is not None:
+                        event_callback(terminal)
+                    raise
             finally:
                 self._active_controller = None
             if event_callback is not None:

@@ -218,6 +218,14 @@ def extend_reference_validation_plan(
     """Return a full plan that adds one finalist to every frozen parent cohort."""
 
     require_unique_validation_subjects(plan.subjects)
+    return _extended_validation_plan(plan, finalist)
+
+
+def _extended_validation_plan(
+    plan: ReferenceValidationPlan,
+    finalist: ValidationFinalist,
+) -> ReferenceValidationPlan:
+    """Reconstruct even a historical extension for read-only evidence verification."""
     if any(item.finalist_id == finalist.finalist_id for item in plan.finalists):
         raise ReferenceValidationError(
             f"Validation finalist already exists: {finalist.finalist_id}"
