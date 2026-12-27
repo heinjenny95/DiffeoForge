@@ -16,7 +16,7 @@ from diffeoforge import reference_validation_metrics
 from diffeoforge.atomic_io import write_text_safely
 from diffeoforge.config import load_config
 from diffeoforge.mesh import sha256_file
-from diffeoforge.reference_validation import require_unique_validation_subjects
+from diffeoforge.reference_validation import require_valid_validation_design
 from diffeoforge.reference_validation_metrics import (
     VALIDATION_METRIC_VERSION,
     collect_reference_validation_run_evidence,
@@ -272,7 +272,7 @@ def _adopt_recovery(
                 return _finalize_study(root)
             return snapshot
         raise ReferenceValidationStudyError("Completed validation evidence will not be overwritten")
-    require_unique_validation_subjects(snapshot.plan.subjects)
+    require_valid_validation_design(snapshot.plan)
     if _binding(snapshot, state) != source:
         raise ReferenceValidationStudyError("Recovery no longer matches its frozen source")
     _validate_evidence(value["evidence"], source)

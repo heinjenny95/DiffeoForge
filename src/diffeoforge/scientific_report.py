@@ -458,9 +458,12 @@ def _validation_evidence(
     if detailed is not None and (
         detailed["source"]["study_id"] != snapshot.study_id
         or detailed["source"]["validation_manifest_sha256"] != digest
+        or detailed["source"]["parent_assessment_status"] != assessment.status
+        or detailed["source"]["parent_recommended_finalist_id"]
+        != assessment.recommended_finalist_id
     ):
         raise ScientificReportError(
-            "Sensitivity assessment study identity differs from the Validation Lab"
+            "Sensitivity assessment study identity or preference differs from the Validation Lab"
         )
     value = {
         "study_id": snapshot.study_id,

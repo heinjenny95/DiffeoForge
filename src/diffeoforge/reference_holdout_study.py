@@ -9,7 +9,7 @@ import os
 import shutil
 from collections import Counter
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Any, Protocol
 from uuid import uuid4
@@ -27,9 +27,11 @@ from diffeoforge.desktop.reference_prelaunch import DesktopReferenceLaunchReques
 from diffeoforge.desktop.reference_worker_protocol import DesktopReferenceWorkerEvent
 from diffeoforge.mesh import sha256_file
 from diffeoforge.reference_validation import (
+    VALIDATION_ASSESSMENT_VERSION,
     ReferenceValidationError,
     ValidationRunEvidence,
-    require_unique_validation_subjects,
+    require_valid_validation_design,
+    unique_maximum,
 )
 from diffeoforge.reference_validation_metrics import (
     collect_reference_validation_run_evidence,
@@ -37,6 +39,7 @@ from diffeoforge.reference_validation_metrics import (
 from diffeoforge.reference_validation_study import (
     ValidationStudyRunState,
     _append_event,
+    _archived_parent_for_verification,
     _copy_bound,
     _evidence_from_manifest,
     _link_or_copy_bound,
@@ -336,14 +339,12 @@ def assess_reference_holdout(
                 if float(valid[item].distortion_p95)
                 <= best_distortion + max(best_distortion * 0.02, 1e-12)
             ]
-            winner = max(
-                distortion_equivalent,
-                key=lambda item: (
-                    float(finalist_values[item]["deformation_kernel_width"]),
-                    item,
-                ),
-            )
-            wins[winner] += 1
+            winner = unique_maximum({
+                item: float(finalist_values[item]["deformation_kernel_width"])
+                for item in distortion_equivalent
+            })
+            if winner is not None:
+                wins[winner] += 1
 
     assessments: list[HoldoutFinalistAssessment] = []
     for finalist_id in finalist_ids:
@@ -364,25 +365,34 @@ def assess_reference_holdout(
                 rejection_reasons=tuple(reasons[finalist_id]),
             )
         )
-    ranked = sorted(
-        assessments,
-        key=lambda item: (-item.subject_win_count, item.finalist_id),
+    all_valid = bool(subjects) and len(valid) == len(finalist_ids)
+    support = max(wins.values(), default=0) / len(subjects) if all_valid else None
+    parent = manifest["parent"]
+    training_status = parent["training_status"]
+    training_winner = (
+        parent["training_preferred_finalist_id"]
+        if training_status == "robust_within_search_space" else None
     )
-    winner = ranked[0] if ranked and ranked[0].subject_win_count else None
-    support = winner.subject_win_fraction if winner is not None else None
-    training_winner = manifest["parent"]["training_preferred_finalist_id"]
+    training_valid = (
+        training_status in {"ambiguous", "sensitive"} or training_winner in finalist_ids
+    )
+    winner = (
+        unique_maximum(wins) if training_valid and support is not None and support >= 0.80 else None
+    )
     agrees = (
-        None if winner is None or training_winner is None else winner.finalist_id == training_winner
+        None if winner is None or training_winner is None else winner == training_winner
     )
-    all_valid = len(valid) == len(finalist_ids)
     warnings: list[str] = []
-    if not all_valid:
+    if not training_valid:
+        status = "failed_validity_gate"
+        warnings.append("Training evidence is incomplete, invalid or lacks a valid robust winner.")
+    elif not all_valid:
         status = "failed_validity_gate"
         warnings.append(
             "At least one fixed-template registration failed a completeness, "
             "convergence, geometry, or common-metric gate."
         )
-    elif winner is None or support is None or support < 0.60:
+    elif support is None or support < 0.60:
         status = "ambiguous_on_holdout"
         warnings.append("No finalist won at least 60% of the paired heldout-subject comparisons.")
     elif support < 0.80:
@@ -411,7 +421,7 @@ def assess_reference_holdout(
         )
     return ReferenceHoldoutAssessment(
         status=status,
-        preferred_finalist_id=None if winner is None else winner.finalist_id,
+        preferred_finalist_id=winner,
         subject_support=support,
         training_preferred_finalist_id=(None if training_winner is None else str(training_winner)),
         agrees_with_training_preference=agrees,
@@ -441,7 +451,11 @@ def create_reference_holdout_study(
         raise ReferenceHoldoutStudyError(
             "Fixed-template holdout requires a completed Validation Lab training study"
         )
-    require_unique_validation_subjects(parent_snapshot.plan.subjects)
+    require_valid_validation_design(parent_snapshot.plan)
+    if parent_snapshot.assessment.status not in {
+        "robust_within_search_space", "ambiguous", "sensitive"
+    }:
+        raise ReferenceHoldoutStudyError("Holdout requires valid training evidence")
     parent_manifest = _verify_parent_manifest(parent_root)
     root = parent_root / HOLDOUT_DIRECTORY_NAME
     if root.exists():
@@ -589,7 +603,8 @@ def create_reference_holdout_study(
                 "symmetric vertex-to-triangle surface-distance p95.",
                 "Treat errors within the predeclared practical margin as equivalent; "
                 "then prefer lower pooled distortion and finally the smoother model.",
-                "Require at least 80% paired heldout-subject support for robust evidence.",
+                "Unresolved ties count as paired comparisons without a win.",
+                "Require at least 80% support on both training and holdout for confirmation.",
             ],
             "scientific_boundary": (
                 "Templates and control points are copied from completed training-only "
@@ -641,7 +656,7 @@ def _verify_manifest(root: Path, *, for_execution: bool = False) -> dict[str, An
     parent_root = Path(manifest["parent"]["study_directory"]).expanduser().resolve()
     parent_snapshot = load_reference_validation_study(parent_root)
     if for_execution:
-        require_unique_validation_subjects(parent_snapshot.plan.subjects)
+        require_valid_validation_design(parent_snapshot.plan)
     if parent_snapshot.study_id != manifest["parent"]["study_id"]:
         raise ReferenceHoldoutStudyError("Parent Validation Lab identity differs")
     if sha256_file(parent_root / "validation-study.json") != manifest["parent"]["manifest_sha256"]:
@@ -651,6 +666,25 @@ def _verify_manifest(root: Path, *, for_execution: bool = False) -> dict[str, An
         or sha256_file(parent_snapshot.report_json_path) != manifest["parent"]["report_json_sha256"]
     ):
         raise ReferenceHoldoutStudyError("Parent Validation Lab report changed")
+    parent = manifest["parent"]
+    training = parent_snapshot.assessment
+    if training is None:
+        raise ReferenceHoldoutStudyError("Parent Validation Lab assessment is missing")
+    if (
+        parent["training_status"] != training.status
+        or parent["training_preferred_finalist_id"] != training.recommended_finalist_id
+    ):
+        archived = _archived_parent_for_verification(parent_snapshot).assessment
+        if (
+            for_execution
+            or parent["training_status"] != archived.status
+            or parent["training_preferred_finalist_id"] != archived.recommended_finalist_id
+        ):
+            raise ReferenceHoldoutStudyError("Parent Validation Lab preference differs")
+        # A legacy manifest can only be read against its verified historical decision.
+        # Use the current assessment for any conclusions, without rewriting the archive.
+        parent["training_status"] = training.status
+        parent["training_preferred_finalist_id"] = training.recommended_finalist_id
     heldout_hashes = _holdout_hashes(manifest)
     reserved = set(parent_snapshot.plan.heldout_subjects)
     reserved_hashes = {
@@ -776,6 +810,24 @@ def load_reference_holdout_study(
             manifest,
             tuple(run.evidence for run in states if run.evidence is not None),
         )
+        report = json.loads(report_json.read_bytes())
+        if report.get("report_version") == "0.1":
+            recorded = report["assessment"]
+            if (
+                recorded["status"] != assessment.status
+                or recorded["preferred_finalist_id"] != assessment.preferred_finalist_id
+                or recorded["agrees_with_training_preference"]
+                != assessment.agrees_with_training_preference
+            ):
+                assessment = replace(assessment, warnings=(*assessment.warnings, (
+                    "The archived 0.1 holdout decision differs from the current assessment. "
+                    "The archive is unchanged."
+                )))
+        elif (
+            report.get("report_version") != VALIDATION_ASSESSMENT_VERSION
+            or report.get("assessment") != assessment.as_manifest()
+        ):
+            raise ReferenceHoldoutStudyError("Holdout report differs from the run evidence")
         status = "completed"
     elif any(run.status == "orphaned" for run in states):
         status = "interrupted"
@@ -808,7 +860,7 @@ def _report_payload(
     assessment: ReferenceHoldoutAssessment,
 ) -> dict[str, object]:
     return {
-        "report_version": "0.1",
+        "report_version": VALIDATION_ASSESSMENT_VERSION,
         "study_id": snapshot.study_id,
         "parent_study_id": snapshot.parent_study_id,
         "status": assessment.status,
@@ -854,7 +906,7 @@ padding:0 24px;color:#103b3b;line-height:1.45}}h1,h2{{color:#073c3b}}
 table{{border-collapse:collapse;width:100%}}th,td{{border:1px solid #c8d9d7;
 padding:9px;text-align:left;vertical-align:top}}th{{background:#eef5f4}}
 code{{background:#eef5f4;padding:2px 5px}}</style></head><body>
-<h1>Fixed-template heldout confirmation</h1>
+<h1>Fixed-template heldout comparison</h1>
 <p class="notice"><strong>Status:</strong> {html.escape(str(report["status"]))}<br>
 <strong>Heldout preference:</strong> {html.escape(str(assessment["preferred_finalist_id"]))}<br>
 <strong>Paired subject support:</strong> {html.escape(str(assessment["subject_support"]))}</p>

@@ -10,7 +10,7 @@ import os
 import shutil
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
@@ -39,6 +39,7 @@ from diffeoforge.reference_calibration_study import (
 )
 from diffeoforge.reference_runtime import launcher_identity
 from diffeoforge.reference_validation import (
+    VALIDATION_ASSESSMENT_VERSION,
     ReferenceValidationAssessment,
     ReferenceValidationError,
     ReferenceValidationPlan,
@@ -49,7 +50,7 @@ from diffeoforge.reference_validation import (
     assess_reference_validation,
     extend_reference_validation_plan,
     reference_validation_plan_from_manifest,
-    require_unique_validation_subjects,
+    require_valid_validation_design,
 )
 from diffeoforge.reference_validation_metrics import (
     collect_reference_validation_run_evidence,
@@ -337,6 +338,23 @@ class ReferenceValidationStudySnapshot:
     @property
     def completed_run_count(self) -> int:
         return sum(run.status == "completed" for run in self.runs)
+
+
+def _archived_parent_for_verification(
+    snapshot: ReferenceValidationStudySnapshot,
+) -> ReferenceValidationStudySnapshot:
+    """Reconstruct only the decision used by a pre-0.2 derived artifact."""
+    if snapshot.report_json_path is None or snapshot.assessment is None:
+        return snapshot
+    report = json.loads(snapshot.report_json_path.read_bytes())
+    if report.get("report_version") != "0.1":
+        return snapshot
+    recorded = report["assessment"]
+    return replace(snapshot, assessment=replace(
+        snapshot.assessment,
+        status=recorded["status"],
+        recommended_finalist_id=recorded["recommended_finalist_id"],
+    ))
 
 
 def create_reference_validation_study(
@@ -888,7 +906,8 @@ def _verify_manifest(root: Path) -> dict[str, Any]:
                 "Parent Validation Lab provenance differs from the frozen extension"
             )
         expected_finalist, expected_refinement_source = _refinement_finalist(
-            parent, str(refinement_source.get("study_directory", ""))
+            _archived_parent_for_verification(parent),
+            str(refinement_source.get("study_directory", "")),
         )
         if dict(refinement_source) != expected_refinement_source:
             raise ReferenceValidationStudyError(
@@ -1113,6 +1132,22 @@ def load_reference_validation_study(
                 run.evidence for run in run_states if run.evidence is not None
             ),
         )
+        report = json.loads(report_json.read_bytes())
+        if report.get("report_version") == "0.1":
+            recorded = report["assessment"]
+            if (
+                recorded["status"] != assessment.status
+                or recorded["recommended_finalist_id"] != assessment.recommended_finalist_id
+            ):
+                assessment = replace(assessment, warnings=(*assessment.warnings, (
+                    "The archived 0.1 report used earlier decision rules. Its preference "
+                    "differs from the current assessment. The archive is unchanged."
+                )))
+        elif (
+            report.get("report_version") != VALIDATION_ASSESSMENT_VERSION
+            or report.get("assessment") != assessment.as_manifest()
+        ):
+            raise ReferenceValidationStudyError("Validation report differs from the run evidence")
         status = "completed"
     elif any(run.status == "orphaned" for run in run_states):
         status = "interrupted"
@@ -1141,7 +1176,7 @@ def _report_payload(
 ) -> dict[str, object]:
     finalists = {item.finalist_id: item for item in snapshot.plan.finalists}
     return {
-        "report_version": "0.1",
+        "report_version": VALIDATION_ASSESSMENT_VERSION,
         "study_id": snapshot.study_id,
         "plan_fingerprint": snapshot.plan.fingerprint,
         "status": assessment.status,
@@ -1160,6 +1195,10 @@ def _report_payload(
             "training_subject_count": len(snapshot.plan.training_subjects),
             "reserved_holdout_subject_count": len(snapshot.plan.heldout_subjects),
             "resample_count": snapshot.plan.resample_count,
+            "distinct_resample_count": len({
+                frozenset(c.subject_filenames) for c in snapshot.plan.cohorts
+                if c.phase == "resampling_stability"
+            }),
             "run_count": len(snapshot.plan.run_specs),
             "external_metric": (
                 "Symmetric deterministic vertex-to-triangle surface-distance p95"
@@ -1213,7 +1252,8 @@ code{{background:#eef5f4;padding:2px 5px}}</style></head><body>
 <p><strong>Claim boundary:</strong> {html.escape(str(report['claim_scope']))}</p>
 <h2>Frozen design</h2><p>{report['design']['training_subject_count']} training subjects;
 {report['design']['reserved_holdout_subject_count']} untouched heldout subjects;
-{report['design']['resample_count']} resamples; {report['design']['run_count']} atlas runs.</p>
+{report['design']['distinct_resample_count']} distinct training subsets and
+{report['design']['run_count']} atlas runs.</p>
 <p>Practical error margin: {assessment['practical_error_margin']}
 ({html.escape(str(assessment['practical_error_margin_basis']))}).</p>
 <h2>Finalist comparison</h2><table><thead><tr><th>Finalist</th><th>Cohort wins</th>
@@ -1229,7 +1269,7 @@ def _finalize_study(root: Path) -> ReferenceValidationStudySnapshot:
     snapshot = load_reference_validation_study(root)
     if snapshot.status == "completed":
         return snapshot
-    require_unique_validation_subjects(snapshot.plan.subjects)
+    require_valid_validation_design(snapshot.plan)
     if any(run.evidence is None for run in snapshot.runs):
         raise ReferenceValidationStudyError(
             "Validation report requires every predeclared run to complete"
@@ -1321,7 +1361,7 @@ class ReferenceValidationStudyRunner:
         snapshot = load_reference_validation_study(self.study_directory)
         if snapshot.status == "completed":
             return snapshot
-        require_unique_validation_subjects(snapshot.plan.subjects)
+        require_valid_validation_design(snapshot.plan)
         cohorts = _cohort_hashes(snapshot.plan)
         manifest = _verify_manifest(self.study_directory)
         recovery_required: list[str] = []

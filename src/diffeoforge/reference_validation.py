@@ -34,7 +34,7 @@ from diffeoforge.reference_recommendation import (
 )
 
 VALIDATION_PLAN_VERSION = "0.1"
-VALIDATION_ASSESSMENT_VERSION = "0.1"
+VALIDATION_ASSESSMENT_VERSION = "0.2"
 ValidationPhase = Literal["training_confirmation", "resampling_stability"]
 
 
@@ -218,7 +218,7 @@ def extend_reference_validation_plan(
 ) -> ReferenceValidationPlan:
     """Return a full plan that adds one finalist to every frozen parent cohort."""
 
-    require_unique_validation_subjects(plan.subjects)
+    require_valid_validation_design(plan)
     return _extended_validation_plan(plan, finalist)
 
 
@@ -531,6 +531,12 @@ def require_distinct_validation_cohorts(plan: ReferenceValidationPlan) -> None:
         raise ReferenceValidationError("Every finalist must run on every validation cohort")
 
 
+def require_valid_validation_design(plan: ReferenceValidationPlan) -> None:
+    """Check both subject content and the actual membership of every run."""
+    require_unique_validation_subjects(plan.subjects)
+    require_distinct_validation_cohorts(plan)
+
+
 def build_reference_validation_plan(
     config_path: Path | str,
     *,
@@ -807,8 +813,8 @@ def _plan_and_inputs(
             "Within each identical cohort, retain candidates whose external surface "
             "error is practically equivalent to the lowest observed error.",
             "Among equivalent candidates prefer lower deformation distortion, then "
-            "the smoother deformation model; runtime is reported but is not an "
-            "anatomical-quality metric.",
+            "the smoother deformation model. Unresolved ties count as comparisons "
+            "without a win. Runtime is reported separately.",
             "Require the same finalist to win at least 80% of predeclared cohort "
             "comparisons before calling the recommendation robust.",
         ),
@@ -834,6 +840,7 @@ def _plan_and_inputs(
             "Automatic geometric evidence cannot decide biological plausibility.",
         ),
     )
+    require_valid_validation_design(plan)
     return plan, inputs
 
 
@@ -1028,6 +1035,15 @@ class ReferenceValidationAssessment:
         }
 
 
+def unique_maximum(values: Mapping[str, float]) -> str | None:
+    """Resolve a scientific comparison without using IDs or insertion order."""
+    if not values:
+        return None
+    best = max(values.values())
+    leaders = [key for key, value in values.items() if value == best]
+    return leaders[0] if len(leaders) == 1 else None
+
+
 def assess_reference_validation(
     plan: ReferenceValidationPlan,
     evidence: Sequence[ValidationRunEvidence],
@@ -1058,7 +1074,14 @@ def assess_reference_validation(
         if plan.smallest_relevant_feature is not None
         else "0.5% of template diagonal; a numerical fallback, not a biological threshold"
     )
+    # Archived studies remain readable, but repeated cohorts cannot supply votes.
+    design_error = None
+    try:
+        require_valid_validation_design(plan)
+    except ReferenceValidationError as error:
+        design_error = str(error)
     wins: Counter[str] = Counter()
+    widths = {f.finalist_id: f.values["deformation_kernel_width"] for f in plan.finalists}
     eligible_groups: Counter[str] = Counter()
     reasons: dict[str, list[str]] = {
         finalist.finalist_id: [] for finalist in plan.finalists
@@ -1089,7 +1112,7 @@ def assess_reference_validation(
                 _finite_nonnegative("distortion", item.distortion_p95)
                 valid.append(item)
                 eligible_groups[item.finalist_id] += 1
-        if not valid:
+        if design_error or len(valid) != len(plan.finalists):
             continue
         best_error = min(float(item.external_residual_p95) for item in valid)
         equivalent = [
@@ -1104,18 +1127,11 @@ def assess_reference_validation(
             if float(item.distortion_p95)
             <= best_distortion + max(best_distortion * 0.02, 1e-12)
         ]
-        finalist_by_id = {item.finalist_id: item for item in plan.finalists}
-        winner = max(
-            distortion_equivalent,
-            key=lambda item: (
-                finalist_by_id[item.finalist_id].values[
-                    "deformation_kernel_width"
-                ],
-                -float(item.runtime_seconds or math.inf),
-                item.finalist_id,
-            ),
+        winner = unique_maximum(
+            {item.finalist_id: widths[item.finalist_id] for item in distortion_equivalent}
         )
-        wins[winner.finalist_id] += 1
+        if winner is not None:
+            wins[winner] += 1
 
     completed_group_count = sum(
         all(f"{cohort.cohort_id}--{item.finalist_id}" in supplied for item in plan.finalists)
@@ -1157,12 +1173,11 @@ def assess_reference_validation(
                 rejection_reasons=tuple(dict.fromkeys(reasons[finalist.finalist_id])),
             )
         )
-    ranked = sorted(
-        assessments,
-        key=lambda item: (-item.group_win_count, item.finalist_id),
+    winner = unique_maximum(wins)
+    support = (
+        max(wins.values(), default=0) / completed_group_count
+        if completed_group_count and not design_error else None
     )
-    winner = ranked[0] if ranked and ranked[0].group_win_count else None
-    support = winner.group_win_fraction if winner else None
     all_complete = not missing and completed_group_count == len(plan.cohorts)
     all_valid = all(
         item.completed
@@ -1175,6 +1190,9 @@ def assess_reference_validation(
     if not all_complete:
         status = "incomplete"
         confidence = "not assessed"
+    elif design_error:
+        status = "failed_validity_gate"
+        confidence = "not robust due to invalid cohort design"
     elif not all_valid:
         status = "failed_validity_gate"
         confidence = "not robust; at least one finalist failed a validity gate"
@@ -1193,21 +1211,22 @@ def assess_reference_validation(
             "No biological equivalence margin was supplied; the numerical fallback "
             "must not be described as an anatomical threshold."
         )
+    if design_error:
+        warnings.append(f"Invalid cohort design. {design_error}")
     if all_complete and not all_valid:
         warnings.append(
             "At least one frozen finalist was incomplete, nonconverged, invalid, or "
             "missing a common external metric; automatic robustness is refused."
         )
-    if all_complete and support is not None and support < 0.80:
+    if status in {"ambiguous", "sensitive"}:
         warnings.append(
-            "The preferred finalist changed too often across cohort resamples for a "
-            "robust automatic recommendation."
+            "No finalist won 80% of cohort comparisons. Unresolved ties award no win."
         )
     return ReferenceValidationAssessment(
         version=VALIDATION_ASSESSMENT_VERSION,
         plan_fingerprint=plan.fingerprint,
         status=status,
-        recommended_finalist_id=winner.finalist_id if winner else None,
+        recommended_finalist_id=winner if status == "robust_within_search_space" else None,
         confidence=confidence,
         winner_support=support,
         practical_error_margin=margin,

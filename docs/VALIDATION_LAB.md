@@ -39,6 +39,14 @@ identify the same geometry encoded in two different ways. Previous studies
 remain available for inspection. Duplicated cohorts cannot be resumed or
 extended to produce new evidence.
 
+Every resample must omit at least one training subject. The lab rounds the
+requested fraction to a count between three and the training size minus one.
+For example, 95% of eight training subjects gives seven per resample. The
+seed determines the order of selection. If a draw repeats a previous group,
+the lab takes the next unused combination in that order. All finalists share
+the same groups. An impossible request fails before any runs are staged.
+Reduce the number of resamples or choose another fraction in that case.
+
 The exact VTK filenames and content hashes are fixed for every training,
 resampling and holdout cohort. Added, missing or changed meshes block the
 study. Distance measurements use the verified inputs staged for each run.
@@ -64,7 +72,10 @@ parameter set:
 
 Deformetrica's internal attachment and regularity magnitudes are not used as a
 universal cross-kernel score. Runtime is reported, but it is not an anatomical
-quality metric.
+quality metric. Within the surface-error margin, the lab compares distortion,
+then prefers the smoother deformation model. If the smoothest models still
+tie, no finalist wins that comparison. It stays in the denominator. Filenames,
+finalist identifiers, runtime and input order never break a scientific tie.
 
 The practical surface-error equivalence margin is 5% of a researcher-measured
 smallest relevant feature when available. Without that measurement, the lab
@@ -97,6 +108,15 @@ The separate fixed-template holdout reports:
 Even the strongest holdout state still requires an independent anatomy-specific
 criterion and a final locked full-cohort atlas before strong manuscript language
 is justified.
+
+Only a robust training result supplies a recommendation for confirmation.
+The reported support is the largest share of wins, including when several
+finalists share that value. An ambiguous or sensitive result has no named
+preference. A robust holdout result can identify a preference in this case,
+but cannot confirm it. Invalid or incomplete training cannot support a
+confirmation. Version 0.2 reports apply these rules. Loading an older study
+reassesses the stored measurements and warns if the decision has changed.
+The original JSON and HTML files remain unchanged.
 
 ## PCA stability evidence
 
