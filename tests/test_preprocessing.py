@@ -7,10 +7,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from diffeoforge.analysis.landmarks import LANDMARK_COLUMNS
+from diffeoforge.analysis.landmarks import LANDMARK_COLUMNS, write_landmark_csv
 from diffeoforge.analysis.mesh_scaling import MeshScalingMode, mesh_scale_metrics
 from diffeoforge.analysis.procrustes import SimilarityTransform
 from diffeoforge.config import ConfigurationError
+from diffeoforge.input_preflight import inspect_mesh_input_cohort
 from diffeoforge.mesh import read_vtk_polydata, sha256_file, write_vtk_polydata
 from diffeoforge.preprocessing import (
     prepare_landmark_aligned_inputs,
@@ -175,6 +176,49 @@ def test_procrustes_preprocessing_is_engine_independent_and_preserves_raw_meshes
     assert evidence["scaling_sensitivity"]["csv_sha256"] == sha256_file(
         sensitivity_path
     )
+
+
+def test_area_weighted_pams_after_large_translation(tmp_path: Path) -> None:
+    # This regular tetrahedron has surface RMS radius 1. Both the offsets and
+    # the landmark centroids are exact in float64, leaving only local roundoff.
+    unit = np.array([[1, 1, 1], [-1, -1, 1], [-1, 1, -1], [1, -1, -1]], dtype=float)
+    faces = ((0, 2, 1), (0, 1, 3), (1, 2, 3), (2, 0, 3))
+    vertices = np.stack((unit, unit + 1e8, 2 * unit + 1e8))
+    names = ("template.vtk", "a.vtk", "b.vtk")
+    paths = tuple(
+        write_vtk_polydata(tmp_path / name, points, faces)
+        for name, points in zip(names, vertices, strict=True)
+    )
+    hashes = tuple(sha256_file(path) for path in paths)
+    landmarks = write_landmark_csv(
+        tmp_path / "landmarks.csv", names, ("a", "b", "c", "d"), vertices
+    )
+
+    mode = MeshScalingMode.PAMS_AREA_WEIGHTED
+    report = inspect_mesh_input_cohort(paths, landmark_csv=landmarks, scaling_mode=mode)
+    assert report.ready
+    preview = preview_landmark_alignment(
+        tmp_path, landmarks_file=landmarks, scaling_mode=mode,
+        source_metadata=report.metadata, source_scale_metrics=report.mesh_scale_metrics,
+    )
+    cohort = prepare_landmark_aligned_inputs(
+        tmp_path, landmarks_file=landmarks, project_directory=tmp_path / "project",
+        scaling_mode=mode, approved_preview=preview,
+    )
+
+    radii = [metric.area_weighted_rms_radius for metric in report.mesh_scale_metrics]
+    np.testing.assert_allclose(radii, [1, 1, 2], rtol=1e-12)
+    scales = [transform.scale for transform in preview.alignment.transforms]
+    np.testing.assert_allclose(scales, [1, 1, 0.5], rtol=1e-12)
+    evidence = json.loads(cohort.evidence.read_bytes())
+    assert evidence["landmark_source_sha256"] == report.landmark_sha256 == sha256_file(landmarks)
+    for path, digest, record in zip(paths, hashes, evidence["meshes"], strict=True):
+        assert record["source_filename"] == path.name
+        assert sha256_file(path) == record["source_sha256"] == digest
+        assert sha256_file(cohort.raw_directory / path.name) == record["raw_copy_sha256"] == digest
+        aligned = read_vtk_polydata(cohort.directory / record["aligned_path"])
+        assert aligned.triangles == faces
+        np.testing.assert_allclose(aligned.vertices, unit, rtol=0, atol=1e-12)
 
 
 @pytest.fixture

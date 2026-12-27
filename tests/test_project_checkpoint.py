@@ -10,6 +10,7 @@ import pytest
 
 from diffeoforge.analysis.landmarks import LANDMARK_COLUMNS
 from diffeoforge.desktop.setup_checkpoint import (
+    load_setup_form,
     restore_setup_checkpoint,
     save_setup_checkpoint,
 )
@@ -130,6 +131,33 @@ def test_corrupt_cache_is_not_accepted_and_explicit_check_repairs_owned_record(c
         inspect_mesh_input_cohort(paths, cache_project=project, cache_only=True)
     inspect_mesh_input_cohort(paths, cache_project=project)
     inspect_mesh_input_cohort(paths, cache_project=project, cache_only=True)
+
+
+def test_prior_surface_moments_cannot_restore_checks_or_approval(cohort, monkeypatch):
+    project, paths, landmarks = cohort
+    monkeypatch.setattr("diffeoforge.mesh_inspection_cache.desktop_locations", lambda: (None, ()))
+    with monkeypatch.context() as old:
+        old.setattr("diffeoforge.mesh_inspection_cache.INSPECTION_VERSION", "surface-1")
+        report, preview, form = _prepared(cohort)
+        save_setup_checkpoint(project, form, report, preview, preview.fingerprint, True)
+    saved = load_checkpoint(project, "setup")
+    saved.pop("mesh_scale_version", None)
+    save_checkpoint(project, "setup", saved)
+
+    assert load_setup_form(project) == form
+    with monkeypatch.context() as check:
+        check.setattr("diffeoforge.input_preflight.load_surface_mesh", forbid)
+        with pytest.raises(CheckpointUnavailable):
+            inspect_mesh_input_cohort(paths, cache_project=project, cache_only=True)
+        restored = restore_setup_checkpoint(project, form, paths, landmarks)
+        assert restored.preflight is None and restored.preview is None and not restored.approved
+
+    # A fresh inspection alone does not renew approval of an old alignment.
+    inspect_mesh_input_cohort(paths, cache_project=project)
+    restored = restore_setup_checkpoint(project, form, paths, landmarks)
+    assert restored.preflight is not None
+    assert restored.preview is None and not restored.approved
+    assert restored.reviewed_fingerprint is None
 
 
 def test_approved_gpa_survives_restart_and_app_version_change(cohort, monkeypatch):
