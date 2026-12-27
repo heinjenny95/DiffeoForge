@@ -10,8 +10,9 @@ import shutil
 from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path, PurePosixPath
-from typing import Any, Protocol
+from typing import Any
 from uuid import uuid4
 
 import numpy as np
@@ -19,12 +20,7 @@ import yaml
 
 from diffeoforge.atomic_io import write_text_safely
 from diffeoforge.config import validate_input_paths, validate_schema
-from diffeoforge.desktop.reference_execution_controller import (
-    ReferenceExecutionController,
-    ReferenceExecutionControllerResult,
-)
 from diffeoforge.desktop.reference_prelaunch import DesktopReferenceLaunchRequest
-from diffeoforge.desktop.reference_worker_protocol import DesktopReferenceWorkerEvent
 from diffeoforge.mesh import sha256_file
 from diffeoforge.reference_study_budget import set_study_iteration_budget, study_launch_request
 from diffeoforge.reference_study_report import publish_study_reports
@@ -46,6 +42,7 @@ from diffeoforge.reference_validation_study import (
     _evidence_from_manifest,
     _link_or_copy_bound,
     _load_events,
+    _ReferenceStudyRunner,
     _relative,
     _safe_path,
     _verify_frozen_cohort,
@@ -69,19 +66,6 @@ HoldoutEventCallback = Callable[[Mapping[str, object]], None]
 
 class ReferenceHoldoutStudyError(ReferenceValidationError):
     """Raised when fixed-template holdout evidence is invalid."""
-
-
-class _Controller(Protocol):
-    def run(
-        self,
-        *,
-        event_callback: Callable[[DesktopReferenceWorkerEvent], None] | None = None,
-    ) -> ReferenceExecutionControllerResult: ...
-
-    def request_cancel(self) -> bool: ...
-
-
-ControllerFactory = Callable[[DesktopReferenceLaunchRequest], _Controller]
 
 
 def _canonical_json(value: object, *, indent: int | None = None) -> str:
@@ -979,27 +963,8 @@ def _launch_request(
     )
 
 
-class ReferenceHoldoutStudyRunner:
+class ReferenceHoldoutStudyRunner(_ReferenceStudyRunner):
     """Execute missing fixed-template holdout runs sequentially and resume safely."""
-
-    def __init__(
-        self,
-        study_directory: Path | str,
-        *,
-        controller_factory: ControllerFactory = ReferenceExecutionController,
-    ) -> None:
-        self.study_directory = Path(study_directory).expanduser().resolve()
-        self._controller_factory = controller_factory
-        self._active_controller: _Controller | None = None
-        self._cancel_requested = False
-
-    def request_cancel(self) -> bool:
-        if self._cancel_requested:
-            return False
-        self._cancel_requested = True
-        if self._active_controller is not None:
-            self._active_controller.request_cancel()
-        return True
 
     def run_all(
         self,
@@ -1028,6 +993,8 @@ class ReferenceHoldoutStudyRunner:
                     event_callback({"event": "evidence_recovery_required", "run_id": state.run_id})
                 continue
             request = _launch_request(self.study_directory, manifest, state)
+            if self._cancel_requested:
+                break
             started = _append_event(
                 self.study_directory,
                 "run_started",
@@ -1040,27 +1007,15 @@ class ReferenceHoldoutStudyRunner:
                     "run_directory": _relative(self.study_directory, request.destination),
                 },
             )
-            if event_callback is not None:
-                event_callback(started)
-            def forward(
-                event: DesktopReferenceWorkerEvent,
-                holdout_run_id: str = state.run_id,
-            ) -> None:
-                if event_callback is not None:
-                    event_callback(
-                        {
-                            "event": "worker_event",
-                            "run_id": holdout_run_id,
-                            "worker_event": event.as_dict(),
-                        }
-                    )
-
             try:
-                _verify_frozen_cohort(directory, expected, error=ReferenceHoldoutStudyError)
-                controller = self._controller_factory(request)
-                self._active_controller = controller
-                result = controller.run(event_callback=forward)
-                if result.completed:
+                result = self._run_controller(
+                    request, started, event_callback,
+                    verify_inputs=partial(
+                        _verify_frozen_cohort, directory, expected,
+                        error=ReferenceHoldoutStudyError,
+                    ),
+                )
+                if result is not None and result.completed:
                     if event_callback is not None:
                         event_callback({"event": "backend_completed", "run_id": state.run_id})
                     _verify_frozen_cohort(directory, expected, error=ReferenceHoldoutStudyError)
@@ -1091,13 +1046,13 @@ class ReferenceHoldoutStudyRunner:
                             "run_id": state.run_id,
                             "attempt": state.attempts + 1,
                             "run_directory": (
-                                None if getattr(result, "outcome", None) == "stopped_before_prepare"
+                                None if result is None
+                                or getattr(result, "outcome", None) == "stopped_before_prepare"
                                 else _relative(self.study_directory, request.destination)
                             ),
                             "error": "Holdout execution was cancelled safely.",
                         },
                     )
-                    self._cancel_requested = True
             except Exception as error:
                 terminal = _append_event(
                     self.study_directory,
@@ -1117,8 +1072,6 @@ class ReferenceHoldoutStudyRunner:
                     if event_callback is not None:
                         event_callback(terminal)
                     raise
-            finally:
-                self._active_controller = None
             if event_callback is not None:
                 event_callback(terminal)
         updated = load_reference_holdout_study(self.study_directory)

@@ -8,10 +8,12 @@ import html
 import json
 import os
 import shutil
+import threading
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 from uuid import uuid4
@@ -1325,8 +1327,8 @@ def _launch_request(
     )
 
 
-class ReferenceValidationStudyRunner:
-    """Execute every missing frozen run sequentially and resume safely."""
+class _ReferenceStudyRunner:
+    """Keep a cancellation request across launch, execution and candidate changes."""
 
     def __init__(
         self,
@@ -1337,15 +1339,68 @@ class ReferenceValidationStudyRunner:
         self.study_directory = Path(study_directory).expanduser().resolve()
         self._controller_factory = controller_factory
         self._active_controller: _Controller | None = None
-        self._cancel_requested = False
+        self._cancel_lock = threading.Lock()
+        self._cancelled = False
+
+    @property
+    def _cancel_requested(self) -> bool:
+        with self._cancel_lock:
+            return self._cancelled
 
     def request_cancel(self) -> bool:
-        if self._cancel_requested:
-            return False
-        self._cancel_requested = True
-        if self._active_controller is not None:
-            self._active_controller.request_cancel()
+        with self._cancel_lock:
+            if self._cancelled:
+                return False
+            self._cancelled = True
+            controller = self._active_controller
+        if controller is not None:
+            controller.request_cancel()
         return True
+
+    def _run_controller(
+        self,
+        request: DesktopReferenceLaunchRequest,
+        started: Mapping[str, object],
+        event_callback: ValidationEventCallback | None,
+        *,
+        verify_inputs: Callable[[], None] | None = None,
+    ) -> ReferenceExecutionControllerResult | None:
+        """Return None if the recorded attempt was stopped before dispatch."""
+        key = "arm_id" if "arm_id" in started else "run_id"
+        identity = started[key]
+
+        def forward(event: DesktopReferenceWorkerEvent) -> None:
+            if event_callback is not None:
+                event_callback({
+                    "event": "worker_event", key: identity, "worker_event": event.as_dict(),
+                })
+
+        controller = self._controller_factory(request)
+        with self._cancel_lock:
+            self._active_controller = controller
+        try:
+            # Callbacks can cancel synchronously. Never hold the lock over a
+            # callback, input checks, or a potentially long controller call.
+            if event_callback is not None:
+                event_callback(started)
+            if verify_inputs is not None and not self._cancel_requested:
+                verify_inputs()
+            if self._cancel_requested:
+                return None
+            # A request racing this call reaches the registered controller,
+            # which queues cancellation even while idle or starting its worker.
+            result = controller.run(event_callback=forward)
+            if not result.completed:
+                with self._cancel_lock:
+                    self._cancelled = True
+            return result
+        finally:
+            with self._cancel_lock:
+                self._active_controller = None
+
+
+class ReferenceValidationStudyRunner(_ReferenceStudyRunner):
+    """Execute every missing frozen run sequentially and resume safely."""
 
     def run_all(
         self,
@@ -1382,6 +1437,8 @@ class ReferenceValidationStudyRunner:
                             })
                         continue
             request = _launch_request(self.study_directory, manifest, state)
+            if self._cancel_requested:
+                break
             started = _append_event(
                 self.study_directory,
                 "run_started",
@@ -1394,29 +1451,14 @@ class ReferenceValidationStudyRunner:
                     "run_directory": _relative(self.study_directory, request.destination),
                 },
             )
-            if event_callback is not None:
-                event_callback(started)
-            def forward(
-                event: DesktopReferenceWorkerEvent,
-                validation_run_id: str = state.run_id,
-            ) -> None:
-                if event_callback is not None:
-                    event_callback(
-                        {
-                            "event": "worker_event",
-                            "run_id": validation_run_id,
-                            "worker_event": event.as_dict(),
-                        }
-                    )
-
             try:
                 directory = self.study_directory / "cohorts" / state.cohort_id
                 expected = cohorts[state.cohort_id]
-                _verify_frozen_cohort(directory, expected)
-                controller = self._controller_factory(request)
-                self._active_controller = controller
-                result = controller.run(event_callback=forward)
-                if result.completed:
+                result = self._run_controller(
+                    request, started, event_callback,
+                    verify_inputs=partial(_verify_frozen_cohort, directory, expected),
+                )
+                if result is not None and result.completed:
                     if event_callback is not None:
                         event_callback({"event": "backend_completed", "run_id": state.run_id})
                     _verify_frozen_cohort(directory, expected)
@@ -1449,13 +1491,13 @@ class ReferenceValidationStudyRunner:
                             "run_id": state.run_id,
                             "attempt": state.attempts + 1,
                             "run_directory": (
-                                None if getattr(result, "outcome", None) == "stopped_before_prepare"
+                                None if result is None
+                                or getattr(result, "outcome", None) == "stopped_before_prepare"
                                 else _relative(self.study_directory, request.destination)
                             ),
                             "error": "Validation execution was cancelled safely.",
                         },
                     )
-                    self._cancel_requested = True
             except Exception as error:
                 terminal = _append_event(
                     self.study_directory,
@@ -1475,8 +1517,6 @@ class ReferenceValidationStudyRunner:
                     if event_callback is not None:
                         event_callback(terminal)
                     raise
-            finally:
-                self._active_controller = None
             if event_callback is not None:
                 event_callback(terminal)
         updated = load_reference_validation_study(self.study_directory)

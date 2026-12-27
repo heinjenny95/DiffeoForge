@@ -12,7 +12,7 @@ import shutil
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
 from uuid import uuid4
 
 import numpy as np
@@ -26,12 +26,7 @@ from diffeoforge.config import (
     validate_input_paths,
     validate_schema,
 )
-from diffeoforge.desktop.reference_execution_controller import (
-    ReferenceExecutionController,
-    ReferenceExecutionControllerResult,
-)
 from diffeoforge.desktop.reference_prelaunch import DesktopReferenceLaunchRequest
-from diffeoforge.desktop.reference_worker_protocol import DesktopReferenceWorkerEvent
 from diffeoforge.mesh import sha256_file
 from diffeoforge.reference_pca import load_reference_momenta
 from diffeoforge.reference_recommendation import recommend_reference_parameters
@@ -47,7 +42,10 @@ from diffeoforge.reference_validation import ValidationRunEvidence
 from diffeoforge.reference_validation_metrics import (
     collect_reference_validation_run_evidence,
 )
-from diffeoforge.reference_validation_study import validation_study_writer_lock
+from diffeoforge.reference_validation_study import (
+    _ReferenceStudyRunner,
+    validation_study_writer_lock,
+)
 
 TEMPLATE_ROBUSTNESS_VERSION = "0.1"
 TEMPLATE_ROBUSTNESS_EVENT_VERSION = "0.1"
@@ -62,17 +60,6 @@ class ReferenceTemplateRobustnessError(ConfigurationError):
     """Raised when a multi-start study is invalid or cannot progress."""
 
 
-class _Controller(Protocol):
-    def run(
-        self,
-        *,
-        event_callback: Callable[[DesktopReferenceWorkerEvent], None] | None = None,
-    ) -> ReferenceExecutionControllerResult: ...
-
-    def request_cancel(self) -> bool: ...
-
-
-ControllerFactory = Callable[[DesktopReferenceLaunchRequest], _Controller]
 StudyEventCallback = Callable[[Mapping[str, object]], None]
 
 
@@ -897,27 +884,8 @@ def _launch_request(
     )
 
 
-class ReferenceTemplateRobustnessRunner:
+class ReferenceTemplateRobustnessRunner(_ReferenceStudyRunner):
     """Execute missing multi-start arms sequentially and resume safely."""
-
-    def __init__(
-        self,
-        study_directory: Path | str,
-        *,
-        controller_factory: ControllerFactory = ReferenceExecutionController,
-    ) -> None:
-        self.study_directory = Path(study_directory).expanduser().resolve()
-        self._controller_factory = controller_factory
-        self._active_controller: _Controller | None = None
-        self._cancel_requested = False
-
-    def request_cancel(self) -> bool:
-        if self._cancel_requested:
-            return False
-        self._cancel_requested = True
-        if self._active_controller is not None:
-            self._active_controller.request_cancel()
-        return True
 
     def run_all(
         self,
@@ -940,6 +908,8 @@ class ReferenceTemplateRobustnessRunner:
             if state.status == "completed" or self._cancel_requested:
                 continue
             request = _launch_request(self.study_directory, manifest, state)
+            if self._cancel_requested:
+                break
             started = _append_event(
                 self.study_directory,
                 "run_started",
@@ -952,27 +922,9 @@ class ReferenceTemplateRobustnessRunner:
                     ),
                 },
             )
-            if event_callback is not None:
-                event_callback(started)
-            controller = self._controller_factory(request)
-            self._active_controller = controller
-
-            def forward(
-                event: DesktopReferenceWorkerEvent,
-                arm_id: str = state.arm_id,
-            ) -> None:
-                if event_callback is not None:
-                    event_callback(
-                        {
-                            "event": "worker_event",
-                            "arm_id": arm_id,
-                            "worker_event": event.as_dict(),
-                        }
-                    )
-
             try:
-                result = controller.run(event_callback=forward)
-                if result.completed:
+                result = self._run_controller(request, started, event_callback)
+                if result is not None and result.completed:
                     evidence = collect_reference_validation_run_evidence(
                         request.destination,
                         run_id=state.arm_id,
@@ -999,13 +951,13 @@ class ReferenceTemplateRobustnessRunner:
                             "arm_id": state.arm_id,
                             "attempt": state.attempts + 1,
                             "run_directory": (
-                                None if getattr(result, "outcome", None) == "stopped_before_prepare"
+                                None if result is None
+                                or getattr(result, "outcome", None) == "stopped_before_prepare"
                                 else _relative(self.study_directory, request.destination)
                             ),
                             "error": "Template-robustness execution was cancelled safely.",
                         },
                     )
-                    self._cancel_requested = True
             except Exception as error:
                 terminal = _append_event(
                     self.study_directory,
@@ -1021,8 +973,6 @@ class ReferenceTemplateRobustnessRunner:
                         "error": str(error),
                     },
                 )
-            finally:
-                self._active_controller = None
             if event_callback is not None:
                 event_callback(terminal)
         updated = load_reference_template_robustness_study(self.study_directory)
