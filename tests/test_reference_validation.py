@@ -23,8 +23,10 @@ from diffeoforge.desktop.project_setup import (
 from diffeoforge.mesh import read_vtk_polydata, sha256_file, write_vtk_polydata
 from diffeoforge.reference_calibration import build_reference_calibration_plan
 from diffeoforge.reference_calibration_study import (
+    STUDY_EVENTS,
     STUDY_MANIFEST,
     _append_event,
+    _final_configuration,
     _load_events,
     create_reference_calibration_study,
 )
@@ -57,7 +59,9 @@ ROOT = Path(__file__).parents[1]
 MESH_DIRECTORY = ROOT / "examples" / "synthetic" / "meshes"
 
 
-def _calibrated_project(tmp_path: Path, *, smallest_feature: float | None = 0.1) -> Path:
+def _calibrated_project(
+    tmp_path: Path, *, smallest_feature: float | None = 0.1, learned_seed: bool = False
+) -> Path:
     mesh_directory = tmp_path / "meshes"
     mesh_directory.mkdir()
     shutil.copy2(MESH_DIRECTORY / "template.vtk", mesh_directory / "template.vtk")
@@ -96,33 +100,63 @@ def _calibrated_project(tmp_path: Path, *, smallest_feature: float | None = 0.1)
             reference_parameter_recommendation=provenance,
         )
     )
-    config = yaml.safe_load(result.config_path.read_text(encoding="utf-8"))
-    config["project"]["parameter_provenance"]["recommendation"]["calibration_result"] = {
-        "version": "0.1",
-        "status": "completed",
-        "study_id": "reference-calibration-test",
-        "plan_fingerprint": calibration.fingerprint,
-        "study_manifest_sha256": "a" * 64,
-        "decision_event_hash": "b" * 64,
-        "selected_candidate_ids": {
-            "attachment": calibration.stages[0].candidates[0].candidate_id,
-            "deformation": calibration.stages[1].candidates[0].candidate_id,
-            "noise": calibration.stages[2].candidates[0].candidate_id,
-            "timepoints": calibration.stages[3].candidates[0].candidate_id,
+    # Use the actual pilot manifest, decisions and final configuration writer.
+    # Only the numerical fits and the researcher's choices are synthetic.
+    root = result.config_path.parent / "calibration" / "completed"
+    study = create_reference_calibration_study(result.config_path, root)
+    if learned_seed:
+        last = study.plan.stages[-1]
+        finer = last.candidates[-1].values["timepoints"] + 10
+        _append_event(
+            root, "integration_resolution_added",
+            {
+                "version": "integration-extension-v1",
+                "stage_id": last.stage_id,
+                "candidate": {
+                    "candidate_id": f"timepoints-{len(last.candidates) + 1:02d}",
+                    "parameter_values": {"timepoints": finer},
+                    "label": "Finer integration check",
+                    "rationale": "Synthetic overlay fixture",
+                },
+            },
+        )
+    selected = {}
+    values = {}
+    for stage in study.plan.stages:
+        candidate = stage.candidates[len(stage.candidates) // 2]
+        selected[stage.stage_id] = candidate.candidate_id
+        values.update(candidate.values)
+        _append_event(
+            root, "candidate_completed",
+            {
+                "stage_id": stage.stage_id,
+                "candidate_id": candidate.candidate_id,
+                "metrics": {"final_iteration": 8, "runtime_seconds": 1.0, "maximum_iterations": 10},
+            },
+        )
+        decision = _append_event(
+            root, "stage_selected",
+            {
+                "stage_id": stage.stage_id,
+                "candidate_id": candidate.candidate_id,
+                "parameter_values": candidate.values,
+                "visual_approvals": {candidate.candidate_id: True},
+            },
+        )
+    final = _final_configuration(
+        root, json.loads((root / STUDY_MANIFEST).read_bytes()), values, selected,
+        dict.fromkeys(selected, "researcher_manual"), decision["event_hash"],
+    )
+    if learned_seed:
+        _add_learned_seed(final, study)
+    _append_event(
+        root, "study_completed",
+        {
+            "final_config": "selected/atlas-calibrated.yaml",
+            "final_config_sha256": sha256_file(final),
         },
-        "selected_values": {
-            "attachment_kernel_width": config["model"]["attachment"]["kernel_width"],
-            "deformation_kernel_width": config["model"]["deformation"]["kernel_width"],
-            "initial_control_point_spacing": config["model"]["deformation"][
-                "initial_control_point_spacing"
-            ],
-            "noise_std": config["model"]["noise_std"],
-            "timepoints": config["model"]["deformation"]["timepoints"],
-        },
-        "full_cohort_confirmation_required": True,
-    }
-    result.config_path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
-    return result.config_path
+    )
+    return final
 
 
 def test_validation_plan_is_deterministic_hash_bound_and_separates_holdout(
@@ -198,49 +232,69 @@ def test_validation_plan_requires_completed_calibration(tmp_path: Path) -> None:
         build_reference_validation_plan(config)
 
 
-def _completed_pilot_with_learned_seed(tmp_path: Path) -> tuple[Path, Path]:
-    source = _calibrated_project(tmp_path)
-    config = yaml.safe_load(source.read_text(encoding="utf-8"))
-    original = validate_input_paths(config, source)
-    root = source.parent / "calibration" / "completed"
-    study = create_reference_calibration_study(source, root)
-    last = study.plan.stages[-1]
-    finer = last.candidates[-1].values["timepoints"] + 10
-    _append_event(
-        root, "integration_resolution_added",
-        {
-            "version": "integration-extension-v1",
-            "stage_id": last.stage_id,
-            "candidate": {
-                "candidate_id": f"timepoints-{len(last.candidates) + 1:02d}",
-                "parameter_values": {"timepoints": finer},
-                "label": "Finer integration check",
-                "rationale": "Synthetic overlay fixture",
-            },
-        },
-    )
+@pytest.mark.parametrize(
+    ("section", "key"),
+    [
+        ("attachment", "kernel_width"),
+        ("deformation", "kernel_width"),
+        ("deformation", "initial_control_point_spacing"),
+        ("deformation", "timepoints"),
+        (None, "noise_std"),
+    ],
+)
+def test_unseeded_pilot_checks_actual_model_against_saved_decision(
+    tmp_path: Path, section: str | None, key: str
+) -> None:
+    final = _calibrated_project(tmp_path)
+    digest = sha256_file(final)
+    original = build_reference_validation_plan(final)
+    config = load_config(final)
+    model = config["model"]
+    group = model[section] if section else model
+    group[key] += 1
+    copy = final.with_name("different-model.yaml")
+    copy.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+    with pytest.raises(ReferenceValidationError, match="saved decision"):
+        create_reference_validation_study(copy, tmp_path / "invalid")
+    assert not (tmp_path / "invalid").exists()
+    assert sha256_file(final) == digest
+    assert build_reference_validation_plan(final) == original
+
+
+@pytest.mark.parametrize("damage", ["missing", "changed", "manifest", "selected", "detached"])
+def test_unseeded_pilot_requires_verifiable_calibration(tmp_path: Path, damage: str) -> None:
+    final = _calibrated_project(tmp_path)
+    root = final.parent.parent
+    journal = root / STUDY_EVENTS
+    if damage == "missing":
+        journal.unlink()
+    elif damage == "changed":
+        journal.write_bytes(journal.read_bytes().replace(b"stage_selected", b"choice_changed"))
+    elif damage == "manifest":
+        with (root / STUDY_MANIFEST).open("ab") as stream:
+            stream.write(b"\n")
+    elif damage == "selected":
+        config = load_config(final)
+        result = config["project"]["parameter_provenance"]["recommendation"]["calibration_result"]
+        result["selected_values"]["noise_std"] *= 2
+        final = final.with_name("different-choice.yaml")
+        final.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+    else:
+        final = Path(shutil.copyfile(final, tmp_path / "detached.yaml"))
+    # Historical configs remain readable even when a new validation cannot be started.
+    assert load_config(final)["model"]
+    with pytest.raises(ReferenceValidationError, match="pilot|Pilot"):
+        build_reference_validation_plan(final)
+
+
+def _add_learned_seed(final, study):
+    config = load_config(final)
+    original = validate_input_paths(config, final)
+    root = study.study_directory
     result = config["project"]["parameter_provenance"]["recommendation"]["calibration_result"]
     effective = overlay_plan(study.plan, _load_events(root))
     assert effective.fingerprint != study.plan.fingerprint
-    for stage in study.plan.stages:
-        selected = result["selected_candidate_ids"][stage.stage_id]
-        decision = _append_event(
-            root, "stage_selected",
-            {
-                "stage_id": stage.stage_id,
-                "candidate_id": selected,
-                "parameter_values": {
-                    name: result["selected_values"][name] for name in stage.candidates[0].values
-                },
-                "visual_approvals": {selected: True},
-            },
-        )
-    result.update(
-        study_id=study.study_id,
-        study_manifest_sha256=sha256_file(root / STUDY_MANIFEST),
-        plan_fingerprint=effective.fingerprint,
-        decision_event_hash=decision["event_hash"],
-    )
+    result["plan_fingerprint"] = effective.fingerprint
     seed = root / "seed"
     seed.mkdir()
     template = seed / "learned.vtk"
@@ -277,23 +331,14 @@ def _completed_pilot_with_learned_seed(tmp_path: Path) -> tuple[Path, Path]:
         initial_control_points=str(controls), initial_momenta=str(momenta),
         initial_momenta_subjects=names,
     )
-    final = root / "selected" / "atlas-calibrated.yaml"
-    final.parent.mkdir()
     final.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
-    _append_event(
-        root, "study_completed",
-        {
-            "final_config": "selected/atlas-calibrated.yaml",
-            "final_config_sha256": sha256_file(final),
-        },
-    )
-    return final, original.template
 
 
 def test_validation_resolves_completed_pilot_overlay_and_rebases_each_finalist(
     tmp_path: Path,
 ) -> None:
-    final, original_template = _completed_pilot_with_learned_seed(tmp_path)
+    final = _calibrated_project(tmp_path, learned_seed=True)
+    original_template = tmp_path / "meshes" / "template.vtk"
     digest = sha256_file(final)
     atlas = load_config(final)
     recommendation = atlas["project"]["parameter_provenance"]["recommendation"]
@@ -321,7 +366,7 @@ def test_validation_resolves_completed_pilot_overlay_and_rebases_each_finalist(
 def test_validation_rejects_unproved_revision_of_the_completed_pilot(
     tmp_path: Path, field: str,
 ) -> None:
-    final, _ = _completed_pilot_with_learned_seed(tmp_path)
+    final = _calibrated_project(tmp_path, learned_seed=True)
     config = yaml.safe_load(final.read_text(encoding="utf-8"))
     result = config["project"]["parameter_provenance"]["recommendation"]["calibration_result"]
     result[field] = "c" * 64

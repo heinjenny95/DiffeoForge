@@ -489,10 +489,13 @@ def _verified_completed_pilot(
         raise ReferenceValidationError(
             "Restore the completed pilot study to verify its saved plan and result."
         )
-    with calibration.calibration_verification_scope():
-        manifest = calibration._verify_manifest(root)
-        snapshot = calibration.load_reference_calibration_study(root, _restore_reviews=False)
-        events = calibration._load_events(root)
+    try:
+        with calibration.calibration_verification_scope():
+            manifest = calibration._verify_manifest(root)
+            snapshot = calibration.load_reference_calibration_study(root, _restore_reviews=False)
+            events = calibration._load_events(root)
+    except (ConfigurationError, OSError) as error:
+        raise ReferenceValidationError(f"Cannot verify the completed pilot: {error}") from error
     if snapshot.status != "completed" or snapshot.final_config_path is None:
         raise ReferenceValidationError("Validation Lab requires a completed pilot study")
     final_config = load_config(snapshot.final_config_path)
@@ -505,6 +508,7 @@ def _verified_completed_pilot(
          if event["event"] == "stage_selected" and event.get("stage_id") == last_stage),
         {},
     )
+    model_values = _parameter_values(config)
     if (
         manifest["plan_fingerprint"] != declared.fingerprint
         or snapshot.study_id != result.get("study_id")
@@ -517,7 +521,8 @@ def _verified_completed_pilot(
         or any(result.get(key) != final_result.get(key) for key in (
             "study_manifest_sha256", "decision_event_hash", "plan_fingerprint",
         ))
-        or _parameter_values(config) != _parameter_values(final_config)
+        or model_values != _parameter_values(final_config)
+        or any(model_values.get(key) != value for key, value in snapshot.selected_values.items())
         or config["model"]["attachment"]["type"] != final_config["model"]["attachment"]["type"]
     ):
         raise ReferenceValidationError(
@@ -562,13 +567,12 @@ def _plan_and_inputs(
     calibration_plan = reference_calibration_plan_from_provenance(
         calibration_plan_record
     )
-    if (calibration_record.get("plan_fingerprint") != calibration_plan.fingerprint
-            or calibration_record.get("full_cohort_initialization")):
-        effective_plan, original_template = _verified_completed_pilot(
-            source, config, calibration_plan, calibration_record
-        )
-        if calibration_record["plan_fingerprint"] != calibration_plan.fingerprint:
-            calibration_plan = effective_plan
+    # A plan fingerprint identifies the search space, not the researcher's
+    # actual choice. Verify the journal even when no learned field was saved.
+    calibration_plan, original_template = _verified_completed_pilot(
+        source, config, calibration_plan, calibration_record
+    )
+    if calibration_record.get("full_cohort_initialization"):
         # Validation trains every finalist from the original template and its own
         # control grid. Full-cohort learned fields cannot initialize a resample.
         template = inputs.cohort_template or original_template
