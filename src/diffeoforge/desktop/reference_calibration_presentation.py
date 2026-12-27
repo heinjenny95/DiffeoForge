@@ -282,10 +282,35 @@ def final_stage_check_summary(
     return f"Shape review: {anatomy}\nTime resolution: {resolution}\nOptimization: {optimization}"
 
 
+# Display guidance only. Neither threshold qualifies a fit or stops the optimizer.
+_SMALL_MEDIAN_CHANGE = 0.01
+_LARGE_SPECIMEN_CHANGE = 0.05
+SMALL_CHANGE_HELP = (
+    f"The small-change note requires less than {_SMALL_MEDIAN_CHANGE:.0%} relative change "
+    f"in the median and less than {_LARGE_SPECIMEN_CHANGE:.0%} for every specimen. "
+    "It does not determine convergence."
+)
+
+
+def _small_surface_change(
+    before: Mapping[str, float], after: Mapping[str, float],
+    before_median: float, after_median: float,
+) -> bool:
+    """Keep opposing large specimen changes from cancelling out in the median."""
+    def below(start: float, end: float, fraction: float) -> bool:
+        return start == end or start * (1 - fraction) < end < start * (1 + fraction)
+
+    return below(before_median, after_median, _SMALL_MEDIAN_CHANGE) and all(
+        below(value, after[name], _LARGE_SPECIMEN_CHANGE) for name, value in before.items()
+    )
+
+
 def continuation_progress(
     snapshot: ReferenceCalibrationStudySnapshot,
     candidate: CalibrationStudyCandidateState,
     fits: Mapping[str, Mapping[str, float]],
+    *,
+    offer_choice: bool = False,
 ) -> str:
     """Compare a saved native continuation with the checkpoint it actually used."""
     from diffeoforge.reference_pilot_continuation import VERSION
@@ -336,7 +361,7 @@ def continuation_progress(
         if unchanged:
             counts += f", {unchanged} unchanged"
         lines.append(
-            f"Surface P95 · {before_median:.4%} → {after_median:.4%}"
+            f"Median surface P95 · {before_median:.4%} → {after_median:.4%}"
             f"{_percent_change(before_median, after_median)} · {counts}"
         )
         if farther:
@@ -344,6 +369,13 @@ def continuation_progress(
             lines.append(
                 f"Largest increase · {worst} · {before[worst]:.4%} → {after[worst]:.4%}"
                 f"{_percent_change(before[worst], after[worst])}"
+            )
+        if (offer_choice and current.get("optimizer_stop_signal") == "maximum_iterations"
+                and current.get("converged") is False
+                and _small_surface_change(before, after, before_median, after_median)):
+            lines.append(
+                "Median surface P95 changed very little. Optimizer convergence is still "
+                "unconfirmed. Both options are reasonable."
             )
     else:
         lines.append("Surface P95 · comparable measurements unavailable")

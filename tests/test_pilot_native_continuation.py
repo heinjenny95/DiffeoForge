@@ -186,7 +186,10 @@ def test_dialog_selects_new_continuation_result_for_fresh_review(tmp_path, monke
         application.processEvents()
 
 
-def test_dialog_compares_continuation_with_immediate_checkpoint_source(tmp_path, monkeypatch):
+@pytest.mark.parametrize("small_change", [False, True])
+def test_dialog_compares_continuation_with_immediate_checkpoint_source(
+    tmp_path, monkeypatch, small_change,
+):
     from pilot_view_helpers import wait_pilot_view
     from PySide6.QtWidgets import QApplication
     from test_pilot_completion import _approve_preview
@@ -208,13 +211,14 @@ def test_dialog_compares_continuation_with_immediate_checkpoint_source(tmp_path,
                 subject_residual_p95=tuple((name, 0.10) for name in names),
             )
         assert metrics.final_iteration == 650
+        # Each subject has a different diagonal. Keep the synthetic median shift
+        # small after the same size normalization used by the desktop.
+        distances = (0.0998, 0.0997, 0.1005) if small_change else (0.08, 0.08, 0.13)
         return replace(
             metrics,
-            residual_p95=0.09,
+            residual_p95=0.0998 if small_change else 0.09,
             attachment_objective_magnitude=0.4,
-            subject_residual_p95=tuple(
-                (name, 0.13 if name == worse_subject else 0.08) for name in names
-            ),
+            subject_residual_p95=tuple(zip(names, distances, strict=True)),
         )
 
     monkeypatch.setattr(
@@ -240,14 +244,23 @@ def test_dialog_compares_continuation_with_immediate_checkpoint_source(tmp_path,
         summary = dialog.final_check_summary.text()
         assert "350 → 650" in summary
         assert worse_subject in summary
-        assert "Surface P95" in summary
+        assert "Median surface P95" in summary
         assert "2 closer, 1 farther" in summary
-        assert re.search(r"\+30(?:\.0+)?\s*%", summary)
+        if small_change:
+            assert "changed very little" in summary
+            assert "convergence is still unconfirmed" in summary
+            assert "Both options are reasonable" in summary
+        else:
+            assert re.search(r"\+30(?:\.0+)?\s*%", summary)
+            assert "changed very little" not in summary
         assert "cost" in summary.lower()
         assert re.search(r"-11\.1\d*\s*%", summary)
         assert dialog.next_step_button.isEnabled()
         assert "recommended" not in dialog.next_step_button.text().lower()
         assert dialog.final_finish_button.isVisible()
+        for button in (dialog.next_step_button, dialog.final_finish_button):
+            assert button.isEnabled() and button.objectName() == "secondary"
+            assert not button.isDefault() and not button.autoDefault()
 
         dialog.selection_combo.setCurrentIndex(
             dialog.selection_combo.findData(prior.candidate_id)
@@ -256,6 +269,8 @@ def test_dialog_compares_continuation_with_immediate_checkpoint_source(tmp_path,
         summary = dialog.final_check_summary.text()
         assert "50 → 350" in summary
         assert "350 → 650" not in summary
+        assert "changed very little" not in summary
+        assert dialog.next_step_button.objectName() == "primary"
         dialog.selection_combo.setCurrentIndex(dialog.selection_combo.findData(identifier))
         assert "Last continuation" not in dialog.final_check_summary.text()
         assert len(calls) == 2
@@ -264,16 +279,15 @@ def test_dialog_compares_continuation_with_immediate_checkpoint_source(tmp_path,
         application.processEvents()
 
 
-@pytest.mark.parametrize("mismatch", [False, True], ids=["missing-subject", "metric-family"])
-def test_continuation_keeps_objective_when_surfaces_are_incomparable(mismatch):
-    from diffeoforge.desktop.reference_calibration_presentation import continuation_progress
-
+def _progress_pair(*names):
     source = SimpleNamespace(
         candidate_id="first",
         status="completed",
         metrics={
             "final_iteration": 300,
             "metric_version": "0.2",
+            "optimizer_stop_signal": "maximum_iterations",
+            "converged": False,
             "attachment_objective_magnitude": 0.0,
             "deformation_energy": 0.0,
         },
@@ -284,7 +298,6 @@ def test_continuation_keeps_objective_when_surfaces_are_incomparable(mismatch):
         metrics={
             **source.metrics,
             "final_iteration": 600,
-            "metric_version": "0.1" if mismatch else "0.2",
             "pilot_continuation": {
                 "version": continuation.VERSION,
                 "source_candidate_id": source.candidate_id,
@@ -295,22 +308,57 @@ def test_continuation_keeps_objective_when_surfaces_are_incomparable(mismatch):
     snapshot = SimpleNamespace(
         candidates=(source, latest),
         plan=SimpleNamespace(
-            selected_pilot_subjects=(SimpleNamespace(filename="subject.vtk"),)
+            selected_pilot_subjects=tuple(SimpleNamespace(filename=name) for name in names)
         ),
     )
+    return snapshot, source, latest
+
+
+@pytest.mark.parametrize("mismatch", [False, True], ids=["missing-subject", "metric-family"])
+def test_continuation_keeps_objective_when_surfaces_are_incomparable(mismatch):
+    from diffeoforge.desktop.reference_calibration_presentation import continuation_progress
+
+    snapshot, source, latest = _progress_pair("subject.vtk")
+    if mismatch:
+        latest.metrics["metric_version"] = "0.1"
     fits = {
         "first": {"subject.vtk": 0.2},
-        "continued": {"subject.vtk": 0.1} if mismatch else {},
+        "continued": {"subject.vtk": 0.2} if mismatch else {},
     }
 
-    summary = continuation_progress(snapshot, latest, fits)
+    summary = continuation_progress(snapshot, latest, fits, offer_choice=True)
 
     assert "300 → 600" in summary
     assert "cost" in summary.lower()
     assert "0 → 0 (unchanged)" in summary
     assert "Surface P95 · comparable measurements unavailable" in summary
+    assert "changed very little" not in summary
     assert "closer" not in summary
     assert continuation_progress(snapshot, source, fits) == ""
+
+
+@pytest.mark.parametrize(("values", "show"), [
+    ((0.01, 0.01, 0.01), True),
+    ((0.0097, 0.01002, 0.0102), True),
+    ((0.0099, 0.0099, 0.0099), False),  # Exactly 1% relative change.
+    ((0.01, 0.01, 0.0105), False),  # Flat median, one 5% increase.
+    ((0.008, 0.01, 0.012), False),
+    ((0.01, 0.01, float("nan")), False),
+])
+def test_small_change_requires_comparable_median_and_individual_changes(values, show):
+    from diffeoforge.desktop.reference_calibration_presentation import continuation_progress
+
+    names = ("left", "middle", "right")
+    snapshot, source, latest = _progress_pair(*names)
+    fits = {
+        source.candidate_id: dict.fromkeys(names, 0.01),
+        latest.candidate_id: dict(zip(names, values, strict=True)),
+    }
+    note = "changed very little"
+    assert (note in continuation_progress(snapshot, latest, fits, offer_choice=True)) is show
+    assert note not in continuation_progress(snapshot, latest, fits)
+    latest.metrics.update(converged=True, optimizer_stop_signal="tolerance_threshold")
+    assert note not in continuation_progress(snapshot, latest, fits, offer_choice=True)
 
 
 def test_failed_continuation_can_retry_or_finish_the_reviewed_source(tmp_path, monkeypatch):

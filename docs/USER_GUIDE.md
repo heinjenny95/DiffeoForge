@@ -83,6 +83,17 @@ unmarked follow-up, use **Clear marked areas** in the fit inspector and save the
 feedback before preparing the next trial. An already prepared trial keeps its
 recorded inputs and objective.
 
+At the joint pilot's iteration limit, a reviewed fit that passes the time
+resolution check can offer two choices. **Continue saved fit** adds up to
+300 iterations from the latest checkpoint on that branch. **Finish pilot
+provisionally** takes the selected fit to atlas setup with the warning that
+optimizer convergence is unconfirmed. Neither choice is preselected.
+
+The pilot flags a small change when median surface P95 changes by less than
+1% relative to the preceding checkpoint and every specimen changes by less
+than 5% in either direction. This note describes the last continuation only.
+Optimizer cost can still fall. The note does not change any stopping rule.
+
 ## Understand shape-space methods
 
 Short descriptions appear beside method choices and saved-method views. Method

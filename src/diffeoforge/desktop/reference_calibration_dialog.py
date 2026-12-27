@@ -54,6 +54,7 @@ from diffeoforge.desktop.pilot_inspection import finish_inspection, request_insp
 from diffeoforge.desktop.pilot_view_preparation import prepare_pilot_view
 from diffeoforge.desktop.preview_mesh_loader import PreviewMeshLoader
 from diffeoforge.desktop.reference_calibration_presentation import (
+    SMALL_CHANGE_HELP,
     CalibrationTradeoffAssessment,
     afk_return_summary,
     automatic_check_summary,
@@ -2353,7 +2354,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             "The summary shows the median across specimens as a percentage of each "
             "specimen's bounding-box diagonal. The optimizer cost estimate adds the magnitudes "
             "of the logged attachment and regularity terms. Values in parentheses are relative "
-            "changes."
+            f"changes. {SMALL_CHANGE_HELP}"
         )
         self.final_check_summary.setSizePolicy(
             QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred,
@@ -2403,6 +2404,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self._guided_footer_goal = None
         self._guided_review_target = None
         self.final_finish_button = QPushButton("Finish pilot provisionally → atlas setup")
+        self.final_finish_button.setAutoDefault(False)
         self.final_finish_button.clicked.connect(self._advance)
         self.final_finish_button.hide()
         self.final_retry_button = QPushButton("Retry failed continuation")
@@ -2554,18 +2556,23 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self._continuation_disclosures = {}
         self._final_continuation_button = None
 
+    def _label_final_continuation(self, button: QPushButton) -> CalibrationStudyCandidateState:
+        from diffeoforge.reference_pilot_continuation import latest
+
+        source = latest(self._snapshot, button.property("continuationCandidateId"))
+        button.setProperty("checkpointId", source.candidate_id)
+        total = (source.metrics or {}).get("final_iteration")
+        button.setText(
+            f"Continue saved fit: +300 iterations ({total} → {total + 300} total)"
+            if type(total) is int else "Continue saved fit: +300 iterations"
+        )
+        return source
+
     def _update_continuation_labels(self) -> None:
         for letter, button in self._continuation_buttons.items():
             prefix = "Continue saved fit" if self._individual_checkpoint() else f"Continue {letter}"
             if self._snapshot.current_stage and self._snapshot.current_stage.order == 4:
-                from diffeoforge.reference_pilot_continuation import latest
-
-                source = latest(self._snapshot, button.property("continuationCandidateId"))
-                total = (source.metrics or {}).get("final_iteration")
-                button.setText(
-                    f"Continue saved fit: +300 iterations ({total} → {total + 300} total)"
-                    if type(total) is int else "Continue saved fit: +300 iterations"
-                )
+                self._label_final_continuation(button)
                 continue
             from diffeoforge.pilot_iteration_accounting import total
 
@@ -3728,15 +3735,6 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                                          reasons=("Check time resolution",))
         self._final_next_step = step
         running = self._worker is not None or self._restoring_search
-        self.final_check_summary.setVisible(candidate is not None and not running)
-        if candidate is not None:
-            summary = final_stage_check_summary(
-                approved=self._snapshot.visual_reviews.get(selected), reasons=reasons,
-                metrics=candidate.metrics or {}, timepoints=timepoints,
-                eligible=eligible, provisional=provisional,
-            )
-            progress = continuation_progress(self._snapshot, candidate, self._prepared_view.fits)
-            self.final_check_summary.setText(f"{summary}\n\n{progress}" if progress else summary)
         continuation = next(
             (button for button in self._continuation_buttons.values()
              if button.property("continuationCandidateId") == selected and button.isEnabled()),
@@ -3745,30 +3743,48 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         retry_failed = not running and can_finish_after_failure and step.action == "finish"
         self.final_retry_button.setVisible(retry_failed)
         self.final_retry_button.setEnabled(retry_failed)
-        promote_continuation = (
+        offer_choice = (
             not running and not retry_failed and step.action == "finish"
             and provisional and continuation is not None
         )
-        self._final_continuation_button = continuation if promote_continuation else None
+        self.final_check_summary.setVisible(candidate is not None and not running)
+        if candidate is not None:
+            summary = final_stage_check_summary(
+                approved=self._snapshot.visual_reviews.get(selected), reasons=reasons,
+                metrics=candidate.metrics or {}, timepoints=timepoints,
+                eligible=eligible, provisional=provisional,
+            )
+            # Continuing an older selection can use a newer checkpoint on its branch.
+            progress = continuation_progress(
+                self._snapshot, candidate, self._prepared_view.fits,
+                offer_choice=offer_choice and continuation.property("checkpointId") == selected,
+            )
+            self.final_check_summary.setText(f"{summary}\n\n{progress}" if progress else summary)
+        self._final_continuation_button = continuation if offer_choice else None
         for identifier, disclosure in self._continuation_disclosures.items():
             disclosure.setVisible(
-                not ((promote_continuation or retry_failed) and identifier == selected)
+                not ((offer_choice or retry_failed) and identifier == selected)
             )
-        self.final_finish_button.setVisible(promote_continuation)
-        self.final_finish_button.setEnabled(promote_continuation)
+        self.final_finish_button.setVisible(offer_choice)
+        self.final_finish_button.setEnabled(offer_choice)
         self.final_finish_button.setText(step.label)
         self.final_finish_button.setToolTip(self.advance_button.toolTip())
-        self.next_step_button.setText(continuation.text() if promote_continuation else step.label)
-        self.next_step_button.setToolTip(continuation.toolTip() if promote_continuation else "")
+        self.next_step_button.setText(continuation.text() if offer_choice else step.label)
+        self.next_step_button.setToolTip(continuation.toolTip() if offer_choice else "")
+        self.next_step_button.setAutoDefault(not offer_choice)
+        if offer_choice:
+            self.next_step_button.setDefault(False)
         self.next_step_button.show()
         self.next_step_button.setEnabled(not running and step.action != "choose")
-        _set_action_emphasis(self.next_step_button, self.next_step_button.isEnabled())
+        _set_action_emphasis(
+            self.next_step_button, self.next_step_button.isEnabled() and not offer_choice
+        )
         for button in (self.start_button, self.advance_button, self.review_next_button,
                        self.use_provisional_button, self.qualification_button):
             button.hide()
         self.finer_model_button.setEnabled(not running and candidate is not None)
         if not running:
-            self.progress.setFormat("Iteration limit reached" if promote_continuation else {
+            self.progress.setFormat("Iteration limit reached" if offer_choice else {
                 "choose": "Choose saved fit", "review": "Review saved fit",
                 "check": "Ready to check time resolution",
                 "finer": "Time resolution needs refinement",
@@ -3776,9 +3792,9 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 "finish": "Pilot ready to finish", "details": "Check needs attention",
             }[step.action])
             self.status.setText(
-                "Continue the saved checkpoint to test for convergence, or finish provisionally "
-                "with the iteration-limit warning."
-                if promote_continuation
+                "You can continue to check for convergence or finish provisionally with the "
+                "reviewed fit. A provisional finish records the iteration-limit warning."
+                if offer_choice
                 else "The continuation failed. Finish with this checked fit or retry."
                 if retry_failed else step.message
             )
@@ -4242,14 +4258,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 "The native optimizer history restarts; cumulative and local counts are separate."
             )
             if self._snapshot.current_stage.order == 4:
-                from diffeoforge.reference_pilot_continuation import latest
-
-                source = latest(self._snapshot, candidate.candidate_id)
-                total = (source.metrics or {}).get("final_iteration")
-                continuation.setText(
-                    f"Continue saved fit: +300 iterations ({total} → {total + 300} total)"
-                    if type(total) is int else "Continue saved fit: +300 iterations"
-                )
+                source = self._label_final_continuation(continuation)
                 continuation.setToolTip(
                     "Restores the latest completed checkpoint on this continuation branch. "
                     "Adds 300 to its total cap; parameters, precision and tolerance stay the same. "

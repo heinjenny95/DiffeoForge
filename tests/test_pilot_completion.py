@@ -309,11 +309,13 @@ def test_capped_dialog_requires_recorded_qc_and_explicit_provisional_finish(tmp_
     app.processEvents()
     assert dialog.next_step_button.text().startswith("Continue saved fit: +300 iterations")
     assert "recommended" not in dialog.next_step_button.text().lower()
-    assert dialog.next_step_button.objectName() == "primary"
+    assert dialog.next_step_button.objectName() == "secondary"
+    assert "changed very little" not in dialog.final_check_summary.text()
     assert dialog.final_finish_button.text() == "Finish pilot provisionally → atlas setup"
     assert dialog.final_finish_button.objectName() == "secondary"
     for button in (dialog.next_step_button, dialog.final_finish_button):
         assert button.isVisible() and button.isEnabled()
+        assert not button.autoDefault() and not button.isDefault()
         assert not dialog.scroll.isAncestorOf(button)
         assert dialog.rect().contains(button.geometry())
     continued = []
