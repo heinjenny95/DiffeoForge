@@ -679,13 +679,13 @@ def _render(window, prepared):
         note.setWordWrap(True)
         note.setObjectName("sharedCapacityPlan")
         window.content_layout.addWidget(note)
-        if reuse.get("transfer_experiment"):
-            from diffeoforge.desktop.common_projection_dialog import open_projection
+    if next_shared and reuse.get("transfer_experiment"):
+        from diffeoforge.desktop.common_projection_dialog import open_projection
 
-            inspect_transfer = QPushButton("Inspect previous shared fit")
-            experiment = reuse["transfer_experiment"]
-            inspect_transfer.clicked.connect(lambda: open_projection(window, snapshot, experiment))
-            window.content_layout.addWidget(inspect_transfer, 0, Qt.AlignmentFlag.AlignLeft)
+        inspect_transfer = QPushButton("Inspect previous shared fit")
+        experiment = reuse["transfer_experiment"]
+        inspect_transfer.clicked.connect(lambda: open_projection(window, snapshot, experiment))
+        window.content_layout.addWidget(inspect_transfer, 0, Qt.AlignmentFlag.AlignLeft)
     start_note = guidance.get("prepared_start_note")
     if start_note and not revisiting:
         note = QLabel(start_note)

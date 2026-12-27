@@ -53,6 +53,24 @@ def test_demand_rejects_an_unapproved_or_different_cohort_reference(monkeypatch)
         capacity.demand(value)
 
 
+@pytest.mark.parametrize("current, expected", [(125, 188), (1500, 2000), (2000, 2000)])
+def test_shared_step_rounds_up_and_respects_the_pilot_ceiling(monkeypatch, current, expected):
+    from diffeoforge import guided_feedback
+
+    base = SimpleNamespace(attachment_comparison=dict(controls=dict(count=current)))
+    monkeypatch.setattr(guided_feedback, "verify_reference", lambda _: base)
+    monkeypatch.setattr(capacity, "demand", lambda _: {"animal.vtk": 3100})
+    value = dict(protocol=dict(reference=dict(candidate_id="fit")), reviews=[])
+    step = capacity.describe(value)
+    assert step["version"] == capacity.STEP_VERSION and step["target_count"] == expected
+    assert step["available"] == (current < expected)
+    if step["available"]:
+        capacity.validate(step, value)
+    else:
+        with pytest.raises(ValueError, match="bound accepted"):
+            capacity.validate(step, value)
+
+
 def test_native_basis_adds_the_whole_demand_without_the_old_fifty_percent_ceiling():
     from diffeoforge.guided_density import extend
 
@@ -100,6 +118,21 @@ def test_impossible_grid_is_reported_before_preparation_without_changing_spacing
     assert ref['values']['initial_control_point_spacing'] == 10.
 
 
+def _legacy_trial(current, value, target, monkeypatch, *, seed=None):
+    """Recreate a pre-change request only at dispatch, then use normal verification."""
+    from diffeoforge import pilot_common_model
+    from diffeoforge import reference_guided_pilot as guided
+
+    request = capacity.describe(value, grow=False, incremental=False)
+    with monkeypatch.context() as old_policy:
+        old_policy.setattr(capacity, "describe", lambda _: request)
+        choice = capacity.choice(value, target, reference=seed)
+    with monkeypatch.context() as legacy:
+        legacy.setattr(pilot_common_model, "preview", lambda *a, **k: choice)
+        return guided.next_action(current.study_directory, 'adaptive_common_continue',
+                                  'guided-varifold')
+
+
 def test_fresh_capacity_is_shared_after_explicit_adoption_and_keeps_each_saved_field(
         tmp_path, monkeypatch):
     from test_guided_pilot import approve, run_batch
@@ -118,19 +151,13 @@ def test_fresh_capacity_is_shared_after_explicit_adoption_and_keeps_each_saved_f
     # The field binding/approvals/basis preparation and adoption are real paths.
     monkeypatch.setattr(capacity, 'demand', lambda v: {
         r['filename']: 480 if r['filename'] == hardest else 200 for r in v['reviews']})
-    monkeypatch.setattr(pilot_common_model, '_saved', lambda *a: [])
     protected = {p: sha256_file(p) for p in local.study_directory.rglob('*') if p.is_file()}
-    choice = guided_strategy.state(current)['common_recovery']
-    assert choice['mode'] == 'fresh_capacity' and choice['target'] == hardest
-    assert "original template" in choice["start_description"]
-    assert "approved individual fit" in choice["start_description"]
-    assert choice['proposed_controls'] == 480
-    child = guided.next_action(current.study_directory, 'adaptive_common_continue',
-                               'guided-varifold')
+    child = _legacy_trial(current, value, hardest, monkeypatch)
     assert child.candidates[0].attempts == 0 and not child.visual_reviews
     assert child.attachment_comparison['controls']['count'] == 480
     assert child.attachment_comparison['iterations'] == 120
-    assert guided_strategy.state(child)["common_capacity_start"] == choice["start_description"]
+    description = guided_strategy.state(child)["common_capacity_start"]
+    assert "original template" in description and "approved individual fit" in description
     assert not child.attachment_comparison.get('refinement')
     assert pilot_form_progress.marker(child) == value
     config = load_config(child.candidates[0].config_path)
@@ -169,8 +196,8 @@ def test_fresh_capacity_is_shared_after_explicit_adoption_and_keeps_each_saved_f
     assert np.array_equal(weights[:, :len(old)], previous)
     assert not weights[:, len(old):].any()
     assert all(sha256_file(p) == digest for p, digest in protected.items())
-    # A first common phase must also start with the demand rather than preparing
-    # one undersized check on every animal before noticing the local additions.
+    # A new common phase with the same individual counts keeps the active grid
+    # when there is no failed shared test on this branch.
     from diffeoforge import reference_calibration_study as study
 
     fixture_state = deepcopy(guided.record(current)['strategy'])
@@ -191,9 +218,11 @@ def test_fresh_capacity_is_shared_after_explicit_adoption_and_keeps_each_saved_f
         dict(previous_ref, outcome='prospective_capacity_fixture')],
         spent=info['screen_trials_spent'], strategy=fixture_state, goal='weight')
     first = approve(run_batch(first, monkeypatch))
-    initial_common = guided.next_action(first.study_directory, 'adaptive_form_model_check',
-                                        'guided-varifold')
-    assert initial_common.attachment_comparison['controls']['count'] == 480
+    with monkeypatch.context() as pending:
+        pending.setattr(pilot_common_model, '_saved', lambda *a: [])
+        initial_common = guided.next_action(first.study_directory, 'adaptive_form_model_check',
+                                            'guided-varifold')
+    assert initial_common.attachment_comparison['controls']['count'] == 120
     assert guided.record(initial_common)['target'] == hardest
     assert initial_common.attachment_comparison['iterations'] == 120
     request = guided.record(child)['strategy']['common_capacity_request']
@@ -221,16 +250,24 @@ def test_oversized_composed_request_prepares_once_then_requires_review_and_adopt
         r['filename']: 2400 if r['filename'] == hardest else 200 for r in v['reviews']})
     choice = guided_strategy.state(current)['common_recovery']
     assert choice['mode'] == 'capacity' and choice['available']
-    request = choice['capacity_request']
+    step = choice['capacity_request']
+    assert step['version'] == capacity.STEP_VERSION
+    assert step['current_controls'] == 120 and step['target_count'] == 180
+    assert step['required_controls'] == 2400 and 'bounded' not in step
+    capacity.validate(step, value)
+    for edited in (dict(step, target_count=2000), dict(step, grow=False),
+                   dict(step, version=capacity.VERSION)):
+        with pytest.raises(ValueError, match='bound accepted'):
+            capacity.validate(edited, value)
+    # Already-prepared bounded contracts must still reopen and require adoption.
+    request = capacity.describe(value, grow=False, incremental=False)
     assert request['bounded'] and request['version'] == capacity.BOUNDED_VERSION
     assert request['required_controls'] == 2400 and request['target_count'] == 2000
-    assert '2,400' in choice['reason'] and '2,000' in choice['reason']
     for edited in (dict(request, target_count=2400), dict(request, target_count=1999),
                    dict(request, required_controls=2000), dict(request, bounded=False)):
         with pytest.raises(ValueError, match='bound accepted'):
             capacity.validate(edited, value)
-    child = guided.next_action(current.study_directory, 'adaptive_common_continue',
-                               'guided-varifold')
+    child = _legacy_trial(current, value, hardest, monkeypatch, seed=choice['reference'])
     child = study.load_reference_calibration_study(child.study_directory)
     assert child.attachment_comparison['controls']['count'] == 2000
     assert child.attachment_comparison['iterations'] == 120
@@ -259,7 +296,7 @@ def test_oversized_composed_request_prepares_once_then_requires_review_and_adopt
         accepted.attachment_comparison['controls']['sha256'])
     assert guided.record(next_check)['target'] != hardest
     assert not next_check.visual_reviews and not next_check.candidates[0].attempts
-    stalled = capacity.choice(revised, hardest, grow=True,
+    stalled = capacity.choice(revised, hardest,
                               reference=revised['protocol']['reference'])
     assert stalled['mode'] == 'stalled' and not stalled['available']
     with pytest.raises(ValueError, match='already at the 2,000-point'):

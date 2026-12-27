@@ -166,7 +166,15 @@ def preview(snapshot, context, target, *, value=None, adopting=False):
                    not evidence.get("can_fit_original"))
         if not (finished or blocked):
             return transfer
-    previous = _preview(snapshot, context, target, value=value)
+    # A rejected projection is never used as a seed. A measured regression on
+    # the active basis can corroborate an earlier rejection of the direct fit.
+    lost_shape = bool(
+        transfer and blocked and transfer.get("basis_reference")
+        and transfer["basis_reference"] == value["protocol"]["reference"]
+        and evidence.get("projection_numerical", {}).get("passed") is True
+        and evidence.get("projection_retention", {}).get("status") == "regression"
+    )
+    previous = _preview(snapshot, context, target, value=value, lost_shape=lost_shape)
     result = choice(snapshot, value, target, previous)
     if transfer:
         fallback = dict(mode="stalled", available=False, target=target,
@@ -179,7 +187,10 @@ def preview(snapshot, context, target, *, value=None, adopting=False):
         else:
             phase = "original" if finished else "projection"
             retained = evidence.get(phase + "_retention", {}).get("status")
-            if retained == "regression":
+            if lost_shape and result["mode"] == "capacity":
+                why = ("The earlier fit on these controls needed improvement. "
+                       "The transfer also increased surface distances.")
+            elif retained == "regression":
                 why = "Surface distances increased compared with the approved individual fit."
             elif retained == "unmeasured":
                 why = "The transfer could not verify all reviewed anatomy."
@@ -200,9 +211,9 @@ def preview(snapshot, context, target, *, value=None, adopting=False):
     return result
 
 
-def _preview(snapshot, context, target, *, value=None):
+def _preview(snapshot, context, target, *, value=None, lost_shape=False):
     from diffeoforge.guided_progress import iteration_limited
-    from diffeoforge.pilot_form_progress import marker
+    from diffeoforge.pilot_form_progress import is_common_check, marker
     from diffeoforge.reference_attachment_comparison import ITERATIONS
 
     value = value or marker(snapshot)
@@ -211,42 +222,35 @@ def _preview(snapshot, context, target, *, value=None):
     from diffeoforge.pilot_common_capacity import choice as capacity_choice
     from diffeoforge.pilot_common_capacity import describe
 
-    capacity = describe(value)
-    shortfall = capacity["target_count"] > capacity["current_controls"]
-    if shortfall:
-        target = max(capacity["demand"], key=capacity["demand"].get)
     tests = _diagnostic_tests(snapshot, target, value)
     saved = _saved(snapshot, target, value["protocol"])
     capacity_result = (tests[-1][0] if tests and tests[-1][1]["kind"] == "capacity" else None)
     approved = next((ref for parent, candidate, ref, _ in reversed(saved)
                      if parent.visual_reviews.get(candidate.candidate_id) is True), None)
-    if approved and not shortfall:
+    if approved:
         return dict(mode="approved", available=False, target=target, reference=approved,
                     label="Common-model fit already approved · " + target,
                     reason="This matching result is already approved. Continue to the next "
                            "missing common-model check; no repeat is needed.")
     from diffeoforge import pilot_common_warm_start as warm
 
-    seed = warm.seed_evidence(value, target)
-    if not shortfall:
-        if seed:
-            choice = warm.preview(snapshot, value, target, seed["reference"], evidence=seed)
-            if choice["mode"] != "accepted_warm" or choice["kind"] != "warm":
-                return choice
-            if capacity_result:
-                checked = _capacity_status(capacity_result, target, snapshot=snapshot, value=value)
-                if checked["mode"] in {"prepared", "review", "adopt"}:
-                    return checked
-            elif saved and not saved[-1][3]:
-                # Keep the exact current review destination before preparing a new test.
-                choice = None
-            if choice:
-                return choice
-    if capacity_result:
+    # Local corrections can reuse the same control sites in several fields.
+    # Their summed count alone says nothing about a fit on the shared grid.
+    # An individual rejection before a local repair is not a failed common
+    # check. Keep actual shared trials (including unreviewed ones) in order.
+    saved = [item for item in saved if lost_shape or is_common_check(guided.record(item[0]))
+             or item[0].visual_reviews.get(item[1].candidate_id) is not False]
+    pending_review = (saved and saved[-1][0].study_directory == snapshot.study_directory
+                      and saved[-1][1].candidate_id not in snapshot.visual_reviews)
+    if capacity_result and not pending_review:
         return _capacity_status(capacity_result, target, snapshot=snapshot, value=value)
+    seed = warm.seed_evidence(value, target)
+    if seed:
+        choice = warm.preview(snapshot, value, target, seed["reference"], evidence=seed)
+        if (choice["mode"] != "accepted_warm" or choice["kind"] != "warm"
+                or not saved or saved[-1][3]):
+            return choice
     if not saved:
-        if shortfall:
-            return capacity_choice(value, target, reference=seed["reference"] if seed else None)
         from diffeoforge.pilot_common_basis import preview as basis_preview
 
         transfer = basis_preview(snapshot, target, value["protocol"])
@@ -281,6 +285,20 @@ def _preview(snapshot, context, target, *, value=None):
     alignment = alignment_advice(snapshot, parent, ref, feedback, value)
     if alignment:
         return dict(alignment, test_number=guided.record(parent)["screen_trials_spent"])
+    rejected = parent.visual_reviews.get(candidate.candidate_id) is False
+    if rejected:
+        from diffeoforge.guided_feedback import severe_regression
+
+        subjects = (candidate.metrics or {}).get("attachment_comparison", {}).get("subjects", {})
+        if (subjects.get(target, {}).get("warnings")
+                or severe_regression(parent, candidate.candidate_id)):
+            return dict(mode="stalled", available=False, target=target, reference=ref,
+                        retained_reference=ref, label="Inspect the saved fit · " + target,
+                        reason="Check numerical warnings before testing more shared controls.")
+        capacity = describe(value)
+        if (capacity["available"]
+                and capacity["demand"].get(target, 0) > capacity["current_controls"]):
+            return capacity_choice(value, target, reference=ref)
     earlier = [r for r in saved[:-1] if r[3]]
     # Independent branches may share a seed. Their chronological order does not
     # describe progress from the field that initialized this trial.
@@ -311,15 +329,12 @@ def _preview(snapshot, context, target, *, value=None):
         iteration_tests=iteration_tests,
         density_tested=any(t["kind"] == "capacity" for _, t in tests),
         veto=progress in {"same", "worse", "unsure"} or (not progress and not can_rate_start))
-    if shortfall or recommendation and recommendation["kind"] == "capacity":
-        choice = capacity_choice(value, target, grow=not shortfall, reference=ref,
-                                 diagnosis=diagnosis)
-        if not shortfall and choice["available"] and not choice["capacity_request"].get("bounded"):
+    if recommendation and recommendation["kind"] == "capacity" and rejected:
+        choice = capacity_choice(value, target, reference=ref, diagnosis=diagnosis)
+        if choice["available"] and not choice["capacity_request"].get("bounded"):
             choice.update(reason=recommendation["reason"], expected=recommendation["expected"])
         return choice
     if recommendation and recommendation["kind"] == "detail":
-        from diffeoforge.pilot_form_progress import is_common_check
-
         if is_common_check(guided.record(parent)) and parent.visual_reviews.get(
                 candidate.candidate_id) is False:
             return candidate_preview(snapshot, parent, target, value, ordinary_basis=True)

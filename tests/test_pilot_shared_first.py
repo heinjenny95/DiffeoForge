@@ -1,5 +1,6 @@
 """Shared-grid corrections and individual-first handoffs; synthetic data only."""
 
+import pytest
 from test_guided_pilot import approve, run_batch
 from test_guided_suitable_dialog import panel as panel
 from test_pilot_form_progress import regional_fit
@@ -56,6 +57,8 @@ def test_new_pilot_uses_one_grid_on_distinct_representative_forms(tmp_path, monk
 
 def test_off_protocol_approval_reviews_other_individuals_before_checking_shared_settings(
         tmp_path, monkeypatch):
+    from diffeoforge import guided_feedback, pilot_common_model, pilot_common_projection
+
     first = reject(run_batch(new_pilot(tmp_path), monkeypatch), "guided-varifold")
     trial = guided.next_action(first.study_directory, "adaptive_recover", "guided-varifold",
                                goal="goal:detail")
@@ -88,13 +91,49 @@ def test_off_protocol_approval_reviews_other_individuals_before_checking_shared_
         following = guided_strategy.state(accepted)["next_forms"]["guided-varifold"]
     assert seen == set(order)
     assert following["action"] == "form_model_check" and following["target"] == target
-    assert following["common_reuse"]["mode"] in {"capacity", "fresh_capacity"}
+    assert following["common_reuse"]["mode"] == "fresh"
+    assert following["checked"] == len(order) - 1
     assert following["label"] == f"Check shared settings on {target} · 1 specimen"
+    # Only a measured loss on this grid corroborates the earlier rejected
+    # direct attempt. Missing evidence alone cannot trigger a larger grid.
+    value = following["marker"]
+    with monkeypatch.context() as blocked, study.calibration_verification_scope():
+        transfer = dict(target=target, basis_reference=value["protocol"]["reference"],
+                        approved_reference=exact)
+        evidence = dict(projection="completed", projection_numerical={"passed": True},
+                        projection_retention={"status": "regression"}, can_fit_original=False)
+        blocked.setattr(pilot_common_projection, "offer", lambda *a, **k: transfer)
+        blocked.setattr(pilot_common_projection, "default_directory", lambda *a: tmp_path)
+        blocked.setattr(pilot_common_projection, "status", lambda _: evidence)
+        failed = pilot_common_model.preview(accepted, {}, target, value=value)
+        assert failed["mode"] == "capacity" and failed["proposed_controls"] == 180
+        assert failed["reference"]["directory"] == str(first.study_directory)
+        assert "increased surface distances" in failed["transfer_issue"]
+        with monkeypatch.context() as unsafe:
+            unsafe.setattr(guided_feedback, "severe_regression", lambda *args: True)
+            stopped = pilot_common_model.preview(accepted, {}, target, value=value)
+            assert stopped["mode"] == "stalled" and not stopped["available"]
+        evidence["projection_retention"]["status"] = "unmeasured"
+        assert pilot_common_model.preview(accepted, {}, target, value=value)["mode"] == "fresh"
     check = guided.next_action(accepted.study_directory, "adaptive_form_model_check",
                                "guided-varifold")
     assert {r["filename"] for r in progress.marker(check)["reviews"]} == set(order)
-    assert check.attachment_comparison["controls"]["count"] == 480
+    controls = check.attachment_comparison["controls"]
+    assert controls["sha256"] == first.attachment_comparison["controls"]["sha256"]
+    assert "common_capacity_request" not in guided.record(check)["strategy"]
     assert check.candidates[0].attempts == 0 and not check.visual_reviews
+    reviewed = approve(run_batch(check, monkeypatch), "guided-varifold")
+    state = guided_strategy.state(reviewed)
+    assert state["next_forms"]["guided-varifold"]["joint"]
+    assert state["common_recovery"]["mode"] == "approved"
+    with pytest.raises(ValueError, match="already has common-model approval"):
+        progress.transition(reviewed, "guided-varifold", common_target=target)
+    joint = guided.next_action(reviewed.study_directory, "adaptive_form_model_check",
+                               "guided-varifold")
+    assert guided.record(joint)["phase"] == "joint"
+    assert {r["filename"] for r in guided.record(joint)["approved"]} == set(order)
+    assert joint.attachment_comparison["controls"]["sha256"] == controls["sha256"]
+    assert not joint.visual_reviews and not joint.candidates[0].attempts
 
 
 def test_first_far_feature_with_fixed_areas_prefers_direct_shared_field(monkeypatch):
@@ -129,7 +168,13 @@ def test_resuming_an_early_model_revision_reviews_unseen_specimen_next(tmp_path,
     transfer = guided.next_action(second.study_directory, "adaptive_form_model_check",
                                   "guided-varifold")
     assert guided.record(transfer)["target"] == second_target
-    accepted_transfer = approve(run_batch(transfer, monkeypatch), "guided-varifold")
+    assert transfer.attachment_comparison["controls"]["count"] == 120
+    failed = reject(run_batch(transfer, monkeypatch), "guided-varifold")
+    revision = guided.next_action(failed.study_directory, "adaptive_common_continue",
+                                  "guided-varifold")
+    assert guided.record(revision)["target"] == second_target
+    assert revision.attachment_comparison["controls"]["count"] == 180
+    accepted_transfer = approve(run_batch(revision, monkeypatch), "guided-varifold")
     incomplete = dict(progress.marker(accepted_transfer), reviews=[first_approval])
     assert progress.retain_review_for_trial(
         accepted_transfer, "guided-varifold", {"form_progress": incomplete}
@@ -140,7 +185,7 @@ def test_resuming_an_early_model_revision_reviews_unseen_specimen_next(tmp_path,
     assert guided.record(check)["goal"] == "next_form"
     assert progress.marker(check)["reviews"] == [first_approval, second_approval]
     assert check.attachment_comparison["controls"]["sha256"] == (
-        transfer.attachment_comparison["controls"]["sha256"])
+        revision.attachment_comparison["controls"]["sha256"])
     config = load_config(check.candidates[0].config_path)
     assert "initial_momenta" not in config["model"]["deformation"]
     assert not check.visual_reviews and check.candidates[0].attempts == 0

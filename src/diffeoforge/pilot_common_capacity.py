@@ -1,4 +1,4 @@
-"""Carry accepted single-form control demand into a separate common-basis test."""
+"""Plan bounded shared-grid trials and verify historical control requests."""
 from copy import deepcopy
 from functools import wraps
 
@@ -7,6 +7,7 @@ from diffeoforge.pilot_control_capacity import MAX_CONTROLS
 
 VERSION = "accepted-control-demand-v1"
 BOUNDED_VERSION = "bounded-shared-control-trial-v2"
+STEP_VERSION = "incremental-shared-control-trial-v3"
 
 
 def _scoped(function):
@@ -64,7 +65,8 @@ def demand(value):
 
 
 @_scoped
-def describe(value, *, grow=False):
+def describe(value, *, grow=True, incremental=True):
+    """Reconstruct legacy requests exactly. New contrasts grow by one density step."""
     import math
 
     from diffeoforge.guided_feedback import verify_reference
@@ -74,25 +76,27 @@ def describe(value, *, grow=False):
     current = controls_for(base.attachment_comparison, reference["candidate_id"])["count"]
     counts = demand(value)
     required = max(counts.values(), default=current)
-    desired = max(required, math.ceil(current * 1.5) if grow else current)
+    step = math.ceil(current * 1.5)
+    desired = step if incremental else max(required, step if grow else current)
     proposed = min(desired, MAX_CONTROLS)
-    request = dict(version=VERSION, protocol=deepcopy(value["protocol"]),
-        reviews=deepcopy(value["reviews"]), grow=grow, current_controls=current,
+    version = STEP_VERSION if incremental else (BOUNDED_VERSION if desired > proposed else VERSION)
+    request = dict(version=version, protocol=deepcopy(value["protocol"]),
+        reviews=deepcopy(value["reviews"]), grow=incremental or grow, current_controls=current,
         required_controls=required, target_count=proposed, demand=counts,
         available=current < proposed)
     if desired > proposed:
-        # A sum over sequential fields is a sizing heuristic. A single shared
-        # field has to prove itself in its own checks, even at the pilot limit.
-        request.update(version=BOUNDED_VERSION, bounded=True, desired_controls=desired)
+        request.update(bounded=True, desired_controls=desired)
     return request
 
 
 def validate(request, value):
+    incremental = request.get("version") == STEP_VERSION
     if (type(request.get("grow")) is not bool
+            or incremental and request["grow"] is not True
             or type(request.get("target_count")) is not int
             or request.get("available") is not True
-            or request.get("version") == BOUNDED_VERSION and request.get("bounded") is not True
-            or request != describe(value, grow=request["grow"])):
+            or "bounded" in request and request["bounded"] is not True
+            or request != describe(value, grow=request["grow"], incremental=incremental)):
         raise ValueError("Common capacity must include the bound accepted single-form demand")
 
 
@@ -128,12 +132,12 @@ def start_description(request, target, seed):
             f"(Test {approved_number}).")
 
 
-def choice(value, target, *, grow=False, reference=None, diagnosis=None):
+def choice(value, target, *, reference=None, diagnosis=None):
     from diffeoforge.guided_density import extend
     from diffeoforge.pilot_common_diagnosis import accepted_reference
     from diffeoforge.reference_control_density import InsufficientLattice
 
-    request = describe(value, grow=grow)
+    request = describe(value)
     old, new = request["current_controls"], request["target_count"]
 
     def stalled(reason):
@@ -153,15 +157,8 @@ def choice(value, target, *, grow=False, reference=None, diagnosis=None):
         extend(points(value), spacing, target_count=new)
     except InsufficientLattice:
         return stalled(f"The shared grid cannot place {new:,} sufficiently separated controls.")
-    if request.get("bounded"):
-        reason = (f"The largest individual fit used {request['required_controls']:,} controls "
-                  "across its fields. " if request["required_controls"] > MAX_CONTROLS else "")
-        reason += (f"Test {new:,} shared controls at the pilot limit for up to 120 iterations. "
-                   "Check the result against the approved fit before adopting these settings.")
-    else:
-        reason = (f"Individual fits used up to {request['required_controls']:,} control points. "
-                  f"Test {new:,} shared controls for up to 120 iterations and review the result "
-                  "before adopting these settings.")
+    reason = (f"Test {new:,} shared controls instead of {old:,} for up to 120 iterations. "
+              "Compare the result with the approved fit before changing shared settings.")
     return dict(mode="capacity" if reference else "fresh_capacity", target=target,
         available=True, reference=reference, diagnosis=diagnosis,
         capacity_request=request, current_controls=old, proposed_controls=new,

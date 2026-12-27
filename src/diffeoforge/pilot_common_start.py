@@ -13,15 +13,12 @@ def prepare(snapshot, value):
     from diffeoforge.guided_density import controls_for, refinement_for
     from diffeoforge.guided_feedback import verify_reference
     from diffeoforge.pilot_common_basis import _physics
-    from diffeoforge.pilot_form_progress import _protocol, configure
+    from diffeoforge.pilot_common_capacity import demand
+    from diffeoforge.pilot_form_progress import _protocol, configure, is_common_check
 
     result = deepcopy(value)
-    row = value["origin_review"]
-    approved = dict(row)
-    approved["target"] = approved.pop("filename")
-    # Re-evaluate only at the forms-to-model boundary. A ledger created by an
-    # older build may still name the coarse ancestor of an approved direct field.
-    result["protocol"] = _protocol(verify_reference(approved), approved["candidate_id"])
+    # Respect the verified starting protocol, including an older ledger that
+    # chose the original grid before a denser individual correction.
     protocol = result["protocol"]
     reference = protocol["reference"]
     base = verify_reference(reference)
@@ -46,7 +43,10 @@ def prepare(snapshot, value):
             nested = dict(initialization="nested",
                           source_controls=controls_for(
                               previous.attachment_comparison, source["candidate_id"]))
-        eligible = (not record.get("regional_objective")
+        # A dense individual trial alone must not replace the starting grid.
+        # A previously tested and approved shared revision may be reused.
+        eligible = (is_common_check(record.get("guided") or {})
+            and not record.get("regional_objective")
             and nested.get("initialization") == "nested"
             and nested["source_controls"]["sha256"] == controls["sha256"]
             and ref["method"] == protocol["reference"]["method"]
@@ -56,21 +56,13 @@ def prepare(snapshot, value):
                              eligible_basis=eligible,
                              regional=bool(record.get("regional_objective"))))
     chosen = rank(profiles)
-    if chosen and chosen["controls"] > controls["count"]:
+    selected_count = controls["count"]
+    if chosen and chosen["controls"] > selected_count:
+        selected_count = chosen["controls"]
         result.update(origin_review=chosen["row"],
                       protocol=_protocol(chosen["parent"], chosen["row"]["candidate_id"]))
-    selected_count = chosen["controls"] if chosen else controls["count"]
-    from diffeoforge.pilot_common_capacity import demand
-    from diffeoforge.pilot_control_capacity import MAX_CONTROLS
-
     counts = demand(result)
-    reason = (
-        f"The largest individual fit used {max(counts.values()):,} controls across its "
-        f"fields. A separate shared fit can test up to {MAX_CONTROLS:,} controls. "
-        "Each specimen still needs a review with the same settings."
-        if max(counts.values()) > MAX_CONTROLS else
-        "The shared basis must meet the largest accepted complete-field control "
-        "demand, including local additions. A separate capacity candidate is prepared "
-        "first if necessary; no smaller common basis is assumed sufficient.")
+    reason = ("Check the current settings first. Matching approvals count towards the "
+              "joint pilot. Local corrections alone do not require more shared controls.")
     return result, dict(controls=selected_count, required_controls=max(counts.values()),
         reference=result["protocol"]["reference"], demand=counts, reason=reason)

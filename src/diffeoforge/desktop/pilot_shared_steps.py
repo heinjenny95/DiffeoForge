@@ -241,6 +241,10 @@ def guide_action(window, view):
         return
     run = capacity_run(choice)
     if not run:
+        if choice and choice.get("transfer_issue") and choice["mode"] in {"fresh", "basis"}:
+            window.status.setText(choice["transfer_issue"] + " Check the original with the "
+                                  "current settings. The transfer will not be used.")
+            window.status.show()
         return
     window._shared_run = (snapshot, footer, run)
     count = run["request"]["target_count"]

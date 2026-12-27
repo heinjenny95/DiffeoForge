@@ -94,28 +94,25 @@ Sparse repeat-confirmed features remain visible even when global P95 hides them.
 A previous matching common field provides a geometric trend. Improvement toward
 the accepted shape can justify another bounded 120-step continuation. Local or
 whole-shape regression vetoes that recommendation. At the first comparison,
-recorded objective progress provides limited supporting evidence; an accepted
-protected local correction instead motivates a capacity contrast. These are
-testable hypotheses, not unique causal diagnoses or anatomical decisions.
+recorded objective progress provides limited supporting evidence. The visual
+review and the numerical checks remain separate.
 
-The largest recorded control count in the individual fits guides the shared
-capacity test. Preserved prefixes and added local residual fields are counted
-together; a later refinement of the same field is not counted twice. All accepted
-single shapes contribute, and the highest-demand form is tested first. Local
-counts are never discarded merely because their fitted momenta cannot be copied
-directly into the shared model. This is a capacity policy, not proof that a count
-is a mathematically necessary or sufficient model size.
+The pilot checks the active grid first. It adds the control counts of the
+preserved field and its local corrections to prioritise outstanding checks.
+Refining one field does not count it twice. Several fields can use the same
+locations, so the sum does not set the size of the shared grid.
 
-When a shared field already exists, the capacity contrast retains every old
-control and momentum and appends zero-momentum controls. A later capacity
-contrast can increase the requested count by 50%. A missing shared field
-starts directly on the larger candidate basis.
+A rejected shared fit can warrant a denser trial. An earlier rejection of
+an individual fit on the same settings only counts for this purpose when a
+numerically valid transfer of the approved shape also increased surface
+distances on that grid. Missing measurements alone do not justify an increase.
+The trial retains the specimen's compatible field and adds controls with zero
+initial momenta. It needs its own review and explicit adoption.
 
-From dev285, a request above the 2,000-control guard can lead to one explicitly
-labelled test at the limit. The record distinguishes the individual count,
-requested count and actual trial size. A larger control count accumulated
-across successive local deformations does not establish a lower bound for
-a single shared field. If the original candidate lattice is too sparse, the
+New density trials multiply the active count by 1.5, round up and stop at
+2,000 controls. A trial request records both the individual counts and the
+proposed grid size. Older requests retain their original sizes and verification
+rules. If the original candidate lattice is too sparse, the
 pilot samples a denser lattice in the same box and uses the existing separation
 and farthest-first selection rules. If the trial cannot fit, or the current
 grid is already at the guard, the pilot stops proposing that increase.
@@ -204,11 +201,9 @@ then tests the explicitly adopted attachment settings. Deformation kernels,
 integration, precision and other fitting physics still must match. No earlier
 suitability decision is transferred to this newly computed common result.
 
-Before the first common phase, the largest accepted transferable direct nested
-basis with unchanged fitting physics is preferred as the seed. If that basis
-falls below complete-field demand, a larger common candidate is prepared first,
-including when the demand came from local corrections. An already active shared
-protocol is not silently reselected; the larger candidate needs explicit adoption.
+When entering the common phase, the pilot can reuse a previously approved
+nested shared grid with matching fitting physics. An individual fit on a
+denser grid does not change the starting protocol on its own.
 
 Unavailable comparison evidence is identified explicitly; corruption fails its
 identity checks. Sampling agreement does not grant suitability. Preparation runs
@@ -268,8 +263,9 @@ specimen that needs an individual review. Once all individual fits are
 approved, it counts the approvals already obtained on compatible shared
 settings. **Check shared settings on … · 1 specimen** prepares a test where
 coverage is missing. **Prepare joint check** becomes available when every
-selected specimen has an approved fit on the same protocol and the shared
-control budget meets the recorded demand. Both steps require an explicit Run.
+selected specimen has an approved fit on the same protocol. The joint check
+still verifies the shared settings and each starting field. Both steps require
+an explicit Run.
 
 For a new shared-settings check on the same specimen, DF prefers its approved
 deformation when it can verify a complete field on the required template,

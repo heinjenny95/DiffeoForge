@@ -125,10 +125,9 @@ def recovery(window, layout, identifier, choice, *, paired=None):
         layout.addWidget(reason)
     capacity = choice.get("capacity_request")
     if capacity:
-        note = QLabel(f"Accepted single-fit control demand: {capacity['required_controls']}. "
-            f"Shared basis test: {capacity['current_controls']} → {capacity['target_count']}. "
-            "Preserved field prefixes and local additions are included. All forms will use "
-            "the same adopted basis; a control count alone does not guarantee matching shape.")
+        note = QLabel(f"Shared controls · {capacity['current_controls']:,} → "
+                      f"{capacity['target_count']:,}. "
+                      "Review this test before changing the model for other specimens.")
         note.setObjectName("commonAcceptedCapacity")
         note.setWordWrap(True)
         layout.addWidget(note)

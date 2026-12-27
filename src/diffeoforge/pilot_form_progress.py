@@ -186,7 +186,6 @@ def uses_starting_progress(snapshot, identifier):
 def _next_untried(snapshot, identifier, context, saved):
     """Offer one untouched comparison on the current grid, never a retry or revision."""
     from diffeoforge.guided_feedback import reference
-    from diffeoforge.pilot_common_capacity import describe
     from diffeoforge.pilot_common_model import approvals
     from diffeoforge.pilot_common_projection import default_directory
     from diffeoforge.pilot_multiscale_study import adopted_family
@@ -200,13 +199,13 @@ def _next_untried(snapshot, identifier, context, saved):
         raise ValueError("Finish the pending transfer before preparing another check.")
     if ({r["filename"] for r in saved["reviews"]} != set(order)
             or len(snapshot.candidates) != 1 or multiscale_marker(snapshot.attachment_comparison)
-            or adopted_family(saved) or describe(saved)["available"]
+            or adopted_family(saved)
             or not compatible(reference(snapshot, identifier), protocol)):
         raise ValueError("This fit cannot advance with unchanged shared settings.")
     common = approvals(snapshot, context, saved)
     tried = {info["target"], *(r["filename"] for r in common)}
-    # Approvals alone would cycle among rejected specimens. Count failed and
-    # incomplete attempts too, but never confuse a different grid with this one.
+    # Count failed and incomplete shared attempts to avoid cycling. A prior
+    # individual rejection before a local repair is not a shared attempt.
     for entry in info["history"]:
         root = Path(entry["directory"])
         if sha256_file(root / study.STUDY_MANIFEST) != entry["manifest_sha256"]:
@@ -215,7 +214,7 @@ def _next_untried(snapshot, identifier, context, saved):
         other = guided.record(parent)
         if other["origin"] != info["origin"]:
             raise ValueError("Saved pilot history belongs to another source cohort")
-        if (other["target"] in tried or other["phase"] == "joint"
+        if (other["target"] in tried or other["phase"] == "joint" or not is_common_check(other)
                 or parent.attachment_comparison.get("regional_objective")):
             continue
         for item in parent.current_stage.candidates:
@@ -316,13 +315,6 @@ def proposal(snapshot, identifier, context, *, model=False, starting_fit=False, 
         target = max((name for name in ordered if name in eligible),
                      key=lambda name: start["demand"].get(name, 0))
     joint = all_reviewed and checked == set(order)
-    if value["stage"] == "model":
-        from diffeoforge.pilot_common_capacity import describe
-
-        capacity = describe(value)
-        if capacity["target_count"] > capacity["current_controls"]:
-            target = max(capacity["demand"], key=capacity["demand"].get)
-            joint = False  # Existing approvals remain valid on their recorded smaller basis.
     if joint and starting_fit:
         from diffeoforge.guided_accepted_fit import rejected_joint
         from diffeoforge.guided_joint_initialization import references
@@ -504,11 +496,7 @@ def transition(snapshot, identifier, *, model=False, starting_fit=False, common_
                 raise ValueError("Choose a missing check in the current common model")
             verify_marker(value, info["origin"], info["pilot_order"])
             common = approvals(snapshot, context, value)
-            from diffeoforge.pilot_common_capacity import describe
-
-            capacity = describe(value)
-            shortfall = capacity["target_count"] > capacity["current_controls"]
-            if common_target in {r["filename"] for r in common} and not shortfall:
+            if common_target in {r["filename"] for r in common}:
                 raise ValueError("This form already has common-model approval; no repeat needed")
             proposed = dict(target=common_target, marker=value, common=common, joint=False,
                             action="form_model_check")

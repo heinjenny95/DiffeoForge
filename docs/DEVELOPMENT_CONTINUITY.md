@@ -1,5 +1,15 @@
 # Development continuity
 
+## After dev293 — shared pilot checks
+
+The pilot checks missing approvals on the active grid before increasing
+the control count. New density trials use one 50% step rounded up, up to
+2,000 controls. Existing trial records retain their verification rules.
+See [shared model decisions](PILOT_ACCEPTED_COMMON_DIAGNOSIS.md).
+The joint pilot also presents continuation and provisional completion
+as alternatives when the surface change is small and convergence is pending.
+These source changes leave running computations and their limits unchanged.
+
 ## dev293 — continue a correction from the fit review
 
 The first paused adaptive trial offers **Continue with the same areas**
