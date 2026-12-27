@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QEvent, QRectF, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QImage, QPainter, QPen, QPixmap, QTransform
-from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer, QVideoSink
+from PySide6.QtMultimedia import QMediaPlayer, QVideoSink
 from PySide6.QtWidgets import (
     QApplication,
     QBoxLayout,
@@ -468,11 +468,9 @@ class VisualizationPanel(QWidget):
         video_layout.addWidget(self.video_comparison, 1)
         self.video_comparison.hide()
         self.video_comparison.failed.connect(self._video_failed)
+        # PCA movies have no audio track. Avoid initializing a device just to mute it.
         self.player = QMediaPlayer(self)
         self.player.setLoops(QMediaPlayer.Loops.Infinite)
-        self.audio = QAudioOutput(self)
-        self.audio.setMuted(True)
-        self.player.setAudioOutput(self.audio)
         self.video_sink = QVideoSink(self)
         self.player.setVideoSink(self.video_sink)
         self.video_sink.videoFrameChanged.connect(self.video.set_frame)
