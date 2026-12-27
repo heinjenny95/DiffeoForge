@@ -176,6 +176,24 @@ the lab checks the saved checkpoint against the same absolute cap. It refuses
 to restart from zero if the checkpoint cannot be verified or the budget is
 exhausted. A cancellation before the optimizer started consumes no iterations.
 
+## Cancellation and recovery
+
+After you request cancellation, leave the dialog open until the current
+operation stops. A cancellation at the start notification prevents launch.
+Cancellation during a run asks its controller to stop and blocks the next run.
+
+Training, holdout and template robustness each allow one writer per study.
+If another writer owns the journal, wait for it to finish. A process exit
+releases its journal lock. Keep older desktop versions closed while resuming.
+
+If report publication stops after the runs have been recorded, run the same
+study command again. It checks JSON and HTML against the recorded evidence,
+reuses matching files and restores missing files before recording completion.
+A conflicting file is preserved. Investigate the discrepancy before retrying.
+If a training or holdout backend finished but its study entry is missing,
+follow the [evidence recovery procedure](reference-validation-evidence-recovery.md)
+to verify and adopt the original attempt.
+
 ## Reproducible command-line workflow
 
 ```powershell
