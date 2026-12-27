@@ -16,6 +16,7 @@ import math
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from itertools import combinations
 from pathlib import Path
 from typing import Any, Literal
 
@@ -423,6 +424,23 @@ def _diverse_selection(
     return tuple(observations[index].filename for index in selected)
 
 
+def _resample_size(training: tuple[str, ...], count: int, fraction: float) -> int:
+    total = len(training)
+    if total < 5 or len(set(training)) != total:
+        raise ReferenceValidationError("Resampling needs at least five distinct training subjects")
+    if type(count) is not int or not 1 <= count <= 20 or not 0.5 <= fraction <= 0.95:
+        raise ReferenceValidationError("Invalid training resample count or fraction")
+    size = min(total - 1, max(3, round(total * fraction)))
+    # Every nonempty proper subset size admits at least 'total' combinations.
+    # Avoid computing huge binomial coefficients for large studies.
+    if count > total and count > (available := math.comb(total, size)):
+        raise ReferenceValidationError(
+            f"Only {available} distinct resamples of {size} from {total} training subjects "
+            f"are possible. Reduce resample_count from {count} or change resample_fraction."
+        )
+    return size
+
+
 def _resample_cohorts(
     training: tuple[str, ...],
     *,
@@ -430,8 +448,9 @@ def _resample_cohorts(
     fraction: float,
     seed: str,
 ) -> tuple[ValidationCohort, ...]:
-    size = max(3, min(len(training), int(round(len(training) * fraction))))
+    size = _resample_size(training, count, fraction)
     ranked: list[tuple[str, ...]] = []
+    seen: set[frozenset[str]] = set()
     for index in range(count):
         order = sorted(
             training,
@@ -439,7 +458,14 @@ def _resample_cohorts(
                 f"{seed}:{index}:{name}".encode()
             ).hexdigest(),
         )
-        ranked.append(tuple(sorted(order[:size], key=str.casefold)))
+        # The first combination is the original seeded draw. After a collision
+        # at most 'index' further combinations are needed to find an unused one.
+        for candidate in combinations(order, size):
+            members = frozenset(candidate)
+            if members not in seen:
+                seen.add(members)
+                ranked.append(tuple(sorted(candidate, key=str.casefold)))
+                break
     return tuple(
         ValidationCohort(
             cohort_id=f"resample-{index + 1:02d}",
@@ -452,6 +478,57 @@ def _resample_cohorts(
         )
         for index, subjects in enumerate(ranked)
     )
+
+
+def require_distinct_validation_cohorts(plan: ReferenceValidationPlan) -> None:
+    """Require one full training cohort and distinct proper subsets for all finalists."""
+    size = _resample_size(plan.training_subjects, plan.resample_count, plan.resample_fraction)
+    training = frozenset(plan.training_subjects)
+    if (
+        training != {s.filename for s in plan.subjects if s.role == "training"}
+        or training.intersection(plan.heldout_subjects)
+    ):
+        raise ReferenceValidationError("Training subjects differ from the frozen partition")
+    cohorts = {c.cohort_id: c for c in plan.cohorts}
+    if (
+        "training-confirmation" not in cohorts
+        or len(cohorts) != len(plan.cohorts)
+        or len(cohorts) != plan.resample_count + 1
+    ):
+        raise ReferenceValidationError("Missing or repeated validation cohort identifiers")
+    seen: set[frozenset[str]] = set()
+    for cohort in plan.cohorts:
+        members = frozenset(cohort.subject_filenames)
+        if len(members) != len(cohort.subject_filenames) or members in seen:
+            raise ReferenceValidationError(f"Repeated subjects or cohort: {cohort.cohort_id}")
+        seen.add(members)
+        if cohort.cohort_id == "training-confirmation":
+            if cohort.phase != "training_confirmation" or members != training:
+                raise ReferenceValidationError("Confirmation must use every training subject")
+        elif (
+            cohort.phase != "resampling_stability"
+            or len(members) != size
+            or not members < training
+        ):
+            raise ReferenceValidationError(
+                f"Resample {cohort.cohort_id} must use a proper subset of {size} training subjects"
+            )
+
+    pending = {(cid, f.finalist_id) for cid in cohorts for f in plan.finalists}
+    for run in plan.run_specs:
+        pair = (run.cohort_id, run.finalist_id)
+        if pair not in pending:
+            raise ReferenceValidationError(f"Unexpected or repeated validation run: {run.run_id}")
+        pending.remove(pair)
+        cohort = cohorts[run.cohort_id]
+        if (
+            run.phase != cohort.phase
+            or len(run.subject_filenames) != len(cohort.subject_filenames)
+            or set(run.subject_filenames) != set(cohort.subject_filenames)
+        ):
+            raise ReferenceValidationError(f"Run differs from frozen cohort: {run.run_id}")
+    if pending:
+        raise ReferenceValidationError("Every finalist must run on every validation cohort")
 
 
 def build_reference_validation_plan(
