@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import hashlib
 import math
-import re
 import struct
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -19,6 +18,7 @@ from diffeoforge.config import ConfigurationError, select_subject_files
 from diffeoforge.mesh import TriangleMesh, _read_vtk_polydata_bytes
 
 SUPPORTED_SURFACE_EXTENSIONS = (".vtk", ".ply", ".obj", ".stl")
+STL_READER_VERSION = "facets-v1"
 SurfaceFormat = Literal["legacy_vtk", "ply", "obj", "stl"]
 
 
@@ -486,10 +486,65 @@ def _read_ply(raw: bytes, path: Path) -> tuple[TriangleMesh, str, str]:
     )
 
 
-_ASCII_STL_VERTEX_RE = re.compile(
-    r"^\s*vertex\s+(\S+)\s+(\S+)\s+(\S+)\s*$",
-    re.IGNORECASE,
+_ASCII_STL_FACET = (
+    ("facet", "normal"),
+    ("outer", "loop"),
+    ("vertex",),
+    ("vertex",),
+    ("vertex",),
+    ("endloop",),
+    ("endfacet",),
 )
+
+
+def _ascii_stl_vertices(text: str, path: Path) -> list[tuple[float, float, float]]:
+    """Validate each facet before its vertices can enter the shared STL indexer."""
+    vertices: list[tuple[float, float, float]] = []
+    in_solid = False
+    step = 0
+    for line_number, line in enumerate(text.splitlines(), start=1):
+        fields = line.lower().split()
+        if not fields:
+            continue
+        if not in_solid:
+            if fields[0] != "solid":
+                raise ConfigurationError(f"ASCII STL expected solid on line {line_number}: {path}")
+            in_solid = True
+            continue
+        if step == 0 and fields[0] == "endsolid":
+            in_solid = False
+            continue
+
+        expected = _ASCII_STL_FACET[step]
+        vector = expected[0] in ("facet", "vertex")
+        if (
+            tuple(fields[:len(expected)]) != expected
+            or len(fields) != len(expected) + (3 if vector else 0)
+        ):
+            raise ConfigurationError(
+                f"ASCII STL expected {' '.join(expected)} on line {line_number}: {path}"
+            )
+        if vector:
+            try:
+                # float() accepts Python digit separators that STL does not define.
+                if "_" in line:
+                    raise ValueError("Invalid STL number")
+                coordinates = tuple(float(value) for value in fields[-3:])
+            except ValueError as error:
+                raise ConfigurationError(
+                    f"ASCII STL {expected[0]} on line {line_number} is not numeric: {path}"
+                ) from error
+            if not all(math.isfinite(value) for value in coordinates):
+                raise ConfigurationError(
+                    f"ASCII STL non-finite {expected[0]} on line {line_number}: {path}"
+                )
+            if expected[0] == "vertex":
+                vertices.append(coordinates)
+        step = (step + 1) % len(_ASCII_STL_FACET)
+    if in_solid:
+        missing = " ".join(_ASCII_STL_FACET[step]) if step else "endsolid"
+        raise ConfigurationError(f"ASCII STL ended before {missing}: {path}")
+    return vertices
 
 
 def _indexed_stl_geometry(
@@ -541,16 +596,7 @@ def _read_stl(raw: bytes, path: Path) -> tuple[TriangleMesh, str, str]:
             raise ConfigurationError(
                 f"STL is neither a complete binary STL nor ASCII text: {path}"
             ) from error
-        for line_number, line in enumerate(text.splitlines(), start=1):
-            match = _ASCII_STL_VERTEX_RE.match(line)
-            if match is None:
-                continue
-            try:
-                facet_vertices.append(tuple(float(value) for value in match.groups()))
-            except ValueError as error:
-                raise ConfigurationError(
-                    f"ASCII STL vertex on line {line_number} is not numeric: {path}"
-                ) from error
+        facet_vertices = _ascii_stl_vertices(text, path)
         encoding = "ascii"
     return (
         _indexed_stl_geometry(facet_vertices, path),
