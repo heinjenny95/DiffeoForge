@@ -970,6 +970,7 @@ def _launch_request(
         manifest=manifest,
         attempts=state.attempts,
         previous_run=state.run_directory,
+        orphaned=state.status == "orphaned",
         error_type=ReferenceHoldoutStudyError,
         expected_config_sha256=next(
             item["config_sha256"] for item in manifest["runs"] if item["run_id"] == state.run_id

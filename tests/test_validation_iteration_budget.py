@@ -101,7 +101,7 @@ def test_independent_studies_do_not_inherit_joint_stopping(atlas, tmp_path, poli
     assert source["project"]["atlas_stop"] == policy
 
 
-def _request(module, path, *, attempts=0, maximum=10):
+def _request(module, path, *, attempts=0, maximum=10, orphaned=False):
     record = {"run_id": "test", "arm_id": "test", "config_sha256": sha256_file(path)}
     manifest = {
         "maximum_iterations": maximum, "runs": [record], "arms": [record],
@@ -109,6 +109,7 @@ def _request(module, path, *, attempts=0, maximum=10):
     }
     state = SimpleNamespace(
         config_path=path, attempts=attempts, arm_id="test", run_id="test",
+        status="orphaned" if orphaned else "failed" if attempts else "pending",
         run_directory=(path.parent / "runs" / f"attempt-{attempts:02d}") if attempts else None,
     )
     return module._launch_request(path.parent, manifest, state)
@@ -175,6 +176,18 @@ def test_failed_prelaunch_keeps_last_real_checkpoint(spec):
     _interrupt(source, 7)
     (source.parent / "attempt-02").mkdir()
     request = _request(holdout, spec, attempts=2)
+    assert request.resume_source == source
+    assert request.run_id == "attempt-03"
+    assert request.additional_iterations == 0
+
+
+@pytest.mark.parametrize("module", STUDIES)
+def test_missing_orphan_before_preparation_does_not_reset_an_earlier_budget(spec, module):
+    source = prepare_run(spec, run_id="attempt-01")
+    _interrupt(source, 7)
+    with pytest.raises(ConfigurationError, match="missing or misplaced"):
+        _request(module, spec, attempts=2)
+    request = _request(module, spec, attempts=2, orphaned=True)
     assert request.resume_source == source
     assert request.run_id == "attempt-03"
     assert request.additional_iterations == 0

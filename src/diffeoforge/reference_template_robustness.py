@@ -46,6 +46,7 @@ from diffeoforge.reference_validation import ValidationRunEvidence
 from diffeoforge.reference_validation_metrics import (
     collect_reference_validation_run_evidence,
 )
+from diffeoforge.reference_validation_study import validation_study_writer_lock
 
 TEMPLATE_ROBUSTNESS_VERSION = "0.1"
 TEMPLATE_ROBUSTNESS_EVENT_VERSION = "0.1"
@@ -887,6 +888,7 @@ def _launch_request(
         manifest=manifest,
         attempts=state.attempts,
         previous_run=state.run_directory,
+        orphaned=state.status == "orphaned",
         error_type=ReferenceTemplateRobustnessError,
         expected_config_sha256=next(
             item["config_sha256"] for item in manifest["arms"] if item["arm_id"] == state.arm_id
@@ -920,6 +922,14 @@ class ReferenceTemplateRobustnessRunner:
         self,
         *,
         event_callback: StudyEventCallback | None = None,
+    ) -> ReferenceTemplateRobustnessSnapshot:
+        with validation_study_writer_lock(
+            self.study_directory, error_type=ReferenceTemplateRobustnessError,
+        ):
+            return self._run_all(event_callback=event_callback)
+
+    def _run_all(
+        self, *, event_callback: StudyEventCallback | None = None,
     ) -> ReferenceTemplateRobustnessSnapshot:
         snapshot = load_reference_template_robustness_study(self.study_directory)
         if snapshot.status == "completed":

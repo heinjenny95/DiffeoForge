@@ -9,7 +9,7 @@ import json
 import os
 import shutil
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -19,7 +19,12 @@ from uuid import uuid4
 import yaml
 
 from diffeoforge.atomic_io import write_text_safely
-from diffeoforge.config import load_config, validate_input_paths, validate_schema
+from diffeoforge.config import (
+    ConfigurationError,
+    load_config,
+    validate_input_paths,
+    validate_schema,
+)
 from diffeoforge.desktop.reference_execution_controller import (
     ReferenceExecutionController,
     ReferenceExecutionControllerResult,
@@ -56,6 +61,7 @@ from diffeoforge.reference_validation import (
 from diffeoforge.reference_validation_metrics import (
     collect_reference_validation_run_evidence,
 )
+from diffeoforge.run_ownership import claim_run
 from diffeoforge.validation_progress import backend_status, ledger_start
 
 VALIDATION_STUDY_VERSION = "0.1"
@@ -91,26 +97,26 @@ ControllerFactory = Callable[[DesktopReferenceLaunchRequest], _Controller]
 
 
 @contextmanager
-def validation_study_writer_lock(root: Path) -> Iterator[None]:
-    """Exclude current-version runners/adopters; stale locks fail closed."""
-    path = root / ".validation-writer.lock"
-    token = f"{os.getpid()} {uuid4().hex}\n"
-    try:
-        handle = path.open("x", encoding="utf-8")
-    except FileExistsError as error:
-        raise ReferenceValidationStudyError(
-            "Another validation writer owns this study. Never remove its lock while active; "
-            "a crash-left lock requires an explicit idle-process check."
-        ) from error
-    try:
-        with handle:
-            handle.write(token)
-            handle.flush()
-            os.fsync(handle.fileno())
+def validation_study_writer_lock(
+    root: Path, *, error_type: type[ConfigurationError] = ReferenceValidationStudyError,
+) -> Iterator[None]:
+    """Lease the append-only study journal from state load through finalization."""
+    with ExitStack() as stack:
+        try:
+            # The journal has a stable file identity. The OS releases ownership
+            # on process death, even when Python cannot run a finally block.
+            stack.enter_context(claim_run(root))
+        except ConfigurationError as error:
+            raise error_type(
+                f"Another validation writer may own this study. {error}"
+            ) from error
+        # A previous release may still hold its marker without a journal lease.
+        if os.path.lexists(root / ".validation-writer.lock"):
+            raise error_type(
+                "Another validation writer left a legacy lock. Verify that the original "
+                "process has stopped before clearing its lock."
+            )
         yield
-    finally:
-        if path.is_file() and path.read_text(encoding="utf-8") == token:
-            path.unlink()
 
 
 def _canonical_json(value: object, *, indent: int | None = None) -> str:
@@ -1310,6 +1316,7 @@ def _launch_request(
         manifest=manifest,
         attempts=state.attempts,
         previous_run=state.run_directory,
+        orphaned=state.status == "orphaned",
         error_type=ReferenceValidationStudyError,
         expected_config_sha256=next(
             item["config_sha256"] for item in manifest["runs"] if item["run_id"] == state.run_id

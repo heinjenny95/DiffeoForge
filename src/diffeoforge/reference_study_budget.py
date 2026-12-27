@@ -67,6 +67,7 @@ def study_launch_request(
     manifest: Mapping[str, Any],
     attempts: int,
     previous_run: Path | None,
+    orphaned: bool,
     error_type: type[ConfigurationError],
 ) -> DesktopReferenceLaunchRequest:
     """Check the frozen budget before recording a start or dispatching a worker."""
@@ -78,6 +79,13 @@ def study_launch_request(
         if sha256_file(config_path) != expected_config_sha256:
             raise ConfigurationError("The frozen study configuration has changed.")
         maximum = _check_budget(load_config(config_path), manifest.get("maximum_iterations"))
+        # A crash in run_started can precede atomic preparation of the attempt.
+        # Still scan earlier attempts for a real checkpoint and its absolute cap.
+        if orphaned and previous_run == runs / f"attempt-{attempts:02d}":
+            try:
+                previous_run.lstat()
+            except FileNotFoundError:
+                previous_run = None
         previous_run = _last_execution(runs, attempts, previous_run)
         if previous_run is not None:
             # Deformetrica compares its restored iteration with the absolute cap.
