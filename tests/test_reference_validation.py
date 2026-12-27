@@ -4,6 +4,7 @@ import json
 import shutil
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -19,7 +20,7 @@ from diffeoforge.desktop.project_setup import (
     ProjectSetupRequest,
     create_project,
 )
-from diffeoforge.mesh import sha256_file
+from diffeoforge.mesh import read_vtk_polydata, sha256_file, write_vtk_polydata
 from diffeoforge.reference_calibration import build_reference_calibration_plan
 from diffeoforge.reference_calibration_study import (
     STUDY_MANIFEST,
@@ -62,7 +63,13 @@ def _calibrated_project(tmp_path: Path, *, smallest_feature: float | None = 0.1)
     shutil.copy2(MESH_DIRECTORY / "template.vtk", mesh_directory / "template.vtk")
     sources = sorted(MESH_DIRECTORY.glob("subject-*.vtk"))
     for index in range(10):
-        shutil.copy2(sources[index % len(sources)], mesh_directory / f"subject-{index:02d}.vtk")
+        mesh = read_vtk_polydata(sources[index % len(sources)])
+        scale = 1.0 + index * 0.01
+        write_vtk_polydata(
+            mesh_directory / f"subject-{index:02d}.vtk",
+            [(scale * x, y, z) for x, y, z in mesh.vertices],
+            mesh.triangles,
+        )
     cohort = (mesh_directory / "template.vtk", *sorted(mesh_directory.glob("subject-*.vtk")))
     recommendation = recommend_reference_parameters(
         cohort,
@@ -131,6 +138,7 @@ def test_validation_plan_is_deterministic_hash_bound_and_separates_holdout(
     assert first.subject_count == 10
     assert len(first.heldout_subjects) == 2
     assert not set(first.training_subjects) & set(first.heldout_subjects)
+    assert len({subject.sha256 for subject in first.subjects}) == first.subject_count
     assert set(first.training_subjects) | set(first.heldout_subjects) == {
         subject.filename for subject in first.subjects
     }
@@ -145,6 +153,39 @@ def test_validation_plan_is_deterministic_hash_bound_and_separates_holdout(
     assert first.run_specs[0].phase == "training_confirmation"
     assert "planned_not_executed" in validation_plan_json(first)
     assert "Fixed-template registration" in validation_plan_json(first)
+
+
+@pytest.mark.parametrize("duplicate_pilot", [False, True])
+def test_validation_rejects_identical_subjects_before_freezing(
+    tmp_path: Path, duplicate_pilot: bool
+) -> None:
+    config = _calibrated_project(tmp_path)
+    plan = build_reference_validation_plan(config)
+    inputs = validate_input_paths(load_config(config), config)
+    pilot = load_config(config)["project"]["parameter_provenance"]["recommendation"][
+        "calibration_plan"
+    ]["selected_pilot_subjects"]
+    pilot_names = {subject["filename"] for subject in pilot}
+    source = next(
+        name for name in plan.training_subjects if (name in pilot_names) == duplicate_pilot
+    )
+    target = plan.heldout_subjects[0]
+    shutil.copyfile(inputs.input_directory / source, inputs.input_directory / target)
+
+    with pytest.raises(ReferenceValidationError, match="identical") as error:
+        create_reference_validation_study(config, tmp_path / "study")
+    assert source in str(error.value) and target in str(error.value)
+    assert not (tmp_path / "study").exists()
+
+
+def test_duplicate_legacy_subjects_cannot_seed_an_extension(tmp_path: Path) -> None:
+    plan = build_reference_validation_plan(_calibrated_project(tmp_path))
+    first, second, *others = plan.subjects
+    duplicate = replace(second, sha256=first.sha256)
+    legacy = replace(plan, subjects=(first, duplicate, *others))
+    new = replace(plan.finalists[0], finalist_id="new-width")
+    with pytest.raises(ReferenceValidationError, match="identical"):
+        extend_reference_validation_plan(legacy, new)
 
 
 def test_validation_plan_requires_completed_calibration(tmp_path: Path) -> None:

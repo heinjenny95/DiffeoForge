@@ -14,7 +14,7 @@ import hashlib
 import json
 import math
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
@@ -80,6 +80,23 @@ class ValidationSubject:
             "source_subject_index": self.source_subject_index,
             "role": self.role,
         }
+
+
+def _require_unique_subject_hashes(pairs: Iterable[tuple[str, str]]) -> None:
+    by_digest: dict[str, list[str]] = {}
+    for name, digest in pairs:
+        by_digest.setdefault(digest, []).append(name)
+    duplicates = [", ".join(group) for group in by_digest.values() if len(group) > 1]
+    if duplicates:
+        raise ReferenceValidationError(
+            "Validation requires distinct specimens. Resolve identical mesh files "
+            "before splitting the cohort: " + "; ".join(duplicates)
+        )
+
+
+def require_unique_validation_subjects(subjects: Sequence[ValidationSubject]) -> None:
+    """Prevent new work on a duplicate cohort while retaining historical reports."""
+    _require_unique_subject_hashes((s.filename, s.sha256) for s in subjects)
 
 
 @dataclass(frozen=True)
@@ -200,6 +217,7 @@ def extend_reference_validation_plan(
 ) -> ReferenceValidationPlan:
     """Return a full plan that adds one finalist to every frozen parent cohort."""
 
+    require_unique_validation_subjects(plan.subjects)
     if any(item.finalist_id == finalist.finalist_id for item in plan.finalists):
         raise ReferenceValidationError(
             f"Validation finalist already exists: {finalist.finalist_id}"
@@ -565,6 +583,7 @@ def _plan_and_inputs(
             "Pilot plan template bytes differ from the current template"
         )
     subject_hashes = {path.name: sha256_file(path) for path in inputs.subjects}
+    _require_unique_subject_hashes(subject_hashes.items())
     if any(subject_hashes.get(subject.filename) != subject.sha256
            for subject in calibration_plan.selected_pilot_subjects):
         raise ReferenceValidationError("Pilot specimen identities or mesh bytes differ")
