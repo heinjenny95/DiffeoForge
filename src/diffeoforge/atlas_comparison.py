@@ -34,14 +34,23 @@ from diffeoforge.reference_sensitivity_assessment import (
     compare_ordered_atlas_templates,
 )
 from diffeoforge.runs import publish_directory_exclusive
+from diffeoforge.scientific_csv import (
+    csv_number_cell,
+    csv_text_cell,
+    ordered_labels,
+    verify_numeric_cells,
+)
 from diffeoforge.strict_json import load_strict_json_object
 
-ATLAS_COMPARISON_VERSION = "0.1"
+LEGACY_ATLAS_COMPARISON_VERSION = "0.1"
+_ARCHIVED_VERSIONS = (LEGACY_ATLAS_COMPARISON_VERSION, "0.2")
+ATLAS_COMPARISON_VERSION = "0.3"
 ATLAS_COMPARISON_MANIFEST = "atlas-comparison-manifest.json"
 ATLAS_COMPARISON_SIDECAR = "atlas-comparison-manifest.sha256"
 ATLAS_COMPARISON_JSON = "atlas-comparison.json"
 ATLAS_COMPARISON_HTML = "atlas-comparison.html"
 ATLAS_COMPARISON_SUBJECTS = "subject-residual-comparison.csv"
+_MICROMETERS = {"micrometer": 1, "millimeter": 1000, "centimeter": 10000, "meter": 1000000}
 SCIENTIFIC_BOUNDARY = (
     "This is a paired descriptive comparison of verified numerical atlas outputs. It "
     "does not select a universally superior engine or parameter set, establish biological "
@@ -140,6 +149,51 @@ def _residuals(review: ModernResultReview) -> dict[str, float]:
     return {item.subject_name: float(item.residual_p95) for item in review.registration_qc}
 
 
+def _coordinate_factor(first: str | None, second: str | None) -> float | None:
+    """Return the number of first-atlas units in one second-atlas unit."""
+    if first == second == "unitless":
+        return 1.0
+    if first not in _MICROMETERS or second not in _MICROMETERS:
+        return None
+    return _MICROMETERS[second] / _MICROMETERS[first]
+
+
+def _residual_measure(review: ModernResultReview, units: str | None) -> dict[str, Any]:
+    if review.engine_route == "deformetrica_reference":
+        return {"metric": "symmetric nearest-vertex distance p95", "unit": units or "unknown"}
+    # Modern residuals depend on the attachment kernel. Coordinate conversion
+    # alone cannot convert an attachment value into a length.
+    path = review.bundle_manifest_path
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != review.bundle_manifest_sha256:
+        raise AtlasComparisonError("Modern bundle manifest changed during comparison")
+    model = load_strict_json_object(data, path, label="Modern atlas bundle")["model"]
+    return {
+        "metric": "attachment residual",
+        "unit": "attachment units",
+        "coordinate_unit": units or "unknown",
+        "attachment_type": model["attachment_type"],
+        "attachment_kernel_width": model["attachment_kernel_width"],
+    }
+
+
+def _pairing_error(
+    left: dict[str, Any],
+    right: dict[str, Any],
+    factor: float | None,
+    matching_subjects: bool,
+) -> str | None:
+    if left["metric"] != right["metric"]:
+        return "Different residual definitions."
+    if factor is None:
+        return "Unknown or incompatible coordinate units."
+    if "attachment_type" in left and left != right:
+        return "Attachment type, kernel width or coordinate units differ."
+    if not matching_subjects:
+        return "Residuals require matching, nonempty subject sets."
+    return None
+
+
 def _residual_summary(values: dict[str, float]) -> dict[str, float | int | None]:
     if not values:
         return {"subject_count": 0, "median": None, "p95": None, "maximum": None}
@@ -166,6 +220,7 @@ def _comparison_payload(
     second_label: str,
     variance_target: float,
     created_at: str,
+    version: str,
 ) -> dict[str, Any]:
     if not first_label.strip() or not second_label.strip() or first_label == second_label:
         raise AtlasComparisonError("Comparison labels must be nonempty and distinct")
@@ -179,25 +234,42 @@ def _comparison_payload(
         raise AtlasComparisonError("created_at must include a timezone offset")
     if first.run_directory == second.run_directory:
         raise AtlasComparisonError("Atlas comparison requires two distinct results")
+    first_pca = _pca(first)
+    second_pca = _pca(second)
     first_residuals = _residuals(first)
     second_residuals = _residuals(second)
     shared_subjects = tuple(sorted(set(first_residuals) & set(second_residuals), key=str.casefold))
+    matching = bool(first_residuals) and first_residuals.keys() == second_residuals.keys()
+    legacy = version == LEGACY_ATLAS_COMPARISON_VERSION
+    if legacy:
+        factor = 1.0
+        pairing_error = None
+    else:
+        factor = _coordinate_factor(first_pca.coordinate_units, second_pca.coordinate_units)
+        left = _residual_measure(first, first_pca.coordinate_units)
+        right = _residual_measure(second, second_pca.coordinate_units)
+        pairing_error = _pairing_error(left, right, factor, matching)
     paired_residuals = None
     outlier_overlap = None
-    if set(first_residuals) == set(second_residuals) and first_residuals:
+    if matching and pairing_error is None and factor is not None:
         differences = np.asarray(
-            [first_residuals[name] - second_residuals[name] for name in shared_subjects],
+            [first_residuals[name] - second_residuals[name] * factor for name in shared_subjects],
             dtype=np.float64,
         )
         first_high = set(_top_fraction(first_residuals))
         second_high = set(_top_fraction(second_residuals))
+        equal = np.isclose(differences, 0.0, rtol=1e-12, atol=1e-15)
+        # Reproduce historical counts only when checking an immutable v0.1 report.
+        ranked = differences if legacy else differences[~equal]
         paired_residuals = {
             "subject_count": len(shared_subjects),
             "median_first_minus_second": float(np.median(differences)),
-            "first_lower_count": int(np.sum(differences < 0.0)),
-            "equal_count": int(np.sum(np.isclose(differences, 0.0, rtol=1e-12, atol=1e-15))),
-            "second_lower_count": int(np.sum(differences > 0.0)),
+            "first_lower_count": int(np.sum(ranked < 0.0)),
+            "equal_count": int(np.sum(equal)),
+            "second_lower_count": int(np.sum(ranked > 0.0)),
         }
+        if not legacy:
+            paired_residuals.update(unit=left["unit"], second_to_first_factor=factor)
         outlier_overlap = {
             "selection_fraction": 0.10,
             "first": sorted(first_high, key=str.casefold),
@@ -207,23 +279,28 @@ def _comparison_payload(
         }
 
     try:
+        if factor is None:
+            raise ValueError("Unknown or incompatible coordinate units.")
         template = compare_ordered_atlas_templates(
             verify_result_artifact(first, "estimated-template"),
             verify_result_artifact(second, "estimated-template"),
+            second_to_first_factor=factor,
         )
         template_evidence: dict[str, object] = {
             "available": True,
             **template,
             "metric": "corresponding ordered-vertex displacement",
         }
+        if not legacy:
+            template_evidence.update(
+                unit=first_pca.coordinate_units, second_to_first_factor=factor,
+            )
     except (KeyError, ConfigurationError, OSError, RuntimeError, TypeError, ValueError) as error:
         template_evidence = {
             "available": False,
             "unavailable_reason": str(error),
         }
 
-    first_pca = _pca(first)
-    second_pca = _pca(second)
     if set(first_pca.sample_labels) == set(second_pca.sample_labels):
         try:
             stability = compare_pca_stability(
@@ -243,7 +320,7 @@ def _comparison_payload(
             "unavailable_reason": "PCA specimen identities differ; paired stability is undefined.",
         }
     payload = {
-        "comparison_version": ATLAS_COMPARISON_VERSION,
+        "comparison_version": version,
         "created_at": created_at,
         "labels": {"first": first_label, "second": second_label},
         "sources": {"first": _source(first), "second": _source(second)},
@@ -277,6 +354,14 @@ def _comparison_payload(
         "pca_stability": pca_evidence,
         "scientific_boundary": SCIENTIFIC_BOUNDARY,
     }
+    if not legacy:
+        registration = payload["registration_residuals"]
+        registration["first"].update(left)
+        registration["second"].update(right)
+        registration["unavailable_reason"] = pairing_error
+        registration["metric_boundary"] = (
+            "Each summary uses its source units. Paired differences use the first atlas units."
+        )
     if any(
         review.engine_route == "deformetrica_reference"
         and review.bundle_directory.name.startswith("reference-pca-qc-")
@@ -297,42 +382,80 @@ def _comparison_payload(
     return payload
 
 
-def _csv_safe(value: object) -> str:
-    text = str(value)
-    return f"'{text}" if text and text[0] in "=+-@\t\r" else text
+def _archived_subject_order(path: Path, subjects: list[str]) -> list[str]:
+    # Match escaped cells only within their expected casefold group. A literal
+    # leading apostrophe can otherwise look like an escaped formula prefix.
+    by_cell = {(name.casefold(), csv_text_cell(name)): name for name in subjects}
+    try:
+        with path.open(encoding="utf-8", newline="") as stream:
+            reader = csv.reader(stream, strict=True)
+            next(reader, None)
+            return [
+                by_cell[(name.casefold(), row[0])]
+                for name, row in zip(subjects, reader, strict=True)
+            ]
+    except (OSError, ValueError, csv.Error, IndexError, KeyError) as error:
+        raise AtlasComparisonError("Invalid archived atlas comparison subject CSV") from error
 
 
 def _subject_csv(
     first: ModernResultReview,
     second: ModernResultReview,
-    first_label: str,
-    second_label: str,
+    payload: dict[str, Any],
+    *,
+    archived_csv: Path | None = None,
 ) -> str:
     left = _residuals(first)
     right = _residuals(second)
-    subjects = sorted(set(left) | set(right), key=str.casefold)
+    subjects = ordered_labels(left.keys() | right.keys())
+    if (
+        archived_csv is not None
+        and payload["comparison_version"] in _ARCHIVED_VERSIONS
+        and len({name.casefold() for name in subjects}) < len(subjects)
+    ):
+        # Old sets broke ties by hash seed. Recover only the order and regenerate every cell.
+        order = _archived_subject_order(archived_csv, subjects)
+        subjects = ordered_labels(subjects, archived_order=order)
     buffer = StringIO(newline="")
     writer = csv.writer(buffer, lineterminator="\n")
-    writer.writerow(("subject", first_label, second_label, "first_minus_second"))
+    legacy = payload["comparison_version"] == LEGACY_ATLAS_COMPARISON_VERSION
+    labels = payload["labels"]
+    names = ("subject", labels["first"], labels["second"], "first_minus_second")
+    residuals = payload["registration_residuals"]
+    paired = residuals["paired"]
+    details = ()
+    if not legacy:
+        names += (
+            "first_metric", "first_unit", "second_metric", "second_unit",
+            "difference_unit", "unavailable_reason",
+        )
+        details = (
+            residuals["first"]["metric"], residuals["first"]["unit"],
+            residuals["second"]["metric"], residuals["second"]["unit"],
+            paired["unit"] if paired else "", residuals["unavailable_reason"] or "",
+        )
+    writer.writerow(names if legacy else map(csv_text_cell, names))
+    rows = []
     for subject in subjects:
         first_value = left.get(subject)
         second_value = right.get(subject)
-        difference = (
-            ""
-            if first_value is None or second_value is None
-            else format(first_value - second_value, ".17g")
-        )
-        writer.writerow(
-            tuple(
-                _csv_safe(value)
-                for value in (
-                    subject,
-                    "" if first_value is None else format(first_value, ".17g"),
-                    "" if second_value is None else format(second_value, ".17g"),
-                    difference,
-                )
-            )
-        )
+        difference = None
+        if first_value is not None and second_value is not None:
+            if legacy:
+                difference = first_value - second_value
+            elif paired:
+                difference = first_value - second_value * paired["second_to_first_factor"]
+        values = (first_value, second_value, difference)
+        rows.append((subject, *values, *details))
+        numbers = [csv_number_cell(value) for value in values]
+        if legacy:
+            numbers = [csv_text_cell(cell) for cell in numbers]
+        writer.writerow((csv_text_cell(subject), *numbers, *map(csv_text_cell, details)))
+    if not legacy:
+        try:
+            verify_numeric_cells(buffer.getvalue(), rows)
+        except (ValueError, csv.Error) as error:
+            raise AtlasComparisonError("Atlas comparison CSV numeric round-trip failed") from error
     return buffer.getvalue()
 
 
@@ -347,6 +470,33 @@ def _html_report(payload: dict[str, Any]) -> str:
         if template["available"]
         else f"unavailable: {html.escape(template['unavailable_reason'])}"
     )
+    measurement_text = ""
+    if payload["comparison_version"] != LEGACY_ATLAS_COMPARISON_VERSION:
+        if template["available"]:
+            template_text += f" ({html.escape(template['unit'])})"
+        descriptions = []
+        for key in ("first", "second"):
+            measure = residuals[key]
+            description = f"{labels[key]} — {measure['metric']} ({measure['unit']})"
+            if "attachment_type" in measure:
+                description += (
+                    f", {measure['attachment_type']} kernel width "
+                    f"{measure['attachment_kernel_width']} {measure['coordinate_unit']}"
+                )
+            descriptions.append(f"<li>{html.escape(description)}</li>")
+        paired = residuals["paired"]
+        if paired is None:
+            status = f"Unavailable. {residuals['unavailable_reason']}"
+        else:
+            status = (
+                f"Median first minus second {paired['median_first_minus_second']:.6g} "
+                f"({paired['unit']}). First lower {paired['first_lower_count']}, "
+                f"second lower {paired['second_lower_count']}, equal {paired['equal_count']}."
+            )
+        measurement_text = (
+            f"<ul>{''.join(descriptions)}</ul><h2>Paired residuals</h2>"
+            f"<p>{html.escape(status)}</p>"
+        )
     pca_text = (
         f"linear CKA {pca['score_linear_cka']:.4f}; distance-rank correlation "
         f"{pca['score_distance_rank_correlation']:.4f}"
@@ -381,7 +531,7 @@ padding:14px 18px}}table{{border-collapse:collapse;width:100%}}th,td{{border:1px
 padding:9px;text-align:left}}th{{background:#eef5f4}}</style></head><body>
 <h1>Direct atlas comparison</h1><p class="notice">{html.escape(SCIENTIFIC_BOUNDARY)}</p>
 <table><thead><tr><th>Run</th><th>Subjects</th><th>Residual median</th><th>Residual p95</th>
-<th>Optimizer converged</th></tr></thead><tbody>{rows}</tbody></table>
+<th>Optimizer converged</th></tr></thead><tbody>{rows}</tbody></table>{measurement_text}
 <h2>Estimated-template distance</h2><p>{template_text}</p>
 <h2>Paired PCA stability</h2><p>{pca_text}</p>{cohort_text}</body></html>"""
 
@@ -408,13 +558,12 @@ def write_atlas_comparison(
         second_label=second_label,
         variance_target=variance_target,
         created_at=timestamp,
+        version=ATLAS_COMPARISON_VERSION,
     )
     files = {
         ATLAS_COMPARISON_JSON: _canonical_json(payload),
         ATLAS_COMPARISON_HTML: _html_report(payload),
-        ATLAS_COMPARISON_SUBJECTS: _subject_csv(
-            first, second, first_label, second_label
-        ),
+        ATLAS_COMPARISON_SUBJECTS: _subject_csv(first, second, payload),
     }
     target = Path(destination).expanduser().resolve()
     if target.exists():
@@ -482,7 +631,8 @@ def verify_atlas_comparison(directory: Path | str) -> dict[str, Any]:
         raise AtlasComparisonError(f"Could not read atlas comparison manifest: {error}") from error
     if expected != sha256_file(manifest_path):
         raise AtlasComparisonError("Atlas comparison manifest SHA-256 differs")
-    if manifest.get("artifact_version") != ATLAS_COMPARISON_VERSION:
+    version = manifest.get("artifact_version")
+    if version not in (ATLAS_COMPARISON_VERSION, *_ARCHIVED_VERSIONS):
         raise AtlasComparisonError("Atlas comparison version is unsupported")
     settings = manifest["settings"]
     first = _review_recorded_source(manifest["first_source"])
@@ -494,6 +644,7 @@ def verify_atlas_comparison(directory: Path | str) -> dict[str, Any]:
         second_label=settings["second_label"],
         variance_target=float(settings["variance_target"]),
         created_at=manifest["created_at"],
+        version=version,
     )
     if payload["sources"]["first"] != manifest["first_source"] or payload["sources"][
         "second"
@@ -503,7 +654,7 @@ def verify_atlas_comparison(directory: Path | str) -> dict[str, Any]:
         ATLAS_COMPARISON_JSON: _canonical_json(payload),
         ATLAS_COMPARISON_HTML: _html_report(payload),
         ATLAS_COMPARISON_SUBJECTS: _subject_csv(
-            first, second, settings["first_label"], settings["second_label"]
+            first, second, payload, archived_csv=root / ATLAS_COMPARISON_SUBJECTS
         ),
     }
     expected_records = [

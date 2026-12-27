@@ -19,7 +19,7 @@ from typing import Any
 import jsonschema
 import numpy as np
 
-from diffeoforge.analysis.pca import PCAResult, momenta_pca
+from diffeoforge.analysis.pca import PCAResult, PCAUnavailableError, momenta_pca
 from diffeoforge.analysis.pca_artifacts import (
     pca_csv_label,
     pca_float,
@@ -41,6 +41,7 @@ from diffeoforge.analysis.shape_space import (
     _check_lddmm_memory,
     _component_count,
     _legacy_lddmm_metric_momenta_pca,
+    _momenta_pca_dimension_limit,
     lddmm_metric_momenta_pca,
 )
 from diffeoforge.config import ConfigurationError
@@ -90,6 +91,10 @@ SCIENTIFIC_BOUNDARY = (
 
 class ReferencePCAError(RuntimeError):
     """Raised when reference momenta or their derived PCA evidence are invalid."""
+
+
+class ReferencePCAUnavailableError(ReferencePCAError):
+    """A fresh PCA fit was blocked by the memory estimate or zero variance."""
 
 
 @dataclass(frozen=True)
@@ -673,7 +678,7 @@ def _reference_pca(
     if method_id == LDDMM_REFERENCE_PCA_METHOD_ID:
         samples = len(labels) if cohort_rows is None else len(cohort_rows)
         points = inputs.control_point_count
-        retained = _component_count(pca_components, min(samples - 1, 3 * points))
+        retained = _component_count(pca_components, _momenta_pca_dimension_limit(samples, points))
         _check_lddmm_memory(samples, points, retained, bundle=True)
     if cohort_rows is not None:
         labels = tuple(labels[i] for i in cohort_rows)
@@ -758,6 +763,8 @@ def _write_reference_pca_bundle_from_inputs(
             pca_components=pca_components,
             cohort_rows=cohort_rows,
         )
+    except PCAUnavailableError as error:
+        raise ReferencePCAUnavailableError(f"Could not compute momenta PCA: {error}") from error
     except (TypeError, ValueError, np.linalg.LinAlgError) as error:
         raise ReferencePCAError(f"Could not compute momenta PCA: {error}") from error
     target = (

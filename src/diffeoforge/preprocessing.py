@@ -23,6 +23,7 @@ from diffeoforge.analysis.landmarks import LANDMARK_COLUMNS, read_landmark_csv
 from diffeoforge.analysis.mesh_scaling import (
     DEFAULT_MESH_SCALING_MODE,
     DEFAULT_TARGET_SIZE,
+    MESH_SCALE_VERSION,
     MeshScaleMetrics,
     MeshScalingMode,
     normalize_mesh_scaling_mode,
@@ -144,6 +145,7 @@ class LandmarkAlignmentPreview:
     @property
     def settings(self) -> dict[str, object]:
         return {
+            "mesh_scale_version": MESH_SCALE_VERSION,
             "scaling_mode": self.scaling_mode.value,
             "scaling_label": self.scaling_label,
             "target_size": self.target_size,
@@ -717,6 +719,7 @@ def preview_landmark_alignment(
             "A mesh or landmark file changed while the Procrustes preview was computed"
         )
     settings = {
+        "mesh_scale_version": MESH_SCALE_VERSION,
         "scaling_mode": selected_scaling_mode.value,
         "target_size": normalized_target_size,
         "scale_to_unit_centroid_size": alignment.scale_to_unit_centroid_size,
@@ -779,6 +782,8 @@ def _load_existing(
     settings = evidence.get("settings")
     if not isinstance(settings, dict) or not isinstance(settings.get("allow_reflection"), bool):
         raise ConfigurationError("Existing aligned-input evidence has invalid reflection settings")
+    if settings.get("mesh_scale_version") != MESH_SCALE_VERSION:
+        raise ConfigurationError("Existing aligned inputs use outdated mesh scale measurements")
     winding = REFLECTION_WINDING if settings["allow_reflection"] else None
     if evidence.get("reflection_winding") != winding:
         raise ConfigurationError("Existing aligned inputs use an outdated reflection policy")
@@ -954,6 +959,7 @@ def prepare_landmark_aligned_inputs(
     if approved_preview is None:
         selected_mode = _resolve_scaling_mode(scaling_mode, scale_to_unit_centroid_size)
         settings = {
+            "mesh_scale_version": MESH_SCALE_VERSION,
             "scaling_mode": selected_mode.value,
             "scaling_label": scaling_mode_label(selected_mode),
             "target_size": validate_target_size(target_size),

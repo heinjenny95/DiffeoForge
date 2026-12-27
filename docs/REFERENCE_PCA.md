@@ -21,6 +21,13 @@ destination is refused. Legacy `reference-momenta-pca` snapshots remain
 readable and are never upgraded in place. Version 0.2 Cartesian snapshots also
 remain verifiable.
 
+When a new PCA exceeds the memory estimate limit or has no measurable
+sample variance, the desktop keeps the verified visual review open and
+explains why PCA is unavailable. You can inspect the saved decisions and
+retry preparation. Revise decisions only on scientific grounds. The results
+remain locked until the selected cohort produces a verified PCA. A damaged
+or unverifiable saved analysis still stops loading.
+
 ## Accepted source contract
 
 The importer first runs the complete terminal-run verifier. Its output
