@@ -95,13 +95,30 @@ def verify_learned_seed(seed, template, controls, momenta):
         raise ConfigurationError(f"Could not verify pilot seed: {error}") from error
 
 
-def verify_preserved_subjects(seed, labels):
-    """Keep the saved pilot rows attached to their original subject names."""
+def _verify_pilot_geometry(config, pilot_labels, subject_hashes):
+    """Bind the momentum rows to the original full-resolution pilot meshes."""
+    from diffeoforge.reference_calibration import verify_reference_calibration_plan_provenance
+
+    recommendation = config["project"]["parameter_provenance"]["recommendation"]
+    plan = recommendation.get("calibration_plan", {})
+    verify_reference_calibration_plan_provenance(plan)
+    selected = plan["selected_pilot_subjects"]
+    expected = {item["filename"]: item["sha256"] for item in selected}
+    if len(expected) != len(selected) or set(pilot_labels) != expected.keys():
+        raise ConfigurationError("Momentum rows do not match the selected pilot subjects.")
+    for name, digest in expected.items():
+        if subject_hashes.get(name) != digest:
+            raise ConfigurationError(f"Original pilot subject geometry changed: {name}")
+
+
+def verify_preserved_subjects(config, seed, labels):
+    """Keep the saved pilot rows attached to their original names and geometry."""
     indices = seed["pilot_indices"]
     if (labels != seed["subject_labels"]
             or any(type(i) is not int or i not in range(len(labels)) for i in indices)
             or [labels[index] for index in indices] != seed["pilot_subject_labels"]):
         raise ConfigurationError("Preserved pilot initial momenta or subject identities changed.")
+    _verify_pilot_geometry(config, seed["pilot_subject_labels"], seed["subject_sha256"])
 
 
 def cold_individual_start_enabled(plan):
@@ -156,6 +173,8 @@ def configure_preserved_pilot(config, *, root, seed, config_directory):
     names = [p.name for p in subjects]
     if not set(labels) <= set(names) or len(names) != len(set(names)):
         raise ConfigurationError("Full-cohort names do not contain the exact pilot subjects.")
+    subject_hashes = {p.name: sha256_file(p) for p in subjects}
+    _verify_pilot_geometry(config, labels, subject_hashes)
     values = np.zeros((len(names), *fields.shape[1:]), dtype=np.float64)
     indices = []
     for row, name in enumerate(labels):
@@ -183,7 +202,7 @@ def configure_preserved_pilot(config, *, root, seed, config_directory):
         "pilot_momenta_sha256": seed["files"]["momenta"]["sha256"],
         "initial_momenta_sha256": sha256_file(target),
         "subject_labels": names,
-        "subject_sha256": {p.name: sha256_file(p) for p in subjects},
+        "subject_sha256": subject_hashes,
         "pilot_indices": indices,
         "pilot_subject_labels": labels,
         "individual_max_iterations": int(config["optimization"]["max_iterations"]),
@@ -496,7 +515,7 @@ def verify_prepared_learned_seed(run, manifest):
     if seed["method"] != ZERO_METHOD:
         subjects = [item for item in manifest["inputs"] if item["role"] == "subject"]
         labels = [Path(item["staged_path"]).name for item in subjects]
-        verify_preserved_subjects(seed, labels)
+        verify_preserved_subjects(source, seed, labels)
         if (config["model"]["deformation"].get("initial_momenta_subjects") != labels
                 or {Path(s["staged_path"]).name: s["geometry"]["sha256"] for s in subjects}
                 != seed["subject_sha256"]):
