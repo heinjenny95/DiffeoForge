@@ -282,7 +282,71 @@ def final_stage_check_summary(
     return f"Shape review: {anatomy}\nTime resolution: {resolution}\nOptimization: {optimization}"
 
 
-# Display guidance only. Neither threshold qualifies a fit or stops the optimizer.
+# Display guidance only. These thresholds never qualify a fit or stop the optimizer.
+OBJECTIVE_WINDOW = 20
+_OBJECTIVE_GAIN = 0.01
+OBJECTIVE_HELP = (
+    "The optimizer maximizes the logged objective. Improvement is the change divided "
+    f"by the magnitude of the earlier value over the last {OBJECTIVE_WINDOW} iterations. "
+    f"A gain below {_OBJECTIVE_GAIN:.0%} leaves both choices equally prominent. "
+    "This display rule uses rounded log values. It cannot confirm convergence "
+    "or anatomical improvement."
+)
+
+
+@dataclass(frozen=True)
+class ObjectiveTrend:
+    start_iteration: int
+    end_iteration: int
+    before: float
+    after: float
+
+    @property
+    def gain(self) -> float | None:
+        if not self.before:
+            return None
+        value = (self.after - self.before) / abs(self.before)
+        return value if math.isfinite(value * 100) else None
+
+    @property
+    def emphasize_continuation(self) -> bool:
+        return self.gain is not None and self.gain >= _OBJECTIVE_GAIN
+
+    def summary(self) -> str:
+        gain = self.gain
+        if self.before == self.after:
+            change = "unchanged at log precision"
+        elif gain is None:
+            change = "relative change unavailable"
+        else:
+            magnitude = abs(gain)
+            amount = f"{magnitude:.2%}"
+            if amount == "0.00%":
+                amount = "<0.01%"
+            elif amount == "1.00%" and magnitude < _OBJECTIVE_GAIN:
+                amount = "<1.00%"
+            change = f"{amount} {'improvement' if gain > 0 else 'decline'}"
+        return (
+            f"Objective · iterations {self.start_iteration} → {self.end_iteration} · "
+            f"{self.before:.7g} → {self.after:.7g} · {change}"
+        )
+
+    def guidance(self) -> str:
+        if self.emphasize_continuation:
+            return (
+                "The objective is still improving. Continue to check for convergence "
+                "or finish provisionally with the iteration-limit warning."
+            )
+        if self.gain is not None and self.gain >= 0:
+            return (
+                "The objective changed very little. Convergence is unconfirmed. "
+                "Both options are reasonable. You can continue or finish provisionally."
+            )
+        if self.after < self.before:
+            return "The objective worsened. Review the saved fit before choosing how to proceed."
+        return "Relative improvement is unavailable. Convergence remains unconfirmed."
+
+
 _SMALL_MEDIAN_CHANGE = 0.01
 _LARGE_SPECIMEN_CHANGE = 0.05
 SMALL_CHANGE_HELP = (

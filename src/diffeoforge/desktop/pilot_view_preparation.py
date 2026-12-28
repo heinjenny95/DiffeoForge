@@ -1,9 +1,11 @@
 """Bound pilot presentation prepared away from the GUI event loop."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from diffeoforge import reference_calibration_study as study
+from diffeoforge.desktop.reference_calibration_presentation import OBJECTIVE_WINDOW, ObjectiveTrend
+from diffeoforge.runs import verified_terminal_convergence
 
 
 @dataclass(frozen=True)
@@ -18,6 +20,47 @@ class PilotView:
     sequence_progress: dict | None
     density_rows: tuple | None
     guidance: dict | None = None
+    objective_trends: dict[str, ObjectiveTrend] = field(default_factory=dict)
+
+
+def _objective_trends(snapshot) -> dict[str, ObjectiveTrend]:
+    """Resolve each saved fit once on the view worker, including Stage 3 aliases."""
+    trends = {}
+    for candidate in snapshot.candidates:
+        metrics = candidate.metrics or {}
+        end = metrics.get("final_iteration")
+        if (candidate.status != "completed" or metrics.get("converged") is not False
+                or metrics.get("optimizer_stop_signal") != "maximum_iterations"
+                or metrics.get("metric_version") == "fixed-state-resolution-adoption-v1"
+                or type(end) is not int or end < OBJECTIVE_WINDOW):
+            continue
+        start = end - OBJECTIVE_WINDOW
+        continuation = metrics.get("pilot_continuation") or {}
+        if not isinstance(continuation, dict):
+            continue
+        initial = continuation.get("initial_iteration", 0)
+        if type(initial) is not int or start < initial:
+            continue
+        try:
+            run = study.calibration_candidate_run_directory(candidate)
+            result = study._read_json(run / "result.json", "pilot result")
+            if result.get("status") != "completed" or result.get("run_id") != run.name:
+                continue
+            rows, hashes, limitations = verified_terminal_convergence(
+                run, result, strict_legacy=True,
+            )
+        except (OSError, ValueError):
+            # A missing optional comparison must never become evidence of a plateau.
+            continue
+        if (limitations or not rows or rows[-1].iteration != end
+                or not {"logs/convergence.csv", "logs/deformetrica.log"} <= hashes.keys()):
+            continue
+        earlier = next((row for row in reversed(rows) if row.iteration == start), None)
+        if earlier is not None:
+            trends[candidate.candidate_id] = ObjectiveTrend(
+                start, end, earlier.log_likelihood, rows[-1].log_likelihood,
+            )
+    return trends
 
 
 def prepare_pilot_view(directory: Path, snapshot=None, *, local_worker=False) -> PilotView:
@@ -64,6 +107,8 @@ def prepare_pilot_view(directory: Path, snapshot=None, *, local_worker=False) ->
             snapshot, manifest, assessment, fits, frozenset(provisional), report,
             sequence_info(root), sequence_progress(root), density_rows,
             _guidance(snapshot, manifest, local_worker=local_worker),
+            objective_trends=_objective_trends(snapshot)
+            if stage and stage.order == 4 and snapshot.status == "awaiting_review" else {},
         )
 
 

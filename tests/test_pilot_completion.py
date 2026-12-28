@@ -358,6 +358,66 @@ def test_capped_dialog_requires_recorded_qc_and_explicit_provisional_finish(tmp_
     app.processEvents()
 
 
+@pytest.mark.parametrize(
+    ("before", "after", "change", "emphasis", "advice"),
+    [
+        (-100.0, -95.81, "4.19%", "primary", "still improving"),
+        (-100.0, -99.0, "1.00%", "primary", "still improving"),
+        (-100.0, -99.8, "0.20%", "secondary", "Both options are reasonable"),
+    ],
+)
+def test_capped_joint_fit_shows_recent_objective_without_defaulting_to_a_decision(
+    tmp_path, monkeypatch, before, after, change, emphasis, advice,
+):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from diffeoforge.desktop import pilot_view_preparation
+    from diffeoforge.desktop.reference_calibration_dialog import ReferenceCalibrationDialog
+    from diffeoforge.desktop.reference_calibration_presentation import ObjectiveTrend
+
+    _, done, _, identifier = _checked(tmp_path, monkeypatch, capped=True)
+    _approve_preview(done, identifier)
+    trend = ObjectiveTrend(30, 50, before, after)
+    monkeypatch.setattr(
+        pilot_view_preparation, "_objective_trends", lambda snapshot: {identifier: trend}
+    )
+    app = QApplication.instance() or QApplication([])
+    dialog = ReferenceCalibrationDialog(done.study_directory)
+    try:
+        dialog.resize(850, 650)
+        dialog.show()
+        wait_pilot_view(dialog)
+        selected = dialog.selection_combo.findData(identifier)
+        assert selected > 0
+        dialog.selection_combo.setCurrentIndex(selected)
+        app.processEvents()
+        summary = dialog.final_check_summary
+        assert summary.isVisible() and not dialog.scroll.isAncestorOf(summary)
+        assert "Objective" in summary.text() and "30 → 50" in summary.text()
+        assert change in summary.text()
+        assert dialog.status.isVisible() and advice in dialog.status.text()
+        assert "+300" in dialog.next_step_button.text()
+        assert dialog.next_step_button.objectName() == emphasis
+        assert dialog.final_finish_button.objectName() == "secondary"
+        for button in (dialog.next_step_button, dialog.final_finish_button):
+            assert button.isVisible() and button.isEnabled()
+            assert not button.autoDefault() and not button.isDefault()
+            assert not dialog.scroll.isAncestorOf(button)
+            assert dialog.rect().contains(button.mapTo(dialog, button.rect().bottomRight()))
+
+        dialog.selection_combo.setCurrentIndex(0)
+        assert not summary.isVisible() and not dialog.final_finish_button.isVisible()
+        assert not dialog.next_step_button.isEnabled()
+        dialog.selection_combo.setCurrentIndex(selected)
+        assert summary.isVisible() and change in summary.text()
+        assert dialog.next_step_button.objectName() == emphasis
+        assert dialog._worker is None
+    finally:
+        dialog.close()
+        app.processEvents()
+
+
 def test_completed_dialog_has_explicit_return_to_atlas_setup(tmp_path, monkeypatch):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication

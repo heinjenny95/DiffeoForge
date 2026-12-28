@@ -1,5 +1,14 @@
 # Development continuity
 
+## dev296 — objective change at the first joint pilot limit
+
+Stage 4 resolves the selected fit through its retained evidence and verifies
+the native log and CSV in the view worker. The footer shows two recorded
+objectives 20 iterations apart. Small gains leave both choices equal. A gain
+of at least 1% highlights continuation only for the matching checkpoint.
+The [display rule](USER_GUIDE.md) leaves convergence, review, iteration
+budgets, fixed-state checks and explicit provisional completion unchanged.
+
 ## dev295 — readable desktop results and scientific review
 
 After a desktop atlas passes the existing release checks and its PCA is

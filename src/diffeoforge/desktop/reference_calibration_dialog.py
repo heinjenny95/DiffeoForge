@@ -54,6 +54,8 @@ from diffeoforge.desktop.pilot_inspection import finish_inspection, request_insp
 from diffeoforge.desktop.pilot_view_preparation import prepare_pilot_view
 from diffeoforge.desktop.preview_mesh_loader import PreviewMeshLoader
 from diffeoforge.desktop.reference_calibration_presentation import (
+    OBJECTIVE_HELP,
+    OBJECTIVE_WINDOW,
     SMALL_CHANGE_HELP,
     CalibrationTradeoffAssessment,
     afk_return_summary,
@@ -2350,6 +2352,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self.final_check_summary.setObjectName("card")
         self.final_check_summary.setAccessibleName("Checks for the selected saved fit")
         self.final_check_summary.setToolTip(
+            f"{OBJECTIVE_HELP}\n\n"
             "Surface P95 is the 95th percentile of the sampled surface distances. "
             "The summary shows the median across specimens as a percentage of each "
             "specimen's bounding-box diagonal. The optimizer cost estimate adds the magnitudes "
@@ -3747,6 +3750,9 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             not running and not retry_failed and step.action == "finish"
             and provisional and continuation is not None
         )
+        same_checkpoint = offer_choice and continuation.property("checkpointId") == selected
+        trend = self._prepared_view.objective_trends.get(selected) if candidate else None
+        emphasize_continue = same_checkpoint and trend is not None and trend.emphasize_continuation
         self.final_check_summary.setVisible(candidate is not None and not running)
         if candidate is not None:
             summary = final_stage_check_summary(
@@ -3754,10 +3760,15 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 metrics=candidate.metrics or {}, timepoints=timepoints,
                 eligible=eligible, provisional=provisional,
             )
-            # Continuing an older selection can use a newer checkpoint on its branch.
+            if trend is not None:
+                summary += f"\n{trend.summary()}"
+            elif offer_choice:
+                summary += (
+                    f"\nObjective · no verified comparison over {OBJECTIVE_WINDOW} iterations"
+                )
             progress = continuation_progress(
                 self._snapshot, candidate, self._prepared_view.fits,
-                offer_choice=offer_choice and continuation.property("checkpointId") == selected,
+                offer_choice=same_checkpoint and trend is None,
             )
             self.final_check_summary.setText(f"{summary}\n\n{progress}" if progress else summary)
         self._final_continuation_button = continuation if offer_choice else None
@@ -3777,7 +3788,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self.next_step_button.show()
         self.next_step_button.setEnabled(not running and step.action != "choose")
         _set_action_emphasis(
-            self.next_step_button, self.next_step_button.isEnabled() and not offer_choice
+            self.next_step_button,
+            self.next_step_button.isEnabled() and (not offer_choice or emphasize_continue),
         )
         for button in (self.start_button, self.advance_button, self.review_next_button,
                        self.use_provisional_button, self.qualification_button):
@@ -3791,13 +3803,22 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 "adopt": "Ready to use finer saved evaluation",
                 "finish": "Pilot ready to finish", "details": "Check needs attention",
             }[step.action])
-            self.status.setText(
-                "You can continue to check for convergence or finish provisionally with the "
-                "reviewed fit. A provisional finish records the iteration-limit warning."
-                if offer_choice
-                else "The continuation failed. Finish with this checked fit or retry."
-                if retry_failed else step.message
-            )
+            message = step.message
+            if retry_failed:
+                message = "The continuation failed. Finish with this checked fit or retry."
+            elif offer_choice and not same_checkpoint:
+                message = (
+                    "The measurements and provisional finish refer to the selected fit. "
+                    "Continue starts from the newer checkpoint shown on the button."
+                )
+            elif offer_choice and trend is not None:
+                message = trend.guidance()
+            elif offer_choice:
+                message = (
+                    "Recent improvement could not be verified. Continue to check for convergence "
+                    "or finish provisionally with the iteration-limit warning."
+                )
+            self.status.setText(message)
             self.status.setObjectName("statusWarning" if step.warning or retry_failed else "status")
             self.status.style().unpolish(self.status)
             self.status.style().polish(self.status)

@@ -94,10 +94,17 @@ resolution check can offer two choices. **Continue saved fit** adds up to
 provisionally** takes the selected fit to atlas setup with the warning that
 optimizer convergence is unconfirmed. Neither choice is preselected.
 
-The pilot flags a small change when median surface P95 changes by less than
-1% relative to the preceding checkpoint and every specimen changes by less
-than 5% in either direction. This note describes the last continuation only.
-Optimizer cost can still fall. The note does not change any stopping rule.
+**Objective** shows the last 20 iterations of the selected fit, including
+the first time you reach the limit. The percentage is the increase in logged
+log-likelihood divided by the absolute starting value for that window. A gain
+of at least 1% highlights **Continue saved fit** when it resumes that fit.
+With a smaller gain, both options have equal weight. Missing or unverified
+values give no recommendation. This display rule uses rounded values and
+does not determine convergence or measure anatomical improvement.
+
+After a continuation, **Median surface P95** compares the two saved
+reconstructions across specimens. These distances can change very little
+while the objective continues to improve.
 
 ## Understand shape-space methods
 
