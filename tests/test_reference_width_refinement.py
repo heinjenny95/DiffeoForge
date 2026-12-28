@@ -79,6 +79,10 @@ def _boundary(tmp_path, monkeypatch, *, relative=True, learned=True, external=Fa
                 if key in section:
                     section[key] = Path(os.path.relpath(section[key], source.parent)).as_posix()
     source.write_text(yaml.safe_dump(config, allow_unicode=True), encoding="utf-8")
+    return _completed_boundary(tmp_path, monkeypatch, source)
+
+
+def _completed_boundary(tmp_path, monkeypatch, source):
     lab = tmp_path / "Validation Lab"
     create_reference_validation_study(source, lab, resample_count=1)
 

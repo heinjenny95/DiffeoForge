@@ -14,8 +14,13 @@ import yaml
 from diffeoforge.atomic_io import write_text_safely
 from diffeoforge.config import InputSummary, load_config, validate_input_paths, validate_schema
 from diffeoforge.mesh import sha256_file
-from diffeoforge.reference_atlas_handoff import learned_seed
+from diffeoforge.reference_atlas_handoff import (
+    direct_joint_source_path,
+    direct_joint_start_enabled,
+    learned_seed,
+)
 from diffeoforge.reference_calibration import (
+    ReferenceCalibrationPlan,
     bind_axis_separated_width_refinement_plan,
     propose_axis_separated_width_refinement,
     reference_calibration_plan_from_provenance,
@@ -125,7 +130,7 @@ def default_reference_width_refinement_directory(
 
 def _validated_source(
     validation: ReferenceValidationStudySnapshot,
-) -> tuple[dict[str, Any], InputSummary, Path, dict[str, str]]:
+) -> tuple[dict[str, Any], InputSummary, Path, dict[str, str], Path]:
     """Resolve the frozen YAML from its original directory, including extensions."""
     directory = validation.study_directory
     manifest = _verify_manifest(directory)
@@ -168,6 +173,8 @@ def _validated_source(
                 )
             deformation[key] = str(_safe_path(directory, bound["copy"]))
             digests[key] = bound["sha256"]
+    # A direct start must still match its linked YAML, completed pilot,
+    # approval and exact ordered momenta before any paths or widths change.
     inputs = validate_input_paths(config, source)
     expected = {subject.filename: subject.sha256 for subject in validation.plan.subjects}
     if {path.name: sha256_file(path) for path in inputs.subjects} != expected:
@@ -181,7 +188,7 @@ def _validated_source(
         with inputs.initial_control_points.open(encoding="utf-8") as handle:
             count = sum(bool(line.strip()) for line in handle)
         read_deformetrica_control_points(inputs.initial_control_points, expected_count=count)
-    return config, inputs, template, digests
+    return config, inputs, template, digests, source
 
 
 def _write_checked_config(path: Path, config: dict[str, Any]) -> None:
@@ -193,6 +200,13 @@ def _write_checked_config(path: Path, config: dict[str, Any]) -> None:
     validate_input_paths(load_config(path), path)
 
 
+def _fresh_initialization(config: dict[str, Any]) -> None:
+    """Keep the original decision and its learned fields out of new fits."""
+    config["project"]["parameter_provenance"]["recommendation"].pop("calibration_result", None)
+    for key in ("initial_control_points", "initial_momenta", "initial_momenta_subjects"):
+        config["model"]["deformation"].pop(key, None)
+
+
 def _freeze_seed(
     root: Path,
     seed: dict[str, Any],
@@ -200,6 +214,9 @@ def _freeze_seed(
     template: Path,
     validation: ReferenceValidationStudySnapshot,
     digests: dict[str, str],
+    *,
+    source: Path,
+    refinement_plan: ReferenceCalibrationPlan,
 ) -> tuple[Path, Path, dict[str, str]]:
     """Preserve the full seed separately from the original-grid pilot."""
     directory = root / "seed"
@@ -229,6 +246,17 @@ def _freeze_seed(
     deformation = seed["model"]["deformation"]
     for key, digest in digests.items():
         deformation[key] = stage(getattr(inputs, key), f"initial/{key}.txt", digest)
+    if direct_joint_start_enabled(handoff):
+        # A direct start is valid only beside the completed pilot that was
+        # reviewed. Keep both original YAML files byte-for-byte as evidence.
+        # The portable configuration must be usable without that pilot.
+        receipt = handoff["direct_joint_start"]
+        linked = direct_joint_source_path(source, receipt)
+        validate_input_paths(load_config(linked), linked)
+        stage(source, f"history/{source.name}", validation.plan.source_config_sha256)
+        stage(linked, f"history/{linked.name}", receipt["source_config_sha256"])
+        _fresh_initialization(seed)
+        seed["input"]["template"] = original_template
     seed_path = directory / "atlas-width-refinement.yaml"
     _write_checked_config(seed_path, seed)
     files[seed_path.relative_to(root).as_posix()] = sha256_file(seed_path)
@@ -237,10 +265,15 @@ def _freeze_seed(
     # would override the spacing sweep and full-cohort rows cannot initialize
     # a subset. Keep those bytes in the verified seed, outside the pilot.
     pilot = copy.deepcopy(seed)
-    result = pilot["project"]["parameter_provenance"]["recommendation"]["calibration_result"]
-    result.pop("full_cohort_initialization", None)
-    for key in ("initial_control_points", "initial_momenta", "initial_momenta_subjects"):
-        pilot["model"]["deformation"].pop(key, None)
+    _fresh_initialization(pilot)
+    _set_widths(
+        pilot,
+        values={name: refinement_plan.effective_values[name] for name in WIDTH_PARAMETERS},
+        template_diagonal=float(validation.plan.template_diagonal),
+    )
+    pilot["project"]["parameter_provenance"]["recommendation"][
+        "calibration_plan"
+    ] = refinement_plan.provenance
     # The source copy in study/source/ has the same depth as seed/pilot/.
     pilot["input"].update(
         directory="../../seed/subjects", template=f"../../seed/{original_template}",
@@ -315,7 +348,7 @@ def create_reference_width_refinement_study(
     center = {name: float(finalist.values[name]) for name in WIDTH_PARAMETERS}
 
     validation.require_executable_design()
-    config, inputs, template, digests = _validated_source(validation)
+    config, inputs, template, digests, source_path = _validated_source(validation)
     plan = _calibration_plan(config)
     sensitivity_fingerprint = sha256_file(
         sensitivity.artifact_directory / SENSITIVITY_ASSESSMENT_JSON
@@ -329,14 +362,6 @@ def create_reference_width_refinement_study(
 
     seed = copy.deepcopy(config)
     seed["project"]["name"] = f"{config['project']['name']} width refinement"
-    _set_widths(
-        seed,
-        values=center,
-        template_diagonal=float(validation.plan.template_diagonal),
-    )
-    seed["project"]["parameter_provenance"]["recommendation"][
-        "calibration_plan"
-    ] = refinement_plan.provenance
     target = Path(destination).expanduser().resolve()
     if target.exists():
         raise FileExistsError(f"Width-refinement destination exists: {target}")
@@ -353,6 +378,7 @@ def create_reference_width_refinement_study(
         root = Path(work)
         seed_path, pilot_path, files = _freeze_seed(
             root, seed, inputs, template, validation, digests,
+            source=source_path, refinement_plan=refinement_plan,
         )
         snapshot = create_reference_calibration_study(
             pilot_path,
