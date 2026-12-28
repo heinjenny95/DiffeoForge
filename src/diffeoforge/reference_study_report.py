@@ -1,11 +1,13 @@
-"""Publish verified JSON/HTML report pairs while holding the study writer lock."""
+"""Verify recorded study outputs and publish report pairs under the study writer lock."""
 
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import stat
 import sys
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -13,6 +15,36 @@ from diffeoforge.atomic_io import write_text_safely
 from diffeoforge.config import ConfigurationError
 from diffeoforge.mesh import sha256_file
 from diffeoforge.runs import publish_directory_exclusive
+
+
+class StudyEvidenceError(ConfigurationError):
+    """Expected execution outputs failed verification, even before a new run started."""
+
+
+def read_study_reports(
+    root: Path,
+    completion: Mapping[str, object],
+    *,
+    resolve: Callable[[Path, object], Path],
+    label: str,
+    error_type: type[StudyEvidenceError],
+) -> tuple[Path, Path, dict]:
+    """Verify a recorded report pair before interpreting its scientific assessment."""
+    try:
+        report_json = resolve(root, completion["report_json"])
+        report_html = resolve(root, completion["report_html"])
+        data = report_json.read_bytes()
+        if (
+            hashlib.sha256(data).hexdigest() != completion["report_json_sha256"]
+            or sha256_file(report_html) != completion["report_html_sha256"]
+        ):
+            raise ValueError("report bytes changed")
+        report = json.loads(data)
+        if not isinstance(report, dict) or not isinstance(report.get("assessment"), dict):
+            raise ValueError("report assessment is missing or malformed")
+    except (OSError, ValueError, KeyError, TypeError, RecursionError) as error:
+        raise error_type(f"{label} report verification failed: {error}") from error
+    return report_json, report_html, report
 
 
 def _publish_exclusive(source: Path, destination: Path) -> None:

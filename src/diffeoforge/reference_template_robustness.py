@@ -49,7 +49,11 @@ from diffeoforge.reference_study_budget import (
     study_launch_request,
     verify_study_iteration_budget,
 )
-from diffeoforge.reference_study_report import publish_study_reports
+from diffeoforge.reference_study_report import (
+    StudyEvidenceError,
+    publish_study_reports,
+    read_study_reports,
+)
 from diffeoforge.reference_validation import ValidationRunEvidence
 from diffeoforge.reference_validation_metrics import (
     StagedSubjectError,
@@ -74,6 +78,10 @@ TEMPLATE_ROBUSTNESS_REPORT_HTML = "report/template-robustness-report.html"
 
 class ReferenceTemplateRobustnessError(ConfigurationError):
     """Raised when a multi-start study is invalid or cannot progress."""
+
+
+class _TemplateEvidenceError(ReferenceTemplateRobustnessError, StudyEvidenceError):
+    """A saved template-robustness result or report cannot be verified."""
 
 
 StudyEventCallback = Callable[[Mapping[str, object]], None]
@@ -962,15 +970,10 @@ def load_reference_template_robustness_study(
     report_json = None
     report_html = None
     if completion is not None:
-        report_json = _safe_path(root, completion["report_json"])
-        report_html = _safe_path(root, completion["report_html"])
-        if (
-            sha256_file(report_json) != completion["report_json_sha256"]
-            or sha256_file(report_html) != completion["report_html_sha256"]
-        ):
-            raise ReferenceTemplateRobustnessError(
-                "Template-robustness report bytes changed"
-            )
+        report_json, report_html, stored = read_study_reports(
+            root, completion, resolve=_safe_path, label="Template-robustness",
+            error_type=_TemplateEvidenceError,
+        )
         provisional = ReferenceTemplateRobustnessSnapshot(
             root,
             str(manifest["study_id"]),
@@ -983,14 +986,8 @@ def load_reference_template_robustness_study(
         )
         assessment = _assess(provisional, manifest)
         expected = _report_payload(provisional, manifest, assessment)
-        try:
-            stored = json.loads(report_json.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as error:
-            raise ReferenceTemplateRobustnessError(
-                "Could not read template-robustness report"
-            ) from error
         if stored != expected or report_html.read_text(encoding="utf-8") != _report_html(expected):
-            raise ReferenceTemplateRobustnessError(
+            raise _TemplateEvidenceError(
                 "Template-robustness report differs from exact recomputation"
             )
         status = "completed"
@@ -1028,7 +1025,7 @@ def _finalize(root: Path) -> ReferenceTemplateRobustnessSnapshot:
         json_text=_canonical_json(report, indent=2),
         html_name=TEMPLATE_ROBUSTNESS_REPORT_HTML,
         html_text=_report_html(report),
-        error_type=ReferenceTemplateRobustnessError,
+        error_type=_TemplateEvidenceError,
     )
     _append_event(
         root,

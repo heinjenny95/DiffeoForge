@@ -47,7 +47,11 @@ from diffeoforge.reference_calibration_study import (
 )
 from diffeoforge.reference_runtime import launcher_identity
 from diffeoforge.reference_study_budget import set_study_iteration_budget, study_launch_request
-from diffeoforge.reference_study_report import publish_study_reports
+from diffeoforge.reference_study_report import (
+    StudyEvidenceError,
+    publish_study_reports,
+    read_study_reports,
+)
 from diffeoforge.reference_validation import (
     VALIDATION_ASSESSMENT_VERSION,
     ReferenceValidationAssessment,
@@ -87,6 +91,10 @@ _INHERITED_RUN_CORE_ARTIFACTS = (
 
 class ReferenceValidationStudyError(ReferenceValidationError):
     """Raised when a Validation Lab study is invalid or cannot progress."""
+
+
+class _ValidationEvidenceError(ReferenceValidationStudyError, StudyEvidenceError):
+    """A saved validation result or report cannot be verified."""
 
 
 class _Controller(Protocol):
@@ -577,7 +585,7 @@ def _run_core_artifact_hashes(run_directory: Path) -> dict[str, str]:
     for relative in _INHERITED_RUN_CORE_ARTIFACTS:
         path = run_directory / relative
         if not path.is_file():
-            raise ReferenceValidationStudyError(
+            raise _ValidationEvidenceError(
                 f"Inherited validation run lacks {relative}: {run_directory}"
             )
         hashes[relative] = sha256_file(path)
@@ -1041,7 +1049,7 @@ def _verify_manifest(root: Path) -> dict[str, Any]:
                 or dict(recorded_hashes)
                 != _run_core_artifact_hashes(parent_state.run_directory)
             ):
-                raise ReferenceValidationStudyError(
+                raise _ValidationEvidenceError(
                     f"Inherited validation run artifacts changed for {run_id}"
                 )
     return manifest
@@ -1194,7 +1202,7 @@ def load_reference_validation_study(
                 error=error,
                 backend_status=backend_status(
                     run_directory, verified=evidence is not None,
-                    error_type=ReferenceValidationStudyError,
+                    error_type=_ValidationEvidenceError,
                 ),
                 terminal_event=latest_terminal["event"] if latest_terminal else None,
             )
@@ -1207,20 +1215,16 @@ def load_reference_validation_study(
     report_json = None
     report_html = None
     if completion is not None:
-        report_json = _safe_path(root, completion["report_json"])
-        report_html = _safe_path(root, completion["report_html"])
-        if (
-            sha256_file(report_json) != completion["report_json_sha256"]
-            or sha256_file(report_html) != completion["report_html_sha256"]
-        ):
-            raise ReferenceValidationStudyError("Validation report bytes changed")
+        report_json, report_html, report = read_study_reports(
+            root, completion, resolve=_safe_path, label="Validation",
+            error_type=_ValidationEvidenceError,
+        )
         assessment = assess_reference_validation(
             plan,
             tuple(
                 run.evidence for run in run_states if run.evidence is not None
             ),
         )
-        report = json.loads(report_json.read_bytes())
         if report.get("report_version") == "0.1":
             recorded = report["assessment"]
             if (
@@ -1235,7 +1239,7 @@ def load_reference_validation_study(
             report.get("report_version") != VALIDATION_ASSESSMENT_VERSION
             or report.get("assessment") != assessment.as_manifest()
         ):
-            raise ReferenceValidationStudyError("Validation report differs from the run evidence")
+            raise _ValidationEvidenceError("Validation report differs from the run evidence")
         status = "completed"
     elif any(run.status == "orphaned" for run in run_states):
         status = "interrupted"
@@ -1372,7 +1376,7 @@ def _finalize_study(root: Path) -> ReferenceValidationStudySnapshot:
         json_text=_canonical_json(report, indent=2),
         html_name=VALIDATION_REPORT_HTML,
         html_text=_report_html(report),
-        error_type=ReferenceValidationStudyError,
+        error_type=_ValidationEvidenceError,
     )
     _append_event(
         root,

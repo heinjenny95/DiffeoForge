@@ -273,6 +273,13 @@ report technical completion separately from the scientific assessment.
 | 2 | Invalid configuration or input. |
 | 130 | The user interrupted this invocation. |
 
+The run commands return 1 for missing or changed recorded reports and
+invalid result bindings even when verification fails before the first
+execution event. Repeating a finished calibration checks the stored reports,
+final configuration and recorded review hashes of the selected fits. It
+does not launch another batch. Historical automatic selections without
+review hashes retain their original evidence limits.
+
 Only start dependent commands on exit code 0. Check the report before using
 the results. An inconclusive or negative scientific verdict can still return
 0. Calibration pauses for visual review even with `--complete`. A successful

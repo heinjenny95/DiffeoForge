@@ -28,7 +28,11 @@ from diffeoforge.reference_calibration_metrics import (
     _safe_staged_input_path,
 )
 from diffeoforge.reference_study_budget import set_study_iteration_budget, study_launch_request
-from diffeoforge.reference_study_report import publish_study_reports
+from diffeoforge.reference_study_report import (
+    StudyEvidenceError,
+    publish_study_reports,
+    read_study_reports,
+)
 from diffeoforge.reference_validation import (
     VALIDATION_ASSESSMENT_VERSION,
     ReferenceValidationError,
@@ -73,6 +77,10 @@ HoldoutEventCallback = Callable[[Mapping[str, object]], None]
 
 class ReferenceHoldoutStudyError(ReferenceValidationError):
     """Raised when fixed-template holdout evidence is invalid."""
+
+
+class _HoldoutEvidenceError(ReferenceHoldoutStudyError, StudyEvidenceError):
+    """A saved holdout result or report cannot be verified."""
 
 
 def _canonical_json(value: object, *, indent: int | None = None) -> str:
@@ -660,7 +668,7 @@ def _verify_manifest(root: Path, *, for_execution: bool = False) -> dict[str, An
         parent_snapshot.report_json_path is None
         or sha256_file(parent_snapshot.report_json_path) != manifest["parent"]["report_json_sha256"]
     ):
-        raise ReferenceHoldoutStudyError("Parent Validation Lab report changed")
+        raise _HoldoutEvidenceError("Parent Validation Lab report changed")
     parent = manifest["parent"]
     training = parent_snapshot.assessment
     if training is None:
@@ -719,7 +727,7 @@ def _verify_manifest(root: Path, *, for_execution: bool = False) -> dict[str, An
             or sha256_file(training_run / "output-inventory.json")
             != model["training_output_inventory_sha256"]
         ):
-            raise ReferenceHoldoutStudyError(
+            raise _HoldoutEvidenceError(
                 f"Parent training-run evidence changed for {model['finalist_id']}"
             )
     return manifest
@@ -817,7 +825,7 @@ def _verify_completed_run(
         ):
             raise ValueError("Backend inputs differ from the frozen trained model")
     except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
-        raise ReferenceHoldoutStudyError(
+        raise _HoldoutEvidenceError(
             f"Cannot verify completed holdout {record['run_id']}: {error}"
         ) from error
 
@@ -887,7 +895,7 @@ def load_reference_holdout_study(
                 evidence=evidence,
                 error=error,
                 backend_status="completed" if evidence is not None else backend_status(
-                    run_directory, verified=False, error_type=ReferenceHoldoutStudyError,
+                    run_directory, verified=False, error_type=_HoldoutEvidenceError,
                 ),
                 terminal_event=latest["event"] if latest else None,
             )
@@ -900,24 +908,20 @@ def load_reference_holdout_study(
     report_json = None
     report_html = None
     if completion is not None:
-        report_json = _safe_path(root, completion["report_json"])
-        report_html = _safe_path(root, completion["report_html"])
-        if (
-            sha256_file(report_json) != completion["report_json_sha256"]
-            or sha256_file(report_html) != completion["report_html_sha256"]
-        ):
-            raise ReferenceHoldoutStudyError("Holdout report bytes changed")
+        report_json, report_html, report = read_study_reports(
+            root, completion, resolve=_safe_path, label="Holdout",
+            error_type=_HoldoutEvidenceError,
+        )
         assessment = assess_reference_holdout(
             manifest,
             tuple(run.evidence for run in states if run.evidence is not None),
         )
-        report = json.loads(report_json.read_bytes())
         if (
             report.get("study_id") != manifest["study_id"]
             or report.get("parent_study_id") != manifest["parent"]["study_id"]
             or report.get("runs") != [run.evidence.as_manifest() for run in states]
         ):
-            raise ReferenceHoldoutStudyError("Holdout report differs from the study ledger")
+            raise _HoldoutEvidenceError("Holdout report differs from the study ledger")
         if report.get("report_version") == "0.1":
             recorded = report["assessment"]
             if (
@@ -934,7 +938,7 @@ def load_reference_holdout_study(
             report.get("report_version") != VALIDATION_ASSESSMENT_VERSION
             or report.get("assessment") != assessment.as_manifest()
         ):
-            raise ReferenceHoldoutStudyError("Holdout report differs from the run evidence")
+            raise _HoldoutEvidenceError("Holdout report differs from the run evidence")
         status = "completed"
     elif any(run.status == "orphaned" for run in states):
         status = "interrupted"
@@ -1051,7 +1055,7 @@ def _finalize_study(root: Path) -> ReferenceHoldoutStudySnapshot:
         json_text=_canonical_json(report, indent=2),
         html_name=HOLDOUT_REPORT_HTML,
         html_text=_report_html(report),
-        error_type=ReferenceHoldoutStudyError,
+        error_type=_HoldoutEvidenceError,
     )
     _append_event(
         root,

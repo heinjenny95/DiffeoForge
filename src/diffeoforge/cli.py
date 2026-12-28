@@ -46,6 +46,7 @@ from diffeoforge.reference_calibration_study import (
     create_reference_calibration_study,
     load_reference_calibration_study,
     record_reference_calibration_stage_review,
+    verify_completed_calibration_results,
 )
 from diffeoforge.reference_holdout_study import (
     ReferenceHoldoutStudyRunner,
@@ -83,6 +84,7 @@ from diffeoforge.reference_sensitivity_assessment import (
     verify_reference_sensitivity_assessment,
     write_reference_sensitivity_assessment,
 )
+from diffeoforge.reference_study_report import StudyEvidenceError
 from diffeoforge.reference_template_robustness import (
     ReferenceTemplateRobustnessRunner,
     create_reference_template_robustness_study,
@@ -1440,7 +1442,7 @@ def _prompt_template(mesh_directory: Path) -> Path | None:
 def _study_run_error(error: Exception, events: set[str]) -> int:
     """Keep preflight/configuration errors distinct from failed execution."""
     print(f"ERROR: {error}", file=sys.stderr)
-    if events or isinstance(error, (OSError, RuntimeError)):
+    if events or isinstance(error, (StudyEvidenceError, OSError, RuntimeError)):
         return 1
     return 2
 
@@ -2669,8 +2671,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         study_events = set()
         try:
             before = load_reference_calibration_study(args.study_directory)
-            if before.current_stage is None:
-                raise ConfigurationError("Calibration study is already complete")
             candidate_order = {
                 candidate.candidate_id: index
                 for index, candidate in enumerate(before.candidates, start=1)
@@ -2728,12 +2728,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                         flush=True,
                     )
 
-            runner = ReferenceCalibrationStudyRunner(args.study_directory)
-            result = (
-                runner.run_complete_automatic_pilot(event_callback=show_calibration_event)
-                if args.complete
-                else runner.run_current_stage(event_callback=show_calibration_event)
-            )
+            if before.current_stage is None:
+                if before.status != "completed":
+                    raise ConfigurationError("Calibration study has no runnable stage")
+                verify_completed_calibration_results(before)
+                result = before
+            else:
+                runner = ReferenceCalibrationStudyRunner(args.study_directory)
+                result = (
+                    runner.run_complete_automatic_pilot(event_callback=show_calibration_event)
+                    if args.complete
+                    else runner.run_current_stage(event_callback=show_calibration_event)
+                )
             print(f"Calibration status: {result.status}")
             outcome = _study_run_outcome(result, study_events, calibration=True)
             if outcome:

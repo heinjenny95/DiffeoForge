@@ -66,6 +66,7 @@ from diffeoforge.reference_study_budget import (
     verify_study_iteration_budget,
     verify_study_iteration_evidence,
 )
+from diffeoforge.reference_study_report import StudyEvidenceError
 
 STUDY_VERSION = "0.1"
 EVENT_VERSION = "0.1"
@@ -82,6 +83,10 @@ StudyEventCallback = Callable[[Mapping[str, object]], None]
 
 class ReferenceCalibrationStudyError(ConfigurationError):
     """Raised when a calibration study is invalid or cannot progress."""
+
+
+class _CalibrationEvidenceError(ReferenceCalibrationStudyError, StudyEvidenceError):
+    """Recorded candidate or final calibration outputs cannot be verified."""
 
 
 class CandidateReviewConflict(ReferenceCalibrationStudyError):
@@ -1994,9 +1999,38 @@ def _load_candidate_reviews(
         if event.get("policy") == "researcher_preview_bulk_v3":
             binding.pop("config_sha256")  # Run manifest binds the effective configuration.
         if event.get("source") != binding:
-            raise ReferenceCalibrationStudyError("Visual review source evidence changed")
+            raise _CalibrationEvidenceError("Visual review source evidence changed")
         decisions[candidate.candidate_id] = event["approved"]
     return decisions
+
+
+def verify_completed_calibration_results(snapshot: ReferenceCalibrationStudySnapshot) -> None:
+    """Recheck the recorded fit bindings before a run command reports success again."""
+    from diffeoforge.reference_stage_retention import _candidate
+
+    root = snapshot.study_directory
+    with calibration_verification_scope():
+        try:
+            events = _load_events(root)
+            if len(events) != snapshot.event_count or events[-1]["event"] != "study_completed":
+                raise _CalibrationEvidenceError("Calibration changed during verification")
+            series_root, _ = _search_extension_series(root)
+            reviews = events + _read_review_journal(series_root)
+            for stage, identifier in snapshot.selected_candidate_ids.items():
+                recorded = tuple(
+                    event for event in reviews
+                    if event["event"] == "candidate_visual_review"
+                    and event.get("stage_id") == stage
+                    and event.get("candidate_id") == identifier
+                )
+                # Historical automatic selections have no visual review hashes.
+                if recorded:
+                    candidate, _ = _candidate(root, stage, identifier, events=events)
+                    _load_candidate_reviews(recorded, stage, (candidate,))
+        except (ValueError, KeyError, TypeError) as error:
+            raise _CalibrationEvidenceError(
+                f"Cannot verify selected calibration evidence: {error}"
+            ) from error
 
 
 def _review_heads(events, stage_id):
@@ -2405,6 +2439,18 @@ def reviewed_width_stage(
         return pilot, assessment, choice
 
 
+def _verified_calibration_output(
+    root: Path, completion: Mapping[str, Any], key: str, label: str,
+) -> Path:
+    try:
+        path = _safe_study_path(root, completion[key])
+    except (KeyError, ValueError) as error:
+        raise _CalibrationEvidenceError(f"Invalid {label} path: {error}") from error
+    if not path.is_file() or sha256_file(path) != completion.get(f"{key}_sha256"):
+        raise _CalibrationEvidenceError(f"{label} changed or is absent")
+    return path
+
+
 def _load_verified_calibration_study(
     study_directory: Path | str,
     *,
@@ -2499,14 +2545,9 @@ def _load_verified_calibration_study(
 
         verify_completed(root, plan, events)
         final_event = final_events[-1]
-        final_config = _safe_study_path(root, final_event["final_config"])
-        if (
-            not final_config.is_file()
-            or sha256_file(final_config) != final_event["final_config_sha256"]
-        ):
-            raise ReferenceCalibrationStudyError(
-                "Final calibrated configuration changed or is absent"
-            )
+        final_config = _verified_calibration_output(
+            root, final_event, "final_config", "Final calibrated configuration",
+        )
         final_value = load_config(final_config)
         initialization = final_value["project"]["parameter_provenance"]["recommendation"][
             "calibration_result"
@@ -2519,22 +2560,21 @@ def _load_verified_calibration_study(
                 or sha256_file(summary.initial_control_points)
                 != initialization["control_points_sha256"]
             ):
-                raise ReferenceCalibrationStudyError("Selected full-cohort seed changed")
-        report_json: Path | None = None
-        report_html: Path | None = None
-        for key, digest_key, label in (
-            ("report_json", "report_json_sha256", "JSON calibration report"),
-            ("report_html", "report_html_sha256", "HTML calibration report"),
-        ):
-            if key not in final_event:
-                continue
-            report_path = _safe_study_path(root, final_event[key])
-            if not report_path.is_file() or sha256_file(report_path) != final_event.get(digest_key):
-                raise ReferenceCalibrationStudyError(f"{label} changed or is absent")
-            if key == "report_json":
-                report_json = report_path
-            else:
-                report_html = report_path
+                raise _CalibrationEvidenceError("Selected full-cohort seed changed")
+        # Older archives can omit reports. They remain readable, but the
+        # execution CLI requires both reports before returning success.
+        report_json = (
+            _verified_calibration_output(
+                root, final_event, "report_json", "JSON calibration report",
+            )
+            if "report_json" in final_event else None
+        )
+        report_html = (
+            _verified_calibration_output(
+                root, final_event, "report_html", "HTML calibration report",
+            )
+            if "report_html" in final_event else None
+        )
         return ReferenceCalibrationStudySnapshot(
             study_directory=root,
             study_id=str(manifest["study_id"]),
