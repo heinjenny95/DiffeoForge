@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import json
+import pickle
 import shutil
+from fnmatch import fnmatchcase
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import yaml
+from test_runs import abandon_prepared_run
 from test_scientific_provenance import _SyntheticController
 
 from diffeoforge import reference_template_robustness as robustness
@@ -18,6 +21,7 @@ from diffeoforge.reference_template_robustness import (
     create_reference_template_robustness_study,
     load_reference_template_robustness_study,
 )
+from diffeoforge.runs import prepare_run, recover_run
 
 ROOT = Path(__file__).parents[1]
 CONFIG = ROOT / "examples" / "minimal-atlas.yaml"
@@ -169,6 +173,193 @@ def test_template_robustness_study_rejects_changed_frozen_arm(tmp_path: Path) ->
 
     with pytest.raises(ReferenceTemplateRobustnessError, match="changed"):
         load_reference_template_robustness_study(snapshot.study_directory)
+
+
+@pytest.mark.parametrize("change", ["extra", "removed", "renamed", "replaced"])
+def test_template_study_requires_frozen_names_and_bytes_before_resume(tmp_path, change):
+    root = tmp_path / "study"
+    create_reference_template_robustness_study(CONFIG, root, start_count=2)
+    runner = ReferenceTemplateRobustnessRunner(root, controller_factory=_SyntheticController)
+
+    def pause(event):
+        if event["event"] == "run_completed":
+            runner.request_cancel()
+
+    assert runner.run_all(event_callback=pause).completed_run_count == 1
+    ledger = root / robustness.TEMPLATE_ROBUSTNESS_EVENTS
+    before = ledger.read_bytes()
+    subjects = root / "inputs" / "subjects"
+    mesh = subjects / "subject-01.vtk"
+    if change == "extra":
+        shutil.copyfile(mesh, subjects / "extra.vtk")
+    elif change == "renamed":
+        mesh.rename(subjects / "renamed.vtk")
+    else:
+        # Never write through the hardlink to the original example.
+        mesh.unlink()
+        if change == "replaced":
+            shutil.copyfile(subjects / "subject-02.vtk", mesh)
+    with pytest.raises(ReferenceTemplateRobustnessError, match="cohort|changed or is absent"):
+        ReferenceTemplateRobustnessRunner(root, controller_factory=_SyntheticController).run_all()
+    assert ledger.read_bytes() == before
+    assert not (root / robustness.TEMPLATE_ROBUSTNESS_REPORT_JSON).exists()
+
+
+@pytest.mark.parametrize(
+    "when,launches", [("dispatch", 0), ("backend", 1), ("between", 1), ("last", 2)]
+)
+def test_template_checks_cohort_at_dispatch_collection_and_report(tmp_path, when, launches):
+    root = tmp_path / "study"
+    create_reference_template_robustness_study(CONFIG, root, start_count=2)
+    subjects = root / "inputs" / "subjects"
+    extra = subjects / "added.vtk"
+    started = []
+
+    def add_mesh():
+        shutil.copyfile(subjects / "subject-01.vtk", extra)
+
+    class Controller(_SyntheticController):
+        def run(self, **kwargs):
+            started.append(self.request.destination)
+            result = super().run(**kwargs)
+            if when == "backend":
+                add_mesh()
+            return result
+
+    def inject(event):
+        if event["event"] == "run_started" and when == "dispatch":
+            add_mesh()
+        if event["event"] == "run_completed" and (
+            (when == "between" and len(started) == 1) or (when == "last" and len(started) == 2)
+        ):
+            add_mesh()
+
+    runner = ReferenceTemplateRobustnessRunner(root, controller_factory=Controller)
+    with pytest.raises(ReferenceTemplateRobustnessError, match="cohort"):
+        runner.run_all(event_callback=inject)
+    assert len(started) == launches
+    assert not (root / robustness.TEMPLATE_ROBUSTNESS_REPORT_JSON).exists()
+    events = robustness._load_events(root)
+    if when in {"dispatch", "backend"}:
+        assert events[-1]["event"] == "run_failed"
+        assert all(event["event"] != "run_completed" for event in events)
+    if when == "last":
+        extra.unlink()
+        (subjects / "note.log").write_text("unrelated")
+        completed = runner.run_all()
+        assert completed.status == "completed"
+        assert completed.assessment["subject_count"] == 5
+        assert len(started) == launches
+
+
+class _TransientInputController(_SyntheticController):
+    """Run on a substituted subject but restore the source before collection."""
+
+    def run(self, **kwargs):
+        directory = self.request.config_path.parents[2] / "inputs" / "subjects"
+        original = directory / "subject-01.vtk"
+        backup = original.rename(directory / "saved")
+        try:
+            shutil.copyfile(directory / "subject-02.vtk", original)
+            return super().run(**kwargs)
+        finally:
+            backup.replace(original)
+
+
+def test_template_metrics_reject_staged_subject_swap_after_source_restored(tmp_path):
+    root = tmp_path / "study"
+    create_reference_template_robustness_study(CONFIG, root, start_count=2)
+    runner = ReferenceTemplateRobustnessRunner(root, controller_factory=_TransientInputController)
+    with pytest.raises(ReferenceTemplateRobustnessError, match="frozen cohort"):
+        runner.run_all()
+    rejected = load_reference_template_robustness_study(root)
+    assert rejected.status == "ready_to_retry"
+    assert rejected.completed_run_count == 0
+    assert rejected.runs[1].attempts == 0
+    assert "frozen cohort" in rejected.runs[0].error
+    assert not (root / robustness.TEMPLATE_ROBUSTNESS_REPORT_JSON).exists()
+
+
+@pytest.mark.parametrize("completed", [1, 2])
+def test_legacy_template_arms_cannot_share_wrong_input_bytes(tmp_path, completed):
+    root = tmp_path / "study"
+    snapshot = create_reference_template_robustness_study(CONFIG, root, start_count=2)
+    manifest = robustness._verify_manifest(root)
+    # Emulate old runs measured without comparison to the declared SHA-256 values.
+    for arm in snapshot.runs[:completed]:
+        request = robustness._launch_request(root, manifest, arm)
+        _TransientInputController(request).run()
+        evidence = robustness.collect_reference_validation_run_evidence(
+            request.destination, run_id=arm.arm_id, finalist_id=arm.arm_id, cohort_id="full-cohort",
+        )
+        robustness._append_event(root, "run_completed", {
+            "arm_id": arm.arm_id,
+            "run_directory": request.destination.relative_to(root).as_posix(),
+            "evidence": evidence.as_manifest(),
+        })
+    before = robustness._load_events(root)
+    with pytest.raises(ReferenceTemplateRobustnessError, match="cohort"):
+        ReferenceTemplateRobustnessRunner(root, controller_factory=_SyntheticController).run_all()
+    assert robustness._load_events(root) == before
+    assert not (root / robustness.TEMPLATE_ROBUSTNESS_REPORT_JSON).exists()
+
+
+def test_template_cannot_resume_checkpoint_with_extra_staged_subject(tmp_path):
+    root = tmp_path / "study"
+    create_reference_template_robustness_study(CONFIG, root, start_count=2, maximum_iterations=10)
+    subjects = root / "inputs" / "subjects"
+
+    class Interrupted(_SyntheticController):
+        def run(self, **kwargs):
+            extra = shutil.copyfile(subjects / "subject-01.vtk", subjects / "extra.vtk")
+            run = prepare_run(self.request.config_path, run_id=self.request.run_id)
+            extra.unlink()
+            abandon_prepared_run(run, checkpoint=pickle.dumps({"current_iteration": 3}))
+            recover_run(run, reason="synthetic interruption", confirm_process_stopped=True)
+            return SimpleNamespace(completed=False, outcome="interrupted")
+
+    runner = ReferenceTemplateRobustnessRunner(root, controller_factory=Interrupted)
+    assert runner.run_all().status == "ready_to_retry"
+    before = robustness._load_events(root)
+
+    def forbidden(request):
+        pytest.fail("A checkpoint with the wrong cohort must not dispatch")
+
+    with pytest.raises(ReferenceTemplateRobustnessError, match="cohort"):
+        ReferenceTemplateRobustnessRunner(root, controller_factory=forbidden).run_all()
+    assert robustness._load_events(root) == before
+
+
+def test_template_run_ledger_cannot_rebind_the_frozen_cohort(tmp_path):
+    root = tmp_path / "study"
+    create_reference_template_robustness_study(CONFIG, root, start_count=2)
+    other = tmp_path / "other"
+    create_reference_template_robustness_study(CONFIG, other, start_count=2)
+    shutil.copyfile(
+        other / robustness.TEMPLATE_ROBUSTNESS_EVENTS, root / robustness.TEMPLATE_ROBUSTNESS_EVENTS,
+    )
+    with pytest.raises(ReferenceTemplateRobustnessError, match="manifest"):
+        load_reference_template_robustness_study(root)
+
+
+def test_template_arms_keep_mixed_case_extension_on_case_sensitive_workers(tmp_path):
+    source = tmp_path / "source"
+    shutil.copytree(CONFIG.parent / "synthetic" / "meshes", source / "synthetic" / "meshes")
+    mesh = source / "synthetic" / "meshes" / "subject-01.vtk"
+    mesh.rename(mesh.with_name("another.VtK"))
+    config = yaml.safe_load(CONFIG.read_text(encoding="utf-8"))
+    config["input"]["subject_pattern"] = "*.[vV][tT][kK]"
+    path = source / "atlas.yaml"
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    root = tmp_path / "study"
+    study = create_reference_template_robustness_study(path, root, start_count=2)
+    for arm in study.runs:
+        settings = yaml.safe_load(arm.config_path.read_text(encoding="utf-8"))
+        assert fnmatchcase("another.VtK", settings["input"]["subject_pattern"])
+    completed = ReferenceTemplateRobustnessRunner(
+        root, controller_factory=_SyntheticController,
+    ).run_all()
+    assert completed.assessment["subject_count"] == 5
 
 
 class _InterruptedController:

@@ -11,6 +11,7 @@ import os
 import shutil
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -40,12 +41,16 @@ from diffeoforge.reference_study_budget import set_study_iteration_budget, study
 from diffeoforge.reference_study_report import publish_study_reports
 from diffeoforge.reference_validation import ValidationRunEvidence
 from diffeoforge.reference_validation_metrics import (
+    StagedSubjectError,
     collect_reference_validation_run_evidence,
+    verify_staged_subjects,
 )
 from diffeoforge.reference_validation_study import (
     _ReferenceStudyRunner,
+    _verify_frozen_cohort,
     validation_study_writer_lock,
 )
+from diffeoforge.runs import _read_manifest
 
 TEMPLATE_ROBUSTNESS_VERSION = "0.1"
 TEMPLATE_ROBUSTNESS_EVENT_VERSION = "0.1"
@@ -317,7 +322,8 @@ def _arm_configuration(
     config["input"]["template"] = os.path.relpath(
         template_path, config_directory
     ).replace("\\", "/")
-    config["input"]["subject_pattern"] = "*.vtk"
+    # Match the full frozen inventory on case-sensitive workers too.
+    config["input"]["subject_pattern"] = "*.[vV][tT][kK]"
     config["output"]["directory"] = "./runs"
     set_study_iteration_budget(config, maximum_iterations)
     validate_schema(config)
@@ -497,11 +503,34 @@ def create_reference_template_robustness_study(
                 "arm_count": len(arms),
             },
         )
+        return load_reference_template_robustness_study(root)
     except BaseException:
         if root.is_dir():
             shutil.rmtree(root)
         raise
-    return load_reference_template_robustness_study(root)
+
+
+def _subject_hashes(manifest: Mapping[str, Any]) -> dict[str, str]:
+    records = manifest["subjects"]
+    expected = {record["filename"]: record["sha256"] for record in records}
+    if not expected or len(expected) != len(records) or any(
+        record["copy"] != f"inputs/subjects/{record['filename']}" for record in records
+    ):
+        raise ReferenceTemplateRobustnessError("Invalid frozen template cohort")
+    return expected
+
+
+def _verify_arm_cohort(run: Path, expected: Mapping[str, str], config_sha256: str) -> None:
+    """Recheck completed arms and checkpoints, including those staged by older versions."""
+    try:
+        manifest = _read_manifest(run)
+        if manifest["source_config"]["sha256"] != config_sha256:
+            raise ConfigurationError("Run does not belong to the frozen arm")
+        verify_staged_subjects(run, manifest, expected)
+    except (OSError, ConfigurationError) as error:
+        raise ReferenceTemplateRobustnessError(
+            f"Cannot verify staged template cohort in {run}: {error}"
+        ) from error
 
 
 def _verify_manifest(root: Path) -> dict[str, Any]:
@@ -524,12 +553,11 @@ def _verify_manifest(root: Path) -> dict[str, Any]:
         raise ReferenceTemplateRobustnessError(
             f"Unsupported template-robustness version: {manifest.get('study_version')}"
         )
-    records = [
-        manifest["source_config"],
-        *manifest["subjects"],
-        *manifest["arms"],
-    ]
-    for record in records:
+    _verify_frozen_cohort(
+        root / "inputs" / "subjects", _subject_hashes(manifest),
+        error=ReferenceTemplateRobustnessError,
+    )
+    for record in (manifest["source_config"], *manifest["arms"]):
         if "config" in record:
             path = _safe_path(root, record["config"])
             digest = record["config_sha256"]
@@ -574,6 +602,7 @@ def _run_states(
     events: tuple[dict[str, Any], ...],
 ) -> tuple[TemplateRobustnessRunState, ...]:
     states = []
+    expected = _subject_hashes(manifest)
     for arm in manifest["arms"]:
         arm_id = str(arm["arm_id"])
         starts = [
@@ -598,6 +627,15 @@ def _run_states(
             event = completed[-1]
             run_directory = _safe_path(root, event["run_directory"])
             evidence = _evidence_from_manifest(event["evidence"])
+            if (
+                evidence.run_id != arm_id or evidence.finalist_id != arm_id
+                or evidence.cohort_id != "full-cohort"
+                or dict(evidence.subject_residual_p95).keys() != expected.keys()
+            ):
+                raise ReferenceTemplateRobustnessError(
+                    f"Evidence differs from frozen template cohort: {arm_id}"
+                )
+            _verify_arm_cohort(run_directory, expected, arm["config_sha256"])
             error = None
         elif orphaned:
             status = "orphaned"
@@ -646,28 +684,26 @@ def _assess(
         raise ReferenceTemplateRobustnessError(
             "Template-robustness assessment requires every frozen arm to complete"
         )
-    loaded = {}
+    expected = _subject_hashes(manifest)
     atlases = {}
     pcas = {}
     for run in snapshot.runs:
         inputs = load_reference_momenta(run.run_directory)
+        if set(inputs.subject_labels) != expected.keys():
+            raise ReferenceTemplateRobustnessError(
+                f"Template arm {run.arm_id} differs from the frozen subject cohort"
+            )
         atlas, _ = verified_atlas_from_momenta_input(
             inputs, str(run.evidence.atlas_path)
         )
-        loaded[run.arm_id] = inputs
         atlases[run.arm_id] = atlas
         pcas[run.arm_id] = identity_bound_momenta_pca(inputs)
-    subject_sets = {frozenset(inputs.subject_labels) for inputs in loaded.values()}
-    if len(subject_sets) != 1:
-        raise ReferenceTemplateRobustnessError(
-            "Template-robustness arms do not contain the same named subject cohort"
-        )
     thresholds = manifest["thresholds"]
     margin = float(thresholds["template_ordered_vertex_p95_margin"])
     minimum_pca = float(thresholds["minimum_pca_similarity"])
     variance_target = float(thresholds["pca_variance_target"])
     comparisons = []
-    arm_ids = sorted(loaded)
+    arm_ids = sorted(atlases)
     for index, first_id in enumerate(arm_ids):
         for second_id in arm_ids[index + 1 :]:
             template = compare_ordered_atlas_templates(
@@ -733,7 +769,7 @@ def _assess(
         "assessment_version": "0.1",
         "status": status,
         "arm_count": len(snapshot.runs),
-        "subject_count": len(next(iter(subject_sets))),
+        "subject_count": len(expected),
         "gates": {
             "all_runs_valid": valid,
             "estimated_templates_stable": template_stable,
@@ -811,6 +847,13 @@ def load_reference_template_robustness_study(
         )
     manifest = _verify_manifest(root)
     events = _load_events(root)
+    if (
+        events[0].get("study_id") != manifest["study_id"]
+        or events[0].get("manifest_sha256") != sha256_file(root / TEMPLATE_ROBUSTNESS_MANIFEST)
+    ):
+        raise ReferenceTemplateRobustnessError(
+            "Template-robustness event ledger is bound to a different manifest"
+        )
     runs = _run_states(root, manifest, events)
     completion = next(
         (event for event in reversed(events) if event["event"] == "study_completed"),
@@ -879,6 +922,10 @@ def _finalize(root: Path) -> ReferenceTemplateRobustnessSnapshot:
     manifest = _verify_manifest(root)
     assessment = _assess(snapshot, manifest)
     report = _report_payload(snapshot, manifest, assessment)
+    _verify_frozen_cohort(
+        root / "inputs" / "subjects", _subject_hashes(manifest),
+        error=ReferenceTemplateRobustnessError,
+    )
     reports = publish_study_reports(
         root,
         json_name=TEMPLATE_ROBUSTNESS_REPORT_JSON,
@@ -937,6 +984,11 @@ class ReferenceTemplateRobustnessRunner(_ReferenceStudyRunner):
         if snapshot.status == "completed":
             return snapshot
         manifest = _verify_manifest(self.study_directory)
+        expected = _subject_hashes(manifest)
+        verify_inputs = partial(
+            _verify_frozen_cohort, self.study_directory / "inputs" / "subjects", expected,
+            error=ReferenceTemplateRobustnessError,
+        )
         # Older studies could freeze incompatible starts. Check every arm before
         # recording the first attempt, including arms already completed on resume.
         if not self._cancel_requested and any(run.status != "completed" for run in snapshot.runs):
@@ -953,6 +1005,8 @@ class ReferenceTemplateRobustnessRunner(_ReferenceStudyRunner):
             if state.status == "completed" or self._cancel_requested:
                 continue
             request = _launch_request(self.study_directory, manifest, state)
+            if request.resume_source is not None:
+                _verify_arm_cohort(request.resume_source, expected, request.expected_config_sha256)
             if self._cancel_requested:
                 break
             started = _append_event(
@@ -968,13 +1022,17 @@ class ReferenceTemplateRobustnessRunner(_ReferenceStudyRunner):
                 },
             )
             try:
-                result = self._run_controller(request, started, event_callback)
+                result = self._run_controller(
+                    request, started, event_callback, verify_inputs=verify_inputs,
+                )
                 if result is not None and result.completed:
+                    verify_inputs()
                     evidence = collect_reference_validation_run_evidence(
                         request.destination,
                         run_id=state.arm_id,
                         finalist_id=state.arm_id,
                         cohort_id="full-cohort",
+                        expected_subjects=expected,
                     )
                     terminal = _append_event(
                         self.study_directory,
@@ -1018,6 +1076,12 @@ class ReferenceTemplateRobustnessRunner(_ReferenceStudyRunner):
                         "error": str(error),
                     },
                 )
+                if isinstance(error, (ReferenceTemplateRobustnessError, StagedSubjectError)):
+                    if event_callback is not None:
+                        event_callback(terminal)
+                    if isinstance(error, StagedSubjectError):
+                        raise ReferenceTemplateRobustnessError(str(error)) from error
+                    raise
             if event_callback is not None:
                 event_callback(terminal)
         updated = load_reference_template_robustness_study(self.study_directory)
