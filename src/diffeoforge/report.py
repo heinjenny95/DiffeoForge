@@ -29,7 +29,6 @@ from diffeoforge.mesh_quality import (
     assess_triangle_mesh,
     enforce_mesh_quality,
 )
-from diffeoforge.reference_calibration import is_width_refinement_plan
 
 _REPORT_MARKER = '<meta name="generator" content="DiffeoForge preflight">'
 
@@ -459,6 +458,13 @@ def _quality_row(record: PreflightMeshQuality) -> str:
 
 def _list_html(values: list[str]) -> str:
     return "<ul>" + "".join(f"<li>{escape(str(value))}</li>" for value in values) + "</ul>"
+
+
+def is_width_refinement_plan(plan: Mapping | None) -> bool:
+    """Identify width screens in saved YAML without loading the numerical runtime."""
+    return bool(plan and plan.get("stages") and any(
+        item["candidate_id"] == "width-center" for item in plan["stages"][0]["candidates"]
+    ))
 
 
 def _parameter_provenance_html(config: Mapping[str, Any]) -> str:

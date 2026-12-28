@@ -1134,7 +1134,6 @@ class ReferenceTemplateRobustnessRunner(_ReferenceStudyRunner):
                 )
                 if result is not None and result.completed:
                     verify_inputs()
-                    _verify_staged_arm(request.destination, arm)
                     evidence = collect_reference_validation_run_evidence(
                         request.destination,
                         run_id=state.arm_id,
@@ -1142,6 +1141,9 @@ class ReferenceTemplateRobustnessRunner(_ReferenceStudyRunner):
                         cohort_id="full-cohort",
                         expected_subjects=expected,
                     )
+                    # Incomplete backend output follows the normal retry path.
+                    # Bind the actual start before recording any completed arm.
+                    _verify_staged_arm(request.destination, arm)
                     terminal = _append_event(
                         self.study_directory,
                         "run_completed",

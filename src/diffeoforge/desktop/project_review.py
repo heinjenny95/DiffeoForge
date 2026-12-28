@@ -19,10 +19,10 @@ from diffeoforge.desktop.reference_runtime_estimate import (
     estimate_reference_runtime,
 )
 from diffeoforge.desktop.worker_protocol import sha256_file
-from diffeoforge.reference_calibration import is_width_refinement_plan
 from diffeoforge.report import (
     collect_preflight,
     default_preflight_report_path,
+    is_width_refinement_plan,
     write_preflight_report,
 )
 

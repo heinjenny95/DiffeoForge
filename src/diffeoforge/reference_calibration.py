@@ -1864,13 +1864,6 @@ def propose_axis_separated_width_refinement(
     )
 
 
-def is_width_refinement_plan(plan: Mapping | None) -> bool:
-    """Identify a saved width screen, including older bundles without history."""
-    return bool(plan and plan.get("stages") and any(
-        item["candidate_id"] == "width-center" for item in plan["stages"][0]["candidates"]
-    ))
-
-
 def bind_axis_separated_width_refinement_plan(
     plan: ReferenceCalibrationPlan,
     proposal: AxisSeparatedWidthRefinementProposal,
