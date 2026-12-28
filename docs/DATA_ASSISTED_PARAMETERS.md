@@ -211,6 +211,14 @@ at the requested spacing and zero initial momenta. Reusing the learned grid
 would override the spacing under test, and full-cohort momentum rows need
 not correspond to the pilot subset.
 
+The pilot limit applies separately to each of the seven candidates.
+The optimizer keeps the configured convergence tolerance and can finish
+early. The parent atlas stopping rule stays with the full-cohort setup.
+Resuming a candidate from iteration 5 of 7 keeps the absolute limit at 7.
+Missing or outdated checkpoints and exhausted budgets block another fit.
+You can still inspect an older pilot whose effective stop rule conflicts
+with its declared limit. Prepare a new pilot to run or rank those settings.
+
 The pilot-subject heuristic covers geometric diversity only. It cannot infer
 biological strata that are absent from mesh coordinates. A manuscript study
 must therefore confirm representation of relevant groups and may replace or

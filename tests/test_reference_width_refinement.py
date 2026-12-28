@@ -5,16 +5,26 @@ import os
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from xml.etree import ElementTree
 
 import pytest
 import yaml
+from test_reference_calibration_study import _metrics
 from test_reference_validation import _calibrated_project
+from test_validation_iteration_budget import _interrupt
 
+import diffeoforge.reference_calibration_study as calibration
 import diffeoforge.reference_width_refinement as refinement
 from diffeoforge.config import ConfigurationError, load_config, validate_input_paths
 from diffeoforge.mesh import sha256_file
 from diffeoforge.mesh_check_progress import observe_mesh_checks
 from diffeoforge.reference_atlas_handoff import ZERO_METHOD, learned_seed
+from diffeoforge.reference_atlas_stop import (
+    ITERATION_TARGET,
+    MORPHOSPACE_STABILITY,
+    atlas_iteration_limit,
+    stop_policy,
+)
 from diffeoforge.reference_calibration_study import (
     STUDY_MANIFEST,
     ReferenceCalibrationStudyError,
@@ -23,6 +33,7 @@ from diffeoforge.reference_calibration_study import (
     _verify_manifest,
     load_reference_calibration_study,
 )
+from diffeoforge.reference_final_export_recovery import checkpoint_iteration
 from diffeoforge.reference_sensitivity_assessment import (
     SENSITIVITY_ASSESSMENT_JSON,
     ReferenceSensitivityAssessmentArtifact,
@@ -32,13 +43,21 @@ from diffeoforge.reference_validation_study import (
     create_reference_validation_study,
     load_reference_validation_study,
 )
+from diffeoforge.runs import (
+    RESUME_CHECKPOINT_PATH,
+    prepare_resume_run,
+    prepare_run,
+    verify_prepared_run,
+)
 
 
-def _boundary(tmp_path, monkeypatch, *, relative=True, learned=True, external=False):
+def _boundary(tmp_path, monkeypatch, *, relative=True, learned=True, external=False, policy=None):
     base = tmp_path / "München pilot"
     base.mkdir()
     original = _calibrated_project(base, learned_seed=bool(learned))
     config = load_config(original)
+    if policy:
+        config["project"]["atlas_stop"] = policy
     if external:
         controls = base / "external.txt"
         controls.write_text("0 1 2\n3 4 5\n")
@@ -83,6 +102,223 @@ def _boundary(tmp_path, monkeypatch, *, relative=True, learned=True, external=Fa
         lambda directory: ReferenceSensitivityAssessmentArtifact(directory, report),
     )
     return source, lab, sensitivity
+
+
+@pytest.mark.parametrize(
+    "policy",
+    [stop_policy(MORPHOSPACE_STABILITY, unlimited_iterations=True), stop_policy(ITERATION_TARGET)],
+)
+def test_bound_all_width_candidates_without_changing_parent_atlas(tmp_path, monkeypatch, policy):
+    source, lab, sensitivity = _boundary(tmp_path, monkeypatch, policy=policy)
+    before = sha256_file(source)
+    original = load_config(source)
+    assert original["optimization"]["max_iterations"] > 7
+    bundle = tmp_path / "width"
+    study = refinement.create_reference_width_refinement_study(
+        lab, sensitivity, bundle, pilot_max_iterations=7,
+    )
+    assert sha256_file(source) == before
+    seed = load_config(bundle / "seed/atlas-width-refinement.yaml")
+    assert seed["project"]["atlas_stop"] == policy
+    assert seed["optimization"] == original["optimization"]
+    tolerance = original["optimization"]["convergence_tolerance"]
+    assert len(study.candidates) == 7
+    for candidate in study.candidates:
+        config = load_config(candidate.config_path)
+        assert atlas_iteration_limit(config) == 7
+        assert "atlas_stop" not in config["project"]
+        assert config["optimization"]["convergence_tolerance"] == tolerance
+        run = prepare_run(candidate.config_path, run_id="bounded")
+        assert atlas_iteration_limit(verify_prepared_run(run)["effective_config"]) == 7
+        xml = ElementTree.parse(run / "engine" / "optimization_parameters.xml")
+        assert xml.findtext("max-iterations") == "7"
+        assert float(xml.findtext("convergence-tolerance")) == tolerance
+
+
+def test_width_resume_keeps_absolute_cap_and_refuses_exhausted_checkpoint(tmp_path, monkeypatch):
+    _, lab, sensitivity = _boundary(tmp_path, monkeypatch)
+    study = refinement.create_reference_width_refinement_study(
+        lab, sensitivity, tmp_path / "width", pilot_max_iterations=7,
+    )
+    root = study.study_directory
+    candidate = study.candidates[0]
+    requests = []
+
+    class Interrupted:
+        def __init__(self, request):
+            requests.append(request)
+
+        def run(self, *, event_callback=None):
+            request = requests[-1]
+            if len(requests) == 2:
+                return SimpleNamespace(completed=False, outcome="stopped_before_prepare")
+            if request.resume_source:
+                run = prepare_resume_run(request.resume_source, run_id=request.run_id)
+                assert checkpoint_iteration(run / RESUME_CHECKPOINT_PATH) == 5
+            else:
+                run = prepare_run(request.config_path, run_id=request.run_id)
+            assert run == request.destination
+            assert atlas_iteration_limit(verify_prepared_run(run)["effective_config"]) == 7
+            xml = ElementTree.parse(run / "engine" / "optimization_parameters.xml")
+            assert xml.findtext("max-iterations") == "7"
+            _interrupt(run, 5 if len(requests) == 1 else 7)
+            return SimpleNamespace(completed=False)
+
+    def run_candidate():
+        return calibration.ReferenceCalibrationStudyRunner(
+            root, controller_factory=Interrupted,
+        ).run_current_stage(candidate_ids={candidate.candidate_id}).candidates[0]
+
+    assert run_candidate().status == "interrupted"
+    assert run_candidate().status == "interrupted"
+    # Cancelling before the second preparation cannot erase the original budget.
+    original = requests[0].destination
+    moved = original.rename(original.with_name("missing"))
+    journal = (root / calibration.STUDY_EVENTS).read_bytes()
+    with pytest.raises(ReferenceCalibrationStudyError, match="missing"):
+        run_candidate()
+    assert (root / calibration.STUDY_EVENTS).read_bytes() == journal
+    moved.rename(original)
+    assert run_candidate().status == "interrupted"
+    assert all(r.resume_source == original and r.additional_iterations == 0 for r in requests[1:])
+    with pytest.raises(ReferenceCalibrationStudyError, match="exhausted"):
+        run_candidate()
+    assert len(requests) == 3
+
+
+def test_width_requires_a_frozen_positive_limit_and_resumable_checkpoint(tmp_path, monkeypatch):
+    _, lab, sensitivity = _boundary(tmp_path, monkeypatch)
+    study = refinement.create_reference_width_refinement_study(
+        lab, sensitivity, tmp_path / "width", pilot_max_iterations=7,
+    )
+    root = study.study_directory
+    manifest = _verify_manifest(root)
+    candidate = study.candidates[0]
+    for limit in (None, -1, 0, True, 8, "7", [7]):
+        edited = dict(manifest, pilot_max_iterations=limit)
+        if limit is None:
+            del edited["pilot_max_iterations"]
+        with pytest.raises(ReferenceCalibrationStudyError, match="iteration budget"):
+            calibration._launch_request(root, edited, candidate)
+    request = calibration._launch_request(root, manifest, candidate)
+    run = prepare_run(request.config_path, run_id=request.run_id)
+    _interrupt(run, None)
+    interrupted = replace(candidate, attempts=1, status="interrupted", run_directory=run)
+    with pytest.raises(ReferenceCalibrationStudyError, match="checkpoint"):
+        calibration._launch_request(root, manifest, interrupted)
+
+    # A reset native counter on a later interruption cannot earn more work.
+    candidate = study.candidates[1]
+    request = calibration._launch_request(root, manifest, candidate)
+    run = prepare_run(request.config_path, run_id=request.run_id)
+    _interrupt(run, 5)
+    interrupted = replace(candidate, attempts=1, status="interrupted", run_directory=run)
+    resume = calibration._launch_request(root, manifest, interrupted)
+    successor = prepare_resume_run(resume.resume_source, run_id=resume.run_id)
+    _interrupt(successor, 3)
+    with pytest.raises(ReferenceCalibrationStudyError, match="predates"):
+        calibration._launch_request(
+            root, manifest, replace(interrupted, attempts=2, run_directory=successor),
+        )
+
+
+def test_legacy_width_rule_cannot_launch_or_be_assessed(tmp_path, monkeypatch):
+    _, lab, sensitivity = _boundary(tmp_path, monkeypatch, policy=stop_policy(ITERATION_TARGET))
+    bundle = tmp_path / "width"
+    refinement.create_reference_width_refinement_study(lab, sensitivity, bundle)
+    # Recreate an older study with genuine hashes and the inherited stop rule.
+    generate = calibration._candidate_configuration
+
+    def inherit_stop(source, **options):
+        config = generate(source, **options)
+        config["project"]["atlas_stop"] = source["project"]["atlas_stop"]
+        return config
+
+    monkeypatch.setattr(calibration, "_candidate_configuration", inherit_stop)
+    with pytest.raises(ConfigurationError, match="stop rule"):
+        refinement.create_reference_width_refinement_study(lab, sensitivity, tmp_path / "bad")
+    assert not (tmp_path / "bad").exists()
+    root = tmp_path / "legacy"
+    legacy = calibration.create_reference_calibration_study(
+        bundle / "seed/pilot/atlas.yaml", root, pilot_max_iterations=7,
+    )
+    assert "portable_inputs" not in _verify_manifest(root)
+    with pytest.raises(ReferenceCalibrationStudyError, match="stop rule"):
+        calibration.ReferenceCalibrationStudyRunner(
+            root, controller_factory=lambda _: pytest.fail("unbounded launch"),
+        ).run_current_stage()
+    with pytest.raises(ReferenceCalibrationStudyError, match="stop rule"):
+        calibration.assess_reference_calibration_snapshot(replace(legacy, status="awaiting_review"))
+    assert load_reference_calibration_study(root).event_count == legacy.event_count
+
+
+def test_width_accepts_early_convergence_and_checks_completed_effort(tmp_path, monkeypatch):
+    _, lab, sensitivity = _boundary(tmp_path, monkeypatch)
+    study = refinement.create_reference_width_refinement_study(
+        lab, sensitivity, tmp_path / "width", pilot_max_iterations=7,
+    )
+    root = study.study_directory
+
+    class SyntheticController:
+        def __init__(self, request):
+            self.request = request
+
+        def run(self, *, event_callback=None):
+            request = self.request
+            if request.resume_source:
+                prepare_resume_run(request.resume_source, run_id=request.run_id)
+            else:
+                prepare_run(request.config_path, run_id=request.run_id)
+                if request.config_path == study.candidates[0].config_path:
+                    _interrupt(request.destination, 5)
+                    return SimpleNamespace(completed=False)
+            return SimpleNamespace(completed=True)
+
+    def metrics(run):
+        resumed = (run / RESUME_CHECKPOINT_PATH).exists()
+        return replace(
+            _metrics(run / "atlas.vtk"), maximum_iterations=7,
+            converged=not resumed, final_iteration=7 if resumed else 4,
+            optimizer_stop_signal="maximum_iterations" if resumed else "tolerance_threshold",
+        )
+
+    monkeypatch.setattr(calibration, "collect_reference_calibration_run_metrics", metrics)
+    for _ in range(2):
+        snapshot = calibration.ReferenceCalibrationStudyRunner(
+            root, controller_factory=SyntheticController,
+        ).run_current_stage()
+    assert all(c.status == "completed" for c in snapshot.candidates)
+    first, second = snapshot.candidates[:2]
+    assert first.attempts == 2 and first.metrics["final_iteration"] == 7
+    assert "pilot_continuation" not in first.metrics
+    assert second.metrics["final_iteration"] == 4
+    assessment = calibration.assess_reference_calibration_snapshot(snapshot)
+    assert not assessment.candidates[0].eligible
+    assert all(c.eligible for c in assessment.candidates[1:])
+    for key, value in (
+        ("maximum_iterations", None), ("maximum_iterations", 8),
+        ("final_iteration", -1), ("final_iteration", 4), ("final_iteration", 8),
+    ):
+        invalid = replace(first, metrics={**first.metrics, key: value})
+        with pytest.raises(ReferenceCalibrationStudyError, match="iteration budget"):
+            calibration.assess_reference_calibration_snapshot(
+                replace(snapshot, candidates=(invalid, *snapshot.candidates[1:]))
+            )
+    # A matching numerical limit cannot conceal a different effective stop.
+    path = first.run_directory / "manifest.json"
+    manifest = json.loads(path.read_bytes())
+    for policy in (stop_policy(ITERATION_TARGET), None):
+        manifest["effective_config"]["project"]["atlas_stop"] = policy
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        path.with_suffix(".sha256").write_text(sha256_file(path), encoding="ascii")
+        with pytest.raises(ReferenceCalibrationStudyError, match="stop rule"):
+            calibration.assess_reference_calibration_snapshot(snapshot)
+        runner = calibration.ReferenceCalibrationStudyRunner(
+            root, controller_factory=lambda _: pytest.fail("review restarted a completed fit")
+        )
+        for reopen in (runner.run_current_stage, runner.run_complete_automatic_pilot):
+            with pytest.raises(ReferenceCalibrationStudyError, match="stop rule"):
+                reopen()
 
 
 @pytest.mark.parametrize("damage", ["changed", "deleted"])

@@ -30,6 +30,7 @@ from diffeoforge.reference_sensitivity_assessment import (
     SENSITIVITY_ASSESSMENT_JSON,
     verify_reference_sensitivity_assessment,
 )
+from diffeoforge.reference_study_budget import verify_study_iteration_budget
 from diffeoforge.reference_validation_study import (
     VALIDATION_EVENTS,
     VALIDATION_MANIFEST,
@@ -360,7 +361,9 @@ def create_reference_width_refinement_study(
             portable_inputs=files,
         )
         for candidate in snapshot.candidates:
-            validate_input_paths(load_config(candidate.config_path), candidate.config_path)
+            config = load_config(candidate.config_path)
+            verify_study_iteration_budget(config, pilot_max_iterations)
+            validate_input_paths(config, candidate.config_path)
         manifest = {
             "version": WIDTH_REFINEMENT_VERSION,
             "status": "planned_not_executed",

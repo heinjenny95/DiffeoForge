@@ -59,6 +59,12 @@ from diffeoforge.reference_calibration_metrics import (
     collect_reference_calibration_run_metrics,
 )
 from diffeoforge.reference_runtime import launcher_identity
+from diffeoforge.reference_study_budget import (
+    set_study_iteration_budget,
+    study_launch_request,
+    verify_study_iteration_budget,
+    verify_study_iteration_evidence,
+)
 
 STUDY_VERSION = "0.1"
 EVENT_VERSION = "0.1"
@@ -639,7 +645,7 @@ def _candidate_configuration(
     ).replace("\\", "/")
     config["input"]["subject_pattern"] = "*.vtk"
     config["output"]["directory"] = "./runs"
-    config["optimization"]["max_iterations"] = pilot_max_iterations
+    set_study_iteration_budget(config, pilot_max_iterations)
     parameter_targets = {
         "attachment_kernel_width": ("attachment", "kernel_width"),
         "deformation_kernel_width": ("deformation", "kernel_width"),
@@ -2684,6 +2690,36 @@ def _mesh_filters_ready(runner) -> bool:
     return not runner._cancel_requested
 
 
+def _width_candidate(candidate: CalibrationStudyCandidateState) -> bool:
+    # The seven IDs are frozen in the plan, including for studies predating portable_inputs.
+    return candidate.candidate_id.startswith("width-")
+
+
+def _verify_width_budgets(
+    snapshot: ReferenceCalibrationStudySnapshot,
+    manifest: Mapping[str, Any] | None = None,
+) -> None:
+    """Keep earlier studies readable but never run or rank an unbounded refinement."""
+    candidates = [c for c in snapshot.candidates if _width_candidate(c)]
+    if not candidates:
+        return
+    if manifest is None:
+        manifest = _verify_manifest(snapshot.study_directory)
+    maximum = manifest.get("pilot_max_iterations")
+    try:
+        for candidate in candidates:
+            verify_study_iteration_budget(load_config(candidate.config_path), maximum)
+            if candidate.status == "completed":
+                verify_study_iteration_evidence(
+                    calibration_candidate_run_directory(candidate),
+                    candidate.config_path, maximum, candidate.metrics or {},
+                )
+    except (OSError, ValueError, IndexError, KeyError, TypeError, AttributeError) as error:
+        raise ReferenceCalibrationStudyError(
+            f"Cannot verify the width refinement iteration budget: {error}"
+        ) from error
+
+
 def _launch_request(
     root: Path,
     manifest: Mapping[str, Any],
@@ -2698,6 +2734,37 @@ def _launch_request(
     failure = for_candidate(candidate)
     if failure:
         raise ReferenceCalibrationStudyError(failure["message"])
+    if _width_candidate(candidate):
+        events = _load_events(root)
+        prepared = _prepared_candidates(root, events, "attachment")
+        # A later prelaunch cancellation can have no directory of its own. Never
+        # mistake a missing earlier execution for another unused preparation.
+        for event in events:
+            if (event["event"] not in {"candidate_interrupted", "candidate_failed"}
+                    or event.get("stage_id") != "attachment"
+                    or event.get("candidate_id") != candidate.candidate_id
+                    or event.get("run_directory") is None
+                    or event.get("phase") == "qualification"):
+                continue
+            attempt = event.get("attempt")
+            run = _safe_study_path(root, event["run_directory"])
+            if (type(attempt) is not int or not 1 <= attempt <= candidate.attempts
+                    or run != candidate.config_path.parent / "runs" / f"pilot-attempt-{attempt:02d}"
+                    or not (run / "events.jsonl").is_file()):
+                raise ReferenceCalibrationStudyError(
+                    "Earlier width pilot execution evidence is missing or misplaced."
+                )
+        return study_launch_request(
+            request_id=f"calibration-{uuid4().hex}",
+            config_path=candidate.config_path,
+            expected_config_sha256=prepared[candidate.candidate_id]["config_sha256"],
+            manifest=manifest,
+            attempts=candidate.attempts,
+            previous_run=candidate.run_directory,
+            orphaned=candidate.status == "orphaned",
+            error_type=ReferenceCalibrationStudyError,
+            pilot=True,
+        )
     attempt = candidate.attempts + 1
     continuation = _checkpoint_continuation(root, candidate.candidate_id)
     if continuation:
@@ -2844,11 +2911,12 @@ class ReferenceCalibrationStudyRunner:
                 raise ReferenceCalibrationStudyError("The saved adaptive check request is stale")
         if snapshot.status == "completed":
             raise ReferenceCalibrationStudyError("Calibration study is already complete")
+        manifest = _verify_manifest(self.study_directory)
+        _verify_width_budgets(snapshot, manifest)
         if snapshot.status == "awaiting_review" and all(
             candidate.status == "completed" for candidate in snapshot.candidates
         ):
             return snapshot
-        manifest = _verify_manifest(self.study_directory)
         assert snapshot.current_stage is not None
         if manifest.get("control_density"):
             from diffeoforge.reference_control_density import validate_dispatch
@@ -3010,7 +3078,12 @@ class ReferenceCalibrationStudyRunner:
                     from diffeoforge.pilot_multiscale_study import annotate_effort
 
                     annotate_effort(measured, manifest)
-                    if native_continuation:
+                    if _width_candidate(candidate):
+                        verify_study_iteration_evidence(
+                            request.destination, candidate.config_path,
+                            manifest.get("pilot_max_iterations"), measured,
+                        )
+                    elif native_continuation:
                         record = continuation_record or _checkpoint_continuation(
                             self.study_directory, candidate.candidate_id)
                         measured["pilot_continuation"] = {
@@ -3082,8 +3155,10 @@ class ReferenceCalibrationStudyRunner:
                             "stage_id": snapshot.current_stage.stage_id,
                             "candidate_id": candidate.candidate_id,
                             "attempt": candidate.attempts + 1,
-                            "run_directory": _relative_path(
-                                self.study_directory, request.destination
+                            "run_directory": (
+                                None if _width_candidate(candidate)
+                                and getattr(result, "outcome", None) == "stopped_before_prepare"
+                                else _relative_path(self.study_directory, request.destination)
                             ),
                             "error": (
                                 "Candidate execution was cancelled. Starting the stage "
@@ -3214,6 +3289,8 @@ class ReferenceCalibrationStudyRunner:
             return snapshot
         if snapshot.status != "awaiting_review":
             snapshot = self.run_current_stage(event_callback=event_callback)
+        else:
+            _verify_width_budgets(snapshot)
         if snapshot.status == "awaiting_review" and event_callback is not None:
             event_callback(
                 {
@@ -3289,6 +3366,7 @@ def _stage_evidence(
     *,
     integration_comparisons: bool = True,
 ) -> tuple[CalibrationCandidateEvidence, ...]:
+    _verify_width_budgets(snapshot)
     # A preview can veto a fit, but cannot undo a saved rejection. Selection
     # below requires the user to reconcile disagreements before advancing.
     reviews = dict(snapshot.visual_reviews)
