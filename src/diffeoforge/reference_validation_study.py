@@ -1192,7 +1192,10 @@ def load_reference_validation_study(
                 attempts=len(starts),
                 evidence=evidence,
                 error=error,
-                backend_status=backend_status(run_directory, verified=evidence is not None),
+                backend_status=backend_status(
+                    run_directory, verified=evidence is not None,
+                    error_type=ReferenceValidationStudyError,
+                ),
                 terminal_event=latest_terminal["event"] if latest_terminal else None,
             )
         )
@@ -1500,17 +1503,11 @@ class ReferenceValidationStudyRunner(_ReferenceStudyRunner):
         for state in snapshot.runs:
             if state.status == "completed" or self._cancel_requested:
                 continue
-            if state.status in {"failed", "orphaned"} and state.run_directory is not None:
-                result_path = state.run_directory / "result.json"
-                if result_path.is_file():
-                    result = json.loads(result_path.read_text(encoding="utf-8"))
-                    if result.get("status") == "completed" and result.get("return_code") == 0:
-                        recovery_required.append(state.run_id)
-                        if event_callback is not None:
-                            event_callback({
-                                "event": "evidence_recovery_required", "run_id": state.run_id,
-                            })
-                        continue
+            if state.backend_status == "completed":
+                recovery_required.append(state.run_id)
+                if event_callback is not None:
+                    event_callback({"event": "evidence_recovery_required", "run_id": state.run_id})
+                continue
             request = _launch_request(self.study_directory, manifest, state)
             if self._cancel_requested:
                 break
@@ -1534,6 +1531,10 @@ class ReferenceValidationStudyRunner(_ReferenceStudyRunner):
                     verify_inputs=partial(_verify_frozen_cohort, directory, expected),
                 )
                 if result is not None and result.completed:
+                    backend_status(
+                        request.destination, verified=True,
+                        error_type=ReferenceValidationStudyError,
+                    )
                     if event_callback is not None:
                         event_callback({"event": "backend_completed", "run_id": state.run_id})
                     _verify_frozen_cohort(directory, expected)

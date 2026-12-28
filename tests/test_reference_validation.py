@@ -536,6 +536,9 @@ class _CompletedController:
 
     def run(self, *, event_callback=None):
         self.request.destination.mkdir(parents=True)
+        (self.request.destination / "result.json").write_text(
+            '{"status":"completed","return_code":0}', encoding="utf-8",
+        )
         return SimpleNamespace(completed=True)
 
 
@@ -716,7 +719,7 @@ def test_width_refinement_extension_reuses_parent_and_runs_only_new_finalist(
     ).run_all()
     for run in parent.runs:
         assert run.run_directory is not None
-        for name in ("manifest.json", "result.json", "output-inventory.json"):
+        for name in ("manifest.json", "output-inventory.json"):
             (run.run_directory / name).write_text("{}\n", encoding="utf-8")
     parent_run_count = len(parent.runs)
     collected_run_ids.clear()
@@ -806,7 +809,6 @@ def _completed_parent_validation(
     for run in completed.runs:
         if run.cohort_id != "training-confirmation" or run.run_directory is None:
             continue
-        (run.run_directory / "result.json").write_text("{}\n", encoding="utf-8")
         (run.run_directory / "output-inventory.json").write_text("{}\n", encoding="utf-8")
         model_directory = run.run_directory / "trained-model"
         model_directory.mkdir()

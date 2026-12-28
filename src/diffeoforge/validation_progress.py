@@ -1,8 +1,9 @@
-"""Display-only Validation Lab accounting; never confers scientific acceptance."""
+"""Validation Lab backend receipts and progress never confer scientific acceptance."""
 
 from __future__ import annotations
 
-import json
+import re
+import stat
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -10,20 +11,93 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from diffeoforge.runs import _read_events, _validate_resume_schema, terminal_convergence_hashes
+from diffeoforge.strict_json import load_strict_json_object
 
-def backend_status(run_directory: Path | None, *, verified: bool) -> str:
-    """A local backend receipt is an observation, not verified analysis evidence."""
-    if verified:
-        return "completed"
+_TERMINAL_STATES = ("completed", "failed", "interrupted")
+
+
+def _validate_native_receipt(run: Path, result: Mapping[str, Any]) -> None:
+    """Check the structure shared by original and resumed native results."""
+    outputs = result.get("outputs")
+    duration = result.get("duration_seconds")
+    if (
+        result.get("run_id") != run.name
+        or result.get("result_version") not in ("0.1", "0.2")
+        or "execution_error" not in result
+        or not isinstance(result.get("started_at"), str)
+        or not isinstance(result.get("ended_at"), str)
+        or "duration_seconds" not in result
+        or (duration is not None and (type(duration) not in (int, float) or duration < 0))
+        or type(result.get("convergence_rows")) is not int or result["convergence_rows"] < 0
+        or not isinstance(outputs, dict)
+        or outputs.get("inventory_path") != "output-inventory.json"
+        or not isinstance(outputs.get("inventory_sha256"), str)
+        or not re.fullmatch("[0-9a-f]{64}", outputs["inventory_sha256"])
+        or any(type(outputs.get(k)) is not int or outputs[k] < 0
+               for k in ("file_count", "total_bytes"))
+    ):
+        raise ValueError("Incomplete backend result or wrong attempt.")
+    terminal_convergence_hashes(result)
+    if "resume" in result:
+        _validate_resume_schema(result["resume"])
+
+
+def _receipt_status(run: Path, *, verified: bool) -> str:
+    """Only an unstarted or unfinished backend may have no receipt."""
+    journal = run / "events.jsonl"
+    try:
+        journal.stat()
+    except FileNotFoundError:
+        lifecycle = None
+    else:
+        lifecycle = _read_events(journal)[-1]["event"]
+
+    path = run / "result.json"
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        if verified or lifecycle in _TERMINAL_STATES:
+            raise ValueError("The terminal backend receipt is missing.") from None
+        return "unknown"
+    if not stat.S_ISREG(mode):
+        raise ValueError("Expected a regular file.")
+    result = load_strict_json_object(path.read_bytes(), path, label="Backend result")
+    status = result.get("status")
+    code = result.get("return_code")
+    error = result.get("execution_error")
+    if (
+        status not in _TERMINAL_STATES
+        or "return_code" not in result
+        or (code is not None and type(code) is not int)
+        or (error is not None and not isinstance(error, str))
+        or (status == "completed" and (code != 0 or error is not None))
+        or (status == "failed" and code in (None, 0) and not error)
+        or (verified and (status != "completed" or lifecycle not in (None, "completed")))
+        or (lifecycle in _TERMINAL_STATES and lifecycle != status)
+    ):
+        raise ValueError("Missing or inconsistent backend status, return code or error.")
+    # A standalone status receipt can prevent a duplicate launch. Native
+    # attempts also identify their run and carry versioned result evidence.
+    if lifecycle is not None or "result_version" in result:
+        _validate_native_receipt(run, result)
+    return status
+
+
+def backend_status(
+    run_directory: Path | None, *, verified: bool, error_type: type[ValueError] | None = None,
+) -> str:
+    """Allow an unknown display state, but fail closed when opening a study."""
     if run_directory is None:
         return "unknown"
     try:
-        result = json.loads((run_directory / "result.json").read_text(encoding="utf-8"))
-        if result.get("status") == "completed" and result.get("return_code") == 0:
-            return "completed"
-        return "failed" if result.get("status") == "failed" else "unknown"
-    except (OSError, ValueError, AttributeError):
-        return "unknown"
+        return _receipt_status(run_directory, verified=verified)
+    except (OSError, ValueError, RecursionError) as error:
+        if error_type is None:
+            return "unknown"
+        raise error_type(
+            f"Cannot verify {run_directory / 'result.json'}. {error}"
+        ) from error
 
 
 def ledger_start(events: Sequence[Mapping[str, Any]]) -> str | None:

@@ -780,9 +780,11 @@ def _verify_completed_run(
             or set(evidence["subject_residual_p95"]) != expected.keys()
             or run.resolve() != run
             or not run.is_dir()
-            or (hashes is not None and _run_core_artifact_hashes(run) != hashes)
         ):
-            raise ValueError("Completion or core artifacts differ from the frozen run")
+            raise ValueError("Completion differs from the frozen run")
+        backend_status(run, verified=True, error_type=ReferenceHoldoutStudyError)
+        if hashes is not None and _run_core_artifact_hashes(run) != hashes:
+            raise ValueError("Core artifacts differ from the frozen run")
         report = collect_run_report(run)
         source = report.manifest["source_config"]
         (_, atlas), = _inventory_vtk(report, _ESTIMATED_TEMPLATE_MARKER)
@@ -884,7 +886,9 @@ def load_reference_holdout_study(
                 attempts=len(starts),
                 evidence=evidence,
                 error=error,
-                backend_status=backend_status(run_directory, verified=evidence is not None),
+                backend_status="completed" if evidence is not None else backend_status(
+                    run_directory, verified=False, error_type=ReferenceHoldoutStudyError,
+                ),
                 terminal_event=latest["event"] if latest else None,
             )
         )
@@ -1133,6 +1137,9 @@ class ReferenceHoldoutStudyRunner(_ReferenceStudyRunner):
                     ),
                 )
                 if result is not None and result.completed:
+                    backend_status(
+                        request.destination, verified=True, error_type=ReferenceHoldoutStudyError,
+                    )
                     if event_callback is not None:
                         event_callback({"event": "backend_completed", "run_id": state.run_id})
                     _verify_frozen_cohort(directory, expected, error=ReferenceHoldoutStudyError)

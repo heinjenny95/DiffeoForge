@@ -6,7 +6,11 @@ import threading
 from types import SimpleNamespace
 
 import pytest
-from test_reference_validation import _calibrated_project, _completed_parent_validation
+from test_reference_validation import (
+    _calibrated_project,
+    _completed_parent_validation,
+    _CompletedController,
+)
 from test_runs import abandon_prepared_run
 from test_scientific_provenance import _SyntheticController
 from test_study_orphan_recovery import _SyntheticBackend
@@ -125,8 +129,7 @@ def test_cancel_between_runs_keeps_finished_evidence(study, monkeypatch):
                 return _SyntheticBackend(self.request).run(**kwargs)
             if study.module is templates:
                 return _SyntheticController(self.request).run(**kwargs)
-            self.request.destination.mkdir(parents=True)
-            return SimpleNamespace(completed=True)
+            return _CompletedController(self.request).run(**kwargs)
 
         def request_cancel(self):
             pytest.fail("Completed controllers must be detached")
