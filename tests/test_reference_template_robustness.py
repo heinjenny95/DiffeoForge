@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import yaml
+from test_scientific_provenance import _SyntheticController
 
+from diffeoforge import reference_template_robustness as robustness
 from diffeoforge.cli import main
+from diffeoforge.mesh import read_vtk_polydata, sha256_file, write_vtk_polydata
 from diffeoforge.reference_template_robustness import (
     ReferenceTemplateRobustnessError,
     ReferenceTemplateRobustnessRunner,
@@ -17,6 +21,98 @@ from diffeoforge.reference_template_robustness import (
 
 ROOT = Path(__file__).parents[1]
 CONFIG = ROOT / "examples" / "minimal-atlas.yaml"
+
+
+def _project_with_different_topology(tmp_path: Path, change: str) -> Path:
+    config = shutil.copyfile(CONFIG, tmp_path / CONFIG.name)
+    meshes = tmp_path / "synthetic" / "meshes"
+    meshes.mkdir(parents=True)
+    source = CONFIG.parent / "synthetic" / "meshes"
+    for name in ("template.vtk", "subject-01.vtk", "subject-02.vtk"):
+        shutil.copyfile(source / name, meshes / name)
+    mesh = read_vtk_polydata(source / "subject-03.vtk")
+    points, faces = mesh.vertices, mesh.triangles
+    if change == "vertex count":
+        points += ((0.0, 0.0, 0.0),)
+    elif change == "triangle count":
+        faces = faces[:-1]
+    elif change == "connectivity":
+        faces = ((1, *faces[0][1:]), *faces[1:])
+    elif change == "winding":
+        faces = (faces[0][::-1], *faces[1:])
+    elif change == "order":
+        faces = faces[::-1]
+    else:
+        raise AssertionError(change)
+    write_vtk_polydata(meshes / "subject-03.vtk", points, faces)
+    return config
+
+
+@pytest.mark.parametrize(
+    "change", ["vertex count", "triangle count", "connectivity", "winding", "order"]
+)
+def test_incompatible_selected_start_is_rejected_before_freezing(tmp_path, change):
+    config = _project_with_different_topology(tmp_path, change)
+    root = tmp_path / "study"
+    with pytest.raises(ReferenceTemplateRobustnessError, match="ordered topology") as exc:
+        create_reference_template_robustness_study(config, root, start_count=4)
+    assert "subject-03.vtk" in str(exc.value)
+    assert "template.vtk" in str(exc.value)
+    assert not root.exists()
+
+
+@pytest.mark.parametrize("resume", [False, True], ids=["unstarted", "partial"])
+def test_legacy_incompatible_last_arm_blocks_dispatch_and_preserves_history(
+    tmp_path, monkeypatch, resume,
+):
+    config = _project_with_different_topology(tmp_path, "order")
+    root = tmp_path / "study"
+    # Emulate the former freeze contract while retaining every real digest and ledger entry.
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            robustness, "_validate_starting_topologies",
+            lambda paths: tuple(sha256_file(path) for path in paths), raising=False,
+        )
+        snapshot = create_reference_template_robustness_study(config, root, start_count=4)
+        if resume:
+            runner = ReferenceTemplateRobustnessRunner(
+                root, controller_factory=_SyntheticController,
+            )
+
+            def stop_after_baseline(event):
+                if event["event"] == "run_completed":
+                    runner.request_cancel()
+
+            snapshot = runner.run_all(event_callback=stop_after_baseline)
+            assert snapshot.completed_run_count == 1
+    ledger = root / robustness.TEMPLATE_ROBUSTNESS_EVENTS
+    before = ledger.read_bytes()
+
+    def forbidden(request):
+        pytest.fail("No controller should be created for an incompatible study")
+
+    with pytest.raises(ReferenceTemplateRobustnessError, match="ordered topology"):
+        ReferenceTemplateRobustnessRunner(root, controller_factory=forbidden).run_all()
+    assert ledger.read_bytes() == before
+    assert load_reference_template_robustness_study(root) == snapshot
+
+
+def test_matching_starts_with_different_coordinates_and_unrelated_mesh_reach_report(tmp_path):
+    config = _project_with_different_topology(tmp_path, "order")
+    root = tmp_path / "study"
+    # The third subject remains a target but is outside the two maximin starts.
+    create_reference_template_robustness_study(config, root, start_count=3)
+    frozen = json.loads((root / robustness.TEMPLATE_ROBUSTNESS_MANIFEST).read_text("utf-8"))
+    assert len(frozen["subjects"]) == 3
+    assert all(arm["source_template_filename"] != "subject-03.vtk" for arm in frozen["arms"])
+    starts = [read_vtk_polydata(root / arm["template_copy"]) for arm in frozen["arms"]]
+    assert len({mesh.vertices for mesh in starts}) == 3
+    completed = ReferenceTemplateRobustnessRunner(
+        root, controller_factory=_SyntheticController,
+    ).run_all()
+    assert completed.status == "completed", [run.error for run in completed.runs]
+    assert len(completed.assessment["pairwise_comparisons"]) == 3
+    assert load_reference_template_robustness_study(root) == completed
 
 
 def test_template_robustness_study_freezes_three_distinct_starts_without_running(
