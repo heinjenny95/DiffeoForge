@@ -1,5 +1,6 @@
 """Adaptive response and responsive selectors; no native optimization is executed."""
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -7,6 +8,10 @@ import pytest
 from diffeoforge import guided_search, guided_strategy
 from diffeoforge import reference_guided_pilot as guided
 from diffeoforge.guided_progress import next_hypothesis
+
+# Lazy imports in the form workflow can retain a patched config reader.
+# Use a validated non-regional field for both optimization proposals.
+GLOBAL_FIELD = Path(__file__).resolve().parents[1] / "examples" / "minimal-atlas.yaml"
 
 
 def model(monkeypatch, *, cases=(), outcome=None, goal="detail", capped=False):
@@ -99,10 +104,7 @@ def test_approved_starting_fit_can_have_previews_without_granting_new_approval(m
 def test_capped_new_field_keeps_old_comparison_and_cannot_loop_unchanged(monkeypatch):
     snapshot, data, reference = model(monkeypatch, outcome="same", goal="density", capped=True)
     snapshot.plan.pilot_subject_count = 1
-    # This unit fixture represents an ordinary singleton field. Production
-    # candidates always carry a config path, including the regional-chain guard.
-    data['current'].config_path = 'synthetic-global-field.yaml'
-    monkeypatch.setattr('diffeoforge.config.load_config', lambda _: {})
+    data["current"].config_path = GLOBAL_FIELD
     row = guided_search.propose(snapshot, "fit", "detail", data)
     assert row["goal"] == "optimize" and row["optimization_iterations"] == 240
     assert row["anchor"] == reference
@@ -119,10 +121,9 @@ def test_capped_new_field_keeps_old_comparison_and_cannot_loop_unchanged(monkeyp
 def test_difficult_fit_recommends_more_iterations_only_for_supported_seed(monkeypatch, evidence):
     snapshot, data, reference = model(monkeypatch, outcome="same", goal="density", capped=True)
     snapshot.plan.pilot_subject_count = 1
-    data["current"].config_path = "synthetic-global-field.yaml"
+    data["current"].config_path = GLOBAL_FIELD
     data["capacity_context"] = {"disparity": "extreme", "bounds": (0, 1, 0, 1, 0, 1)}
     data["regions"] = [dict(radius=.4, symptom="detail")]
-    monkeypatch.setattr("diffeoforge.config.load_config", lambda _: {})
     if evidence != "missing":
         fit = data["current_reference"]
         if evidence == "another-fit":
