@@ -5,6 +5,7 @@ import json
 import queue
 import shutil
 import threading
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -148,6 +149,10 @@ def test_reference_execution_worker_runs_full_lifecycle_and_emits_eta_progress(
     if mode is not None:
         from diffeoforge.reference_atlas_stop import stop_policy
 
+        request = replace(
+            request, run_id="desktop-ref-example",
+            destination=request.destination.with_name("desktop-ref-example"),
+        )
         config = load_config(request.config_path)
         config["project"]["atlas_stop"] = stop_policy(
             mode, unlimited_iterations=unlimited_iterations
@@ -167,7 +172,8 @@ def test_reference_execution_worker_runs_full_lifecycle_and_emits_eta_progress(
         ),
     )
 
-    def prepare(_config, *, run_id, preflight):
+    def prepare(_config, *, run_id, preflight, desktop_preview):
+        assert desktop_preview is (mode is not None)
         assert run_id == request.run_id
         assert preflight is not None
         request.destination.mkdir(parents=True)
@@ -216,6 +222,7 @@ def test_reference_execution_worker_runs_full_lifecycle_and_emits_eta_progress(
             "Started estimator: GradientAscent",
             "output/reference_info.log",
         )
+        activity_callback(6.0, "DiffeoForge initialization: specimen 2 of 5", "process output")
         for offset in range(4):
             iteration = first_iteration + offset
             line_callback(f"---------------- Iteration: {iteration} ----------------\n")
@@ -264,6 +271,7 @@ def test_reference_execution_worker_runs_full_lifecycle_and_emits_eta_progress(
         "phase",
         "resources",
         "activity",
+        "activity",
         "progress",
         "progress",
         "progress",
@@ -275,9 +283,10 @@ def test_reference_execution_worker_runs_full_lifecycle_and_emits_eta_progress(
         "terminal",
     )
     progress = tuple(event for event in events if event.kind == "progress")
-    first_activity, export_activity = (
+    first_activity, individual, export_activity = (
         event for event in events if event.kind == "activity"
     )
+    assert individual.payload["latest_message"] == "DiffeoForge initialization: specimen 2 of 5"
     assert first_activity.payload["resources"]["process_tree"]["rss_bytes"] == 1024
     assert export_activity.payload["state"] == "exporting"
     assert export_activity.payload["last_iteration"] == final_iteration
@@ -600,7 +609,8 @@ def test_reference_worker_reuses_desktop_cached_preflight(tmp_path, monkeypatch)
     def forbid(*_args):
         raise AssertionError("Unchanged geometry must use the verified cached inspection")
 
-    def prepare(_config, *, run_id, preflight):
+    def prepare(_config, *, run_id, preflight, desktop_preview):
+        assert desktop_preview is False
         assert len(preflight.subjects) == 5
         raise RuntimeError("safe preparation probe ended before creating a run")
 

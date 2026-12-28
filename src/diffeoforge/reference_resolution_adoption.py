@@ -386,10 +386,11 @@ def inventory(root, candidate):
     )["files"]
 
 
-def run(runner, *, candidate_id, event_callback=None):
+def run(runner, *, candidate_id, event_callback=None, preview_callback=None):
     from diffeoforge import reference_pilot_completion as completion
     from diffeoforge.reference_adaptive_calibration import bind_learned_seed
     from diffeoforge.reference_stage_retention import _candidate
+    from diffeoforge.time_resolution_preview import publish
 
     snapshot = study.load_reference_calibration_study(runner.study_directory)
     root = snapshot.study_directory
@@ -433,6 +434,8 @@ def run(runner, *, candidate_id, event_callback=None):
         ),
     )
     started = time.monotonic()
+    preview = (preview_callback, root, identifier, declaration["counts"], labels)
+    publish(*preview, grids)
     try:
         grids[4 * count - 3], _ = shoot(
             load_config(source.config_path),
@@ -445,6 +448,7 @@ def run(runner, *, candidate_id, event_callback=None):
         )
         if runner._cancel_requested:
             raise InterruptedError("Resolution evaluation cancelled; original fit retained")
+        publish(*preview, grids)
         config = _configuration(source, seed, root, folder, count)
         config_path = folder / "atlas.yaml"
         study._write_yaml(config_path, config, overwrite=False)

@@ -20,6 +20,7 @@ from diffeoforge.desktop.display_proxy import DisplayProxy
 from diffeoforge.desktop.mesh_preview import MeshPreviewModel
 
 VERSION = "pilot-live-preview-v2"
+ATLAS_VERSION = "pilot-live-preview-v3"
 LEGACY_VERSION = "pilot-live-preview-v1"
 FACE_BUDGETS = (1_600, 6_000, 16_000)
 FACE_BUDGET = 6_000
@@ -50,6 +51,8 @@ class Binding:
     point_limit: int = FACE_BUDGET * 3
     frame_limit: int = _FRAME_LIMIT
     region_scope: dict | None = None
+    subject_index: int = 0
+    subjects: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, eq=False)
@@ -58,6 +61,8 @@ class Frame:
     target: MeshPreviewModel
     fit: MeshPreviewModel
     controls: np.ndarray
+    template: MeshPreviewModel | None = None
+    phase: str = "fit"
 
 
 def _bounded_file(path, limit):
@@ -226,8 +231,10 @@ def _region_scope(run, provenance, protected, target_hash):
         return dict(text="Mark positions unavailable for this preview.", markers={})
 
 
-def prepare(run: Path, request_id: str, *, face_budget=FACE_BUDGET) -> Binding | None:
-    """Prepare one small request for an eligible, freshly staged pilot run."""
+def prepare(
+    run: Path, request_id: str, *, face_budget=FACE_BUDGET, subject_index=0
+) -> Binding | None:
+    """Request a bound single fit, or one subject of a joint fit in native order."""
     if type(face_budget) is not int or face_budget not in FACE_BUDGETS:
         raise ValueError("Choose a supported live preview resolution")
     requested_face_budget = face_budget
@@ -242,16 +249,18 @@ def prepare(run: Path, request_id: str, *, face_budget=FACE_BUDGET) -> Binding |
     manifest = json.loads(manifest_raw)
     provenance = manifest["effective_config"]["project"]["parameter_provenance"]
     declaration = provenance.get("pilot_live_preview")
-    if declaration not in ({"version": VERSION}, {"version": LEGACY_VERSION}):
+    if declaration not in ({"version": VERSION}, {"version": LEGACY_VERSION},
+                            {"version": ATLAS_VERSION}):
         return None
     legacy_runtime = declaration == {"version": LEGACY_VERSION}
-    version = LEGACY_VERSION if legacy_runtime else VERSION
+    version = declaration["version"]
+    joint = version == ATLAS_VERSION
     if legacy_runtime:
         face_budget = FACE_BUDGETS[0]
     point_limit = _LEGACY_POINT_LIMIT if legacy_runtime else face_budget * 3
     protected = {row["path"]: row["sha256"] for row in manifest["protected_artifacts"]}
     runtime = _protected_file(run, "engine/pilot_preview_runtime.py", protected, 1024 * 1024)
-    if not legacy_runtime and b"VERSION = 'pilot-live-preview-v2'" not in runtime:
+    if not legacy_runtime and f"VERSION = '{version}'".encode("ascii") not in runtime:
         raise ValueError("The staged publisher lacks the declared live preview capability")
     model = ET.fromstring(_protected_file(run, "engine/model.xml", protected, 1024 * 1024))
     object_id = manifest["effective_config"]["model"]["object_id"]
@@ -272,9 +281,25 @@ def prepare(run: Path, request_id: str, *, face_budget=FACE_BUDGET) -> Binding |
     vertex_count, source_faces = len(vertices), len(faces)
     del raw, vertices, faces
     subjects = [row for row in manifest["inputs"] if row["role"] == "subject"]
-    if len(subjects) != 1:
+    if not joint and len(subjects) != 1:
         raise ValueError("Pilot preview needs one target surface")
-    relative = subjects[0]["staged_path"]
+    if type(subject_index) is not int or not 0 <= subject_index < len(subjects):
+        raise ValueError("Select an available preview specimen")
+    labels = tuple(Path(row["staged_path"]).name for row in subjects)
+    if joint:
+        dataset = ET.fromstring(_protected_file(
+            run, "engine/data_set.xml", protected, 16 * 1024 * 1024))
+        ordered = dataset.findall("subject")
+        if (tuple(row.get("id") for row in ordered) != labels
+                or len(set(labels)) != len(labels)):
+            raise ValueError("The live preview subject order differs from the native dataset")
+        for row, subject in zip(ordered, subjects, strict=True):
+            names = [entry.text for entry in row.findall("visit/filename")
+                     if entry.get("object_id") == object_id]
+            if (len(names) != 1 or not names[0]
+                    or (run / "engine" / names[0]).resolve() != run / subject["staged_path"]):
+                raise ValueError("The live preview surface differs from the native dataset")
+    relative = subjects[subject_index]["staged_path"]
     target_path = run / relative
     raw = _protected_file(run, relative, protected, _MESH_LIMIT)
     vertices, faces = _geometry(target_path, raw)
@@ -296,6 +321,8 @@ def prepare(run: Path, request_id: str, *, face_budget=FACE_BUDGET) -> Binding |
     )
     if not legacy_runtime:
         request["face_budget"] = face_budget
+    if joint:
+        request["subject_index"] = subject_index
     encoded = json.dumps(request, separators=(",", ":"), allow_nan=False).encode("utf-8")
     if len(encoded) > (_LEGACY_REQUEST_LIMIT if legacy_runtime else _REQUEST_LIMIT):
         raise ValueError("Oversized live preview request")
@@ -306,9 +333,10 @@ def prepare(run: Path, request_id: str, *, face_budget=FACE_BUDGET) -> Binding |
         os.replace(temporary, folder / "request.json")
     finally:
         temporary.unlink(missing_ok=True)
+    frame_limit = _LEGACY_FRAME_LIMIT if legacy_runtime else _FRAME_LIMIT
     return Binding(folder, identifier, target, indices, triangles, edges, source_faces,
                    face_budget, requested_face_budget, legacy_runtime, version, point_limit,
-                   _LEGACY_FRAME_LIMIT if legacy_runtime else _FRAME_LIMIT, scope)
+                   frame_limit * (2 if joint else 1), scope, subject_index, labels)
 
 
 def release(binding: Binding) -> None:
@@ -345,9 +373,14 @@ def _array(archive, name, expected):
     return np.frombuffer(raw, dtype=dtype).reshape(shape)
 
 
-def read_frame(binding: Binding, after_iteration: int) -> Frame | None:
+def read_frame(
+    binding: Binding, after_iteration: int, *, after_phase: str | None = None
+) -> Frame | None:
     """Renew one viewer's demand and consume a complete, newer frame of its own run."""
     path = binding.folder / "frame.npz"
+    joint = binding.protocol_version == ATLAS_VERSION
+    template = None
+    phase = "fit"
     try:
         if (binding.folder / ("stop-" + binding.identifier)).exists():
             return None
@@ -357,6 +390,8 @@ def read_frame(binding: Binding, after_iteration: int) -> Frame | None:
             expected = ["controls.npy", "id.npy", "iteration.npy", "points.npy"]
             if not binding.legacy_runtime:
                 expected += ["face_budget.npy", "version.npy"]
+            if joint:
+                expected += ["subject_index.npy", "template.npy", "phase.npy"]
             if sorted(archive.namelist()) != sorted(expected):
                 return None
             if not binding.legacy_runtime:
@@ -368,11 +403,32 @@ def read_frame(binding: Binding, after_iteration: int) -> Frame | None:
             identifier = _array(archive, "id", lambda s, d: not s and d == np.dtype("U32"))
             if identifier.item() != binding.identifier:
                 return None
+            if joint:
+                phase = _array(archive, "phase", lambda s, d: not s and d == np.dtype("U16")).item()
+                if phase not in {"initialization", "joint"}:
+                    return None
+                if after_phase == "joint" and phase != "joint":
+                    return None
+                if after_phase == "initialization" and phase == "joint":
+                    # Individual initialization and joint estimation use
+                    # separate counters. The latter starts at zero again.
+                    after_iteration = 0
             iteration = _array(archive, "iteration", lambda s, d: not s and d == np.int64).item()
             if iteration < 1 or iteration <= after_iteration:
                 return None
             points = _array(archive, "points", lambda s, d: (
                 s == (len(binding.indices), 3) and d in (np.float32, np.float64)))
+            if joint:
+                subject = _array(archive, "subject_index", lambda s, d: not s and d == np.int64)
+                if subject.item() != binding.subject_index:
+                    return None
+                current = _array(archive, "template", lambda s, d: (
+                    s == points.shape and d in (np.float32, np.float64)))
+                if not np.isfinite(current).all():
+                    return None
+                template = _model(
+                    path, hashlib.sha256(current.tobytes()).hexdigest(), current,
+                    binding.faces, binding.edges, binding.source_faces, binding.face_budget)
             controls = _array(archive, "controls", lambda s, d: (
                 len(s) == 2 and s[1] == 3 and s[0] <= CONTROL_LIMIT
                 and d in (np.float32, np.float64)))
@@ -382,4 +438,4 @@ def read_frame(binding: Binding, after_iteration: int) -> Frame | None:
         return None
     fit = _model(path, hashlib.sha256(payload).hexdigest(), points,
                  binding.faces, binding.edges, binding.source_faces, binding.face_budget)
-    return Frame(iteration, binding.target, fit, controls)
+    return Frame(iteration, binding.target, fit, controls, template, phase)

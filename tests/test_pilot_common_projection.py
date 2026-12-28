@@ -76,8 +76,10 @@ def test_verified_projection_requires_separate_original_and_review(tmp_path, mon
         guided_strategy,
         ordinary_field_quality,
     )
+    from diffeoforge.desktop.shared_live_preview import common_approval
     from diffeoforge.guided_feedback import region_state
     from diffeoforge.pilot_form_progress import is_common_check, marker, proposal
+    from diffeoforge.pilot_preview_configuration import DECLARATION
 
     local, parent = source_project(tmp_path, monkeypatch)
     choice = transfer.offer(parent)
@@ -128,7 +130,9 @@ def test_verified_projection_requires_separate_original_and_review(tmp_path, mon
     seed = runner.run_projection()
     assert transfer.original_directory(root) is None and not parent_pointer.exists()
     assert transfer.status(root)["can_fit_original"]
-    assert load_config(root / "projection.yaml")["input"]["directory"] == str(root / "approved")
+    projection_config = load_config(root / "projection.yaml")
+    assert projection_config["input"]["directory"] == str(root / "approved")
+    assert projection_config["project"]["parameter_provenance"]["pilot_live_preview"] == DECLARATION
     result = runner.run_original()
     child = transfer.original_directory(root)
     snapshot = study.load_reference_calibration_study(child)
@@ -144,6 +148,9 @@ def test_verified_projection_requires_separate_original_and_review(tmp_path, mon
         == seed["momenta_sha256"]
     )
     assert is_common_check(guided.record(snapshot))
+    assert config["project"]["parameter_provenance"]["pilot_live_preview"] == DECLARATION
+    comparison = common_approval(snapshot, child, candidate.candidate_id)
+    assert comparison.reference == choice["approved_reference"] and not comparison.transfer
     assert marker(parent) == marker(snapshot)
     assert result["original_sha256"] == seed["original_sha256"]
     assert config["optimization"]["max_iterations"] == transfer.BUDGET

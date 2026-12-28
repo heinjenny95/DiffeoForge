@@ -395,6 +395,9 @@ class _CalibrationStageWorker(QRunnable):
 
     @Slot()
     def run(self) -> None:
+        def display_grid(sample):
+            self.signals.event.emit(dict(event="time_resolution_preview", sample=sample))
+
         def emit(event):
             if event["event"] in {"candidate_completed", "adaptive_search_extended"}:
                 snapshot = load_reference_calibration_study(self.runner.study_directory)
@@ -466,6 +469,7 @@ class _CalibrationStageWorker(QRunnable):
 
                 result = run(
                     self.runner, candidate_id=self.qualification_source, event_callback=emit,
+                    preview_callback=display_grid,
                 )
             elif self.qualification:
                 if self.finer_model or self.strict_optimizer:
@@ -477,12 +481,14 @@ class _CalibrationStageWorker(QRunnable):
                         candidate_id=self.qualification_source,
                         iterations=self.qualification_iterations,
                         finer_model=self.finer_model,
+                        preview_callback=display_grid,
                     )
                 else:
                     from diffeoforge.reference_pilot_completion import run
 
                     result = run(
-                        self.runner, event_callback=emit, candidate_id=self.qualification_source
+                        self.runner, event_callback=emit, candidate_id=self.qualification_source,
+                        preview_callback=display_grid,
                     )
             elif self.finer_resolution:
                 from diffeoforge.reference_integration_check import add_finer_resolution
@@ -2496,6 +2502,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             and not getattr(getattr(self._worker, "runner", None), "_cancel_requested", False),
         )
         scroll_layout.addWidget(self._live_fit_preview, 1)
+        self._time_preview = None
         scroll_layout.addWidget(self.content)
         scroll_layout.addWidget(self.pilot_tools)
         scroll_layout.addStretch()
@@ -3564,6 +3571,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self._pending_view_selection = None
         if selected is not None:
             self.selection_combo.setCurrentIndex(self.selection_combo.findData(selected))
+        if getattr(self, "_time_preview", None) is not None and self._worker is None:
+            self._time_preview.retain_for(root, self.selection_combo.currentData())
         screen = getattr(self, "_pending_screen_review", False)
         self._pending_screen_review = False
         if screen and not self._snapshot.early_screening["complete"]:
@@ -3597,6 +3606,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
     def _view_failed(self, root, error) -> None:
         if self._view_closed or root != self.study_directory:
             return
+        if self._time_preview is not None:
+            self._time_preview.clear()
         self._reset_view_actions()
         self.operation_error.setText(f"Could not verify the saved pilot. {error}")
         self.operation_error.setToolTip("")
@@ -4431,6 +4442,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
     def _update_stage_review_action(self) -> None:
         if self._view_loading:
             return
+        if self._time_preview is not None and self.sender() is self.selection_combo:
+            self._time_preview.retain_for(self.study_directory, self.selection_combo.currentData())
         if self._snapshot.status != "awaiting_review":
             self._update_final_next_step()
             return
@@ -4926,6 +4939,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         worker.signals.failed.connect(self._failed)
         worker.signals.finished.connect(self._worker_finished)
         self._worker = worker
+        if self._time_preview is not None:
+            self._time_preview.clear()
         self.content.setEnabled(False)
         self._fit_search_stop_text = None
         self._mark_error_action = None
@@ -5007,6 +5022,22 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
     @Slot(object)
     def _event(self, event: Mapping[str, object]) -> None:
         if not self._current_worker_signal():
+            return
+        if event["event"] == "time_resolution_preview":
+            if self._worker is None or getattr(
+                getattr(self._worker, "runner", None), "_cancel_requested", False
+            ):
+                return
+            if self._time_preview is None:
+                from diffeoforge.desktop.time_resolution_preview import TimeResolutionPreview
+
+                self._time_preview = TimeResolutionPreview(self)
+                self.scroll.widget().layout().insertWidget(0, self._time_preview, 1)
+            self._live_fit_preview.clear()
+            starting = self._time_preview.isHidden()
+            self._time_preview.present(event["sample"])
+            if starting:
+                self.scroll.verticalScrollBar().setValue(0)
             return
         if event["event"] in {"shared_fit_prepared", "attachment_comparison_started"}:
             from diffeoforge.pilot_form_progress import is_common_check
@@ -5217,9 +5248,16 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                                 and len(view.snapshot.candidates) == 1
                                 and view.snapshot.candidates[0].candidate_id == candidate_id):
                             info = (view.guidance or {}).get("automatic_area_origin")
+                        from diffeoforge.desktop.shared_live_preview import common_approval
+
+                        progress = getattr(self, "_bounded_adaptive_progress", None) or {}
+                        approved = common_approval(
+                            progress.get("snapshot") or getattr(self, "_snapshot", None),
+                            self.study_directory, candidate_id,
+                        )
                         self._live_fit_preview.set_run(
                             review_run, request, iteration_offset=event.get("iteration_offset", 0),
-                            automatic_info=info,
+                            automatic_info=info, approved=approved,
                         )
             phase = ("Checking saved fit" if event.get("qualification_only")
                      else "Preparing reference fit")
@@ -5410,6 +5448,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         if not self._current_worker_signal():
             return
         action = getattr(self._worker, "guided_action", None)
+        if getattr(self, "_time_preview", None) is not None:
+            self._time_preview.clear()
         self._worker = None
         self._live_fit_preview.clear()
         self._pending_specimen_review = None
@@ -5730,6 +5770,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             return
         if self._worker.request_cancel():
             self._live_fit_preview.clear()
+            if self._time_preview is not None:
+                self._time_preview.clear()
             self.cancel_button.setEnabled(False)
             self.status.setText(
                 "Cancellation requested. The current candidate is being stopped "
@@ -6463,6 +6505,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
     def _dispose_readers(self, _result=0) -> None:
         self._view_closed = True
         self._live_fit_preview.clear()
+        if self._time_preview is not None:
+            self._time_preview.clear()
         for loader in (self._view_loader, self._viewer_preparation,
                        self._preview_prefetch, self._saved_search_loader):
             loader.cancel()

@@ -354,7 +354,10 @@ def failed_gates(
     return failures
 
 
-def run(runner, *, candidate_id=None, event_callback=None, iterations=100, finer_model=False):
+def run(runner, *, candidate_id=None, event_callback=None, iterations=100, finer_model=False,
+        preview_callback=None):
+    from diffeoforge.time_resolution_preview import publish
+
     root = runner.study_directory
     snapshot = study.load_reference_calibration_study(root)
     existing = declarations(study._load_events(root))
@@ -452,6 +455,8 @@ def run(runner, *, candidate_id=None, event_callback=None, iterations=100, finer
     )
     study._write_json(diagnostic / "design.json", design, overwrite=False)
     grids = {}
+    preview = (preview_callback, root, identifier, design["counts"], seed["subject_labels"])
+    publish(*preview, grids)
     for count in design["counts"]:
         grids[count], _ = shoot(
             config,
@@ -462,6 +467,7 @@ def run(runner, *, candidate_id=None, event_callback=None, iterations=100, finer
             cancelled=lambda: runner._cancel_requested,
             event_callback=event_callback,
         )
+        publish(*preview, grids)
     _, recons = _reconstructions(checkpoint_run)
     roundtrip = {name: movement(recons[name], grids[n][name], scales[name]) for name in recons}
     integration = {

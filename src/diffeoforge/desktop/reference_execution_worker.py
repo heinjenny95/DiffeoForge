@@ -250,7 +250,12 @@ def run_reference_execution_worker(
             )
         else:
             run_directory = (
-                prepare_run(request.config_path, run_id=request.run_id, preflight=preflight)
+                prepare_run(
+                    request.config_path, run_id=request.run_id, preflight=preflight,
+                    # The same worker also executes sealed pilot candidates and
+                    # validation probes. Keep their own display declarations.
+                    desktop_preview=request.run_id.startswith("desktop-ref-"),
+                )
                 if request.resume_source is None
                 else prepare_resume_run(
                     request.resume_source,

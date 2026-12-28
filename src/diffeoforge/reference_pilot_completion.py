@@ -16,6 +16,7 @@ from diffeoforge.config import load_config
 from diffeoforge.mesh import read_vtk_points, sha256_file
 from diffeoforge.reference_calibration import CalibrationCandidateAssessment
 from diffeoforge.reference_fixed_shooting import movement, shoot
+from diffeoforge.time_resolution_preview import publish, publish_saved
 
 VERSION = "saved-model-completion-v1"
 CRITERIA = {
@@ -240,7 +241,7 @@ def assess(snapshot, base):
     return replace(result, fingerprint=study._canonical_hash(result.as_manifest()))
 
 
-def run(runner, *, candidate_id=None, event_callback=None):
+def run(runner, *, candidate_id=None, event_callback=None, preview_callback=None):
     """Check a fixed saved state, with no atlas fitting or optimizer continuation."""
     from diffeoforge.reference_adaptive_calibration import bind_learned_seed
 
@@ -260,7 +261,10 @@ def run(runner, *, candidate_id=None, event_callback=None):
         for e in legacy.declarations(events)
     ):
         # An already declared calculation keeps its original settings and identity.
-        return legacy.run(runner, candidate_id=candidate_id, event_callback=event_callback)
+        return legacy.run(
+            runner, candidate_id=candidate_id, event_callback=event_callback,
+            preview_callback=preview_callback,
+        )
     if not snapshot.candidates or not any(c.metrics for c in snapshot.candidates):
         from diffeoforge.reference_stage_retention import register_previous_fit
 
@@ -281,9 +285,11 @@ def run(runner, *, candidate_id=None, event_callback=None):
             snapshot.candidates.index(c),
         ),
     )
-    if source.candidate_id in evidence(snapshot):
+    checked = evidence(snapshot)
+    if source.candidate_id in checked:
         if event_callback:
             event_callback(dict(event="qualification_progress", phase="integration_cached"))
+        publish_saved(preview_callback, snapshot, source, checked[source.candidate_id]["receipt"])
         return snapshot
     root = snapshot.study_directory
     folder = root / "integration-checks" / uuid4().hex
@@ -312,6 +318,9 @@ def run(runner, *, candidate_id=None, event_callback=None):
         for r in manifest["inputs"]["subjects"]
     }
     grids = {}
+    preview = (preview_callback, root, source.candidate_id, declaration["counts"],
+               seed["subject_labels"])
+    publish(*preview, grids)
     for count in declaration["counts"]:
         grids[count], _ = shoot(
             config,
@@ -322,6 +331,7 @@ def run(runner, *, candidate_id=None, event_callback=None):
             cancelled=lambda: runner._cancel_requested,
             event_callback=event_callback,
         )
+        publish(*preview, grids)
     _, recons = legacy._reconstructions(study.calibration_candidate_run_directory(source))
     receipt = dict(
         version=VERSION,

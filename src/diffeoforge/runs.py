@@ -561,6 +561,7 @@ def _prepare_run(
     expected_plan: Mapping[str, Any] | None = None,
     before_publish: Callable[[Path, Mapping[str, Any]], None] | None = None,
     preflight: PreflightResult | None = None,
+    desktop_preview: bool = False,
 ) -> Path:
     """Create a complete run directory atomically and never overwrite a run."""
 
@@ -729,6 +730,13 @@ def _prepare_run(
         shutil.copy2(source_config, source_config_copy)
         if basis and load_config(source_config_copy) != reviewed_config:
             raise ConfigurationError("Atlas start configuration changed during preparation.")
+        # Install only at preparation time, after verifying the reviewed source.
+        # CLI, pre-approved plans and previously sealed runs keep their assets.
+        if desktop_preview:
+            from diffeoforge.pilot_preview_configuration import mark_atlas
+
+            mark_atlas(config)
+            validate_reference_config(config)
         effective = effective_reference_config(
             config,
             summary.input_directory,
@@ -843,6 +851,7 @@ def prepare_run(
     run_id: str | None = None,
     output_directory: Path | str | None = None,
     preflight: PreflightResult | None = None,
+    desktop_preview: bool = False,
 ) -> Path:
     """Create a complete run directory atomically and never overwrite a run."""
 
@@ -851,6 +860,7 @@ def prepare_run(
         run_id=run_id,
         output_directory=output_directory,
         preflight=preflight,
+        desktop_preview=desktop_preview,
     )
 
 
@@ -2082,7 +2092,7 @@ def _execute_owned(
             last_resource_emit = start_time
 
             def dispatch_line(line: str, source: str) -> None:
-                nonlocal latest_message, latest_source, convergence_error
+                nonlocal latest_message, latest_source, convergence_error, last_activity_emit
                 if source == "process output":
                     process_log.write(line)
                     process_log.flush()
@@ -2120,6 +2130,18 @@ def _execute_owned(
                 if line_callback is not None:
                     for message in publish:
                         line_callback(message)
+                # Announce an individual fit before solver output replaces the
+                # subject name. Keep the heartbeat's own strictly increasing clock.
+                marker = "DiffeoForge initialization: specimen "
+                if (activity_callback is not None and marker in stripped and " (" in stripped
+                        and config["project"].get("parameter_provenance", {}).get(
+                            "pilot_live_preview"
+                        )):
+                    instant = time.monotonic()
+                    if instant > last_activity_emit:
+                        detail = stripped.split(marker, 1)[1].split(" (", 1)[0]
+                        activity_callback(instant - start_time, marker + detail[:60], source)
+                        last_activity_emit = instant
 
             def observe_native_logs(*, final: bool = False) -> None:
                 output_directory = run_path / "output"
@@ -3166,6 +3188,13 @@ def prepare_resume_run(
             )
             if compact(config) else estimator_source
         )
+        if _stage_export is None:
+            from diffeoforge.pilot_preview_configuration import resume_adapter
+
+            rendered_adapter = resume_adapter(
+                config, len(manifest_subject_labels(source_manifest)), rendered_adapter,
+                source_manifest["protected_artifacts"],
+            )
         if rendered_adapter:
             adapter_path = temp_directory / "engine" / "sitecustomize.py"
             adapter_path.write_text(rendered_adapter, encoding="utf-8", newline="\n")

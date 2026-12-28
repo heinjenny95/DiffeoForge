@@ -1,5 +1,19 @@
 # Development continuity
 
+## dev298 — live previews through the shared model and atlas
+
+The shared check can show the approved individual fit beside the running
+fit. New supported joint pilots and desktop atlases sample the template
+and selected specimen at the same accepted iteration. Initialization
+follows the active specimen. Time-resolution checks compare completed
+integrations without requesting extra shooting. Existing runs retain
+their original observer and scientific settings.
+
+See [display controls](USER_GUIDE.md#read-the-live-preview) and
+[timing checks](PILOT_LIVE_RESOLUTION.md#timing-checks). The synthetic
+Windows and WSL checks do not establish performance on large GPU jobs.
+Verify the packaged build separately when the application is idle.
+
 ## dev297 — first-use checks and desktop recovery
 
 The desktop guides new projects through alignment review, asks for a

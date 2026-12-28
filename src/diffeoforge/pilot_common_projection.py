@@ -204,6 +204,7 @@ def _sources(choice):
 def prepare(snapshot, choice, directory):
     """Stage verified copies only. A published contract belongs to exactly one experiment."""
     from diffeoforge.guided_feedback import region_state
+    from diffeoforge.pilot_preview_configuration import DECLARATION, supported_single
 
     root = Path(directory).resolve()
     with study.calibration_verification_scope():
@@ -252,7 +253,8 @@ def prepare(snapshot, choice, directory):
             cfg["output"]["directory"] = str(root / "projection-runs")
             cfg["project"]["name"] = "Approved endpoint transfer"
             prov = cfg["project"]["parameter_provenance"]
-            # Screen recording and preview artifacts belong to the reviewed original run.
+            # Never inherit an observer from the reviewed run. Bind the new
+            # transfer to its own frozen grid and verified approved target.
             prov.pop("pilot_live_preview", None)
             prov.pop("pilot_review", None)
             deform = cfg["model"]["deformation"]
@@ -266,6 +268,8 @@ def prepare(snapshot, choice, directory):
             cfg["optimization"].update(
                 max_iterations=BUDGET, freeze_template=True, freeze_control_points=True
             )
+            if supported_single(cfg, 1):
+                prov["pilot_live_preview"] = dict(DECLARATION)
             study._write_yaml(stage / "projection.yaml", cfg, overwrite=False)
             data = dict(
                 version=VERSION,

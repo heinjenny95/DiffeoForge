@@ -1,7 +1,29 @@
-# Select the pilot's live display resolution
+# Live previews in the pilot and atlas
 
-The live fit preview offers three display budgets per surface: Light (1,600
-triangles), Balanced (6,000) and Detailed (16,000). Balanced is the initial
+The shared transfer compares the approved reconstruction to the current
+fit. The next step fits the original specimen. The left pane is bound to
+the saved approval for that specimen. A missing or mismatched approval
+cannot substitute a different fit. Turning off **Live preview** releases
+the current request. The stored comparison remains available during the
+two-step check.
+
+During joint estimation the left pane shows the current template. The
+right pane shows the selected specimen's reconstruction, with the original
+in orange. Both panels use the same camera and physical scale. Changing
+specimens clears the previous mesh immediately. The next accepted snapshot
+must match the new request and specimen. The iteration counter for each
+fixed-basis initialization is separate from the joint counter.
+
+The time-resolution comparison uses completed integrations from the
+existing check. Its three views share vertex indices and camera controls.
+Select **Overlay first grid** to compare the same material surface across
+time grids. Changing specimens or hiding the view never runs another
+integration.
+
+## Display quality
+
+The live fit preview offers three display budgets per surface. Choose Light
+(1,600 triangles), Balanced (6,000) or Detailed (16,000). Balanced is the initial
 selection for a supported new trial. The choice remains available across the
 pilot's candidates. The label reports the actual triangles shown for the fit and
 target, which can be below the chosen maximum.
@@ -30,12 +52,22 @@ suitability.
 
 ## Existing runs
 
-New trials declare the version 2 display protocol. Already declared version 1
+Supported single-specimen trials use version 2. Already declared version 1
 trials keep their exact original protected publisher and their Light budget.
 The selector explains this limitation and disables the unsupported choices for
 that run. A preferred higher setting is restored for a subsequent version 2
 trial. No saved or running manifest, engine script or numerical contract is
 upgraded in place to enable a display setting.
+
+New joint pilot trials and desktop atlases use version 3 with the supported
+single-process Deformetrica 4.3 gradient-ascent backend. The observer
+samples the selected endpoint and template from the same accepted gradient
+evaluation. Rejected line-search proposals do not enter the preview.
+The run checks the backend source, ordered subject IDs, geometry and
+request identity. If the observer is unavailable, numerical work proceeds.
+The version 3 resume hook requires the same protected observer. Previously
+prepared runs without it, final-export-only recovery and unsupported
+optimizers cannot supply a new joint preview.
 
 ## Verification
 
@@ -44,5 +76,38 @@ each tier, protocol and generation mismatch rejection, protected input changes,
 legacy publisher identity, active-request leases, and nonblocking accepted-state
 observation. Qt journeys cover same-iteration resolution changes, retained last
 snapshot and camera, late-frame rejection, local control-point toggling and
-explicit legacy limits. Native/platform packaging and private display timings
-remain distinct from scientific validation or a measured full-fit speed claim.
+explicit legacy limits.
+
+## Timing checks
+
+The dev298 comparison used public synthetic ellipsoids (320 triangles
+each), the Windows Qt renderer with windows kept off screen and a
+single CPU thread in Deformetrica 4.3 under WSL. Each pair used the same
+inputs. Pair order alternated to reduce the effect of startup and system
+load. The table gives mean wall times in seconds.
+
+| Work measured | Pairs | Without preview | With preview |
+| --- | ---: | ---: | ---: |
+| Joint atlas, five specimens, tolerance 10⁻⁴ | 4 | 28.724 | 28.794 |
+| Joint atlas, same specimens, tolerance 10⁻⁶ | 2 | 57.597 | 56.954 |
+| Fixed-template fit with a saved comparison surface | 4 | 7.768 | 7.720 |
+| Five specimens on three time grids | 2 | 6.072 | 5.883 |
+
+Fit timings include native launch through final export. They exclude run
+preparation and subsequent review. The atlas control had no publisher.
+The fixed-template control had no viewer request. This second test measures
+the two-pane display for a single fit within the shared workflow. The grid
+test includes integrations at 10, 19 and 37 time points and distance checks.
+
+The eight runs at 10⁻⁴ stopped at iteration 46. The mean changed by
++0.24% and individual pairs ranged from −0.25% to +1.17%. The four runs
+at 10⁻⁶ reached the 100-iteration test cap. Both enabled runs at this
+tolerance showed Balanced snapshots at iterations 1, 41 and 79. The
+shorter fits each displayed one snapshot. All nine atlas output files
+matched byte for byte within each tolerance. The single-fit runs matched
+on five files and the grid checks returned identical values for all 15
+measurements. The variation between runs precludes a speedup claim.
+
+Large meshes, active camera movement, other display settings and GPU
+contention need separate
+measurements. These checks do not establish scientific or release readiness.

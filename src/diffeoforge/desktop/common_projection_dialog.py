@@ -19,9 +19,11 @@ from PySide6.QtWidgets import (
 
 from diffeoforge.desktop.calibration_comparison_widget import CalibrationComparisonCanvas3D
 from diffeoforge.desktop.notifications import notify
+from diffeoforge.desktop.pilot_live_preview import PilotLivePreviewPanel
 from diffeoforge.desktop.pilot_preview import load_pilot_preview
 from diffeoforge.desktop.pilot_shared_steps import progress_widget
 from diffeoforge.desktop.preview_mesh_loader import PreviewMeshLoader
+from diffeoforge.desktop.shared_live_preview import SharedApproval
 
 
 def _saved_steps(directory, choice):
@@ -139,6 +141,12 @@ class CommonProjectionDialog(QWidget):
         self.preview.loaded.connect(self._preview_ready)
         self.preview.failed.connect(self._preview_failed)
         self.preview_stage = None
+        # A legacy run, the initial wait, or disabling snapshots must keep
+        # the previous saved comparison available, with its own label.
+        self.saved = QWidget()
+        saved = QVBoxLayout(self.saved)
+        saved.setContentsMargins(0, 0, 0, 0)
+        body.addWidget(self.saved, 1)
         self.loading = QWidget()
         loading = QVBoxLayout(self.loading)
         loading.addStretch()
@@ -156,7 +164,7 @@ class CommonProjectionDialog(QWidget):
         loading.addWidget(self.preview_progress, alignment=Qt.AlignmentFlag.AlignHCenter)
         loading.addStretch()
         self.loading.hide()
-        body.addWidget(self.loading, 1)
+        saved.addWidget(self.loading, 1)
         self.preview_panel = QWidget()
         preview_layout = QVBoxLayout(self.preview_panel)
         preview_layout.setContentsMargins(0, 0, 0, 0)
@@ -180,7 +188,13 @@ class CommonProjectionDialog(QWidget):
         preview_layout.addLayout(controls)
         preview_layout.addWidget(self.canvas, 1)
         self.preview_panel.hide()
-        body.addWidget(self.preview_panel, 1)
+        saved.addWidget(self.preview_panel, 1)
+        self._live_token = None
+        self.live = PilotLivePreviewPanel(
+            self, active=lambda: self.runner is not None and self.cancel_run.isEnabled()
+        )
+        self.live.frame_visible.connect(self.saved.setHidden)
+        body.addWidget(self.live)
         self.details_pane = QFrame()
         self.details_pane.setObjectName("workflowDetails")
         self.details_pane.setFixedWidth(220)
@@ -222,6 +236,7 @@ class CommonProjectionDialog(QWidget):
         self.loader.failed.connect(self._failed)
         self.finished.connect(self.loader.cancel)
         self.finished.connect(self.preview.cancel)
+        self.finished.connect(self.live.clear)
         self.progress.connect(self._progress)
         self._refresh()
 
@@ -322,6 +337,7 @@ class CommonProjectionDialog(QWidget):
 
         if self.operation and key != self.operation:
             return
+        self._stop_live()
         self.operation = None
         self.runner = None
         self.timer.stop()
@@ -486,7 +502,26 @@ class CommonProjectionDialog(QWidget):
                 lambda: transfer.prepare(self.snapshot, self.choice, self.directory),
             )
         elif action in {"original", "projection"}:
-            self.runner = transfer.ProjectionRunner(self.directory)
+            from diffeoforge.desktop.reference_execution_controller import (
+                ReferenceExecutionController,
+            )
+
+            # Only an actual native launch has a preview. Saved checks, retries
+            # of verification and stage transitions never claim a running fit.
+            token = self._live_token = object()
+
+            def controller(request):
+                worker = ReferenceExecutionController(request)
+                try:
+                    run = request.destination.resolve()
+                    if run.is_relative_to(self.directory.resolve()):
+                        self.progress.emit(dict(event="preview_started", token=token,
+                                                run=run, request_id=request.request_id))
+                except (OSError, ValueError, RuntimeError):
+                    pass  # The display must never prevent native dispatch.
+                return worker
+
+            self.runner = transfer.ProjectionRunner(self.directory, controller_factory=controller)
             operation = (
                 self.runner.run_original if action == "original" else self.runner.run_projection
             )
@@ -494,7 +529,7 @@ class CommonProjectionDialog(QWidget):
             def event(row):
                 if isinstance(row, dict) and ("worker_event" in row
                                               or row.get("event") == "qualification_phase"):
-                    self.progress.emit(row)
+                    self.progress.emit(dict(row, token=token))
 
             self._start(
                 action,
@@ -573,10 +608,29 @@ class CommonProjectionDialog(QWidget):
             self, self.choice["target"], partial(prepare_projection_retention, self.directory)
         )
 
+    def _stop_live(self):
+        if self._live_token is None:
+            return
+        self._live_token = None
+        self.live.clear()
+
     def _progress(self, row):
         from diffeoforge.pilot_common_projection import BUDGET
 
-        if self.runner is None or not self.cancel_run.isEnabled():
+        if (self.runner is None or not self.cancel_run.isEnabled()
+                or "token" in row and row["token"] is not self._live_token):
+            return
+        if row.get("event") == "preview_started":
+            ref = self.choice.get("approved_reference")
+            if not ref:
+                return
+            self.live.set_run(
+                row["run"], row["request_id"],
+                approved=SharedApproval(
+                    ref, directory=self.directory, choice=self.choice,
+                    transfer=self.operation == "projection",
+                ),
+            )
             return
         event = row.get("worker_event") or {}
         payload = event.get("payload") or {}
@@ -595,6 +649,7 @@ class CommonProjectionDialog(QWidget):
 
     def _cancel(self):
         self._continue_check = False
+        self._stop_live()
         self.cancel_run.setEnabled(False)
         if self.runner:
             self.runner.request_cancel()
@@ -604,6 +659,7 @@ class CommonProjectionDialog(QWidget):
 
     def _failed(self, key, message):
         self._continue_check = False
+        self._stop_live()
         self.runner = self.operation = self._finished_operation = None
         self.timer.stop()
         self.elapsed.hide()
@@ -636,6 +692,7 @@ def open_projection(window, snapshot, choice):
     window._details_toggle.toggled.connect(page.details_pane.setVisible)
     page.details_pane.setVisible(window._details_toggle.isChecked())
     window.finished.connect(page.preview.cancel)
+    window.finished.connect(page.live.clear)
 
     def finish():
         if window._projection_page is not page:

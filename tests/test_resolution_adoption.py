@@ -13,7 +13,7 @@ from diffeoforge import reference_resolution_adoption as adoption
 from diffeoforge.config import load_config
 
 
-def _setup(tmp_path, monkeypatch, *, coarse_mismatch=False):
+def _setup(tmp_path, monkeypatch, *, coarse_mismatch=False, preview_callback=None):
     runner, _ = _fourth(tmp_path, monkeypatch)
     from diffeoforge.reference_adaptive_calibration import bind_learned_seed
 
@@ -77,7 +77,38 @@ def _setup(tmp_path, monkeypatch, *, coarse_mismatch=False):
     monkeypatch.setattr(
         runner, "run_current_stage", lambda **k: pytest.fail("Adoption must never run an optimizer")
     )
-    return runner, completion.run(runner, candidate_id=identifier), identifier, calls
+    result = completion.run(runner, candidate_id=identifier, preview_callback=preview_callback)
+    return runner, result, identifier, calls
+
+
+def test_time_preview_uses_only_complete_grids_and_never_relaunches_shooting(tmp_path, monkeypatch):
+    samples = []
+    runner, checked, identifier, calls = _setup(
+        tmp_path, monkeypatch, coarse_mismatch=True, preview_callback=samples.append
+    )
+    initial = tuple(calls)
+    assert len(initial) == 3
+    assert [len(row.endpoints) for row in samples] == [0, 1, 2, 3]
+    assert all(row.counts == initial and row.candidate_id == identifier for row in samples)
+    assert set(samples[-1].labels) == {s.filename for s in checked.plan.selected_pilot_subjects}
+    old = samples[-1]
+    samples.clear()
+    completion.run(runner, candidate_id=identifier, preview_callback=samples.append)
+    assert samples == [old]
+    assert tuple(calls) == initial
+
+    def broken_viewer(row):
+        samples.append(row)
+        raise RuntimeError("The user closed the view")
+
+    samples.clear()
+    adopted = adoption.run(runner, candidate_id=identifier, preview_callback=broken_viewer)
+    assert len(calls) == 4
+    assert [len(row.endpoints) for row in samples] == [2, 3]
+    assert samples[-1].candidate_id == adopted.candidates[-1].candidate_id
+    assert samples[-1].counts == tuple(calls[1:])
+    assert samples[-1].endpoints[:2] == old.endpoints[1:]
+    assert samples[-1].candidate_id not in adopted.visual_reviews
 
 
 def test_adoption_reuses_two_grids_binds_new_qc_and_finishes_only_provisionally(

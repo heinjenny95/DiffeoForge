@@ -1,11 +1,12 @@
-"""Lightweight observation of a running pilot candidate."""
+"""Demand-driven observation of a pilot candidate or a joint atlas."""
 
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Event, Lock, Thread
 from uuid import uuid4
 
-from PySide6.QtCore import QTimer
+import numpy as np
+from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
 from PySide6.QtWidgets import QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QVBoxLayout
 
 from diffeoforge.desktop.calibration_comparison_widget import CalibrationComparisonCanvas3D
@@ -31,12 +32,15 @@ class _Attempt:
     request_id: str
     iteration_offset: int
     face_budget: int
+    subject_index: int = 0
+    approved: object | None = None
+    comparison: tuple | None = None
     display_id: str = field(default_factory=lambda: uuid4().hex)
     _lock: Lock = field(default_factory=Lock)
     _closed: Event = field(default_factory=Event)
     _binding: object | None = None
 
-    def read(self, after_iteration):
+    def read(self, after_iteration, after_phase=None):
         from diffeoforge.pilot_live_frames import prepare, read_frame
 
         with self._lock:
@@ -46,10 +50,25 @@ class _Attempt:
                 # The manifest and engine assets are published together. Check
                 # before prepare so promotion during its call can be retried.
                 published = (self.run / "manifest.json").is_file()
-                self._binding = prepare(self.run, self.display_id, face_budget=self.face_budget)
+                kwargs = {"subject_index": self.subject_index} if self.subject_index else {}
+                self._binding = prepare(
+                    self.run, self.display_id, face_budget=self.face_budget, **kwargs
+                )
                 if self._binding is None and published:
                     return _UNAVAILABLE
+                if self._binding is not None and self.approved is not None:
+                    from diffeoforge.desktop.shared_live_preview import load_approved
+
+                    try:
+                        self.comparison = load_approved(
+                            self.approved, self._binding.target, face_budget=self.face_budget
+                        )
+                    except (ValueError, OSError, KeyError, RuntimeError):
+                        # A missing or mismatched approval must not become a reference.
+                        self.comparison = None
             if self._binding is not None and not self._closed.is_set():
+                if after_phase in {"initialization", "joint"}:
+                    return read_frame(self._binding, after_iteration, after_phase=after_phase)
                 return read_frame(self._binding, after_iteration)
         return None
 
@@ -74,6 +93,8 @@ class _Attempt:
 class PilotLivePreviewPanel(QFrame):
     """Only the current attempt can publish a frame to this viewport."""
 
+    frame_visible = Signal(bool)
+
     def __init__(self, parent=None, *, active=lambda: True):
         super().__init__(parent)
         self.setObjectName("card")
@@ -85,12 +106,15 @@ class PilotLivePreviewPanel(QFrame):
         self._display_areas = ()
         self._busy = False
         self._preferred_budget = 6_000
+        self._initial_fit = None
 
         body = QVBoxLayout(self)
         header = QHBoxLayout()
-        title = QLabel("Live fit preview")
-        title.setObjectName("sectionTitle")
-        header.addWidget(title)
+        self.enabled = QCheckBox("Live preview")
+        self.enabled.setObjectName("livePreviewEnabled")
+        self.enabled.setChecked(True)
+        self.enabled.toggled.connect(self._toggle_preview)
+        header.addWidget(self.enabled)
         self.status = QLabel()
         self.status.setWordWrap(True)
         header.addWidget(self.status, 1)
@@ -103,7 +127,19 @@ class PilotLivePreviewPanel(QFrame):
         header.addWidget(self.control_points)
         body.addLayout(header)
 
-        options = QHBoxLayout()
+        self.options = QFrame()
+        options = QHBoxLayout(self.options)
+        options.setContentsMargins(0, 0, 0, 0)
+        self.subject = QComboBox()
+        self.subject.setAccessibleName("Specimen to preview")
+        self.subject.setObjectName("livePreviewSubject")
+        self.subject.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.subject.setMinimumContentsLength(12)
+        self.subject.currentIndexChanged.connect(self._subject_changed)
+        self.subject.hide()
+        options.addWidget(self.subject, 2)
         resolution_label = QLabel("Resolution")
         self.resolution = QComboBox()
         self.resolution.setObjectName("pilotLiveResolution")
@@ -128,7 +164,7 @@ class PilotLivePreviewPanel(QFrame):
         self.show_detected_areas.hide()
         self.show_detected_areas.toggled.connect(self._toggle_detected_areas)
         options.addWidget(self.show_detected_areas)
-        body.addLayout(options)
+        body.addWidget(self.options)
         self.resolution_note = QLabel("Display only. Snapshots update at most every 20 seconds.")
         self.resolution_note.setWordWrap(True)
         body.addWidget(self.resolution_note)
@@ -144,7 +180,27 @@ class PilotLivePreviewPanel(QFrame):
         self.canvas.setMinimumHeight(200)
         self.canvas.original_detail.hide()
         self.canvas.fullResolutionReadyChanged.connect(self._update_iteration_label)
-        body.addWidget(self.canvas, 1)
+        self.reference = CalibrationComparisonCanvas3D(show_inspection_hints=False)
+        self.reference.original_detail.hide()
+        self.reference.setMinimumHeight(200)
+        self.reference.cameraChanged.connect(self.canvas.set_linked_camera)
+        self.canvas.cameraChanged.connect(self.reference.set_linked_camera)
+        self.left_label, self.right_label = QLabel(), QLabel()
+        self.reference_pane = QFrame()
+        self.reference_pane.hide()
+        row = QHBoxLayout()
+        for label, canvas in ((self.left_label, self.reference), (self.right_label, self.canvas)):
+            label.setWordWrap(True)
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.hide()
+            canvas.hide()
+            pane = self.reference_pane if canvas is self.reference else QFrame()
+            column = QVBoxLayout(pane)
+            column.setContentsMargins(0, 0, 0, 0)
+            column.addWidget(label)
+            column.addWidget(canvas, 1)
+            row.addWidget(pane, 1)
+        body.addLayout(row, 1)
 
         self._loader = PreviewMeshLoader(self)
         self._loader.activity_changed.connect(self._set_busy)
@@ -155,17 +211,40 @@ class PilotLivePreviewPanel(QFrame):
         self._timer.timeout.connect(self.poll)
         self.hide()
 
-    def set_run(self, run, request_id, *, iteration_offset=0, automatic_info=None):
+    def set_run(self, run, request_id, *, iteration_offset=0, automatic_info=None, approved=None):
         if (self._attempt is not None and self._attempt.run == run
                 and self._attempt.request_id == request_id):
             return
         self.clear()
         self._automatic_info = automatic_info
         self._restore_resolution_choices()
-        self._attempt = _Attempt(run, request_id, iteration_offset, self._preferred_budget)
-        self.status.setText("Waiting for the first accepted snapshot…")
+        self._attempt = _Attempt(
+            run, request_id, iteration_offset, self._preferred_budget, approved=approved
+        )
         self.show()
-        self._timer.start()
+        self._toggle_preview(self.enabled.isChecked())
+
+    def _toggle_preview(self, checked):
+        self.options.setVisible(checked)
+        self.control_points.setVisible(checked)
+        previous = self._attempt
+        if previous is None:
+            return
+        if not checked:
+            self._timer.stop()
+            previous.close()
+            self._loader.cancel()
+            self._clear_models()
+            self.resolution_note.hide()
+            self.status.setText("Preview off")
+            return
+        if previous._closed.is_set():
+            self._attempt = _Attempt(
+                previous.run, previous.request_id, previous.iteration_offset,
+                self._preferred_budget, previous.subject_index, previous.approved,
+            )
+        self.status.setText("Waiting for the first accepted snapshot…")
+        self._timer.start(2_000)
         QTimer.singleShot(0, self.poll)
 
     def clear(self):
@@ -174,9 +253,18 @@ class PilotLivePreviewPanel(QFrame):
         if attempt is not None:
             attempt.close()
         self._loader.cancel()
+        self._initial_fit = None
+        self.subject.setEnabled(True)
+        with QSignalBlocker(self.subject):
+            self.subject.clear()
+            self.subject.hide()
+        self._automatic_info = None
+        self._clear_models()
+        self.hide()
+
+    def _clear_models(self):
         self._frame = None
         self._displayed_attempt = None
-        self._automatic_info = None
         self._display_areas = ()
         self.show_detected_areas.hide()
         self.control_points.setEnabled(False)
@@ -184,7 +272,40 @@ class PilotLivePreviewPanel(QFrame):
         self.mark_scope.hide()
         self.canvas.clear()
         self.canvas.hide()
-        self.hide()
+        self.reference.clear()
+        self.reference.hide()
+        self.reference_pane.hide()
+        self.left_label.hide()
+        self.right_label.hide()
+        self.frame_visible.emit(False)
+
+    def follow_initial_fit(self, number, total):
+        """Only one specimen is being fitted before the joint estimator starts."""
+        self._initial_fit = (number, total)
+        if (self.enabled.isChecked() and self.subject.count() == total
+                and 1 <= number <= total):
+            self.subject.setEnabled(False)
+            self.subject.setCurrentIndex(number - 1)
+
+    def joint_started(self):
+        self._initial_fit = None
+        self.subject.setEnabled(True)
+
+    def _subject_changed(self, index):
+        attempt = self._attempt
+        if index < 0 or attempt is None or index == attempt.subject_index:
+            return
+        self.subject.setToolTip(self.subject.currentText())
+        attempt.close()
+        self._loader.cancel()
+        self._clear_models()
+        self._attempt = _Attempt(
+            attempt.run, attempt.request_id, attempt.iteration_offset,
+            self._preferred_budget, index
+        )
+        self.status.setText("Waiting for this specimen’s next accepted snapshot…")
+        self._timer.start(2_000)
+        QTimer.singleShot(0, self.poll)
 
     def _restore_resolution_choices(self):
         self.resolution.blockSignals(True)
@@ -207,7 +328,8 @@ class PilotLivePreviewPanel(QFrame):
         previous.close()
         self._loader.cancel()
         self._attempt = _Attempt(
-            previous.run, previous.request_id, previous.iteration_offset, budget
+            previous.run, previous.request_id, previous.iteration_offset, budget,
+            previous.subject_index, previous.approved,
         )
         if self._frame is None:
             self.status.setText("Preparing the selected preview resolution…")
@@ -225,6 +347,13 @@ class PilotLivePreviewPanel(QFrame):
         binding = attempt.binding
         if binding is None:
             return
+        subjects = getattr(binding, "subjects", ())
+        if len(subjects) > 1 and not self.subject.count():
+            with QSignalBlocker(self.subject):
+                self.subject.addItems(subjects)
+                self.subject.setCurrentIndex(attempt.subject_index)
+                self.subject.setToolTip(self.subject.currentText())
+            self.subject.show()
         if getattr(binding, "legacy_runtime", False):
             self.resolution.blockSignals(True)
             self.resolution.setCurrentIndex(0)
@@ -243,11 +372,13 @@ class PilotLivePreviewPanel(QFrame):
             return
         if not self._active():
             self.clear()
-        elif (not self._busy and self.isVisible() and not self.window().isMinimized()
+        elif (self.enabled.isChecked() and not self._busy
+              and self.isVisible() and not self.window().isMinimized()
               and not self.visibleRegion().isEmpty()):
-            after = (self._frame.iteration if self._frame is not None
-                     and self._displayed_attempt is attempt else -1)
-            self._loader.request_operation(attempt, lambda: attempt.read(after))
+            frame = self._frame if self._displayed_attempt is attempt else None
+            after = frame.iteration if frame else -1
+            phase = getattr(frame, "phase", None)
+            self._loader.request_operation(attempt, lambda: attempt.read(after, phase))
 
     def _set_busy(self, busy):
         self._busy = busy
@@ -284,9 +415,13 @@ class PilotLivePreviewPanel(QFrame):
         self._toggle_detected_areas(self.show_detected_areas.isChecked())
 
     def _loaded(self, attempt, frame):
-        if attempt is not self._attempt or not self._active():
+        if attempt is not self._attempt or not self.enabled.isChecked() or not self._active():
             return
         self._update_resolution_support(attempt)
+        if self._initial_fit is not None:
+            self.follow_initial_fit(*self._initial_fit)
+            if attempt is not self._attempt:
+                return
         scope = getattr(attempt.binding, "region_scope", None)
         if scope and self._automatic_info is None:
             self.mark_scope.setText(scope["text"])
@@ -295,14 +430,24 @@ class PilotLivePreviewPanel(QFrame):
             return
         if frame is _UNAVAILABLE:
             self._timer.stop()
+            self.options.hide()
+            self.control_points.hide()
             self.status.setText("Live preview is unavailable for this run.")
             return
-        if (self._displayed_attempt is attempt and self._frame is not None
-                and frame.iteration <= self._frame.iteration):
-            return
+        phase = getattr(frame, "phase", None)
+        if self._displayed_attempt is attempt and self._frame is not None:
+            last_phase = getattr(self._frame, "phase", None)
+            if last_phase == "joint" and phase == "initialization":
+                return
+            if last_phase == phase and frame.iteration <= self._frame.iteration:
+                return
+        if phase == "joint":
+            self.joint_started()
         self._frame = frame
         self._displayed_attempt = attempt
+        self._timer.setInterval(POLL_MS)
         self.canvas.set_models(frame.target, frame.fit, keep_viewport=True)
+        self._show_comparison(attempt, frame)
         if self._automatic_info is not None:
             self._display_detected_areas(attempt.binding, frame.target, scope)
         elif scope and scope["markers"]:
@@ -320,6 +465,47 @@ class PilotLivePreviewPanel(QFrame):
         self.control_points.setEnabled(frame.controls is not None and len(frame.controls) > 0)
         self._show_control_points()
         self.canvas.show()
+        self.frame_visible.emit(True)
+
+    def _show_comparison(self, attempt, frame):
+        template = getattr(frame, "template", None)
+        transfer = getattr(attempt.approved, "transfer", False)
+        if template is not None:
+            left = (template, template)
+            labels = ("Fixed template" if getattr(frame, "phase", None) == "initialization"
+                      else "Atlas template", "Reconstruction · original in orange")
+        elif attempt.comparison is not None:
+            left = attempt.comparison
+            labels = ("Approved fit · original in orange",
+                      "Transfer · approved fit in orange" if transfer
+                      else "Shared fit · original in orange")
+        else:
+            self.reference.hide()
+            self.reference_pane.hide()
+            self.left_label.hide()
+            self.canvas.setAccessibleName("Reduced overlay of the current fit and its target")
+            if attempt.approved is not None:
+                self.right_label.setText(
+                    ("Transfer · approved fit in orange" if transfer
+                     else "Shared fit · original in orange") + " · comparison unavailable"
+                )
+                self.right_label.show()
+            return
+        self.reference.set_models(*left, keep_viewport=True)
+        self.reference.set_show_original(template is None)
+        # A shared physical frame preserves differences in size and position.
+        points = np.vstack([model.vertices for model in (*left, frame.target, frame.fit)])
+        low, high = points.min(axis=0), points.max(axis=0)
+        for widget, label, title in zip(
+            (self.reference, self.canvas), (self.left_label, self.right_label), labels, strict=True
+        ):
+            widget.set_comparison_extent((low + high) / 2, max(high - low), bounds_size=high - low)
+            widget.setAccessibleName(title)
+            label.setText(title)
+            label.show()
+        self.reference.set_linked_camera(self.canvas.camera_state())
+        self.reference_pane.show()
+        self.reference.show()
 
     def _failed(self, attempt, _error):
         if attempt is self._attempt:
@@ -335,8 +521,10 @@ class PilotLivePreviewPanel(QFrame):
         if (self._attempt is not None and self._displayed_attempt is self._attempt
                 and self._frame is not None and self.canvas.comparison_ready):
             iteration = self._attempt.iteration_offset + self._frame.iteration
+            prefix = ("Individual fit · " if getattr(self._frame, "phase", None)
+                      == "initialization" else "")
             self.status.setText(
-                f"Accepted iteration {iteration} · "
+                f"{prefix}Accepted iteration {iteration} · "
                 f"{len(self._frame.fit.triangles):,} / {len(self._frame.target.triangles):,} "
                 "triangles (fit / target)"
             )

@@ -119,11 +119,15 @@ Deformetrica execution**.
 ### 4. Compute atlas
 
 Select **Start reviewed Deformetrica atlas** when ready. Check the stage,
-iteration count and objective. Any time estimate to the iteration limit
+iteration count and objective. In **Live preview**, choose another subject.
+The next snapshot shows the template and its reconstruction at the same
+accepted iteration. Here the displayed shapes come from iteration 39 and
+the optimizer has reached iteration 42. A fast run may finish before the
+next snapshot. Any time estimate to the iteration limit
 can change as the run progresses. At completion, read the stopping reason
 and choose **Continue to visual quality review**.
 
-![Running atlas with the objective trace and the fraction of the iteration budget used](images/first-use-compute.png)
+![Running atlas with its template and the fourth subject’s reconstruction against the original](images/first-use-compute.png)
 
 ### 5. Visual quality review
 

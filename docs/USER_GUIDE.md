@@ -141,11 +141,30 @@ In **Joint pilot**, inspect the reconstructions produced by fitting the
 pilot subjects together. A suitable individual fit can lose detail in a
 shared model. Numerical convergence alone cannot establish anatomical fit.
 
-**Live fit preview** shows occasional snapshots during supported individual
-registrations. The shared transfer, joint pilot and atlas can be working
-without a live mesh. Follow the stage and iteration indicators there. The
-time-resolution check evaluates the same saved deformation at finer time
-steps. It does not optimise a new fit.
+### Read the live preview
+
+**Live preview** is on by default for supported new runs. Drag either
+surface to rotate the linked views. The iteration above the meshes is the
+one displayed. The optimizer may already be further ahead.
+
+- **Shared model** keeps the approved individual fit on the left when the
+  corresponding review is available. On the right, orange shows the target
+  of the current step. During transfer this is the approved reconstruction.
+  During the shared check it is the original specimen.
+- **Joint pilot** and **Compute atlas** show the template on the left and
+  the selected reconstruction against the original on the right. During
+  individual initialization, the selector follows the active specimen.
+  During joint fitting, choose any specimen and wait for its next snapshot.
+- **Check time resolution** shows the same saved fit on three time grids.
+  Each surface appears as its calculation finishes. Select **Overlay first
+  grid** to see the coarsest result in orange over the finer results.
+
+If drawing is slow, use **Light** or turn off **Live preview**. This changes
+only the display. Snapshots can be more than 20 seconds apart. A short fit
+may finish before the first image arrives. Previously prepared fits keep
+their original preview capabilities. See [live display details](PILOT_LIVE_RESOLUTION.md).
+
+### Decide whether to continue
 
 At the joint pilot's iteration limit, a reviewed fit that passes the time
 resolution check can offer two choices. **Continue saved fit** adds up to

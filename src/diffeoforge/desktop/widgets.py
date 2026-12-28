@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 import uuid
@@ -2933,6 +2934,13 @@ class DiffeoForgeWindow(QMainWindow):
         self.run_event_log.setMaximumHeight(220)
         progress_layout.addWidget(progress_title)
         progress_layout.addWidget(self.run_progress_bar)
+        from diffeoforge.desktop.pilot_live_preview import PilotLivePreviewPanel
+
+        self.run_live_preview = PilotLivePreviewPanel(
+            self, active=lambda: isinstance(self._worker, _ReferenceAtlasWorker)
+            and not self._reference_cancel_pending,
+        )
+        progress_layout.addWidget(self.run_live_preview)
         self.run_live_optimizer_plot = LiveOptimizerPlot(run_metrics=True)
         self.run_live_optimizer_plot.hide()
         progress_layout.addWidget(self.run_live_optimizer_plot)
@@ -11506,6 +11514,7 @@ class DiffeoForgeWindow(QMainWindow):
             return
         self.cancel_atlas_button.setEnabled(False)
         self._reference_cancel_pending = True
+        self.run_live_preview.clear()
         self.run_state_label.setObjectName("status")
         self.run_state_label.setStyleSheet("")
         self.run_state_label.setText(
@@ -11575,6 +11584,14 @@ class DiffeoForgeWindow(QMainWindow):
             phase = str(event.payload["phase"])
             message = str(event.payload["message"])
             export_only = getattr(self._reference_run_request, "final_export_only", False)
+            request = self._reference_run_request
+            if (phase == "execute" and not export_only and request is not None
+                    and request.request_id == event.request_id
+                    and isinstance(self._worker, _ReferenceAtlasWorker)
+                    and not self._reference_cancel_pending):
+                self.run_live_preview.set_run(request.destination, request.request_id)
+            elif phase in {"finalize", "verify_result"}:
+                self.run_live_preview.clear()
             self.run_stage_label.setText({
                 "verify_request": "Check launch", "preflight": "Check inputs",
                 "prepare": "Prepare run",
@@ -11644,6 +11661,11 @@ class DiffeoForgeWindow(QMainWindow):
                 self.run_optimizer_label.setText(f"Elapsed: {self._format_duration(elapsed)}")
             elif "DiffeoForge initialization" in latest_message:
                 detail = latest_message.split("DiffeoForge initialization", 1)[1].lstrip(": ")
+                specimen = re.match(r"specimen ([0-9]{1,8}) of ([0-9]{1,8})\b", detail)
+                if specimen:
+                    self.run_live_preview.follow_initial_fit(
+                        int(specimen.group(1)), int(specimen.group(2))
+                    )
                 message = detail[:1].upper() + detail[1:]
                 self.run_stage_label.setText("Initialize full cohort")
                 self.run_progress_bar.setRange(0, 0)
@@ -11691,6 +11713,7 @@ class DiffeoForgeWindow(QMainWindow):
             source_text = "Deformetrica log" if source is None else str(source)
             message = f"{message} Elapsed {self._format_duration(elapsed)}; source {source_text}."
         elif event.kind == "progress":
+            self.run_live_preview.joint_started()
             iteration = int(event.payload["iteration"])
             maximum = event.payload["maximum_iterations"]
             objective = float(event.payload["log_likelihood"])
@@ -11805,6 +11828,7 @@ class DiffeoForgeWindow(QMainWindow):
 
     @Slot(object)
     def _atlas_succeeded(self, result: ReferenceExecutionControllerResult) -> None:
+        self.run_live_preview.clear()
         self._worker = None
         self.cancel_atlas_button.setEnabled(False)
         self.refresh_run_readiness_button.setEnabled(True)
@@ -11907,6 +11931,7 @@ class DiffeoForgeWindow(QMainWindow):
 
     @Slot(str)
     def _atlas_failed(self, message: str) -> None:
+        self.run_live_preview.clear()
         notify(self, "Atlas needs attention", "Open the run to inspect the failure.", warning=True)
         reference = (
             self._reference_run_request if isinstance(self._worker, _ReferenceAtlasWorker) else None
