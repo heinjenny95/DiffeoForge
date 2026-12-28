@@ -53,6 +53,7 @@ from diffeoforge.reference_validation_study import (
     _verify_manifest as _verify_parent_manifest,
 )
 from diffeoforge.result_report import collect_run_report
+from diffeoforge.scientific_csv import ordered_labels
 from diffeoforge.validation_progress import backend_status
 
 HOLDOUT_STUDY_VERSION = "0.1"
@@ -544,8 +545,10 @@ def create_reference_holdout_study(
             config_path = config_directory / "atlas.yaml"
             _write_yaml(config_path, config)
             summary = validate_input_paths(config, config_path)
-            if tuple(path.name for path in summary.subjects) != tuple(
-                sorted(parent_snapshot.plan.heldout_subjects, key=str.casefold)
+            # Compare membership with exact spellings and multiplicities. File
+            # discovery order also binds numerical rows and must not be changed.
+            if ordered_labels(path.name for path in summary.subjects) != ordered_labels(
+                parent_snapshot.plan.heldout_subjects
             ):
                 raise ReferenceHoldoutStudyError(
                     "Frozen holdout configuration does not select the exact reserved cohort"
