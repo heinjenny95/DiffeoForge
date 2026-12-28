@@ -740,18 +740,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     calibration_study_run = subparsers.add_parser(
         "reference-calibration-study-run",
-        help=(
-            "Run calibration candidates, optionally completing all four stages with "
-            "a transparent provisional recommendation."
-        ),
+        help="Run the current calibration stage up to visual review.",
     )
     calibration_study_run.add_argument("study_directory", type=Path)
     calibration_study_run.add_argument(
         "--complete",
         action="store_true",
         help=(
-            "Run all remaining stages, record transparent provisional automatic "
-            "selections, and create the final recommendation report."
+            "Compatibility option for existing launchers. The pilot still pauses "
+            "for visual review before advancing."
         ),
     )
 
@@ -1437,6 +1434,48 @@ def _prompt_template(mesh_directory: Path) -> Path | None:
         "No template.vtk was found. Enter the template path relative to the mesh directory: "
     ).strip()
     return Path(value) if value else None
+
+
+def _study_run_error(error: Exception, events: set[str]) -> int:
+    """Keep preflight/configuration errors distinct from failed execution."""
+    print(f"ERROR: {error}", file=sys.stderr)
+    if events or isinstance(error, (OSError, RuntimeError)):
+        return 1
+    return 2
+
+
+def _study_run_outcome(result, events: set[str], *, calibration: bool = False) -> int:
+    """Check technical completion without interpreting the scientific verdict."""
+    # A safe cancellation and a failed run can both leave ready_to_retry.
+    # Only an interruption from this invocation indicates user cancellation.
+    if events.intersection({"run_interrupted", "candidate_interrupted"}):
+        print("Study execution cancelled. Completed work is preserved.", file=sys.stderr)
+        return 130
+    if calibration and result.status == "awaiting_review":
+        # A stage ends at the visual review gate, including with --complete.
+        states = {candidate.status for candidate in result.candidates}
+        complete = "completed" in states and states <= {
+            "completed", "superseded", "screened_out", "screen_deferred",
+        }
+    elif result.status == "completed":
+        outputs = (result.report_json_path, result.report_html_path)
+        if calibration:
+            outputs += (result.final_config_path,)
+        complete = all(path is not None and path.is_file() for path in outputs)
+        if not calibration:
+            complete = (
+                complete and result.assessment is not None
+                and result.completed_run_count == len(result.runs) > 0
+            )
+    else:
+        complete = False
+    if not complete or events.intersection({"run_failed", "candidate_failed"}):
+        print(
+            f"ERROR: Study execution failed or is incomplete (status: {result.status}).",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
 
 
 def _execution_outcome(run_directory: Path, return_code: int) -> int:
@@ -2221,12 +2260,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "reference-template-robustness-run":
+        study_events = set()
         try:
             before = load_reference_template_robustness_study(args.study_directory)
             run_order = {run.arm_id: index for index, run in enumerate(before.runs, start=1)}
 
             def show_template_event(event) -> None:
                 kind = str(event["event"])
+                study_events.add(kind)
                 arm_id = str(event.get("arm_id", ""))
                 prefix = f"[arm {run_order.get(arm_id, '?')}/{len(before.runs)} {arm_id}]"
                 if kind == "run_started":
@@ -2239,9 +2280,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             result = ReferenceTemplateRobustnessRunner(
                 args.study_directory
             ).run_all(event_callback=show_template_event)
+        except KeyboardInterrupt:
+            print("Template-robustness study interrupted.", file=sys.stderr)
+            return 130
         except (ConfigurationError, OSError, RuntimeError, TypeError, ValueError) as error:
-            print(f"ERROR: {error}", file=sys.stderr)
-            return 2
+            return _study_run_error(error, study_events)
         print(
             f"Template-robustness status: {result.status}; "
             f"{result.completed_run_count}/{len(result.runs)} runs complete"
@@ -2249,15 +2292,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         if result.assessment is not None:
             print(f"Evidence: {result.assessment['status']}")
             print(f"Report: {result.report_html_path}")
-        return 0
+        return _study_run_outcome(result, study_events)
 
     if args.command == "reference-validation-study-run":
+        study_events = set()
         try:
             before = load_reference_validation_study(args.study_directory)
             run_order = {run.run_id: index for index, run in enumerate(before.runs, start=1)}
 
             def show_validation_event(event) -> None:
                 kind = str(event["event"])
+                study_events.add(kind)
                 run_id = str(event.get("run_id", ""))
                 prefix = f"[run {run_order.get(run_id, '?')}/{len(before.runs)} {run_id}]"
                 if kind == "worker_event":
@@ -2299,9 +2344,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return 130
         except (ConfigurationError, OSError, RuntimeError, TypeError, ValueError) as error:
-            print(f"ERROR: {error}", file=sys.stderr)
-            return 2
-        return 0
+            return _study_run_error(error, study_events)
+        return _study_run_outcome(result, study_events)
 
     if args.command == "reference-holdout-study-init":
         try:
@@ -2371,12 +2415,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "reference-holdout-study-run":
+        study_events = set()
         try:
             before = load_reference_holdout_study(args.study_directory)
             run_order = {run.run_id: index for index, run in enumerate(before.runs, start=1)}
 
             def show_holdout_event(event) -> None:
                 kind = str(event["event"])
+                study_events.add(kind)
                 run_id = str(event.get("run_id", ""))
                 prefix = f"[run {run_order.get(run_id, '?')}/{len(before.runs)} {run_id}]"
                 if kind == "worker_event":
@@ -2422,9 +2468,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return 130
         except (ConfigurationError, OSError, RuntimeError, TypeError, ValueError) as error:
-            print(f"ERROR: {error}", file=sys.stderr)
-            return 2
-        return 0
+            return _study_run_error(error, study_events)
+        return _study_run_outcome(result, study_events)
 
     if args.command == "reference-calibration-study-init":
         try:
@@ -2589,6 +2634,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     if args.command == "reference-calibration-study-run":
+        study_events = set()
         try:
             before = load_reference_calibration_study(args.study_directory)
             if before.current_stage is None:
@@ -2600,6 +2646,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
             def show_calibration_event(event) -> None:
                 kind = str(event["event"])
+                study_events.add(kind)
                 candidate_id = str(event.get("candidate_id", ""))
                 prefix = (
                     f"[candidate {candidate_order.get(candidate_id, '?')}/"
@@ -2663,8 +2710,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             elif result.status == "awaiting_review":
                 print(
                     "No next stage was prepared automatically. Compare the completed "
-                    "candidate evidence and record one explicit selection. Visual QC "
-                    "is optional."
+                    "candidate evidence, record visual QC for each pilot specimen "
+                    "and select one candidate explicitly."
                 )
         except KeyboardInterrupt:
             print(
@@ -2674,9 +2721,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return 130
         except (ConfigurationError, OSError, RuntimeError, TypeError, ValueError) as error:
-            print(f"ERROR: {error}", file=sys.stderr)
-            return 2
-        return 0
+            return _study_run_error(error, study_events)
+        return _study_run_outcome(result, study_events, calibration=True)
 
     if args.command == "reference-calibration-study-review":
         try:
