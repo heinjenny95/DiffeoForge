@@ -21,6 +21,7 @@ import numpy as np
 
 from diffeoforge.analysis.pca import PCAResult, PCAUnavailableError, momenta_pca
 from diffeoforge.analysis.pca_artifacts import (
+    legacy_pca_csv,
     pca_csv_label,
     pca_float,
     pca_loading_rows,
@@ -483,7 +484,7 @@ def _write_json_exclusive(path: Path, value: object) -> None:
 def _write_csv_exclusive(path: Path, rows: Iterable[Sequence[str]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("x", encoding="utf-8", newline="") as handle:
-        csv.writer(handle, lineterminator="\n").writerows(rows)
+        csv.writer(handle).writerows(rows)
 
 
 def _artifact(root: Path, path: Path) -> dict[str, object]:
@@ -506,6 +507,28 @@ def _source_artifact(
     }
 
 
+def _momenta_rows(labels: Sequence[str], momenta: np.ndarray) -> Iterable[list[str]]:
+    yield ["subject_label", "control_point", "x", "y", "z"]
+    for label, subject in zip(labels, momenta, strict=True):
+        cell = pca_csv_label(label)
+        for index, point in enumerate(subject):
+            yield [cell, str(index), *(pca_float(value) for value in point)]
+
+
+def _verify_momenta_csv(root: Path, labels: Sequence[str], momenta: np.ndarray) -> None:
+    # Compare the full atlas before the visual-QC subset is applied. Stream
+    # rows so checking a large control grid does not materialize a second table.
+    path = _safe_bundle_path(root, "parameters/momenta.csv", "Momenta CSV")
+    try:
+        with path.open(encoding="utf-8", newline="") as stream:
+            observed = csv.reader(stream, strict=True)
+            for row, expected in zip(observed, _momenta_rows(labels, momenta), strict=True):
+                if row != expected:
+                    raise ReferencePCAError(f"Momenta CSV differs at line {observed.line_num}")
+    except (OSError, ValueError, csv.Error) as error:
+        raise ReferencePCAError(f"Momenta CSV is invalid: {error}") from error
+
+
 def _parameter_tables(root: Path, inputs: ReferenceMomentaInput) -> None:
     control_rows = (
         [str(index), *(pca_float(value) for value in point)]
@@ -515,14 +538,9 @@ def _parameter_tables(root: Path, inputs: ReferenceMomentaInput) -> None:
         root / "parameters" / "control-points.csv",
         chain([["control_point", "x", "y", "z"]], control_rows),
     )
-    momenta_rows = (
-        [pca_csv_label(label), str(index), *(pca_float(value) for value in point)]
-        for label, subject_momenta in zip(inputs.subject_labels, inputs.momenta, strict=True)
-        for index, point in enumerate(subject_momenta)
-    )
     _write_csv_exclusive(
         root / "parameters" / "momenta.csv",
-        chain([["subject_label", "control_point", "x", "y", "z"]], momenta_rows),
+        _momenta_rows(inputs.subject_labels, inputs.momenta),
     )
 
 
@@ -1019,11 +1037,7 @@ def _assert_numeric_rows_close(
             raise ReferencePCAError(f"{label} values differ at CSV line {line}")
 
 
-def _verify_summary(path: Path, pca: PCAResult) -> None:
-    try:
-        observed = load_strict_json_object(path.read_bytes(), path, label="PCA summary")
-    except (ConfigurationError, OSError) as error:
-        raise ReferencePCAError(str(error)) from error
+def _verify_summary(observed: Mapping[str, Any], pca: PCAResult) -> None:
     expected = pca_summary_document(pca)
     scalar_keys = (
         "feature_space",
@@ -1306,6 +1320,16 @@ def _verify_reference_pca_bundle(
         or len(labels) != momenta.shape[0]
     ):
         raise ReferencePCAError("Copied raw parameters differ from declared dimensions")
+    summary_path = _safe_bundle_path(root, manifest["pca"]["summary_path"], "PCA summary")
+    try:
+        summary = load_strict_json_object(
+            summary_path.read_bytes(), summary_path, label="PCA summary"
+        )
+        legacy_csv = legacy_pca_csv(summary)
+    except (ConfigurationError, OSError, ValueError) as error:
+        raise ReferencePCAError(str(error)) from error
+    if not legacy_csv:
+        _verify_momenta_csv(root, labels, momenta)
     if manifest["bundle_version"] == QC_REFERENCE_PCA_BUNDLE_VERSION:
         declared_cohort = manifest["qc_cohort"]
         cohort, rows = _reviewed_cohort(
@@ -1383,13 +1407,13 @@ def _verify_reference_pca_bundle(
         abs_tol=1e-14,
     ):
         raise ReferencePCAError("PCA manifest statistics differ from recomputation")
-    _verify_summary(_safe_bundle_path(root, manifest["pca"]["summary_path"], "PCA summary"), pca)
+    _verify_summary(summary, pca)
     _assert_numeric_rows_close(
         _read_csv(
             _safe_bundle_path(root, manifest["pca"]["scores_path"], "PCA scores"),
             "PCA scores",
         ),
-        pca_score_rows(pca),
+        pca_score_rows(pca, legacy=legacy_csv),
         label="PCA scores",
     )
     _assert_numeric_rows_close(
@@ -1397,12 +1421,12 @@ def _verify_reference_pca_bundle(
             _safe_bundle_path(root, manifest["pca"]["loadings_path"], "PCA loadings"),
             "PCA loadings",
         ),
-        pca_loading_rows(pca),
+        pca_loading_rows(pca, legacy=legacy_csv),
         label="PCA loadings",
     )
     _assert_numeric_rows_close(
         _read_csv(_safe_bundle_path(root, manifest["pca"]["mean_path"], "PCA mean"), "PCA mean"),
-        pca_mean_rows(pca),
+        pca_mean_rows(pca, legacy=legacy_csv),
         label="PCA mean",
     )
     if manifest["bundle_version"] in {"0.2", "0.3", QC_REFERENCE_PCA_BUNDLE_VERSION}:

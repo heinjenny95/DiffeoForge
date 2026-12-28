@@ -28,6 +28,22 @@ as categorical, and high-cardinality text as identifiers. It exports:
 - PC1–PC2 SVGs for each continuous or categorical variable when both axes exist;
 - a human HTML report and machine-readable analysis with exact source hashes.
 
+Version 0.4 records the exact CSV heading for each input column, including
+the specimen ID, in `metadata.joined_csv_headers` in `metadata-analysis.json`.
+Use those headings directly as keys with `csv.DictReader`. PCA scores retain
+`PC1`, `PC2` and subsequent component names even when the summary is limited
+to fewer components. An ID column named like a component becomes `subject_id`.
+Metadata variables matching component names, `subject_id` or `subject_label`
+gain a `metadata:` prefix, repeated until the name is free.
+
+Text uses the [reversible PCA table encoding](REFERENCE_PCA.md#reading-pca-table-labels).
+The join preserves whitespace in nonblank headings, specimen IDs and text
+values. Whitespace-only fields still count as missing. The writer checks
+header order, text and numeric values by reading the CSV back. Versions
+0.1–0.3 retain their original formatting and trimming rules during verification.
+To resolve ambiguities in a historical CSV, export again to a new directory
+using the verified PCA and the original metadata.
+
 Version 0.2 preserves signed numeric fields, including scores, group statistics,
 continuous metadata and correlations. Blank numeric values stay empty. The
 writer reads these cells back to check numeric precision. Spreadsheet formula

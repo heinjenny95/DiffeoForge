@@ -203,6 +203,15 @@ check the units in each verified run. Standalone PCA bundles lack a unit
 field, so confirm common units and coordinate frame independently. Paired
 score statistics can still be available when loading angles are withheld.
 
+The score comparison scales each score matrix by a single power of two
+before computing linear CKA and pairwise distances. Distance ranks use the
+largest distance in their own matrix as the unit for tie detection. This
+preserves the relative weights of the axes when two fits have different
+overall scales. Nonfinite scores, constant scores and all-tied distances
+cannot support a stability claim. If a previous comparison at extreme scales
+fails exact verification, keep it and recompute the comparison in a new
+directory from the verified bundles.
+
 Metric stability evidence now uses version 0.2. Earlier metric comparisons
 used a Euclidean product on reconstruction rows and could report a nonzero
 angle even for identical subspaces. Exact verification rejects those old
@@ -236,6 +245,22 @@ the test triggers. Consequently, a tolerance-stopped curve ends at the
 preceding logged state. DiffeoForge records this explicitly and does not turn
 the internal stop signal into a claim of adequate registration or scientific
 convergence.
+
+### Reading PCA table labels
+
+New `analysis/pca-summary.json` files declare `csv_text_encoding` as
+`apostrophe-v2`. Scores, loadings, means and the momenta table use this
+encoding. Formula prefixes and literal leading apostrophes receive one
+extra apostrophe, even if spaces precede them. For example, `-A.vtk`
+becomes `'-A.vtk` and `'-A.vtk` becomes `''-A.vtk`. Use a CSV reader with UTF-8
+and `newline=""`. Apply
+`diffeoforge.scientific_csv.decode_csv_text_cell` only to text fields.
+Negative numeric values remain numbers. JSON labels and the R handoff's
+specimen names retain the original spelling.
+
+Older summaries lack the encoding field. Their CSV labels alone can be
+ambiguous. Use the verified summary's ordered labels to recover identities.
+Verification preserves the original files.
 
 ## Scientific boundary
 

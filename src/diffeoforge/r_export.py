@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 
 from diffeoforge.analysis.landmarks import read_landmark_csv
-from diffeoforge.analysis.pca_artifacts import pca_csv_label
+from diffeoforge.analysis.pca_artifacts import legacy_pca_csv, pca_csv_label
 from diffeoforge.desktop.result_review import ModernResultReview, verify_result_artifact
 from diffeoforge.mesh import sha256_file
 
@@ -77,7 +77,7 @@ if (interactive()) plot(landmark_pca)
 
 def _csv(rows) -> bytes:
     out = io.StringIO(newline="")
-    csv.writer(out, lineterminator="\n").writerows(rows)
+    csv.writer(out).writerows(rows)
     return out.getvalue().encode("utf-8")
 
 
@@ -135,8 +135,9 @@ def export_pca_to_r(review: ModernResultReview, target: Path) -> Path:
     with score_path.open(encoding="utf-8", newline="") as stream:
         scores = list(csv.reader(stream))
     expected_header = ["subject_label", *[f"PC{i+1}" for i in range(components)]]
+    legacy = legacy_pca_csv(summary)
     if (scores[0] != expected_header or len(scores) != len(labels) + 1
-            or [r[0] for r in scores[1:]] != [pca_csv_label(s) for s in labels]):
+            or [r[0] for r in scores[1:]] != [pca_csv_label(s, legacy=legacy) for s in labels]):
         raise ValueError("Saved PCA score order does not match its specimen identities")
     values = np.asarray([row[1:] for row in scores[1:]], dtype=np.float64)
     if values.shape != (len(labels), components) or not np.isfinite(values).all():

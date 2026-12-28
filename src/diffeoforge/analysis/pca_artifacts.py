@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import json
 import math
+from collections.abc import Mapping
 from pathlib import Path
 
 from diffeoforge.analysis.pca import PCAResult
@@ -13,6 +14,9 @@ from diffeoforge.analysis.pca_visualization import (
     write_pca_scores_svg,
     write_pca_scree_svg,
 )
+from diffeoforge.scientific_csv import csv_text_cell, legacy_csv_text_cell
+
+PCA_CSV_TEXT_ENCODING = "apostrophe-v2"
 
 
 def pca_float(value: float) -> str:
@@ -22,16 +26,26 @@ def pca_float(value: float) -> str:
     return format(0.0 if normalized == 0.0 else normalized, ".17g")
 
 
-def pca_csv_label(value: str) -> str:
+def legacy_pca_csv(summary: Mapping[str, object]) -> bool:
+    """Only PCA summaries written before reversible escaping lack this field."""
+    if "csv_text_encoding" not in summary:
+        return True
+    if summary["csv_text_encoding"] != PCA_CSV_TEXT_ENCODING:
+        raise ValueError("Unsupported PCA CSV text encoding")
+    return False
+
+
+def pca_csv_label(value: str, *, legacy: bool = False) -> str:
     if not isinstance(value, str) or not value:
         raise ValueError("PCA CSV labels must be non-empty strings")
-    return f"'{value}" if value[0] in "=+-@\t\r" else value
+    return legacy_csv_text_cell(value) if legacy else csv_text_cell(value)
 
 
 def pca_summary_document(pca: PCAResult) -> dict[str, object]:
     if not isinstance(pca, PCAResult):
         raise TypeError("pca must be a PCAResult")
     return {
+        "csv_text_encoding": PCA_CSV_TEXT_ENCODING,
         "feature_space": pca.feature_space,
         "sample_labels": list(pca.sample_labels),
         "feature_labels": list(pca.feature_labels),
@@ -47,28 +61,28 @@ def pca_summary_document(pca: PCAResult) -> dict[str, object]:
     }
 
 
-def pca_score_rows(pca: PCAResult) -> list[list[str]]:
+def pca_score_rows(pca: PCAResult, *, legacy: bool = False) -> list[list[str]]:
     component_labels = [f"PC{index + 1}" for index in range(pca.number_of_components)]
     return [["subject_label", *component_labels]] + [
-        [pca_csv_label(label), *(pca_float(value) for value in scores)]
+        [pca_csv_label(label, legacy=legacy), *(pca_float(value) for value in scores)]
         for label, scores in zip(pca.sample_labels, pca.scores, strict=True)
     ]
 
 
-def pca_loading_rows(pca: PCAResult) -> list[list[str]]:
+def pca_loading_rows(pca: PCAResult, *, legacy: bool = False) -> list[list[str]]:
     component_labels = [f"PC{index + 1}" for index in range(pca.number_of_components)]
     return [["feature_label", *component_labels]] + [
         [
-            pca_csv_label(label),
+            pca_csv_label(label, legacy=legacy),
             *(pca_float(value) for value in pca.components[:, index]),
         ]
         for index, label in enumerate(pca.feature_labels)
     ]
 
 
-def pca_mean_rows(pca: PCAResult) -> list[list[str]]:
+def pca_mean_rows(pca: PCAResult, *, legacy: bool = False) -> list[list[str]]:
     return [["feature_label", "mean"]] + [
-        [pca_csv_label(label), pca_float(value)]
+        [pca_csv_label(label, legacy=legacy), pca_float(value)]
         for label, value in zip(pca.feature_labels, pca.mean, strict=True)
     ]
 
@@ -90,7 +104,7 @@ def _write_json_exclusive(path: Path, value: object) -> None:
 def _write_csv_exclusive(path: Path, rows: list[list[str]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("x", encoding="utf-8", newline="") as handle:
-        csv.writer(handle, lineterminator="\n").writerows(rows)
+        csv.writer(handle).writerows(rows)
 
 
 def write_pca_artifacts(root: Path | str, pca: PCAResult) -> dict[str, object]:
