@@ -30,6 +30,35 @@ def shared(tmp_path, monkeypatch):
         app.processEvents()
 
 
+@pytest.mark.parametrize("recovery", [None, {"writer": "old"}])
+def test_reopen_saved_second_fit_only_offers_checks(shared, monkeypatch, recovery):
+    page, calls = shared
+    check = dict(candidate="fit", recovery=recovery)
+    page._loaded("status", dict(PASSED, original="verify_saved", original_directory="saved",
+                                original_check=check))
+    assert calls == ["status"] and page.operation is None
+    assert "Check the saved fit" in page.stage.text()
+    assert "resume checks" in page.primary.text().lower()
+    assert ("recover" in page.primary.text().lower()) is bool(recovery)
+    assert "without fitting again" in page.status.text()
+    monkeypatch.setattr(transfer.ProjectionRunner, "run_original",
+                        lambda self, *, event_callback, saved_check: calls.append(saved_check))
+    monkeypatch.setattr(ui.PreviewMeshLoader, "request_operation", lambda self, key, fn: fn())
+    page.primary.click()
+    assert calls == ["status", check]
+    assert page.status.text().startswith("Checking the saved fit")
+    page.cancel_run.click()
+    assert "native" not in page.status.text()
+
+
+def test_unverified_second_fit_never_offers_restart(shared):
+    page, calls = shared
+    page._loaded("status", dict(PASSED, original="unresolved", original_directory="saved"))
+    assert page.next_action == "refresh"
+    page.primary.click()
+    assert calls == ["status", "status"]
+
+
 def test_one_start_runs_only_two_steps_then_waits_for_review(shared):
     page, calls = shared
     page._loaded("status", {})

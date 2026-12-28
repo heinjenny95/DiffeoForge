@@ -26,7 +26,10 @@ def interrupted_after_native(tmp_path, monkeypatch):
     _, original, _ = cancelled_fixture(source, monkeypatch)
     project = tmp_path / "guided"
     project.mkdir()
-    pilot = new_pilot(project)
+    return lose_writer_after_native(new_pilot(project), original)
+
+
+def lose_writer_after_native(pilot, original):
     candidate = pilot.candidates[0]
     root = pilot.study_directory
     run = candidate.config_path.parent / "runs" / "pilot-attempt-01"

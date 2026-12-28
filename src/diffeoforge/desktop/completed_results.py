@@ -29,7 +29,7 @@ class CompletedResultRun:
 def _json_object(path: Path) -> dict:
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError):
+    except (OSError, ValueError, RecursionError):
         return {}
     return value if isinstance(value, dict) else {}
 
@@ -51,7 +51,8 @@ def _reference_candidate(directory: Path) -> bool:
         isinstance(backend, dict)
         and backend.get("id") == _REFERENCE_BACKEND
         and result.get("status") == "completed"
-        and result.get("return_code") == 0
+        and type(result.get("return_code")) is int
+        and result["return_code"] == 0
     )
 
 

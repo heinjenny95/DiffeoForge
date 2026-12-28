@@ -359,6 +359,35 @@ def original_directory(directory):
     return path
 
 
+def _original_check_state(snapshot):
+    """Distinguish a saved second fit from a request to optimize again."""
+    from diffeoforge import pilot_execution_recovery as recovery
+    from diffeoforge.reference_qualification_resume import _latest, pending
+
+    root = snapshot.study_directory
+    (candidate,) = snapshot.candidates
+    identifier = candidate.candidate_id
+    offer = None
+    native = None
+    if (root / recovery.LOCK).exists() or candidate.status == "orphaned":
+        offer = recovery.inspect(snapshot)
+        if not offer or offer["candidate"] != identifier:
+            return "unresolved", None
+    elif candidate.status in {"interrupted", "failed"}:
+        native = pending(snapshot).get(identifier)
+        if not native:
+            if _latest(snapshot).get(identifier, {}).get("phase") == "qualification":
+                return "unresolved", None
+            return None, None
+    elif candidate.status != "completed":
+        return None, None
+    return "verify_saved", dict(
+        candidate=identifier, directory=str(root),
+        manifest=sha256_file(root / study.STUDY_MANIFEST),
+        event=study._load_events(root)[-1]["event_hash"], recovery=offer, native=native,
+    )
+
+
 def status(directory):
     from diffeoforge.pilot_projection_worker import active, previous_projection
 
@@ -398,6 +427,10 @@ def status(directory):
     if child:
         snapshot = study.load_reference_calibration_study(child)
         result["approved"] = snapshot.visual_reviews.get(snapshot.candidates[0].candidate_id)
+        if result["original"] in {"pending", "failed"}:
+            state, check = _original_check_state(snapshot)
+            if state:
+                result.update(original=state, original_check=check)
     result["can_fit_original"] = (
         result.get("projection_retention", {}).get("status") == "comparable"
         and result.get("projection_numerical", {}).get("passed") is True
@@ -594,18 +627,18 @@ class ProjectionRunner:
     def run_projection(self, event_callback=None):
         return self._run("projection", event_callback)
 
-    def run_original(self, event_callback=None):
-        return self._run("original", event_callback)
+    def run_original(self, event_callback=None, *, saved_check=None):
+        return self._run("original", event_callback, saved_check=saved_check)
 
-    def _run(self, stage, callback):
+    def _run(self, stage, callback, *, saved_check=None):
 
         root = self.directory
         from diffeoforge.pilot_projection_worker import stage_lock
 
         with stage_lock(root, stage):
-            return self._run_locked(root, stage, callback)
+            return self._run_locked(root, stage, callback, saved_check=saved_check)
 
-    def _run_locked(self, root, stage, callback):
+    def _run_locked(self, root, stage, callback, *, saved_check=None):
         from uuid import uuid4
 
         from diffeoforge.anatomy_retention import compare_approved_endpoint
@@ -633,12 +666,25 @@ class ProjectionRunner:
                         )
                     from diffeoforge.pilot_common_projection_child import prepare_original
 
-                    child = prepare_original(root)
+                    child = (original_directory(root) if saved_check is not None
+                             else prepare_original(root))
+                    if child is None:
+                        raise ValueError("The saved fit changed. Refresh the shared check.")
                     snapshot = study.load_reference_calibration_study(child)
+                    if saved_check is not None:
+                        if _original_check_state(snapshot) != ("verify_saved", saved_check):
+                            raise ValueError("The saved fit changed. Refresh the shared check.")
+                        if saved_check["recovery"]:
+                            from diffeoforge.pilot_execution_recovery import recover
+
+                            snapshot = recover(child, saved_check["recovery"])
                     if snapshot.candidates[0].status != "completed":
                         runner = study.ReferenceCalibrationStudyRunner(
                             child, controller_factory=self._factory
                         )
+                        # The study re-verifies native output under its own writer
+                        # lease. A stale check must never fall back to a refit.
+                        runner._recovered_checks_only = saved_check is not None
                         self._controller = runner
                         if self._cancel.is_set():
                             runner.request_cancel()

@@ -55,6 +55,21 @@ def test_discovers_only_completed_runs_from_project_folder(tmp_path: Path) -> No
     assert tuple(result.run_directory for result in results) == (completed.resolve(),)
 
 
+@pytest.mark.parametrize(
+    "invalid",
+    ["false", "0.0", "7" * 5000, "[" * 4500 + "0" + "]" * 4500],
+    ids=["boolean", "float", "huge-integer", "deep-nesting"],
+)
+def test_invalid_return_code_does_not_hide_other_completed_runs(tmp_path, invalid):
+    runs = tmp_path / "runs"
+    good = _write_reference_run(runs / "desktop-ref-good")
+    bad = _write_reference_run(runs / "desktop-ref-bad")
+    (bad / "result.json").write_text(
+        '{"status":"completed","return_code":' + invalid + "}", encoding="utf-8"
+    )
+    assert [r.run_directory for r in discover_completed_results(tmp_path)] == [good.resolve()]
+
+
 def test_guided_project_discovery_only_includes_selected_atlas_runs(tmp_path: Path) -> None:
     project = tmp_path / "diffeoforge-project"
     guided = project / "calibration/guided-pilot-abc"

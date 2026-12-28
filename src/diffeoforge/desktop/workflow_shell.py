@@ -1,9 +1,10 @@
 """Navigation artwork and the contextual inspector shared by the seven atlas steps."""
 
+import re
 from functools import partial
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QRect, Qt
 from PySide6.QtGui import QIcon, QPainter, QPixmap, QRegion
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
@@ -11,6 +12,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QLineEdit,
     QPushButton,
     QScrollArea,
@@ -98,6 +100,104 @@ _FIELDS = (
 )
 
 
+class WorkflowStatus(QLabel):
+    """Keep long filenames readable without changing messages passed between steps."""
+
+    def __init__(self, message=""):
+        super().__init__()
+        self.setTextFormat(Qt.TextFormat.PlainText)
+        self.setWordWrap(True)
+        self.setText(message)
+
+    def setText(self, message):  # noqa: N802
+        self._message = message
+        # QLabel's word wrapping alone clips unbroken names. Only the label
+        # gets optional break positions in runs of 20 or more characters.
+        super().setText(re.sub(r"(\S{12})(?=\S{8})", r"\1" + "\u200b", message))
+
+    def text(self):
+        return self._message if super().text() else ""
+
+
+class WorkflowActions(QHBoxLayout):
+    """Keep the footer actions readable when the details pane takes space."""
+
+    def minimumSize(self):  # noqa: N802
+        size = super().minimumSize()
+        margins = self.contentsMargins()
+        size.setWidth(max((self.itemAt(i).minimumSize().width() for i in range(self.count())),
+                          default=0) + margins.left() + margins.right())
+        return size
+
+    def hasHeightForWidth(self):  # noqa: N802
+        return True
+
+    def heightForWidth(self, width):  # noqa: N802
+        return self._arrange(QRect(0, 0, width, 0), draw=False)
+
+    def setGeometry(self, rect):  # noqa: N802
+        self._arrange(rect, draw=True)
+
+    def _arrange(self, rect, *, draw):
+        area = rect.marginsRemoved(self.contentsMargins())
+        buttons = []
+        right = False
+        status = None
+        spacing = self.spacing()
+        for i in range(self.count()):
+            item = self.itemAt(i)
+            if item.spacerItem() is not None:
+                right = True
+            elif not item.isEmpty():
+                if isinstance(item.widget(), QLabel):
+                    status = item
+                    right = True
+                else:
+                    buttons.append((item, right))
+        # A status compressed between several actions can wrap to one word
+        # per line and obscure most of the form. Give it its own line too.
+        required = sum(item.sizeHint().width() for item, _ in buttons)
+        required += max(0, len(buttons) - 1) * spacing
+        if status is not None:
+            required += max(170, status.minimumSize().width()) + spacing
+        if required <= area.width():
+            if draw:
+                super().setGeometry(rect)
+            return max(super().heightForWidth(rect.width()), self.sizeHint().height())
+
+        if draw:
+            QLayout.setGeometry(self, rect)
+        y = area.top()
+        if status is not None:
+            height = max(status.minimumSize().height(), status.heightForWidth(area.width()))
+            if draw:
+                status.setGeometry(QRect(area.left(), y, area.width(), height))
+            y += height + 6
+        while buttons:
+            row, width, height = [], 0, 0
+            for item, align_right in buttons:
+                size = item.sizeHint()
+                if row and width + spacing + size.width() > area.width():
+                    break
+                width += (spacing if row else 0) + size.width()
+                height = max(height, size.height())
+                row.append((item, align_right))
+            if draw:
+                x = area.left()
+                gap = max(0, area.width() - width)
+                for item, align_right in row:
+                    if align_right:
+                        x += gap
+                        gap = 0
+                    size = item.sizeHint()
+                    item.setGeometry(QRect(x, y + (height - size.height()) // 2,
+                                           size.width(), size.height()))
+                    x += size.width() + spacing
+            buttons = buttons[len(row):]
+            y += height + (6 if buttons else 0)
+        return y - rect.top() + self.contentsMargins().bottom()
+
+
 class WorkflowDetails(QFrame):
     def __init__(self, owner, pages: dict[int, QWidget]):
         super().__init__(owner)
@@ -155,7 +255,8 @@ class WorkflowDetails(QFrame):
                 text = f"Run folder\n{Path(path).name}" if path else ""
                 if text != destination.text():
                     destination.setText(text)
-                    destination.setToolTip(str(path) if path else "")
+                # Different projects can contain identically named runs.
+                destination.setToolTip(str(path) if path else "")
 
             self._refreshers[index].append(show_destination)
             show_destination()
@@ -211,6 +312,7 @@ class WorkflowDetails(QFrame):
                 value.setToolTip(text)
             else:
                 value.setText(text)
+                value.setToolTip("")
 
         if isinstance(source, QComboBox):
             source.currentTextChanged.connect(refresh)

@@ -166,6 +166,11 @@ def test_execution_phase_owns_preview_without_export_or_stale_requests(app, tmp_
         phase("execute")
         assert panel._attempt.run == tmp_path
         assert panel._attempt.request_id == request.request_id
+        current = panel._attempt
+        phase("finalize", "unrelated")
+        phase("verify_result", "unrelated")
+        assert panel._attempt is current
+        assert window.run_stage_label.text() == "Start atlas computation"
         phase("finalize")
         assert panel._attempt is None and panel.isHidden()
         window._reference_cancel_pending = True

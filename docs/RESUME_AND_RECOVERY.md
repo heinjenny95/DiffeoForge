@@ -41,9 +41,9 @@ exist and records an `interrupted` terminal result with an unknown return code
 and duration. It refuses to run without the confirmation flag or on a lifecycle
 other than `started`.
 
-The desktop exposes the same guarded path through **Recover after crashâ€¦**.
-Select either the exact nonterminal run or the project that contains it. Discovery
-is bounded and read-only: DiffeoForge verifies the manifest, every protected input,
+The desktop exposes the same guarded path through **Recover after crash**.
+Select either the exact nonterminal run or the project that contains it.
+During read-only discovery, DiffeoForge verifies the manifest, every protected input,
 the latest `started` event, and any checkpoint before asking for confirmation.
 Recovery starts only after the researcher confirms that no DiffeoForge,
 Deformetrica, WSL, or container process is still writing to the run. Hashing and
@@ -93,19 +93,24 @@ The source run and protected checkpoint copy remain unchanged. A successor that
 is itself interrupted can be the source of another successor, producing an
 auditable chain rather than a mutable working directory.
 
-### What Deformetrica 4.3 actually restores
+### Which parts of the fit continue?
 
-The Gradient Ascent implementation writes only `current_parameters` and
-`current_iteration` to the state file. On load it restores those values, then
-recomputes the objective and gradient and reinitializes the per-parameter line
-search step sizes. Its objective baseline also begins anew in the successor.
+Check the resume review before starting. The saved iteration can be earlier
+than the last iteration displayed on screen. The successor starts from the
+verified checkpoint and leaves the interrupted run intact.
 
-Consequently, the first successor observation uses the stored parameters and
-iteration, but the optimization steps after it need not reproduce the exact
-trajectory that an uninterrupted process would have followed. DiffeoForge
-records this as `trajectory_continuity: not_guaranteed` in `resume/resume.json`
-and displays a warning. This is a documented Deformetrica 4.3 behavior, not a
-claim that the full optimizer state was preserved.
+| Saved evidence | What happens when fitting resumes |
+| --- | --- |
+| Native Gradient Ascent checkpoint | Deformetrica 4.3 restores the model parameters and iteration. It computes a new gradient and initializes the line-search step sizes. |
+| Compatible compact joint checkpoint with optimizer state | DiffeoForge can also restore the accepted gradient, next step sizes and objective baseline. |
+| Verified joint objective history | An interrupted optimizer-convergence run can retain its original objective reference even if the interruption happened before the next gradient was saved. |
+| Verified morphospace measurements | A compatible joint fit can reuse measurements through the restored iteration. |
+
+The objective reference and the next optimizer step are separate. A fit
+can keep its reference from iteration 0 and still follow a different path
+after a restart. Read the resume review and the successor's
+`resume/resume.json` for the state actually available. Without a verified
+reference, the native optimizer uses a new baseline.
 
 ## When resume is unavailable
 
@@ -114,17 +119,19 @@ at normal completion. If a process stops before the first
 `save_every_n_iterations` boundary, no checkpoint may exist. DiffeoForge records
 that fact and refuses resume rather than restarting while claiming continuity.
 
-Completed runs are not resumable. Failed or interrupted runs are resumable only
-when the checkpoint exists, is represented exactly once in the terminal output
-inventory, and still matches the recorded byte count and SHA-256.
+For a completed atlas, open the result and use
+[Continue from this checkpoint](ATLAS_MORPHOSPACE_STOP.md#continue-a-saved-atlas-in-stages)
+when available. **Resume interrupted run** requires an interrupted or failed
+run and a verified checkpoint. Its byte count and SHA-256 must match the
+entry in the terminal output inventory.
 
 ## Compatibility and security boundary
 
 `deformetrica-state.p` is a Python Pickle file. Loading an untrusted Pickle can
-execute code. DiffeoForge therefore never deserializes, edits, or introspects the
-checkpoint. It only copies bytes and verifies size and SHA-256. The file is
-loaded exclusively by the configured, version-checked Deformetrica 4.3.0
-reference backend during successor execution.
+execute code. Resume only trusted projects. DiffeoForge checks the byte
+count and SHA-256 and can inspect the saved iteration and optimizer marker
+without deserializing checkpoint objects. The configured Deformetrica 4.3.0
+backend loads the checkpoint during successor execution.
 
 Checkpoint portability across Deformetrica, Python, Torch, PyKeOps, operating
 system, precision, model, or configuration versions is not claimed. Resume keeps
@@ -132,7 +139,5 @@ the source run's complete protected input/configuration contract and requires
 the same frozen backend version. Moving a checkpoint into a different model or
 manually editing its XML is outside the supported contract.
 
-Resume preserves the stored model parameters and iteration; it does not preserve
-the complete optimizer state or prove convergence, numerical correctness, or
-biological validity. The source and every successor should be retained together
-when the calculation is used as research evidence.
+Keep the source and every successor together as research evidence. Check
+convergence, fit quality and anatomical suitability separately.

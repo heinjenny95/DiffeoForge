@@ -264,21 +264,23 @@ class ResultsExplorer(QWidget):
             self.inspect_requested.emit(self.specimen.currentText(), self.review.run_directory)
 
     def _export_scores(self):
-        if self.review is None:
+        review = self.review
+        if review is None:
             return
         destination, _ = QFileDialog.getSaveFileName(
             self, "Export scores", "pca-scores.csv", "CSV (*.csv)"
         )
-        if not destination:
+        # A background reload can replace the reviewed cohort during the modal dialog.
+        if not destination or self.review is not review:
             return
         try:
-            source = verify_result_artifact(self.review, "pca-scores")
+            source = verify_result_artifact(review, "pca-scores")
             target = Path(destination)
             explicit_suffix = bool(target.suffix)
             if not explicit_suffix:
                 target = target.with_suffix(".csv")
-            artifact = self.review.artifact("pca-scores")
-            protected = (self.review.run_directory, *(a.path for a in self.review.artifacts))
+            artifact = review.artifact("pca-scores")
+            protected = (review.run_directory, *(a.path for a in review.artifacts))
             export_media(
                 target,
                 source=source,
@@ -303,6 +305,8 @@ class ResultsExplorer(QWidget):
         for plot in (self.plot, self.scree):
             plot.labels, plot.rows, plot.ratios = [], [], []
             plot.axes, plot.active = (0, 0), -1
+            plot._points.clear()
+            plot.setToolTip("")
             plot.update()
         self.detail_text.clear()
         self.export.setEnabled(False)

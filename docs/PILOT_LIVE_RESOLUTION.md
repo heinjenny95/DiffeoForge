@@ -108,6 +108,21 @@ matched byte for byte within each tolerance. The single-fit runs matched
 on five files and the grid checks returned identical values for all 15
 measurements. The variation between runs precludes a speedup claim.
 
-Large meshes, active camera movement, other display settings and GPU
-contention need separate
-measurements. These checks do not establish scientific or release readiness.
+### GPU stress check on dev299
+
+Eight WSL CUDA runs on an RTX 4080 used five synthetic surfaces and a
+template, each with 5,120 triangles after two subdivisions and a small
+sinusoidal perturbation. Each series ran off, on, on, off with Varifold.
+The Windows Qt panel switched from specimen 1 to 4 after the first frame.
+Times are mean execution seconds for two runs per setting, excluding
+preparation. Other CPU tests ran concurrently.
+
+| Tolerance | Stop iteration | Preview off | Preview on | Frames per enabled run |
+| --- | ---: | ---: | ---: | ---: |
+| 10⁻⁶ | 24 | 25.59 s | 26.69 s | 1 |
+| 10⁻⁸ | 82 | 92.69 s | 85.54 s | 4 |
+
+Within each series the nine checked atlas artifacts matched byte for byte.
+The two series differ in the direction of their timing changes. This sample
+cannot establish a general overhead or speedup. Larger meshes, active camera
+movement and competing GPU jobs need separate measurements.

@@ -90,12 +90,19 @@ def export_oriented_gallery(
                         raise ValueError("Unexpected file in prepared presentation gallery")
                     destination = gallery / relative
                     destination.parent.mkdir(parents=True, exist_ok=True)
-                    destination.write_bytes(archive.read(item))
+                    with destination.open("xb") as stream:
+                        stream.write(archive.read(item))
+            # A change of viewing angle must preserve the exact saved cohort,
+            # row order and values. The display can change during a save dialog.
+            if json.loads((gallery / "mesh-pca.json").read_bytes()) != list(items):
+                raise ValueError("The displayed specimens or scores differ from the saved gallery.")
             page = (gallery / "mesh-pca.html").read_text(encoding="utf-8")
-            match = re.search(r",ratios=(\[[^\]]*\]),canvas=", page)
-            if match is None:
+            # The embedded rows precede the real variance array. A specimen
+            # label can itself contain a string that looks like this delimiter.
+            matches = re.findall(r",ratios=(\[[^\]]*\]),canvas=", page)
+            if not matches:
                 raise ValueError("Saved gallery variance labels are missing")
-            saved_ratios = np.asarray(json.loads(match[1]), dtype=np.float64)
+            saved_ratios = np.asarray(json.loads(matches[-1]), dtype=np.float64)
             if (
                 saved_ratios.ndim != 1
                 or len(saved_ratios) < scores.shape[1]
@@ -107,6 +114,17 @@ def export_oriented_gallery(
             ):
                 raise ValueError("Gallery variance labels differ from the saved result")
             ratios = saved_ratios
+            # A discarded dimension may still contain nonzero round-off. The
+            # saved selector, unlike the scores alone, reflects numerical rank.
+            axes = re.search(r'<select id="axes">(.*?)</select>', page, re.DOTALL)
+            omitted = set()
+            if axes is not None:
+                available = {
+                    int(column)
+                    for pair in re.findall(r'<option value="([0-9,]+)">', axes[1])
+                    for column in pair.split(",")
+                }
+                omitted = set(range(scores.shape[1])) - available
             frames = []
             for index, image in enumerate(images, 1):
                 data = QByteArray()
@@ -159,6 +177,7 @@ def export_oriented_gallery(
                 SimpleNamespace(
                     scores=scores,
                     explained_variance_ratio=ratios,
+                    zero_variance_components=omitted,
                     sample_labels=[item.get("label", f"Mesh {item['id']}") for item in items],
                 ),
             )

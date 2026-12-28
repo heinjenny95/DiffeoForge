@@ -69,6 +69,81 @@ def synthetic_evidence(directory, run, stage, data):
     )
 
 
+def test_second_fit_recovers_only_the_bound_native_result(tmp_path, monkeypatch):
+    from test_pilot_execution_recovery import lose_writer_after_native
+    from test_qualification_resume import cancelled_fixture
+    from test_reference_attachment_comparison import _detail
+    from test_reference_calibration_study import _metrics
+
+    from diffeoforge import anatomy_retention, ordinary_field_quality, result_report
+    from diffeoforge import pilot_execution_recovery as recovery
+    from diffeoforge import reference_attachment_comparison as methods
+    from diffeoforge.pilot_common_projection_child import prepare_original
+    from diffeoforge.reference_qualification_resume import FILES
+
+    source = tmp_path / "source"
+    source.mkdir()
+    with monkeypatch.context() as native:
+        _, original, _ = cancelled_fixture(source, native)
+    _, parent = source_project(tmp_path, monkeypatch)
+    choice = transfer.offer(parent)
+    root = transfer.default_directory(parent, choice)
+    transfer.prepare(parent, choice, root)
+    monkeypatch.setattr(transfer, "_evidence", synthetic_evidence)
+    monkeypatch.setattr(transfer, "_check_numerics", lambda *args: dict(passed=True))
+    monkeypatch.setattr(ordinary_field_quality, "qualify",
+                        lambda *args, **kwargs: dict(numerical_selection_suitable=True))
+    monkeypatch.setattr(anatomy_retention, "compare_approved_endpoint",
+                        lambda *args, **kwargs: dict(status="comparable", rows=[]))
+    transfer.ProjectionRunner(root, controller_factory=Controller).run_projection()
+    child = prepare_original(root)
+    saved, run, offer = lose_writer_after_native(
+        study.load_reference_calibration_study(child), original
+    )
+    before = {name: sha256_file(run / name) for name in FILES}
+    state = transfer.status(root)
+    assert state["original"] == "verify_saved" and not state["can_attach"]
+    check = state["original_check"]
+    assert check["recovery"] == offer and (child / recovery.LOCK).is_dir()
+    resumed = transfer.ProjectionRunner(root, controller_factory=lambda *_: pytest.fail("refit"))
+    with monkeypatch.context() as busy:
+        busy.setattr(recovery, "active", lambda *_: True)
+        assert transfer.status(root)["original"] == "unresolved"
+        with pytest.raises(ValueError, match="changed"):
+            resumed.run_original(saved_check=check)
+    with pytest.raises(ValueError, match="changed"):
+        resumed.run_original(saved_check=dict(check, event="stale"))
+    assert (child / recovery.LOCK).is_dir()
+
+    def interrupt(runner, **kwargs):
+        assert runner._recovered_checks_only
+        raise InterruptedError("stopped before checks")
+
+    with monkeypatch.context() as stopped:
+        stopped.setattr(study.ReferenceCalibrationStudyRunner, "run_current_stage", interrupt)
+        with pytest.raises(InterruptedError, match="stopped before checks"):
+            resumed.run_original(saved_check=check)
+    state = transfer.status(root)
+    check = state["original_check"]
+    assert state["original"] == "verify_saved" and not check["recovery"]
+    assert check["native"] == offer["native"]
+    monkeypatch.setattr(result_report, "collect_run_report", lambda *_: SimpleNamespace(
+        result=dict(status="completed", return_code=0), checks=[SimpleNamespace(status="pass")]))
+    monkeypatch.setattr(study, "collect_reference_calibration_run_metrics",
+                        lambda _: _metrics(run / "atlas.vtk"))
+    subjects = [s.filename for s in saved.plan.selected_pilot_subjects]
+    monkeypatch.setattr(methods, "measure", lambda *a, **kw: dict(
+        attachment_comparison=_detail(subjects), fit_scope="full_targets",
+        original_surface_fit={s: dict(p95=.01, p99=.02, mean=.005, diagonal=1)
+                              for s in subjects}))
+    resumed.run_original(saved_check=check)
+    checked = study.load_reference_calibration_study(child)
+    assert checked.candidates[0].metrics["qualification_resumed_without_fitting"]
+    assert not checked.visual_reviews and not transfer.status(root)["can_attach"]
+    assert not (child / recovery.LOCK).exists()
+    assert {name: sha256_file(run / name) for name in FILES} == before
+
+
 def test_verified_projection_requires_separate_original_and_review(tmp_path, monkeypatch):
     from diffeoforge import (
         anatomy_retention,
@@ -133,7 +208,23 @@ def test_verified_projection_requires_separate_original_and_review(tmp_path, mon
     projection_config = load_config(root / "projection.yaml")
     assert projection_config["input"]["directory"] == str(root / "approved")
     assert projection_config["project"]["parameter_provenance"]["pilot_live_preview"] == DECLARATION
-    result = runner.run_original()
+    # A stop after the fit was sealed but before its final comparison must
+    # offer verification on reopen, never another native fit.
+    def interrupt(*args):
+        raise InterruptedError("stopped during shared checks")
+
+    with monkeypatch.context() as stopped:
+        stopped.setattr(transfer, "_evidence", interrupt)
+        with pytest.raises(InterruptedError, match="stopped during shared checks"):
+            runner.run_original()
+    state = transfer.status(root)
+    assert state["original"] == "verify_saved" and not state["can_attach"]
+    check = state["original_check"]
+    assert not check["recovery"]
+    resumed = transfer.ProjectionRunner(root, controller_factory=lambda *_: pytest.fail("refit"))
+    with pytest.raises(ValueError, match="changed"):
+        resumed.run_original(saved_check=dict(check, candidate="different"))
+    result = resumed.run_original(saved_check=check)
     child = transfer.original_directory(root)
     snapshot = study.load_reference_calibration_study(child)
     candidate = snapshot.candidates[0]

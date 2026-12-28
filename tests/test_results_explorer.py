@@ -44,8 +44,15 @@ def test_saved_axes_specimen_selection_and_review_reset(tmp_path, monkeypatch):
     view.inspect_requested.connect(lambda name, path: requests.append((name, path)))
     view.inspect.click()
     assert requests == [("b", tmp_path)]
+    view.plot.grab()
+    point = view.plot._points[1]
+    hover = SimpleNamespace(position=lambda: point)
+    view.plot.mouseMoveEvent(hover)
+    assert view.plot.toolTip() == "b"
     review.pca_pending = True
     view.set_review(review)
+    view.plot.mouseMoveEvent(hover)
+    assert not view.plot.toolTip() and not view.plot._points
     assert not view.plot.rows and not view.inspect.isEnabled() and not view.export.isEnabled()
     view.close()
     app.processEvents()
@@ -84,6 +91,41 @@ def test_score_export_adds_csv_without_overwriting_an_implicit_destination(tmp_p
         assert "already exists" in view.status.text()
         assert target.read_bytes() == b"edited"
         assert not list(tmp_path.glob(".*.tmp"))
+    finally:
+        view.close()
+        app.processEvents()
+
+
+@pytest.mark.parametrize("clear", [False, True])
+def test_score_export_stops_if_review_changes_during_file_dialog(tmp_path, monkeypatch, clear):
+    from PySide6.QtWidgets import QApplication, QFileDialog
+
+    from diffeoforge.desktop import results_explorer as module
+
+    app = QApplication.instance() or QApplication([])
+    view = module.ResultsExplorer()
+    target = tmp_path / "Müller.csv"
+    target.write_bytes(b"existing data")
+    scores = tmp_path / "run" / "scores.csv"
+    scores.parent.mkdir()
+    data = b"subject_label,PC1\nsample,0\n"
+    scores.write_bytes(data)
+    artifact = SimpleNamespace(
+        path=scores, bytes=len(data), sha256=hashlib.sha256(data).hexdigest()
+    )
+    view.review = SimpleNamespace(run_directory=tmp_path / "first")
+
+    def select(*_args):
+        view.review = None if clear else SimpleNamespace(
+            run_directory=scores.parent, artifacts=[artifact], artifact=lambda _key: artifact
+        )
+        return str(target), "CSV (*.csv)"
+
+    monkeypatch.setattr(module, "verify_result_artifact", lambda *_args: scores)
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", select)
+    try:
+        view._export_scores()
+        assert target.read_bytes() == b"existing data"
     finally:
         view.close()
         app.processEvents()

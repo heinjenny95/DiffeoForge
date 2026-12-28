@@ -104,6 +104,7 @@ class CommonProjectionDialog(QWidget):
         self._both_on_click = False
         self._continue_check = False
         self.recovery_run = None
+        self.saved_original_check = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.stage = QLabel(objectName="sectionTitle")
@@ -364,6 +365,7 @@ class CommonProjectionDialog(QWidget):
         finished, self._finished_operation = self._finished_operation, None
         follow, self._continue_check = self._continue_check, False
         projection, original = value.get("projection"), value.get("original")
+        self.saved_original_check = value.get("original_check")
         self.recovery_run = Path(value["previous_run"]) if projection == "recovery" else None
         self.refresh_status.setVisible(self.recovery_run is not None)
         ready = projection == "completed"
@@ -434,6 +436,22 @@ class CommonProjectionDialog(QWidget):
             )
         elif ready and value.get("can_fit_original") is not True:
             self._blocked(value, "projection")
+        elif ready and original == "verify_saved" and self.saved_original_check:
+            self.stage.setText("2 of 2 · Check the saved fit")
+            self._show_action(
+                "original",
+                "Recover saved fit and resume checks" if self.saved_original_check["recovery"]
+                else "Resume checks on saved fit",
+                "The fit to the original finished. Verify the saved result without fitting again.",
+            )
+        elif ready and original in {"unresolved", "verify_saved"}:
+            self.stage.setText("2 of 2 · Fit status uncertain")
+            self._show_action(
+                "refresh",
+                "Refresh status",
+                "The second fit may still be running or its saved files could not be verified. "
+                "Check the saved pilot before retrying.",
+            )
         elif ready:
             self._show_action(
                 "original",
@@ -525,6 +543,9 @@ class CommonProjectionDialog(QWidget):
             operation = (
                 self.runner.run_original if action == "original" else self.runner.run_projection
             )
+            checking = action == "original" and self.saved_original_check is not None
+            if checking:
+                operation = partial(operation, saved_check=self.saved_original_check)
 
             def event(row):
                 if isinstance(row, dict) and ("worker_event" in row
@@ -533,6 +554,7 @@ class CommonProjectionDialog(QWidget):
 
             self._start(
                 action,
+                "Checking the saved fit…" if checking else
                 "Fitting the original specimen…"
                 if action == "original"
                 else "Matching the approved shape…",
@@ -653,7 +675,7 @@ class CommonProjectionDialog(QWidget):
         self.cancel_run.setEnabled(False)
         if self.runner:
             self.runner.request_cancel()
-            self.status.setText("Cancellation requested. Waiting for the native step to finish.")
+            self.status.setText("Cancellation requested. Waiting for the current step to finish.")
         else:
             self.status.setText("Finishing the current check. No further fit will start.")
 

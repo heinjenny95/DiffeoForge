@@ -132,6 +132,13 @@ specimens pass on the same settings, proceed to the joint check. When you
 select **Run shared check**, the second step starts automatically only if
 the transfer passes its checks.
 
+If the fit to the original finished but its checks were interrupted, reopen
+the pilot. Choose **Resume checks on saved fit** or, after an abrupt exit,
+**Recover saved fit and resume checks**. First confirm that the previous
+process has stopped. Review the verified reconstruction before approval.
+If the pilot cannot verify the saved fit, keep the project intact and
+check the previous process and the project files before retrying.
+
 If a fit needs more detail, the pilot may offer a denser grid for one
 specimen. Review the result and compare the two approval counts before
 switching. A new model can require fresh checks on the other specimens.

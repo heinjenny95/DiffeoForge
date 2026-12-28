@@ -2861,6 +2861,19 @@ def inspect_resume_source(
             source_run, source_manifest, provenance=_load_resume_provenance(source_run),
             verified_stability=report,
         )
+    history = (
+        verified_history(source_run, inventory, checkpoint_path, report)
+        if config["project"].get("atlas_stop") else None
+    )
+    # Interruption can land after an accepted step but before its gradient.
+    # Preserve the independently verified tolerance origin even when the
+    # optimizer must initialize new steps. Never infer it from rounded logs.
+    if (terminal_status in RESUMABLE_STATES and generation is None
+            and not optimizer_state and history is not None and atlas_reference is None
+            and config["project"]["atlas_stop"]["mode"] == OPTIMIZER_CONVERGENCE):
+        origin_reference = continuation_origin_reference(
+            source_run, source_manifest, provenance=None, verified_stability=history.report,
+        )
     return ResumeSourceEvidence(
         source_run=source_run,
         manifest=source_manifest,
@@ -2877,8 +2890,7 @@ def inspect_resume_source(
         continuation_origin_reference=origin_reference,
         optimizer_state=optimizer_state,
         initialization_generation=generation,
-        morphospace_history=(verified_history(source_run, inventory, checkpoint_path, report)
-                             if config["project"].get("atlas_stop") else None),
+        morphospace_history=history,
     )
 
 

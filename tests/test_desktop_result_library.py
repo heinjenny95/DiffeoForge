@@ -291,3 +291,34 @@ def test_add_folder_is_remembered_and_cancel_never_opens_result(application, tmp
     reopened.show()
     _wait(application, lambda: reopened.table.rowCount() == 1 and reopened._worker is None)
     reopened.reject()
+
+
+@pytest.mark.parametrize("has_result", [True, False])
+def test_adding_a_folder_never_opens_the_previous_identically_named_atlas(
+    application, tmp_path, monkeypatch, has_result
+):
+    from PySide6.QtWidgets import QFileDialog
+
+    from diffeoforge.desktop.result_library_dialog import ResultLibraryDialog
+
+    first = _run(tmp_path / "A/runs/desktop-ref-same")
+    added = tmp_path / "B – Kopie"
+    added.mkdir()
+    if has_result:
+        second = _run(added / "runs/desktop-ref-same")
+    dialog = ResultLibraryDialog(first)
+    dialog.show()
+    try:
+        _wait(application, lambda: dialog._worker is None and dialog.table.rowCount() == 1)
+        assert dialog._selected().result.run_directory == first
+        monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **k: str(added))
+        dialog._add_folder()
+        _wait(application, lambda: dialog._worker is None)
+        if has_result:
+            dialog._open()
+            assert dialog.selected_result.run_directory == second
+        else:
+            assert not dialog.open_button.isEnabled()
+            assert dialog._selected() is None
+    finally:
+        dialog.reject()

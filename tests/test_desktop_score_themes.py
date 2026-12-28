@@ -191,9 +191,13 @@ def test_live_method_plot_switches_palette_but_exports_the_same_figure(
     window.show()
     images = []
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *_: ("plot.png", "PNG"))
-    monkeypatch.setattr(
-        panel.export_task, "start", lambda path, *, image, protected: images.append(image)
-    )
+
+    def capture_export(path, *, image, protected, replace_existing):
+        assert path.name == "plot.png" and replace_existing is True
+        assert protected == (tmp_path,)
+        images.append(image)
+
+    monkeypatch.setattr(panel.export_task, "start", capture_export)
     for mode, surface in (("dark", "#29292e"), ("light", "#ffffff")):
         controller.apply(Appearance(mode, surface))
         app.processEvents()

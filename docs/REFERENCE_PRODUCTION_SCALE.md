@@ -67,7 +67,7 @@ can also restore the saved gradient, per-block step sizes and morphospace
 observations. An older checkpoint can require fresh optimizer initialization.
 See [continuing a saved atlas](ATLAS_MORPHOSPACE_STOP.md).
 
-The desktop's **Recover after crashâ€¦** action covers power loss and hard parent
+The desktop's **Recover after crash** action covers power loss and hard parent
 termination that leave the latest lifecycle event at `started`. It requires an
 explicit stopped-process confirmation, rehashes protected inputs and retained
 output, rejects changing files and symbolic output links, and publishes or

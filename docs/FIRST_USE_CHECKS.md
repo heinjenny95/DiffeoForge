@@ -6,6 +6,32 @@ and a clean application profile for each route. Keep the example inputs
 unchanged. Record the source commit, package hash, operating system,
 backend version and whether the run used CPU or GPU.
 
+## Stress checks on dev299
+
+These are internal development checks with disposable projects. They
+leave independent first use and clean-machine installation open.
+
+- Interrupt the second shared fit after native completion. Reopen, resume
+  checks, and verify that the native result stays intact and approval
+  remains pending. Retry with stale state and an active writer.
+- Add two projects with identical run names. Verify the selected path.
+  Add an empty folder. Check that the old atlas is no longer selected.
+  Change the review during an export and verify that stale scores and
+  galleries cannot replace the destination.
+- Check all seven pages in both themes at five window sizes, including
+  scaled displays. Inspect the footer, current project path and preview
+  after switching projects.
+
+On the synthetic example with Deformetrica 4.3 on a WSL CPU backend, a
+desktop-policy run stopped after accepted iteration 13, before storage of
+the next gradient. Resuming kept the verified objective at iteration 0.
+The successor reached tolerance at 39 and the uninterrupted example at 46.
+The reconstructed files differed. All 32 files in the interrupted run and
+16 project inputs retained their original hashes. A separate regression
+interrupts the successor again before its first local step.
+
+See the [preview timing checks](PILOT_LIVE_RESOLUTION.md) for GPU results.
+
 ## What was exercised on dev297
 
 The development check used the Windows Qt application in an isolated

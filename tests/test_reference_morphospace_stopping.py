@@ -117,6 +117,7 @@ def test_large_diagnostic_uses_bounded_blocks_without_changing_the_metric(monkey
 
 def _retained_report(
     tmp_path, *, interrupted=False, full_window=None, reason=None, unlimited=False,
+    recoverable=False,
 ):
     configuration_path = write_run_config(tmp_path)
     config = yaml.safe_load(configuration_path.read_text(encoding="utf-8"))
@@ -126,6 +127,8 @@ def _retained_report(
     config["output"]["checkpoint_mode"] = "compact_final_export"
     end = 2 if full_window is None else 400
     config["optimization"]["max_iterations"] = 2 if unlimited else end
+    if recoverable:
+        config["optimization"]["max_iterations"] = 100
     configuration_path.write_text(yaml.safe_dump(config), encoding="utf-8")
     run = prepare_run(configuration_path, run_id="native-report")
     assert read_morphospace_stability(run) is None
@@ -173,6 +176,12 @@ def _retained_report(
         "joint_origin_iteration": 0, "observations": observations, "terminal": terminal,
     }
     (output / REPORT_NAME).write_text(json.dumps(report), encoding="utf-8")
+    if recoverable:
+        from test_runs import abandon_prepared_run
+
+        assert interrupted
+        abandon_prepared_run(run, checkpoint=pickle.dumps({"current_iteration": end}))
+        return run, report
     status = "interrupted" if interrupted else "completed"
     result = {"run_id": "native-report", "status": status, "outputs": _inventory_outputs(run),
               "convergence_rows": 0}
@@ -268,6 +277,35 @@ def test_hard_interrupt_can_reopen_last_sealed_observation_without_native_termin
     reopened = read_morphospace_stability(run)
     assert reopened == report and reopened["terminal"] is None
     assert reopened["observations"][-1]["iteration"] == 2
+
+
+def test_interrupted_gradient_does_not_reset_verified_joint_tolerance(tmp_path):
+    from test_runs import abandon_prepared_run
+
+    from diffeoforge.desktop.resumable_results import discover_resumable_reference_runs
+    from diffeoforge.runs import inspect_resume_source, prepare_resume_run, recover_run
+
+    run, report = _retained_report(tmp_path, interrupted=True, recoverable=True)
+    recover_run(run, reason="interrupted during gradient", confirm_process_stopped=True)
+    before = {p: sha256_file(p) for p in run.rglob("*") if p.is_file()}
+    evidence = inspect_resume_source(run)
+    assert not evidence.optimizer_state
+    expected = stopping.optimizer_reference_from_history(
+        report, evidence.manifest["effective_config"]
+    )
+    assert evidence.continuation_origin_reference == expected
+    assert discover_resumable_reference_runs(run)[0].convergence_origin_iteration == 0
+    successor = prepare_resume_run(run, run_id="after-gradient-interruption")
+    semantics = json.loads((successor / "resume/resume.json").read_bytes())["semantics"]
+    assert semantics["objective_origin_iteration"] == 0
+    assert semantics["reinitialized"] == ["gradient", "line_search_step_sizes"]
+    assert semantics["trajectory_continuity"] == "not_guaranteed"
+    abandon_prepared_run(
+        successor, checkpoint=(run / "output/deformetrica-state.p").read_bytes()
+    )
+    recover_run(successor, reason="stopped before first local step", confirm_process_stopped=True)
+    assert inspect_resume_source(successor).continuation_origin_reference == expected
+    assert before == {p: sha256_file(p) for p in run.rglob("*") if p.is_file()}
 
 
 @pytest.mark.parametrize(("relative", "match"), [

@@ -102,6 +102,7 @@ def _folder_label(review: ModernResultReview, manifest: dict) -> str:
     stop = {
         "morphospace_stable": "Morphospace stable",
         "iteration_limit": "Iteration limit",
+        "maximum_iterations": "Iteration limit",
         "line_search_exhausted": "Line search stopped",
     }.get(reason, "Atlas")
     if reason in ("native_tolerance", "tolerance_threshold"):
@@ -127,7 +128,7 @@ def _matches(folder: Path, files: dict[str, _Source]) -> bool:
             if (not _plain(path) or path.resolve(strict=True) != path
                     or path.stat().st_size != size or sha256_file(path) != digest):
                 return False
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             return False
     return True
 
@@ -156,17 +157,19 @@ def _publish(
         raise ValueError("The Results destination is linked.")
     # Search all matching revisions even if an earlier one was removed.
     occupied = set()
+    key = label.casefold()
     for folder in parent.iterdir():
-        if folder.name == label or (
-            folder.name.startswith(label + " (") and folder.name.endswith(")")
-            and folder.name[len(label) + 2:-1].isdigit()
+        name = folder.name.casefold()
+        if name == key or (
+            name.startswith(key + " (") and name.endswith(")")
+            and name[len(key) + 2:-1].isdigit()
         ):
-            occupied.add(folder.name)
+            occupied.add(name)
             if _plain(folder, directory=True) and _matches(folder, files):
                 return folder
     dest = parent / label
     index = 1
-    while dest.name in occupied:
+    while dest.name.casefold() in occupied:
         index += 1
         dest = parent / f"{label} ({index})"
     needed = sum(_size_and_digest(item)[0] for item in files.values())

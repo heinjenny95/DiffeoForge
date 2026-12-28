@@ -1,5 +1,21 @@
 # Development continuity
 
+## dev299 — interrupted checks, tolerance origin and result identity
+
+An interrupted second shared fit can resume checks against its saved native
+result. Recovery binds the action to the recorded attempt and leaves visual
+approval open. A late event from a different atlas request cannot clear the
+current preview. For an interrupted joint optimizer step with verified history
+and no saved gradient, retain the original objective for the tolerance test.
+Recomputing a gradient and step sizes can still change the trajectory.
+
+Result selection follows the added project. Score and gallery exports
+recheck the displayed data. Edited result copies survive case changes.
+Narrow windows wrap navigation actions and long paths. See the
+[stress checks](FIRST_USE_CHECKS.md#stress-checks-on-dev299) and
+[resume semantics](RESUME_AND_RECOVERY.md). Keep the independent review,
+platform qualification and scientific validation separate.
+
 ## dev298 — live previews through the shared model and atlas
 
 The shared check can show the approved individual fit beside the running

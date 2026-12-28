@@ -73,6 +73,7 @@ class ResultLibraryDialog(QDialog):
         if initial is not None:
             self._roots.insert(0, initial)
         self._worker: _ScanWorker | None = None
+        self._added_folder: Path | None = None
         self._started = False
         self._closed = False
         self._scan = ResultLibraryScan((), 0, False, ())
@@ -166,10 +167,15 @@ class ResultLibraryDialog(QDialog):
         self.refresh_button.setEnabled(True)
         self.add_folder.setEnabled(True)
         self._filter()
+        self._added_folder = None
 
     @Slot(str)
     def _failed(self, message: str) -> None:
         self._worker = None
+        if self._added_folder is not None:
+            self._added_folder = None
+            self.table.setCurrentCell(-1, -1)
+            self.table.clearSelection()
         self.status.setText("Search failed. Try a more specific project folder.")
         self.status.setToolTip(message)
         self.refresh_button.setEnabled(True)
@@ -206,7 +212,15 @@ class ResultLibraryDialog(QDialog):
                 item = QTableWidgetItem(value)
                 item.setToolTip(str(entry.result.run_directory))
                 self.table.setItem(row, column, item)
-        if self._visible:
+        # A previous selection can look identical to an atlas in the
+        # newly added project. Never preselect it in the new search.
+        added = self._added_folder
+        if added is not None:
+            for row, entry in enumerate(self._visible):
+                if entry.result.run_directory.is_relative_to(added):
+                    self.table.selectRow(row)
+                    break
+        elif self._visible:
             match = next(
                 (
                     i
@@ -226,6 +240,8 @@ class ResultLibraryDialog(QDialog):
                 )
             elif not count and not self.show_pilots.isChecked() and not terms:
                 text = "Only trial fits found. Enable ‘Include trial fits’ to see them."
+            elif added is not None and self._selected() is None:
+                text = "No matching results in the added folder. " + text
             if self._scan.incomplete:
                 text += " · Search incomplete; add a more specific folder."
             if self._scan.unavailable:
@@ -258,7 +274,8 @@ class ResultLibraryDialog(QDialog):
             str(self._roots[0]) if self._roots else "",
         )
         if selected:
-            self._roots.insert(0, Path(selected))
+            self._added_folder = Path(selected)
+            self._roots.insert(0, self._added_folder)
             if not save_library_preference(root=Path(selected)):
                 self.status.setToolTip("This folder could not be remembered for next time.")
             self.refresh()

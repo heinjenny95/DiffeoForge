@@ -10,7 +10,7 @@ ID, and absent immutable destination are bound into one versioned launch
 request. Refreshing or starting that request retains the same run ID, so the
 destination shown to the user cannot silently change at launch.
 
-For a terminal interrupted or failed reference run, **Resume interrupted run…**
+For a terminal interrupted or failed reference run, **Resume interrupted run**
 performs bounded discovery and verifies the source manifest, protected inputs,
 terminal evidence, complete output inventory, and checkpoint before presenting a
 successor. Starting it creates a new immutable run beside the source. The
@@ -18,15 +18,13 @@ review identifies whether the checkpoint contains the gradient and step sizes
 for the next optimizer update and whether previous distance measurements are
 available. See [continuing a saved atlas](ATLAS_MORPHOSPACE_STOP.md).
 
-Since v116, a completed native gradient-ascent run that reaches its iteration
-cap has a separate **Continue +300 iterations** action. The retained terminal
-log/CSV and checkpoint are verified, and the explicit launch raises the effective
-limit in a new immutable successor (e.g. 300 → 600). Tolerance/line-search stops
-are not relabeled as capped runs. Existing recovery budgets and source evidence
-remain unchanged. See [live objectives and continuation](V116_LIVE_OPTIMIZER_AND_CONTINUATION.md).
+For a completed atlas, choose **Continue from this checkpoint** when
+available. Review the saved iteration and choose the next stopping rule.
+The [next stage](ATLAS_MORPHOSPACE_STOP.md#continue-a-saved-atlas-in-stages)
+runs in its own folder. The source keeps its original stop reason and files.
 
 For a power loss or hard process termination that leaves the latest event at
-`started`, **Recover after crashâ€¦** performs a separate guarded flow. It fully
+`started`, **Recover after crash** performs a separate guarded flow. It fully
 verifies protected inputs and any checkpoint, requires explicit confirmation that
 no DiffeoForge, Deformetrica, WSL, or container process is still writing, and hashes
 the retained output outside the GUI thread. It never restarts the old directory.

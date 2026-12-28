@@ -118,6 +118,29 @@ def test_label_uses_verified_setup_instead_of_guessing_from_the_run_id(released,
     assert "Tolerance 1e-06" in label
 
 
+def test_native_iteration_cap_without_adaptive_stop_is_identified(released):
+    released.optimizer_termination_reason = "maximum_iterations"
+    released.optimizer_last_logged_iteration = None
+    result = folders.prepare_results_folder(released)
+    assert "Iteration limit" in result.directory.name
+    assert "iteration 300" not in result.directory.name
+
+
+def test_existing_case_variant_does_not_block_republishing_edited_results(tmp_path, released):
+    manifest = json.loads(released.workflow_manifest_path.read_bytes())
+    label = folders._folder_label(released, manifest)
+    lower = tmp_path / "Results" / label.lower()
+    edited = lower / "PCA/Scores.csv"
+    edited.parent.mkdir(parents=True)
+    edited.write_bytes(b"edited")
+    second = folders.prepare_results_folder(released)
+    assert second.directory is not None, second.warning
+    assert second.directory.name == label + " (2)"
+    assert (second.directory / "PCA/Scores.csv").read_bytes() == b"original\n"
+    assert edited.read_bytes() == b"edited"
+    assert folders.prepare_results_folder(released) == second
+
+
 def test_idempotent_copies_keep_manual_edits_other_runs_and_changed_reviews(released):
     first = folders.prepare_results_folder(released)
     assert first.directory.name == "2026-01-02 10-20-30 UTC - Morphospace stable - iteration 300"

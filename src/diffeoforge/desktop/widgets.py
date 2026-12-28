@@ -186,7 +186,13 @@ from diffeoforge.desktop.setup_checkpoint import (
 )
 from diffeoforge.desktop.validation_preparation import prepare_validation_from_result
 from diffeoforge.desktop.workflow_guidance import alignment_description
-from diffeoforge.desktop.workflow_shell import WorkflowDetails, navigation_icon, product_mark
+from diffeoforge.desktop.workflow_shell import (
+    WorkflowActions,
+    WorkflowDetails,
+    WorkflowStatus,
+    navigation_icon,
+    product_mark,
+)
 from diffeoforge.initialization import SUPPORTED_UNITS, detect_template
 from diffeoforge.input_preflight import (
     MeshInputPreflight,
@@ -2188,12 +2194,13 @@ class DiffeoForgeWindow(QMainWindow):
 
         footer = QFrame()
         footer.setObjectName("footer")
-        footer_layout = QHBoxLayout(footer)
+        footer_layout = WorkflowActions(footer)
         footer_layout.setContentsMargins(28, 14, 28, 14)
         footer_layout.setSpacing(18)
-        self.data_status_label = QLabel("Enter a mesh folder, project folder, and coordinate unit.")
+        self.data_status_label = WorkflowStatus(
+            "Enter a mesh folder, project folder, and coordinate unit."
+        )
         self.data_status_label.setObjectName("status")
-        self.data_status_label.setWordWrap(True)
         footer_layout.addWidget(self.data_status_label, 1)
         self.continue_parameter_button = QPushButton("Continue to parameter setting")
         self.continue_parameter_button.setObjectName("primary")
@@ -2267,10 +2274,9 @@ class DiffeoForgeWindow(QMainWindow):
         )
         # The guidance and next action already track the current analysis. Reserve a
         # full row for operation messages so long errors never squeeze between actions.
-        self.status_label = QLabel()
-        self.status_label.setWordWrap(True)
+        self.status_label = WorkflowStatus()
         footer_outer.addWidget(self.status_label)
-        footer_layout = QHBoxLayout()
+        footer_layout = WorkflowActions()
         footer_outer.addLayout(footer_layout)
         footer_layout.setSpacing(12)
         back = QPushButton("Back to data && engine")
@@ -2787,7 +2793,7 @@ class DiffeoForgeWindow(QMainWindow):
 
         footer = QFrame()
         footer.setObjectName("footer")
-        footer_layout = QHBoxLayout(footer)
+        footer_layout = WorkflowActions(footer)
         footer_layout.setContentsMargins(28, 14, 28, 14)
         footer_layout.setSpacing(12)
         back = QPushButton("Back to parameter setting")
@@ -2993,7 +2999,7 @@ class DiffeoForgeWindow(QMainWindow):
 
         footer = QFrame()
         footer.setObjectName("footer")
-        footer_layout = QHBoxLayout(footer)
+        footer_layout = WorkflowActions(footer)
         footer_layout.setContentsMargins(28, 14, 28, 14)
         footer_layout.setSpacing(12)
         self.run_back_button = QPushButton("Back to parameter review")
@@ -3751,15 +3757,14 @@ class DiffeoForgeWindow(QMainWindow):
 
         footer = QFrame()
         footer.setObjectName("footer")
-        footer_layout = QHBoxLayout(footer)
+        footer_layout = WorkflowActions(footer)
         footer_layout.setContentsMargins(28, 14, 28, 14)
         footer_layout.setSpacing(12)
         self.result_back_button = QPushButton("Back to atlas run")
         self.result_back_button.setObjectName("secondary")
         self.result_back_button.clicked.connect(self._show_run_page_from_results)
-        self.result_status_label = QLabel("No result snapshot has been loaded.")
+        self.result_status_label = WorkflowStatus("No result snapshot has been loaded.")
         self.result_status_label.setObjectName("status")
-        self.result_status_label.setWordWrap(True)
         footer_layout.addWidget(self.result_back_button)
         footer_layout.addWidget(self.result_status_label, 1)
         visualization_button = QPushButton("Visualization")
@@ -3815,7 +3820,7 @@ class DiffeoForgeWindow(QMainWindow):
         scroll.setWidget(content)
         footer = QFrame()
         footer.setObjectName("footer")
-        footer_layout = QHBoxLayout(footer)
+        footer_layout = WorkflowActions(footer)
         self.registration_review_back_button = QPushButton("Back to atlas run")
         self.registration_review_back_button.setObjectName("secondary")
         self.registration_review_back_button.clicked.connect(lambda: self._navigate_to_step(3))
@@ -11576,6 +11581,11 @@ class DiffeoForgeWindow(QMainWindow):
 
     @Slot(object)
     def _reference_atlas_event(self, event: DesktopReferenceWorkerEvent) -> None:
+        # A queued finalization, progress update or notification from an earlier
+        # run must never change the new run's state or retire its preview.
+        request = self._reference_run_request
+        if request is not None and request.request_id != event.request_id:
+            return
         message: str
         if event.kind == "accepted":
             message = "Reference worker accepted the exact reviewed configuration."
@@ -11583,10 +11593,8 @@ class DiffeoForgeWindow(QMainWindow):
         elif event.kind == "phase":
             phase = str(event.payload["phase"])
             message = str(event.payload["message"])
-            export_only = getattr(self._reference_run_request, "final_export_only", False)
-            request = self._reference_run_request
+            export_only = getattr(request, "final_export_only", False)
             if (phase == "execute" and not export_only and request is not None
-                    and request.request_id == event.request_id
                     and isinstance(self._worker, _ReferenceAtlasWorker)
                     and not self._reference_cancel_pending):
                 self.run_live_preview.set_run(request.destination, request.request_id)

@@ -213,3 +213,58 @@ def test_named_gallery_export_keeps_scores_images_and_sealed_cache(qapp, tmp_pat
         export_oriented_gallery(target, **kwargs)
     assert target.read_bytes() == old
     assert not list(tmp_path.glob(".pca-view-*"))
+
+
+@pytest.mark.parametrize("change", ["order", "label", "score"])
+def test_named_gallery_rejects_stale_display_rows_before_replacing_a_zip(qapp, tmp_path, change):
+    media, _, _, _ = fixture_media(tmp_path)
+    source = media / "PCA-Gallery.zip"
+    rows = json.loads((media / "PCA-Gallery/mesh-pca.json").read_text())
+    if change == "order":
+        rows.reverse()
+    elif change == "label":
+        rows[0]["label"] = "Another specimen"
+    else:
+        rows[0]["scores"][0] += 1
+    image = QImage(84, 72, QImage.Format.Format_ARGB32)
+    image.fill(QColor("teal"))
+    target = tmp_path / "existing.zip"
+    target.write_bytes(b"keep")
+    with pytest.raises(ValueError, match="saved gallery"):
+        export_oriented_gallery(
+            target, source=source, expected=record(source), items=rows, images=[image, image],
+            rotation=np.eye(3), name="New orientation", protected=(media,),
+        )
+    assert target.read_bytes() == b"keep"
+    assert not list(tmp_path.glob(".pca-view-*"))
+    assert not list(tmp_path.glob(".*.tmp"))
+
+
+def test_oriented_gallery_keeps_axis_omissions_and_literal_specimen_labels(qapp, tmp_path):
+    media, _, _, _ = fixture_media(tmp_path)
+    gallery = media / "PCA-Gallery"
+    # Rank-one scores may contain tiny non-zero SVD round-off on PC2.
+    pca = SimpleNamespace(
+        scores=np.array([[-1.0, 1e-16], [1.0, -1e-16]]),
+        explained_variance_ratio=np.array([1.0, 1e-34]),
+        numerical_rank=1,
+        zero_variance_components=(1,),
+        sample_labels=("Ä,ratios=[0,1],canvas=1", "β"),
+    )
+    _write_gallery(gallery, [], [], pca)
+    source = media / "saved.zip"
+    _archive_gallery(gallery, source)
+    image = QImage(84, 72, QImage.Format.Format_ARGB32)
+    image.fill(QColor("teal"))
+    rows = json.loads((gallery / "mesh-pca.json").read_bytes())
+    target = export_oriented_gallery(
+        tmp_path / "view.zip", source=source, expected=record(source), items=rows,
+        images=[image, image], rotation=np.eye(3), name="Side", protected=(media,),
+    )
+    with zipfile.ZipFile(target) as archive:
+        page = archive.read("PCA-Gallery/mesh-pca.html").decode()
+        assert '<option value="0">PC1</option>' in page
+        assert '<option value="0,1">' not in page
+        assert ",ratios=[1.0, 1e-34],canvas=" in page
+        exported = json.loads(archive.read("PCA-Gallery/mesh-pca.json"))
+        assert [row["label"] for row in exported] == list(pca.sample_labels)

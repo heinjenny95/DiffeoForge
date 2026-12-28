@@ -224,6 +224,7 @@ def test_recover_abandoned_run_returns_verified_resume_source(
             terminal_status="interrupted",
             checkpoint_bytes=123_456,
             atlas_convergence_reference=None,
+            continuation_origin_reference=None,
             optimizer_state=False,
             morphospace_history=None,
         ),
@@ -241,6 +242,7 @@ def test_recover_abandoned_run_returns_verified_resume_source(
     assert recovered.terminal_status == "interrupted"
     assert recovered.resumable is not None
     assert recovered.resumable.checkpoint_bytes == 123_456
+    assert recovered.resumable.convergence_origin_iteration is None
 
 
 def test_recovered_completed_terminal_result_is_not_offered_for_resume(
