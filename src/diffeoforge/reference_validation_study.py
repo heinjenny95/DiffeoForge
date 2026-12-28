@@ -6,6 +6,7 @@ import copy
 import hashlib
 import html
 import json
+import math
 import os
 import shutil
 import threading
@@ -37,14 +38,12 @@ from diffeoforge.desktop.reference_worker_protocol import DesktopReferenceWorker
 from diffeoforge.mesh import sha256_file
 from diffeoforge.reference_atlas_handoff import learned_seed
 from diffeoforge.reference_calibration_study import (
-    STUDY_EVENTS as CALIBRATION_EVENTS,
-)
-from diffeoforge.reference_calibration_study import (
     STUDY_MANIFEST as CALIBRATION_MANIFEST,
 )
 from diffeoforge.reference_calibration_study import (
-    assess_reference_calibration_snapshot,
-    load_reference_calibration_study,
+    ReferenceCalibrationStudyError,
+    calibration_candidate_run_directory,
+    reviewed_width_stage,
 )
 from diffeoforge.reference_runtime import launcher_identity
 from diffeoforge.reference_study_budget import set_study_iteration_budget, study_launch_request
@@ -57,6 +56,7 @@ from diffeoforge.reference_validation import (
     ValidationFinalist,
     ValidationRunEvidence,
     _extended_validation_plan,
+    _parameter_values,
     _plan_and_inputs,
     assess_reference_validation,
     extend_reference_validation_plan,
@@ -67,6 +67,7 @@ from diffeoforge.reference_validation_metrics import (
     collect_reference_validation_run_evidence,
 )
 from diffeoforge.run_ownership import claim_run
+from diffeoforge.runs import _read_manifest
 from diffeoforge.validation_progress import backend_status, ledger_start
 
 VALIDATION_STUDY_VERSION = "0.1"
@@ -582,47 +583,57 @@ def _refinement_finalist(
     parent: ReferenceValidationStudySnapshot,
     refinement_study_directory: Path | str,
 ) -> tuple[ValidationFinalist, dict[str, object]]:
-    refinement = load_reference_calibration_study(refinement_study_directory)
-    assessment = assess_reference_calibration_snapshot(refinement)
-    if (
-        not assessment.automatic_selection_allowed
-        or assessment.search_range_status != "bounded"
-        or assessment.balanced_candidate_id is None
+    from diffeoforge.reference_width_refinement import (
+        WIDTH_PARAMETERS,
+        ReferenceWidthRefinementError,
+        verify_width_proposal,
+    )
+
+    if parent.status != "completed" or parent.assessment is None:
+        raise ReferenceValidationStudyError("Width refinement requires a completed parent")
+    base = next((
+        item for item in parent.plan.finalists
+        if item.finalist_id == parent.assessment.recommended_finalist_id
+    ), None)
+    if base is None or any(run.status != "completed" for run in parent.runs):
+        raise ReferenceValidationStudyError("Parent Validation Lab has no completed preference")
+    try:
+        refinement, assessment, choice = reviewed_width_stage(refinement_study_directory)
+        width_digest = verify_width_proposal(parent, refinement, base.values)
+        options = {c.candidate_id: c for c in refinement.current_stage.candidates}
+        candidate = options[choice["candidate_id"]]
+        if (
+            set(candidate.values) != set(WIDTH_PARAMETERS)
+            or choice["parameter_values"] != candidate.values
+        ):
+            raise ReferenceValidationStudyError("Selected width values differ from the pilot")
+        for fit in refinement.candidates:
+            run = _read_manifest(calibration_candidate_run_directory(fit))
+            for config in (load_config(fit.config_path), run["effective_config"]):
+                expected = base.values | options[fit.candidate_id].values
+                if _parameter_values(config) != expected:
+                    raise ReferenceValidationStudyError("Executed widths differ from the pilot")
+    except (
+        ReferenceCalibrationStudyError, ReferenceWidthRefinementError, OSError, ValueError,
+        KeyError, TypeError, AttributeError, IndexError, AssertionError,
+    ) as error:
+        raise ReferenceValidationStudyError(f"Cannot verify width refinement: {error}") from error
+
+    values = base.values | candidate.values
+    if any(
+        all(math.isclose(values[k], v, rel_tol=1e-12, abs_tol=1e-15)
+            for k, v in item.parameter_values)
+        for item in parent.plan.finalists
     ):
-        raise ReferenceValidationStudyError(
-            "Width refinement must have an automatic, bounded pilot preference"
-        )
-    assert refinement.current_stage is not None
-    candidate = next(
-        (
-            item
-            for item in refinement.current_stage.candidates
-            if item.candidate_id == assessment.balanced_candidate_id
-        ),
-        None,
-    )
-    if candidate is None:
-        raise ReferenceValidationStudyError(
-            "Preferred width-refinement candidate is absent from its frozen stage"
-        )
-    if parent.assessment is None or parent.assessment.recommended_finalist_id is None:
-        raise ReferenceValidationStudyError(
-            "Parent Validation Lab has no preferred finalist to refine"
-        )
-    base = next(
-        (
-            item
-            for item in parent.plan.finalists
-            if item.finalist_id == parent.assessment.recommended_finalist_id
-        ),
-        None,
-    )
-    if base is None or not set(candidate.values).issubset(base.values):
-        raise ReferenceValidationStudyError(
-            "Width refinement parameters do not match the parent finalist schema"
-        )
-    values = base.values
-    values.update({name: float(value) for name, value in candidate.values.items()})
+        raise ReferenceValidationStudyError("Width choice duplicates a parent finalist")
+    # The numerical leader's boundary is not the manual choice's boundary.
+    # A local neighbor can be bracketed by an already tested parent value.
+    tested = [item.values for item in (*parent.plan.finalists, *options.values())]
+    for name in WIDTH_PARAMETERS:
+        limits = [item[name] for item in tested]
+        if any(math.isclose(values[name], end, rel_tol=1e-12, abs_tol=1e-15)
+               for end in (min(limits), max(limits))):
+            raise ReferenceValidationStudyError(f"Width choice is at the tested boundary: {name}")
     finalist = ValidationFinalist(
         finalist_id="width-refined",
         label="Axis-refined width finalist",
@@ -638,10 +649,13 @@ def _refinement_finalist(
         "study_id": refinement.study_id,
         "plan_fingerprint": refinement.plan.fingerprint,
         "assessment_fingerprint": assessment.fingerprint,
-        "balanced_candidate_id": candidate.candidate_id,
+        "stage_id": choice["stage_id"],
+        "selected_candidate_id": candidate.candidate_id,
+        "stage_selection_event_hash": choice["event_hash"],
+        "review_event_hash": refinement.visual_review_revisions[candidate.candidate_id],
+        "width_manifest_sha256": width_digest,
         "candidate_values": dict(sorted(candidate.values.items())),
         "manifest_sha256": sha256_file(refinement_root / CALIBRATION_MANIFEST),
-        "events_sha256": sha256_file(refinement_root / CALIBRATION_EVENTS),
     }
     return finalist, source
 

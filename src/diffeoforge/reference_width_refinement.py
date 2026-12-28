@@ -30,6 +30,7 @@ from diffeoforge.reference_calibration_study import (
     create_reference_calibration_study,
     load_reference_calibration_study,
 )
+from diffeoforge.reference_calibration_study import _verify_manifest as _verify_pilot_manifest
 from diffeoforge.reference_pca import read_deformetrica_control_points
 from diffeoforge.reference_sensitivity_assessment import (
     SENSITIVITY_ASSESSMENT_JSON,
@@ -46,10 +47,12 @@ from diffeoforge.reference_validation_study import (
     load_reference_validation_study,
 )
 from diffeoforge.runs import publish_directory_exclusive
+from diffeoforge.strict_json import load_strict_json_object
 
 WIDTH_REFINEMENT_VERSION = "0.1"
 WIDTH_REFINEMENT_MANIFEST = "width-refinement.json"
 WIDTH_REFINEMENT_DIGEST = "width-refinement.sha256"
+_SENSITIVITY_COPY = "seed/history/sensitivity.json"
 WIDTH_PARAMETERS = (
     "attachment_kernel_width",
     "deformation_kernel_width",
@@ -284,6 +287,95 @@ def _freeze_seed(
     return seed_path, pilot_path, files
 
 
+def _parent_identity(parent: ReferenceValidationStudySnapshot) -> dict[str, object]:
+    directory = parent.study_directory
+    return {
+        "validation_study_directory": str(directory),
+        "validation_study_id": parent.study_id,
+        "validation_plan_fingerprint": parent.plan.fingerprint,
+        "config_sha256": parent.plan.source_config_sha256,
+        "validation_manifest_sha256": sha256_file(directory / VALIDATION_MANIFEST),
+        "validation_events_sha256": sha256_file(directory / VALIDATION_EVENTS),
+        "preferred_finalist_id": parent.assessment.recommended_finalist_id,
+    }
+
+
+def verify_width_proposal(
+    parent: ReferenceValidationStudySnapshot,
+    pilot: ReferenceCalibrationStudySnapshot,
+    center: dict[str, float],
+) -> str:
+    """Bind the original, unmodified pilot plan to this exact completed Lab."""
+    root = pilot.study_directory.parent
+    path = root / WIDTH_REFINEMENT_MANIFEST
+    raw = path.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    data = load_strict_json_object(raw, path, label="Width refinement")
+    if (
+        digest != (root / WIDTH_REFINEMENT_DIGEST).read_text(encoding="ascii").strip()
+        or data.pop("fingerprint") != _canonical_hash(data)
+        or data["version"] != WIDTH_REFINEMENT_VERSION
+        or data["status"] != "planned_not_executed"
+    ):
+        raise ReferenceWidthRefinementError("Width refinement manifest failed verification")
+    source = data["source"]
+    identity = _parent_identity(parent)
+    if any(source[key] != value for key, value in identity.items()):
+        raise ReferenceWidthRefinementError("Width refinement belongs to another Validation Lab")
+    manifest = _verify_pilot_manifest(pilot.study_directory)
+    execution = data["execution"]
+    files = manifest["portable_inputs"]
+    if (
+        pilot.study_directory != root / "study" or execution["study_directory"] != "study"
+        or execution["study_id"] != pilot.study_id
+        or execution["plan_fingerprint"] != pilot.plan.fingerprint
+        or execution["pilot_max_iterations"] != manifest["pilot_max_iterations"]
+        or execution["pilot_subject_count"] != pilot.plan.pilot_subject_count
+        or execution["files"] != files
+        or execution["pilot_config"] != "seed/pilot/atlas.yaml"
+        or execution["pilot_config_sha256"] != files["seed/pilot/atlas.yaml"]
+        or files["seed/pilot/atlas.yaml"] != manifest["source_config"]["sha256"]
+        or execution["seed_config"] != "seed/atlas-width-refinement.yaml"
+        or execution["seed_config_sha256"] != files["seed/atlas-width-refinement.yaml"]
+    ):
+        raise ReferenceWidthRefinementError("Width refinement execution differs from its pilot")
+    # New bundles seal the already verified assessment with the pilot. Older
+    # bundles require the original assessment if no portable copy was saved.
+    sensitivity = (
+        root / _SENSITIVITY_COPY if _SENSITIVITY_COPY in files else
+        Path(source["sensitivity_assessment_directory"]) / SENSITIVITY_ASSESSMENT_JSON
+    )
+    raw = sensitivity.read_bytes()
+    fingerprint = hashlib.sha256(raw).hexdigest()
+    evidence = load_strict_json_object(raw, sensitivity, label="Sensitivity assessment")
+    boundary = evidence["search_boundary"]
+    if (
+        fingerprint != source["sensitivity_assessment_sha256"]
+        or evidence["source"]["study_id"] != parent.study_id
+        or evidence["source"]["validation_manifest_sha256"]
+        != identity["validation_manifest_sha256"]
+        or evidence["source"]["validation_events_sha256"] != identity["validation_events_sha256"]
+        or boundary["recommended_finalist_id"] != identity["preferred_finalist_id"]
+        or not set(WIDTH_PARAMETERS) <= {
+            item["parameter"] for item in boundary["parameters"] if item["location"] == "minimum"
+        }
+    ):
+        raise ReferenceWidthRefinementError("Width refinement sensitivity or boundary changed")
+    saved = _verify_manifest(parent.study_directory)["source_config"]["copy"]
+    plan = _calibration_plan(load_config(_safe_path(parent.study_directory, saved)))
+    proposal = propose_axis_separated_width_refinement(
+        plan, selected_values={name: center[name] for name in WIDTH_PARAMETERS},
+        source_assessment_fingerprint=fingerprint,
+    )
+    if (
+        data["proposal"] != proposal.as_manifest()
+        or pilot.plan.provenance
+        != bind_axis_separated_width_refinement_plan(plan, proposal).provenance
+    ):
+        raise ReferenceWidthRefinementError("Pilot differs from the seven proposed width fits")
+    return digest
+
+
 def create_reference_width_refinement_study(
     validation_study_directory: Path | str,
     sensitivity_assessment_directory: Path | str,
@@ -380,6 +472,11 @@ def create_reference_width_refinement_study(
             root, seed, inputs, template, validation, digests,
             source=source_path, refinement_plan=refinement_plan,
         )
+        _copy_bound(
+            sensitivity.artifact_directory / SENSITIVITY_ASSESSMENT_JSON,
+            root / _SENSITIVITY_COPY, sensitivity_fingerprint,
+        )
+        files[_SENSITIVITY_COPY] = sensitivity_fingerprint
         snapshot = create_reference_calibration_study(
             pilot_path,
             root / "study",
@@ -395,21 +492,11 @@ def create_reference_width_refinement_study(
             "status": "planned_not_executed",
             "proposal": proposal.as_manifest(),
             "source": {
-                "validation_study_directory": str(validation.study_directory),
-                "validation_study_id": validation.study_id,
-                "validation_plan_fingerprint": validation.plan.fingerprint,
-                "config_sha256": validation.plan.source_config_sha256,
-                "validation_manifest_sha256": sha256_file(
-                    validation.study_directory / VALIDATION_MANIFEST
-                ),
-                "validation_events_sha256": sha256_file(
-                    validation.study_directory / VALIDATION_EVENTS
-                ),
+                **_parent_identity(validation),
                 "sensitivity_assessment_directory": str(
                     sensitivity.artifact_directory
                 ),
                 "sensitivity_assessment_sha256": sensitivity_fingerprint,
-                "preferred_finalist_id": selected_id,
             },
             "execution": {
                 "study_directory": "study",

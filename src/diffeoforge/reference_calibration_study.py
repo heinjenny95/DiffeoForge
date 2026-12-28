@@ -2282,11 +2282,76 @@ def completed_pilot_refinement_view(study_directory, *, restore_reviews=True):
     )
 
 
+def reviewed_width_stage(
+    study_directory: Path | str,
+) -> tuple[ReferenceCalibrationStudySnapshot, CalibrationStageAssessment, dict[str, Any]]:
+    """Replay the original seven fits and QC, independent of subsequent stages."""
+    with calibration_verification_scope():
+        current = load_reference_calibration_study(study_directory)
+        root = current.study_directory
+        events = _load_events(root)
+        choices = [
+            event for event in events
+            if event["event"] == "stage_selected" and event["stage_id"] == "attachment"
+        ]
+        if len(choices) != 1 or choices[0].get("selection_mode") != "researcher_manual":
+            raise ReferenceCalibrationStudyError("Width refinement requires a manual stage choice")
+        choice = choices[0]
+        identifier = choice["candidate_id"]
+        if (
+            choice.get("researcher_decision") is not True
+            or "imported_source_event_hash" in choice
+            or "iteration_limit_provisional" in choice
+            or current.selected_candidate_ids.get("attachment") != identifier
+            or any(e.get("stage_id") == "attachment" for e in events[events.index(choice) + 1:])
+        ):
+            raise ReferenceCalibrationStudyError("Conflicting width refinement decision")
+        pilot = _load_verified_calibration_study(root, _before_selection_hash=choice["event_hash"])
+        if (
+            pilot.current_stage != pilot.plan.stages[0]
+            or pilot.current_stage.stage_id != "attachment"
+            or len(pilot.candidates) != 7
+            or any(c.status != "completed" or not _width_candidate(c) for c in pilot.candidates)
+        ):
+            raise ReferenceCalibrationStudyError("All seven width candidates must be completed")
+        subjects = {s.filename for s in pilot.plan.selected_pilot_subjects}
+        heads = _review_heads(events + _read_review_journal(root), "attachment")
+        review = heads.get(identifier, {})
+        scopes = pilot.visual_display_scopes.get(identifier, {})
+        approvals = choice["visual_approvals"]
+        if (
+            choice.get("visual_review_policy")
+            != "explicit_every_specimen_fit_with_display_scope_v3"
+            or choice.get("visual_review_status", {}).get(identifier) != "passed"
+            or choice.get("visual_display_scopes") != pilot.visual_display_scopes
+            or choice.get("width_review_revisions", pilot.visual_review_revisions)
+            != pilot.visual_review_revisions
+            or pilot.visual_reviews.get(identifier) is not True
+            or review.get("event_hash") != pilot.visual_review_revisions.get(identifier)
+            or review.get("reviewed_subjects") != sorted(subjects)
+            or pilot.subject_decisions.get(identifier) != dict.fromkeys(subjects, "pass")
+            or set(scopes) != subjects or not set(scopes.values()) <= {"preview", "original"}
+            or approvals.get(identifier) is not True
+            or any(approvals.get(k) is not v for k, v in pilot.visual_reviews.items())
+            or any(v is not False and pilot.visual_reviews.get(k) is not True
+                   for k, v in approvals.items())
+        ):
+            raise ReferenceCalibrationStudyError("Width selection lacks verified per-specimen QC")
+        assessment = assess_reference_calibration_snapshot(pilot, visual_approvals=approvals)
+        if (
+            not any(c.candidate_id == identifier and c.eligible for c in assessment.candidates)
+            or _canonical_hash(assessment.as_manifest()) != _canonical_hash(choice["assessment"])
+        ):
+            raise ReferenceCalibrationStudyError("Width selection differs from eligible evidence")
+        return pilot, assessment, choice
+
+
 def _load_verified_calibration_study(
     study_directory: Path | str,
     *,
     _restore_reviews: bool = True,
     _reopen_final: bool = False,
+    _before_selection_hash: str | None = None,
 ) -> ReferenceCalibrationStudySnapshot:
     """Verify and reconstruct one study exclusively from bound bytes and events."""
 
@@ -2296,6 +2361,15 @@ def _load_verified_calibration_study(
     manifest = _verify_manifest(root)
     plan = reference_calibration_plan_from_provenance(manifest["plan"])
     events = _load_events(root)
+    if _before_selection_hash is not None:
+        # Replay the verified prefix before applying any later plan overlays.
+        index = next((
+            i for i, event in enumerate(events)
+            if event["event"] == "stage_selected" and event["event_hash"] == _before_selection_hash
+        ), None)
+        if not index:
+            raise ReferenceCalibrationStudyError("The recorded stage selection changed")
+        events = events[:index]
     from diffeoforge.reference_stage_retention import overlay_plan
 
     plan = overlay_plan(plan, events)
@@ -4477,6 +4551,12 @@ def _select_and_prepare(
         },
         "assessment": assessment.as_manifest(),
         "selection_mode": selection_mode,
+        **(
+            {"width_review_revisions": dict(snapshot.visual_review_revisions)}
+            if any(_width_candidate(c) for c in snapshot.candidates)
+            and (not resuming or "width_review_revisions" in recorded)
+            else {}
+        ),
         "selection_reason": selection_reason,
         "researcher_decision": selection_mode.startswith("researcher_"),
         **({"final_pilot_completion": final_completion} if final_completion else {}),
