@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import statistics
+import sys
 import threading
 from collections.abc import Callable
 from dataclasses import replace
@@ -47,6 +48,25 @@ from diffeoforge.reference_validation_study import (
 from diffeoforge.report import collect_preflight
 from diffeoforge.validation_progress import validation_progress, wall_seconds
 
+_RUN_TERMINALS = (
+    "run_completed",
+    "run_failed",
+    "run_interrupted",
+    "evidence_recovery_required",
+)
+
+
+def _failure_message(error: Exception) -> str:
+    try:
+        return str(error).strip() or type(error).__name__
+    except Exception:
+        # A broken exception formatter must not prevent the terminal signal.
+        return type(error).__name__
+
+
+def _valid_seconds(value: object) -> bool:
+    return type(value) in (int, float) and 0 <= value <= sys.float_info.max
+
 
 def _emphasize(button: QPushButton, enabled: bool) -> None:
     button.setObjectName("primary" if enabled else "secondary")
@@ -81,7 +101,7 @@ class _PreparationWorker(QRunnable):
             value = self.operation(self.cancelled, self.signals.event.emit)
             check_cancelled(self.cancelled)
         except Exception as error:
-            self.signals.failed.emit(str(error))
+            self.signals.failed.emit(_failure_message(error))
         else:
             self.signals.succeeded.emit(value)
 
@@ -104,12 +124,7 @@ class _ValidationWorker(QRunnable):
     def run(self) -> None:
         def forward(event: object) -> None:
             self.signals.event.emit(event)
-            if isinstance(event, dict) and event.get("event") in {
-                "run_completed",
-                "run_failed",
-                "run_interrupted",
-                "evidence_recovery_required",
-            }:
+            if isinstance(event, dict) and event.get("event") in _RUN_TERMINALS:
                 # Hashing and geometry verification must never run on the GUI thread.
                 loader = (
                     load_reference_holdout_study
@@ -121,10 +136,12 @@ class _ValidationWorker(QRunnable):
 
         try:
             snapshot = self.runner.run_all(event_callback=forward)
-        except (OSError, RuntimeError, TypeError, ValueError) as error:
+        except Exception as error:
+            # Qt cannot propagate a Python exception to the dialog. Both it and
+            # ActivityPool need exactly one terminal signal, including on reload.
             with self._lock:
                 self._finished = True
-            self.signals.failed.emit(str(error))
+            self.signals.failed.emit(_failure_message(error))
         else:
             with self._lock:
                 self._finished = True
@@ -185,6 +202,7 @@ class ReferenceValidationDialog(QDialog):
         )
 
         self.status_label = QLabel()
+        self.status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.status_label.setWordWrap(True)
         root.addWidget(self.status_label)
         self.progress = QProgressBar()
@@ -245,11 +263,13 @@ class ReferenceValidationDialog(QDialog):
         self._clock_timer.timeout.connect(self._render_elapsed)
         self._clock_timer.start()
 
+        source = self.study_directory
+
         def initial(cancelled: threading.Event, phase: Callable) -> object:
             if prepare is not None:
                 directory = prepare(cancelled, phase)
             else:
-                directory = self.study_directory
+                directory = source
             phase("Verifying frozen inputs and existing evidence…")
             check_cancelled(cancelled)
             training = load_reference_validation_study(directory)
@@ -258,6 +278,7 @@ class ReferenceValidationDialog(QDialog):
             held = load_reference_holdout_study(holdout) if holdout.is_dir() else None
             return training, held, None
 
+        self._initial_preparation = initial
         self._start_preparation(initial)
 
     def _design_details(self) -> str:
@@ -279,7 +300,9 @@ class ReferenceValidationDialog(QDialog):
         if self._preparing or self._snapshot is None:
             self.status_label.setText(self._live_status or "Preparing Validation Lab…")
             self.progress.setRange(0, 0 if self._preparing else 1)
-            self.run_button.setEnabled(False)
+            self.run_button.setEnabled(not self._preparing)
+            if not self._preparing:
+                self.run_button.setText("Retry preparation")
             self.cancel_button.setVisible(self._preparing)
             self.cancel_button.setEnabled(self._preparing and not self._cancel_requested)
             self.close_button.setEnabled(not self._preparing)
@@ -438,7 +461,12 @@ class ReferenceValidationDialog(QDialog):
 
     @Slot()
     def _run(self) -> None:
-        if self._worker is not None or self._snapshot is None:
+        if self._worker is not None:
+            return
+        if self._snapshot is None:
+            # A failed open can only retry verification. Launch still requires
+            # a separate Run action and the existing workload confirmation.
+            self._start_preparation(self._initial_preparation)
             return
         directory = self.study_directory
 
@@ -474,12 +502,19 @@ class ReferenceValidationDialog(QDialog):
         worker.signals.event.connect(self._preparation_phase)
         worker.signals.succeeded.connect(self._prepared)
         worker.signals.failed.connect(self._preparation_failed)
-        self._worker = worker
         self._preparing = True
         self._cancel_requested = False
         self._live_status = "Preparing — no engine has started. You can cancel safely."
+        self._start_worker(worker)
+
+    def _start_worker(self, worker: _PreparationWorker | _ValidationWorker) -> None:
+        self._worker = worker
         self._render()
-        self._thread_pool.start(worker)
+        try:
+            self._thread_pool.start(worker)
+        except Exception as error:
+            # ActivityPool removes its ticket if Qt rejects the runnable.
+            worker.signals.failed.emit(_failure_message(error))
 
     @Slot(object)
     def _preparation_phase(self, text: object) -> None:
@@ -489,17 +524,19 @@ class ReferenceValidationDialog(QDialog):
 
     @Slot(object)
     def _prepared(self, value: object) -> None:
-        cancelled = self._cancel_requested
-        self._worker = None
-        self._preparing = False
-        if cancelled:
+        if self._cancel_requested:
             self._preparation_failed("Preparation cancelled. No engine was started.")
             return
-        self._snapshot, self._holdout_snapshot, execution = value
-        self.study_directory = self._snapshot.study_directory
-        self.design_disclosure.content_widget.setText(self._design_details())
-        self._live_status = None
-        self._render()
+        self._reset_activity()
+        try:
+            self._snapshot, self._holdout_snapshot, execution = value
+            self.study_directory = self._snapshot.study_directory
+            self.design_disclosure.content_widget.setText(self._design_details())
+            self._render()
+        except Exception as error:
+            self._snapshot = self._holdout_snapshot = None
+            self._preparation_failed(_failure_message(error))
+            return
         if execution is None:
             notify(self, "Validation setup ready", "Open Validation Lab to choose the next step.")
             return
@@ -523,27 +560,34 @@ class ReferenceValidationDialog(QDialog):
         worker.signals.event.connect(self._event)
         worker.signals.succeeded.connect(self._succeeded)
         worker.signals.failed.connect(self._failed)
-        self._worker = worker
         self._active_mode = mode
-        self._active_run_id = None
-        self._evidence_run_id = None
-        self._live_status = None
-        self._live_progress_fraction = 0.0
-        self._indeterminate_progress = False
-        self._render()
-        self._thread_pool.start(worker)
+        self._start_worker(worker)
 
     @Slot(str)
     def _preparation_failed(self, message: str) -> None:
+        cancelled = self._cancel_requested
+        self._reset_activity()
+        if cancelled:
+            self._render()
+            self.status_label.setText(message)
+        else:
+            self._show_failure(message)
         notify(self, "Validation preparation stopped", "Open Validation Lab for details.",
-               warning=not self._cancel_requested)
-        self._worker = None
-        self._preparing = False
-        self._live_status = message
-        self._render()
-        self.status_label.setText(message)
-        if not self._cancel_requested:
+               warning=not cancelled)
+        if not cancelled:
             QMessageBox.critical(self, "Validation Lab preparation paused", message)
+
+    def _show_failure(self, message: str) -> None:
+        self._render()
+        if self._snapshot is None:
+            self.design_disclosure.content_widget.setText("Frozen design unavailable.")
+        self.status_label.setObjectName("statusWarning")
+        self.status_label.setText(message)
+        self.result_label.setText(
+            "You can close this window. Retrying checks the study files again before any run."
+        )
+        self.report_button.hide()
+        self.anatomy_button.hide()
 
     def _render_elapsed(self) -> None:
         if self._snapshot is None:
@@ -571,18 +615,25 @@ class ReferenceValidationDialog(QDialog):
 
     @Slot(object)
     def _event(self, event: object) -> None:
-        if not isinstance(event, dict):
+        if self._worker is None or self._preparing or not isinstance(event, dict):
             return
         if event.get("event") == "snapshot":
-            snapshot = event["snapshot"]
+            snapshot = event.get("snapshot")
             if isinstance(snapshot, ReferenceHoldoutStudySnapshot):
                 self._holdout_snapshot = snapshot
-            else:
+            elif isinstance(snapshot, ReferenceValidationStudySnapshot):
                 self._snapshot = snapshot
+            else:
+                return
             self._render()
             return
+        run_id = event.get("run_id")
+        if not isinstance(run_id, str) or not any(
+            run.run_id == run_id for run in self._display_snapshot().runs
+        ):
+            return
         if event.get("event") == "run_started":
-            self._active_run_id = str(event.get("run_id", "current run"))
+            self._active_run_id = run_id
             self._evidence_run_id = None
             if (
                 self._snapshot is not None
@@ -602,16 +653,11 @@ class ReferenceValidationDialog(QDialog):
             self._render_worker_event(event)
             return
         if event.get("event") == "backend_completed":
-            self._evidence_run_id = str(event["run_id"])
+            self._evidence_run_id = run_id
             self._live_status = f"{self._evidence_run_id}: backend finished; verifying evidence…"
             self._render()
             return
-        if event.get("event") in {
-            "run_completed",
-            "run_failed",
-            "run_interrupted",
-            "evidence_recovery_required",
-        }:
+        if event.get("event") in _RUN_TERMINALS:
             self._live_progress_fraction = 0.0
             self._indeterminate_progress = False
             self._active_run_id = None
@@ -619,35 +665,35 @@ class ReferenceValidationDialog(QDialog):
             self._live_status = None
             self._render()
 
-    @Slot(object)
-    def _succeeded(self, snapshot: object) -> None:
+    def _reset_activity(self) -> None:
         self._worker = None
+        self._preparing = False
         self._cancel_requested = False
-        if isinstance(snapshot, ReferenceHoldoutStudySnapshot):
-            self._holdout_snapshot = snapshot
-        elif isinstance(snapshot, ReferenceValidationStudySnapshot):
-            self._snapshot = snapshot
         self._active_mode = None
         self._active_run_id = None
         self._evidence_run_id = None
         self._live_status = None
         self._live_progress_fraction = 0.0
         self._indeterminate_progress = False
+
+    @Slot(object)
+    def _succeeded(self, snapshot: object) -> None:
+        self._reset_activity()
+        if isinstance(snapshot, ReferenceHoldoutStudySnapshot):
+            self._holdout_snapshot = snapshot
+        elif isinstance(snapshot, ReferenceValidationStudySnapshot):
+            self._snapshot = snapshot
+        else:
+            self._failed("The validation worker returned no study snapshot.")
+            return
         self._render()
         notify(self, "Validation finished" if snapshot.status == "completed" else
                "Validation needs attention", "Open Validation Lab to review the outcome.")
 
     @Slot(str)
     def _failed(self, message: str) -> None:
-        self._worker = None
-        self._cancel_requested = False
-        self._active_mode = None
-        self._active_run_id = None
-        self._evidence_run_id = None
-        self._live_status = None
-        self._live_progress_fraction = 0.0
-        self._indeterminate_progress = False
-        self._render()
+        self._reset_activity()
+        self._show_failure(message)
         notify(self, "Validation needs attention", "Open Validation Lab for details.", warning=True)
         QMessageBox.critical(self, "Validation Lab paused", message)
 
@@ -794,7 +840,25 @@ class ReferenceValidationDialog(QDialog):
             return
         kind = raw.get("kind")
         payload = raw.get("payload")
-        if not isinstance(payload, dict):
+        if kind not in ("activity", "progress") or not isinstance(payload, dict):
+            return
+        # Telemetry is optional. Reject a malformed sample before changing
+        # displayed progress or letting an exception escape the queued Qt slot.
+        elapsed = payload.get("elapsed_seconds")
+        maximum = payload.get("maximum_iterations")
+        iteration = payload.get("last_iteration" if kind == "activity" else "iteration")
+        eta = payload.get("eta_to_iteration_cap_seconds")
+        if (
+            not _valid_seconds(elapsed)
+            or (eta is not None and not _valid_seconds(eta))
+            or type(maximum) is not int
+            or maximum <= 0
+            or (iteration is None and kind == "progress")
+            or (
+                iteration is not None
+                and (type(iteration) is not int or not 0 <= iteration <= maximum)
+            )
+        ):
             return
         snapshot = self._display_snapshot()
         total = len(snapshot.runs)
@@ -803,35 +867,25 @@ class ReferenceValidationDialog(QDialog):
             (i + 1 for i, run in enumerate(snapshot.runs) if run.run_id == run_id), "?"
         )
         self._active_run_id = run_id
+        self._indeterminate_progress = iteration is None
+        if iteration is not None:
+            self._live_progress_fraction = min(0.999, iteration / maximum)
         if kind == "activity":
-            elapsed = float(payload.get("elapsed_seconds", 0.0))
-            last = payload.get("last_iteration")
-            if last is None:
-                self._indeterminate_progress = True
+            if iteration is None:
                 detail = "computing the first complete optimizer iteration"
             else:
-                self._indeterminate_progress = False
-                maximum = int(payload.get("maximum_iterations", 1))
-                self._live_progress_fraction = min(0.999, int(last) / max(1, maximum))
                 detail = (
-                    f"active between iterations; last logged iteration {last} of "
-                    f"{payload.get('maximum_iterations')}"
+                    f"active between iterations; last logged iteration {iteration} of {maximum}"
                 )
             self._live_status = (
                 f"Run {run_number} of {total}: {run_id} — {detail}. "
                 f"This run elapsed {self._format_duration(elapsed)}."
             )
-        elif kind == "progress":
-            self._indeterminate_progress = False
-            iteration = int(payload["iteration"])
-            maximum = int(payload["maximum_iterations"])
-            elapsed = float(payload["elapsed_seconds"])
-            self._live_progress_fraction = min(0.999, iteration / max(1, maximum))
-            eta = payload.get("eta_to_iteration_cap_seconds")
+        else:
             eta_text = (
                 "iteration-cap projection warming up"
                 if eta is None
-                else f"iteration-cap scenario {self._format_duration(float(eta))} "
+                else f"iteration-cap scenario {self._format_duration(eta)} "
                 "(not a completion estimate or upper bound)"
             )
             contention = (

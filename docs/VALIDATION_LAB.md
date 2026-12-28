@@ -199,6 +199,13 @@ If a training or holdout backend finished but its study entry is missing,
 follow the [evidence recovery procedure](reference-validation-evidence-recovery.md)
 to verify and adopt the original attempt.
 
+If Validation Lab cannot read or verify a run's `result.json`, it pauses and
+identifies the affected file. Close the dialog or leave it open while you
+check access and locate a verified copy of that attempt. Keep the damaged
+file for diagnosis. Do not copy a receipt from a different run. After an
+opening failure, **Retry preparation** rechecks the study without starting
+a fit. Starting or resuming a fit still requires the workload confirmation.
+
 ## Reproducible command-line workflow
 
 Before starting or resuming template robustness, DiffeoForge checks that
