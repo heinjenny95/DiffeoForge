@@ -915,6 +915,8 @@ def test_holdout_runner_reports_paired_subject_support(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from test_study_orphan_recovery import _SyntheticBackend
+
     parent = _completed_parent_validation(tmp_path, monkeypatch)
 
     def trained_artifacts(run_directory: Path):
@@ -952,6 +954,7 @@ def test_holdout_runner_reports_paired_subject_support(
             external_residual_p95=value,
             distortion_p95=0.02 if winning else 0.2,
             runtime_seconds=5.0,
+            atlas_path=str(next((run_directory / "output").glob("*__Template_shape.vtk"))),
             subject_residual_p95=tuple((name, value) for name in expected_subjects),
         )
 
@@ -962,7 +965,7 @@ def test_holdout_runner_reports_paired_subject_support(
     )
     completed = ReferenceHoldoutStudyRunner(
         snapshot.study_directory,
-        controller_factory=_CompletedController,
+        controller_factory=_SyntheticBackend,
     ).run_all()
 
     assert completed.status == "completed"

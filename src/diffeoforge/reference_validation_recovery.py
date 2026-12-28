@@ -25,6 +25,7 @@ from diffeoforge.reference_validation_metrics import (
     collect_reference_validation_run_evidence,
 )
 from diffeoforge.reference_validation_study import (
+    _INHERITED_RUN_CORE_ARTIFACTS,
     VALIDATION_MANIFEST,
     ReferenceValidationStudyError,
     ReferenceValidationStudySnapshot,
@@ -445,6 +446,11 @@ def _adopt_recovery(
             "Study ledger changed during adoption; nothing was appended"
         )
     event_key = "started_event_hash" if state.status == "orphaned" else "failed_event_hash"
+    holdout_binding = {}
+    if isinstance(snapshot, holdout.ReferenceHoldoutStudySnapshot):
+        holdout_binding["core_artifact_sha256"] = {
+            name: source["core_artifact_sha256"][name] for name in _INHERITED_RUN_CORE_ARTIFACTS
+        }
     _append_event(
         root,
         "run_completed",
@@ -455,6 +461,7 @@ def _adopt_recovery(
             "attempt": state.attempts,
             "run_directory": source["run_directory"],
             "evidence": value["evidence"],
+            **holdout_binding,
             "metric_version": VALIDATION_METRIC_VERSION,
             "recovery_sha256": expected_sha256,
             f"recovered_from_{event_key}": source[event_key],

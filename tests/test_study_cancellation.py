@@ -8,6 +8,8 @@ from types import SimpleNamespace
 import pytest
 from test_reference_validation import _calibrated_project, _completed_parent_validation
 from test_runs import abandon_prepared_run
+from test_scientific_provenance import _SyntheticController
+from test_study_orphan_recovery import _SyntheticBackend
 from test_validation_progress import pump
 
 from diffeoforge import reference_holdout_study as holdout
@@ -119,6 +121,10 @@ def test_cancel_between_runs_keeps_finished_evidence(study, monkeypatch):
             self.request = request
 
         def run(self, **kwargs):
+            if study.module is holdout:
+                return _SyntheticBackend(self.request).run(**kwargs)
+            if study.module is templates:
+                return _SyntheticController(self.request).run(**kwargs)
             self.request.destination.mkdir(parents=True)
             return SimpleNamespace(completed=True)
 
@@ -129,7 +135,8 @@ def test_cancel_between_runs_keeps_finished_evidence(study, monkeypatch):
         if event["event"] == "run_completed":
             assert runner.request_cancel()
 
-    monkeypatch.setattr(study.module, "collect_reference_validation_run_evidence", collect)
+    if study.module is validation:
+        monkeypatch.setattr(study.module, "collect_reference_validation_run_evidence", collect)
     runner = study.runner(study.root, controller_factory=Controller)
     snapshot = runner.run_all(event_callback=receive)
     assert snapshot.runs[0].evidence is not None

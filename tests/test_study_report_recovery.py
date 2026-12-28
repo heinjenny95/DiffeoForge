@@ -11,6 +11,8 @@ from test_reference_validation import (
     _completed_parent_validation,
     _CompletedController,
 )
+from test_scientific_provenance import _SyntheticController
+from test_study_orphan_recovery import _SyntheticBackend
 
 from diffeoforge import reference_holdout_study as holdout
 from diffeoforge import reference_study_report as reports
@@ -50,32 +52,26 @@ def _study(module, tmp_path, monkeypatch):
             tmp_path / "study",
             resample_count=1,
         )
-        runner = validation.ReferenceValidationStudyRunner
+        monkeypatch.setattr(module, "collect_reference_validation_run_evidence", _collect)
+        return validation.ReferenceValidationStudyRunner(
+            study.study_directory, controller_factory=_CompletedController,
+        )
     elif module is holdout:
         parent = _completed_parent_validation(tmp_path, monkeypatch)
         monkeypatch.setattr(holdout, "_trained_model_artifacts", _trained_artifacts)
         study = holdout.create_reference_holdout_study(parent.study_directory)
-        runner = holdout.ReferenceHoldoutStudyRunner
+        return holdout.ReferenceHoldoutStudyRunner(
+            study.study_directory, controller_factory=_SyntheticBackend,
+        )
     else:
         study = template.create_reference_template_robustness_study(
             Path(__file__).parents[1] / "examples/minimal-atlas.yaml",
             tmp_path / "study",
             start_count=2,
         )
-        runner = template.ReferenceTemplateRobustnessRunner
-        # Substitute the numerical comparison only. Keep report rendering and readback real.
-        monkeypatch.setattr(
-            template,
-            "_assess",
-            lambda *_: {
-                "status": "failed_validity_gate",
-                "pairwise_comparisons": [],
-                "warnings": ["Synthetic comparison"],
-                "next_step": "Inspect the arms.",
-            },
+        return template.ReferenceTemplateRobustnessRunner(
+            study.study_directory, controller_factory=_SyntheticController,
         )
-    monkeypatch.setattr(module, "collect_reference_validation_run_evidence", _collect)
-    return runner(study.study_directory, controller_factory=_CompletedController)
 
 
 def _assert_resume_once(module, runner):

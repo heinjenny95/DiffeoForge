@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 import numpy as np
 
@@ -190,6 +191,39 @@ def _subject_name(reconstruction_name: str) -> str:
     return value[:-4]
 
 
+class StagedSubjectError(ConfigurationError):
+    """A staged subject inventory cannot establish the expected cohort."""
+
+
+def verify_staged_subjects(
+    run: Path,
+    manifest: Mapping[str, Any],
+    expected_subjects: Mapping[str, str] | None,
+) -> dict[str, Path]:
+    """Verify the actual staged inputs, independent of later changes to the source glob."""
+    subjects: dict[str, Path] = {}
+    for record in manifest["inputs"]:
+        if record["role"] != "subject":
+            continue
+        try:
+            path = _safe_staged_input_path(run, record)
+        except (ConfigurationError, OSError) as exc:
+            raise StagedSubjectError(str(exc)) from exc
+        if path.name in subjects:
+            raise StagedSubjectError(f"Validation run contains duplicate subject {path.name}")
+        if (
+            expected_subjects is not None
+            and expected_subjects.get(path.name) != record["geometry"]["sha256"]
+        ):
+            raise StagedSubjectError(f"Staged input differs from frozen cohort: {path.name}")
+        subjects[path.name] = path
+    if not subjects or (
+        expected_subjects is not None and subjects.keys() != expected_subjects.keys()
+    ):
+        raise StagedSubjectError("Staged subject names differ from the frozen cohort")
+    return subjects
+
+
 def collect_reference_validation_run_evidence(
     run_directory: Path | str,
     *,
@@ -205,25 +239,7 @@ def collect_reference_validation_run_evidence(
     if progress_callback is not None:
         progress_callback("Verifying completed run and geometric evidence", 0, 0)
     report = collect_run_report(run)
-    # Measure the bytes actually staged for this run. Re-globbing the source
-    # directory can silently change the comparison after registration.
-    subjects: dict[str, Path] = {}
-    for record in report.manifest["inputs"]:
-        if record["role"] != "subject":
-            continue
-        path = _safe_staged_input_path(run, record)
-        if path.name in subjects:
-            raise ConfigurationError(f"Validation run contains duplicate subject {path.name}")
-        if (
-            expected_subjects is not None
-            and expected_subjects.get(path.name) != record["geometry"]["sha256"]
-        ):
-            raise ConfigurationError(f"Staged input differs from frozen cohort: {path.name}")
-        subjects[path.name] = path
-    if not subjects or (
-        expected_subjects is not None and subjects.keys() != expected_subjects.keys()
-    ):
-        raise ConfigurationError("Staged subject names differ from the frozen cohort")
+    subjects = verify_staged_subjects(run, report.manifest, expected_subjects)
     reconstructions: dict[str, Path] = {}
     for record in report.inventory:
         relative = str(record["path"])
