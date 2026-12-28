@@ -83,7 +83,8 @@ def test_regional_area_qc_uses_bound_conforming_source_grid_and_rejects_tamperin
                     geometry=dict(bytes=path.stat().st_size, sha256=sha256_file(path)))
     report = SimpleNamespace(run_directory=tmp_path,
         result=dict(status='completed', duration_seconds=1), max_iterations=1,
-        inventory=[dict(path=p.name) for p in (atlas, reconstruction)],
+        inventory=[dict(path=p.name, bytes=p.stat().st_size, sha256=sha256_file(p))
+                   for p in (atlas, reconstruction)],
         convergence=[SimpleNamespace(iteration=1, regularity=-1, attachment=-2)],
         manifest=dict(inputs=[input_row(template, 'template'), input_row(subject, 'subject')],
             effective_config=dict(model=dict(object_id='surface'),

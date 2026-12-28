@@ -429,6 +429,15 @@ Automatic evidence currently includes:
 - neighboring-atlas RMS and relative objective/residual differences for the
   integration stage.
 
+For integration comparisons, keep the full candidate run directories together
+with the study journal. New entries record the atlas path relative to the
+run's `output/` directory and the SHA-256 of the measured mesh. Each comparison
+checks the local run, its output inventory and the bytes used for RMS.
+Older absolute paths identify an inventory entry only. DiffeoForge never
+opens an atlas at its former location to fill a gap. If the match is ambiguous
+or the evidence has changed, restore the original run from a verified copy.
+Other inputs linked outside the study may still need their original locations.
+
 The desktop keeps these exact technical measurements behind **Show technical
 measurements** so a new user first sees the experimental question and the
 observed trade-off. Progressive disclosure changes presentation only: the

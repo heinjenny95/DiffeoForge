@@ -8,9 +8,9 @@ collector. Neither measurement is the Deformetrica attachment objective.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import numpy as np
 
@@ -18,10 +18,21 @@ from diffeoforge.analysis.reference_convergence_visualization import (
     detect_reference_stop_evidence,
 )
 from diffeoforge.config import ConfigurationError
-from diffeoforge.mesh import TriangleMesh, read_vtk_polydata, sha256_file
+from diffeoforge.mesh import (
+    TriangleMesh,
+    read_vtk_polydata,
+    read_vtk_polydata_with_metadata,
+    sha256_file,
+)
 from diffeoforge.mesh_quality import assess_triangle_mesh
 from diffeoforge.reference_export_history import verified_export_history
-from diffeoforge.result_report import RunReport, collect_run_report, verified_terminal_log
+from diffeoforge.result_report import (
+    RunReport,
+    _load_inventory,
+    collect_run_report,
+    verified_terminal_log,
+)
+from diffeoforge.runs import _read_manifest, run_status
 
 _ESTIMATED_TEMPLATE_MARKER = "__EstimatedParameters__Template_"
 _RECONSTRUCTION_MARKER = "__Reconstruction__"
@@ -63,6 +74,9 @@ class ReferenceCalibrationRunMetrics:
     atlas_path: str
     notes: tuple[str, ...]
     subject_residual_p95: tuple[tuple[str, float], ...] = ()
+    # Keep the live path for callers working with this open run. Persist only
+    # the output-relative inventory entry and the hash of the measured bytes.
+    atlas_reference: tuple[str, str] | None = None
 
     def as_manifest(self) -> dict[str, object]:
         return {
@@ -82,7 +96,10 @@ class ReferenceCalibrationRunMetrics:
             "invalid_face_count": self.invalid_face_count,
             "runtime_seconds": self.runtime_seconds,
             "subject_reconstruction_count": self.subject_reconstruction_count,
-            "atlas_path": self.atlas_path,
+            **(
+                {"atlas_path": self.atlas_reference[0], "atlas_sha256": self.atlas_reference[1]}
+                if self.atlas_reference else {"atlas_path": self.atlas_path}
+            ),
             "subject_residual_p95": dict(self.subject_residual_p95),
             "notes": list(self.notes),
             "metric_definitions": {
@@ -116,6 +133,9 @@ def _safe_output_path(run: Path, relative_value: object) -> Path:
     relative = PurePosixPath(str(relative_value))
     if (
         relative.is_absolute()
+        or PureWindowsPath(str(relative_value)).drive
+        or "\\" in str(relative_value)
+        or relative.as_posix() != relative_value
         or not relative.parts
         or "." in relative.parts
         or ".." in relative.parts
@@ -123,10 +143,9 @@ def _safe_output_path(run: Path, relative_value: object) -> Path:
         raise ConfigurationError(
             f"Calibration output inventory contains an unsafe path: {relative}"
         )
-    output = (run / "output").resolve()
-    candidate = output.joinpath(*relative.parts).resolve()
-    if not candidate.is_relative_to(output) or not candidate.is_file():
-        raise ConfigurationError(f"Calibration output is missing: {relative}")
+    candidate = run.resolve() / "output" / relative
+    if candidate.resolve() != candidate or not candidate.is_file():
+        raise ConfigurationError(f"Calibration output is missing or redirected: {relative}")
     return candidate
 
 
@@ -152,6 +171,30 @@ def _safe_staged_input_path(run: Path, record: object) -> Path:
     ):
         raise ConfigurationError(f"Staged run input changed after preparation: {relative}")
     return path
+
+
+def _atlas_record(
+    inventory: Sequence[Mapping[str, object]], config: Mapping,
+) -> Mapping[str, object]:
+    """Apply the same unique atlas selection at collection and comparison."""
+    regional = config["project"].get("parameter_provenance", {}).get("regional_fit")
+    records = []
+    for record in inventory:
+        name = PurePosixPath(str(record["path"])).name
+        if _ESTIMATED_TEMPLATE_MARKER not in name or not name.casefold().endswith(".vtk"):
+            continue
+        if regional:
+            object_id = config["model"]["object_id"]
+            if f"__Template_{object_id}__" not in name and not name.endswith(
+                f"__Template_{object_id}.vtk"
+            ):
+                continue
+        records.append(record)
+    if len(records) != 1:
+        raise ConfigurationError(
+            "Calibration run must contain exactly one estimated atlas template"
+        )
+    return records[0]
 
 
 def _inventory_vtk(
@@ -282,18 +325,12 @@ def _collect_reference_calibration_metrics_from_report(
     run = report.run_directory
     if report.result["status"] != "completed":
         raise ConfigurationError("Automatic calibration metrics require a completed pilot run")
-    templates = _inventory_vtk(report, _ESTIMATED_TEMPLATE_MARKER)
+    atlas_record = _atlas_record(report.inventory, report.manifest["effective_config"])
+    atlas_path = _safe_output_path(run, atlas_record["path"])
     regional = report.manifest["effective_config"]["project"].get(
         "parameter_provenance", {}).get("regional_fit")
     if regional:
         object_id = report.manifest["effective_config"]["model"]["object_id"]
-        templates = [(name, path) for name, path in templates
-                     if f"__Template_{object_id}__" in name
-                     or name.endswith(f"__Template_{object_id}.vtk")]
-    if len(templates) != 1:
-        raise ConfigurationError(
-            "Calibration run must contain exactly one estimated atlas template"
-        )
     recovery_history = None
     objective_rows = report.convergence
     if not objective_rows:
@@ -349,7 +386,6 @@ def _collect_reference_calibration_metrics_from_report(
 
     distance_parts: list[np.ndarray] = []
     subject_residuals: list[tuple[str, float]] = []
-    atlas_path = templates[0][1]
     initial_template = read_vtk_polydata(template_path)
     invalid_faces = 0
     distortion_parts: list[np.ndarray] = []
@@ -362,7 +398,14 @@ def _collect_reference_calibration_metrics_from_report(
         )
         distortion_parts.append(_surface_log_area_distortion(initial_template, surface))
 
-    assess_surface(read_vtk_polydata(atlas_path))
+    atlas_metadata, atlas = read_vtk_polydata_with_metadata(atlas_path)
+    if (
+        atlas_record.get("sha256") != atlas_metadata.sha256
+        or atlas_record.get("bytes") != atlas_metadata.bytes
+    ):
+        raise ConfigurationError("Estimated atlas changed during calibration")
+    assess_surface(atlas)
+    del atlas
     if progress_callback is not None:
         progress_callback(0, len(subjects), "Checking registration geometry")
     if atlas_surface:
@@ -475,16 +518,70 @@ def _collect_reference_calibration_metrics_from_report(
         runtime_seconds=_run_duration(report),
         subject_reconstruction_count=len(reconstructions),
         atlas_path=str(atlas_path),
+        atlas_reference=(str(atlas_record["path"]), atlas_metadata.sha256),
         notes=notes,
         subject_residual_p95=tuple(subject_residuals),
     )
 
 
-def atlas_rms_distance(first_path: Path | str, second_path: Path | str) -> float:
+@dataclass(frozen=True)
+class CalibrationAtlas:
+    """Resolve a saved atlas only inside the candidate's verified local run."""
+
+    run_directory: Path
+    metrics: Mapping[str, object]
+
+    def read(self) -> TriangleMesh:
+        run = self.run_directory
+        snapshot = run_status(run)
+        result = snapshot["result"]
+        if (
+            snapshot["status"] != "completed" or not isinstance(result, dict)
+            or result.get("status") != "completed" or result.get("run_id") != snapshot["run_id"]
+        ):
+            raise ConfigurationError("Atlas comparison requires a completed local run")
+        # Check the result-to-inventory binding without rehashing unrelated
+        # reconstructions for each pair in a numerical comparison.
+        inventory, check = _load_inventory(run, result)
+        if check.status != "pass":
+            raise ConfigurationError("Local atlas inventory differs from result.json")
+        record = _atlas_record(inventory, _read_manifest(run)["effective_config"])
+        relative = str(record["path"])
+        path = _safe_output_path(run, relative)
+        saved = self.metrics.get("atlas_path")
+        if "atlas_sha256" in self.metrics:
+            if saved != relative or self.metrics["atlas_sha256"] != record["sha256"]:
+                raise ConfigurationError("Local atlas differs from the saved calibration metrics")
+        else:
+            # Legacy paths are identifiers only. Never resolve or open the
+            # old location, even when it still exists after copying a study.
+            windows = PureWindowsPath(str(saved))
+            legacy = windows if windows.drive else PurePosixPath(str(saved))
+            tail = (run.name, "output", *PurePosixPath(relative).parts)
+            if run.parent.name == "runs":
+                # Different candidates can share the same attempt and VTK names.
+                tail = (run.parent.parent.name, "runs", *tail)
+            if (
+                not legacy.is_absolute() or ".." in legacy.parts
+                or legacy.parts[-len(tail):] != tail
+            ):
+                raise ConfigurationError("Cannot match the saved atlas to the local run inventory")
+        metadata, mesh = read_vtk_polydata_with_metadata(path)
+        if metadata.sha256 != record["sha256"] or metadata.bytes != record["bytes"]:
+            raise ConfigurationError("Local atlas bytes differ from the output inventory")
+        return mesh
+
+
+def atlas_rms_distance(
+    first_path: Path | str | CalibrationAtlas, second_path: Path | str | CalibrationAtlas,
+) -> float:
     """Return ordered-vertex RMS displacement for matching atlas topology."""
 
-    first = read_vtk_polydata(first_path)
-    second = read_vtk_polydata(second_path)
+    def geometry(source: Path | str | CalibrationAtlas) -> TriangleMesh:
+        return source.read() if isinstance(source, CalibrationAtlas) else read_vtk_polydata(source)
+
+    first = geometry(first_path)
+    second = geometry(second_path)
     if first.triangles != second.triangles or len(first.vertices) != len(second.vertices):
         raise ConfigurationError("Numerical atlas comparison requires identical ordered topology")
     difference = np.asarray(first.vertices) - np.asarray(second.vertices)

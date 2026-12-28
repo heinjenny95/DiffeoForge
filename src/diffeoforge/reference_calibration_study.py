@@ -55,6 +55,7 @@ from diffeoforge.reference_calibration import (
     reference_calibration_plan_from_provenance,
 )
 from diffeoforge.reference_calibration_metrics import (
+    CalibrationAtlas,
     atlas_rms_distance,
     collect_reference_calibration_run_metrics,
 )
@@ -3560,8 +3561,18 @@ def _stage_evidence(
                 residual_difference = max(
                     _relative_difference(float(left[name]), float(right[name])) for name in names
                 )
+            try:
+                rms = atlas_rms_distance(
+                    CalibrationAtlas(calibration_candidate_run_directory(candidate), first),
+                    CalibrationAtlas(calibration_candidate_run_directory(neighbor), second),
+                )
+            except (OSError, ValueError, LookupError, TypeError, AttributeError) as error:
+                raise ReferenceCalibrationStudyError(
+                    f"Cannot compare atlas evidence for {candidate.candidate_id} and "
+                    f"{neighbor.candidate_id}: {error}"
+                ) from error
             numerical[candidate.candidate_id] = (
-                atlas_rms_distance(first["atlas_path"], second["atlas_path"]),
+                rms,
                 _relative_difference(
                     float(first["attachment_objective_magnitude"])
                     + float(first["deformation_energy"]),

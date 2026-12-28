@@ -216,10 +216,22 @@ def configure_preserved_pilot(config, *, root, seed, config_directory):
     }
 
 
+def _saved_pilot_run(snapshot, expected_sha256):
+    """Use the verified selection, never an old machine's absolute atlas path."""
+    from diffeoforge.reference_adaptive_calibration import learned_seed_run
+    from diffeoforge.reference_calibration_study import completed_pilot_refinement_view
+
+    final = completed_pilot_refinement_view(snapshot.study_directory, restore_reviews=False)
+    selected = snapshot.selected_candidate_ids[final.current_stage.stage_id]
+    source = learned_seed_run(final, selected)
+    if sha256_file(source / "manifest.json") != expected_sha256:
+        raise ConfigurationError("Cannot locate the exact selected pilot momentum source.")
+    return source
+
+
 def upgrade_saved_pilot_config(config_path):
     """Create a linked configuration; never rewrite a completed pilot or run."""
     from diffeoforge.reference_calibration_study import (
-        STUDY_EVENTS,
         STUDY_MANIFEST,
         load_reference_calibration_study,
     )
@@ -240,19 +252,7 @@ def upgrade_saved_pilot_config(config_path):
     old = config["project"]["parameter_provenance"]["recommendation"]["calibration_result"][
         "full_cohort_initialization"
     ]
-    source = None
-    for line in (study / STUDY_EVENTS).read_text(encoding="utf-8").splitlines():
-        event = json.loads(line)
-        if event.get("event") == "candidate_completed":
-            atlas = event.get("metrics", {}).get("atlas_path")
-            if atlas:
-                candidate = Path(atlas).parent.parent
-                if (candidate / "manifest.json").is_file() and sha256_file(
-                    candidate / "manifest.json"
-                ) == old["source_run_manifest_sha256"]:
-                    source = candidate
-    if source is None:
-        raise ConfigurationError("Cannot locate the exact selected pilot momentum source.")
+    source = _saved_pilot_run(snapshot, old["source_run_manifest_sha256"])
     inputs = load_reference_momenta(source)
     root = study / "selected-seed"
     seed = {

@@ -519,7 +519,8 @@ def run(runner, *, candidate_id, event_callback=None, preview_callback=None):
             invalid_face_count=invalid,
             fit_scope="full_targets",
             subject_reconstruction_count=len(endpoints),
-            atlas_path=str(atlas),
+            atlas_path=atlas.relative_to(output).as_posix(),
+            atlas_sha256=sha256_file(atlas),
             subject_residual_p95={},
             notes=[
                 "Same saved field evaluated on a finer grid; no optimizer ran at this grid.",

@@ -247,13 +247,13 @@ def study_context(snapshot, policy=None):
     }
 
 
-def bind_learned_seed(snapshot, center_id, destination):
-    """Copy verified full-resolution learned geometry and the exact ordered field."""
+def learned_seed_run(snapshot, center_id):
+    """Resolve the optimizer that produced the selected field, including retained fits."""
     from diffeoforge import reference_calibration_study as study
-    from diffeoforge.reference_holdout_study import _trained_model_artifacts
-    from diffeoforge.reference_pca import load_reference_momenta
 
-    candidate = next(c for c in snapshot.candidates if c.candidate_id == center_id)
+    candidate = next((c for c in snapshot.candidates if c.candidate_id == center_id), None)
+    if candidate is None:
+        raise ValueError("Selected pilot field is absent from the verified stage")
     run = study.calibration_candidate_run_directory(candidate)
     if (getattr(candidate, "metrics", None) or {}).get(
         "metric_version"
@@ -261,6 +261,16 @@ def bind_learned_seed(snapshot, center_id, destination):
         from diffeoforge.reference_resolution_adoption import source_run
 
         run = source_run(snapshot.study_directory, candidate)
+    return run
+
+
+def bind_learned_seed(snapshot, center_id, destination):
+    """Copy verified full-resolution learned geometry and the exact ordered field."""
+    from diffeoforge import reference_calibration_study as study
+    from diffeoforge.reference_holdout_study import _trained_model_artifacts
+    from diffeoforge.reference_pca import load_reference_momenta
+
+    run = learned_seed_run(snapshot, center_id)
     inputs = load_reference_momenta(run)
     manifest = study._verify_manifest(snapshot.study_directory)
     subjects = manifest["inputs"]["subjects"]
