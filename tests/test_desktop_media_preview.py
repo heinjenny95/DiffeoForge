@@ -51,6 +51,30 @@ def test_dark_plate_keeps_surface_colors_scale_and_original_bytes(qapp, kind, he
     assert themed_plate(source, palette, kind=kind) == original
 
 
+def test_dark_map_caption_preserves_mesh_edges_and_colour_in_all_columns(qapp):
+    source = QImage(1260, 840, QImage.Format.Format_ARGB32)
+    source.fill(Qt.GlobalColor.white)
+    mask = QImage(source.size(), QImage.Format.Format_Grayscale8)
+    mask.fill(0)
+    palette = QPalette()
+    palette.setColor(QPalette.ColorRole.Base, QColor("#29292e"))
+    palette.setColor(QPalette.ColorRole.Text, QColor("#f2f1f5"))
+    for offset in (0, 420, 840):
+        source.setPixelColor(offset + 20, 430, QColor("#3f5963"))
+        source.setPixelColor(offset + 80, 430, QColor(127, 191, 191))
+        mask.setPixelColor(offset + 80, 430, QColor(128, 128, 128))
+        source.setPixelColor(offset + 81, 430, QColor("#008080"))
+        mask.setPixelColor(offset + 81, 430, QColor("white"))
+    original = source.copy()
+    preview = themed_plate(source, palette, kind="map", coverage=mask)
+    for offset in (0, 420, 840):
+        assert preview.pixelColor(offset + 20, 430) == palette.text().color()
+        assert preview.pixelColor(offset + 80, 430) == QColor(0, 128, 128, 128)
+        assert preview.pixelColor(offset + 81, 430) == QColor("#008080")
+        assert preview.pixelColor(offset + 82, 430).alpha() == 0
+    assert source == original
+
+
 def test_paused_movies_follow_theme_and_wrap_without_losing_their_frames(qapp):
     comparison = VideoComparison()
     appearance = AppearanceController(comparison, "")

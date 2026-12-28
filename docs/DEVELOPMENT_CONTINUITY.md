@@ -10,6 +10,10 @@ The joint pilot also presents continuation and provisional completion
 as alternatives when the surface change is small and convergence is pending.
 These source changes leave running computations and their limits unchanged.
 
+In dark mode, the second row of labels on PCA maps now respects the
+saved coverage mask. Mesh edges that extend into the label area keep
+their colour and transparency. Gallery exports are unchanged.
+
 ## dev293 — continue a correction from the fit review
 
 The first paused adaptive trial offers **Continue with the same areas**

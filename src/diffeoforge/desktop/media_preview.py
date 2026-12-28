@@ -170,7 +170,11 @@ def themed_plate(image: QImage, palette: QPalette, *, kind: str, coverage=None) 
         for band in (pixels[42:90], pixels[812:]):
             band[:] = caption[(band >> 8) & 255]
         for origin in (0, 420, 840):
-            band = pixels[424:450, origin + 10:origin + 132]
-            band[:] = caption[(band >> 8) & 255]
+            # The first mesh row can extend behind the second row's labels.
+            # Only recolour caption pixels outside the saved mesh silhouette.
+            region = np.s_[424:450, origin + 10:origin + 132]
+            band = pixels[region]
+            np.copyto(band, caption[(band >> 8) & 255],
+                      where=True if coverage is None else alpha[region] == 0)
     pixels[background] = 0 if coverage is not None else paper
     return result
