@@ -218,6 +218,61 @@ class ReferenceCalibrationStudySnapshot:
     attachment_comparison: Mapping[str, Any] = field(default_factory=dict)
     visual_review_revisions: Mapping[str, str] = field(default_factory=dict)
     review_journal_hashes: Mapping[str, str] = field(default_factory=dict)
+    width_refinement: Mapping[str, Any] = field(default_factory=dict)
+
+
+def _width_stage_status(manifest, events, candidates=(), visual_reviews=None) -> dict[str, Any]:
+    """Describe the width stage only. The immutable source receipt is never an approval."""
+    history = manifest.get("width_refinement_history")
+    if not history:
+        return {}
+    choice = next((
+        row for row in events
+        if row["event"] == "stage_selected" and row["stage_id"] == "attachment"
+    ), None)
+    selected = None
+    reviews = dict(visual_reviews or {})
+    states = {c.status for c in candidates}
+    if choice:
+        selected = choice["candidate_id"]
+        reviews = choice["visual_approvals"]
+        if (
+            choice["selection_mode"] == "researcher_manual"
+            and choice.get("researcher_decision") is True
+            and reviews.get(selected) is True
+            and choice["visual_review_status"].get(selected) == "passed"
+            and any(c["candidate_id"] == selected and c["eligible"] is True
+                    for c in choice["assessment"]["candidates"])
+        ):
+            status, label = "confirmed", f"{selected} confirmed for this pilot"
+        else:
+            status, label = "provisional", f"{selected} selected provisionally"
+    elif "orphaned" in states:
+        status, label = "running", "fit started, awaiting its result"
+    elif "failed" in states or "interrupted" in states:
+        status = "failed" if "failed" in states else "interrupted"
+        label = f"calculation {status}, no selection"
+    elif states == {"completed"}:
+        if any(reviews.values()):
+            status, label = "awaiting_selection", "visual QC recorded, manual selection required"
+        elif len(reviews) == len(candidates):
+            status, label = "rejected", "all candidates rejected"
+        else:
+            status, label = "awaiting_visual_review", "calculated, visual QC required"
+    elif "completed" in states:
+        status, label = "partially_computed", "some fits complete, no selection"
+    else:
+        status, label = "planned_not_executed", "planned, no fits completed"
+    return {
+        "status": status,
+        "selected_candidate_id": selected,
+        "visual_reviews": reviews,
+        "history": history,
+        "summary": (
+            f"Width refinement — {label}. Earlier decision {history['decision_event_hash'][:12]} "
+            "applies only to the source atlas. Full-cohort confirmation remains required."
+        ),
+    }
 
 
 def _normalized_search_extension_safety_limits(
@@ -881,6 +936,7 @@ def create_reference_calibration_study(
     plan_override: ReferenceCalibrationPlan | None = None,
     attachment_comparison: Mapping[str, Any] | None = None,
     portable_inputs: Mapping[str, str] | None = None,
+    width_refinement_history: Mapping[str, Any] | None = None,
 ) -> ReferenceCalibrationStudySnapshot:
     """Create an immutable-input staged study without launching Deformetrica."""
 
@@ -979,6 +1035,8 @@ def create_reference_calibration_study(
                 "automatic anatomical approval or final scientific validation."
             ),
         }
+        if width_refinement_history is not None:
+            manifest["width_refinement_history"] = dict(width_refinement_history)
         if portable_inputs is not None:
             # Width refinements publish the seed and pilot together. Do not
             # seal temporary absolute paths in the immutable study manifest.
@@ -2482,6 +2540,7 @@ def _load_verified_calibration_study(
             plan=plan,
             status="completed",
             attachment_comparison=manifest.get("attachment_comparison", {}),
+            width_refinement=_width_stage_status(manifest, events),
             current_stage=None,
             candidates=(),
             selected_values=selected_values,
@@ -2664,6 +2723,7 @@ def _load_verified_calibration_study(
         visual_reviews=visual_reviews,
         visual_review_revisions=revisions,
         review_journal_hashes=journal_hashes,
+        width_refinement=_width_stage_status(manifest, events, candidate_states, visual_reviews),
         adaptive_search_status=next(
             (
                 event
@@ -3678,9 +3738,11 @@ def _final_configuration(
         "version": "0.1",
         "status": "completed",
         "study_id": str(manifest["study_id"]),
+        # A width result belongs to the seven-fit plan embedded in this YAML.
+        # Later stage overlays have their own fingerprints in the event ledger.
         "plan_fingerprint": (
             continuation_source.plan.fingerprint
-            if continuation_source is not None
+            if continuation_source is not None and "width_refinement_history" not in manifest
             else str(manifest["plan_fingerprint"])
         ),
         "study_manifest_sha256": sha256_file(root / STUDY_MANIFEST),
@@ -4005,8 +4067,10 @@ def _calibration_report_payload(
         from diffeoforge.reference_control_density import report as density_comparison_report
 
         density_report["control_point_density"] = density_comparison_report(root)
+    width = _width_stage_status(manifest, events)
     return {
         **density_report,
+        **({"width_refinement": width} if width else {}),
         "report_version": "0.2",
         "study_id": manifest["study_id"],
         "plan_fingerprint": plan.fingerprint,
@@ -4084,6 +4148,10 @@ def _format_report_value(value: object, unit: object) -> str:
 
 
 def _calibration_report_html(report: Mapping[str, object]) -> str:
+    width = report.get("width_refinement")
+    width_notice = (
+        f'<p class="notice">{html.escape(width["summary"])}</p>' if width else ""
+    )
     parameters = report["recommended_parameters"]
     stages = report["stage_decisions"]
     priorities = report["declared_priorities"]
@@ -4226,7 +4294,7 @@ code{{background:#eef5f4;padding:2px 5px}}
 </style></head><body>
 <h1>DiffeoForge pilot calibration report</h1>
 <p class="notice"><strong>Provisional recommendation.</strong>
-{html.escape(str(report["summary"]))}</p>
+{html.escape(str(report["summary"]))}</p>{width_notice}
 <h2>Your declared priorities</h2>
 <p>Surface detail: <strong>{html.escape(str(priorities["surface_detail_intent"]))}</strong><br>
 Expected difference amplitude:

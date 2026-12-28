@@ -19,6 +19,7 @@ from diffeoforge.desktop.reference_runtime_estimate import (
     estimate_reference_runtime,
 )
 from diffeoforge.desktop.worker_protocol import sha256_file
+from diffeoforge.reference_calibration import is_width_refinement_plan
 from diffeoforge.report import (
     collect_preflight,
     default_preflight_report_path,
@@ -247,6 +248,12 @@ def _reference_review(config_path: Path, config_sha256: str) -> ProjectReviewRes
         measurements = recommendation["measurements"]
         calibration_plan = recommendation.get("calibration_plan")
         calibration_result = recommendation.get("calibration_result")
+        if (
+            calibration_result and is_width_refinement_plan(calibration_plan)
+            and calibration_result["plan_fingerprint"] != calibration_plan["fingerprint"]
+        ):
+            # Older width YAML copied the source atlas decision into the new plan.
+            calibration_result = None
         alignment_basis = str(recommendation["alignment_basis"])
         alignment_value = (
             "DiffeoForge GPA evidence"

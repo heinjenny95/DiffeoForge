@@ -205,11 +205,34 @@ Keep the original calibration YAML, cohort and initialization files available
 until preparation finishes. The command resolves paths from the original YAML,
 checks the inputs, and copies them into the new bundle. Allow disk space for
 the full cohort. Move the entire bundle together, including `seed/` and `study/`.
-The verified full-cohort configuration is in `seed/atlas-width-refinement.yaml`.
+The verified full-cohort configuration in `seed/atlas-width-refinement.yaml`
+keeps the source widths. A direct joint start also needs its linked YAML
+at preparation time. Both original files are archived under `seed/history/`,
+since their approval applies only to the original pilot. The portable setup
+for this case uses fresh fields. The new pilot in `seed/pilot/atlas.yaml`
+and its candidate configurations contain a plan without an inherited result.
 All seven pilot candidates use the original validation template, a fresh grid
 at the requested spacing and zero initial momenta. Reusing the learned grid
 would override the spacing under test, and full-cohort momentum rows need
 not correspond to the pilot subset.
+
+The bundle's `width-refinement.json` records the plan at creation. Use
+`reference-calibration-study-status <bundle>/study --json` or `--yaml` for
+the current `width_refinement` status. The pilot window and final report
+show the same decision and identify the earlier calibration separately.
+Calculating the fits and reviewing a candidate are separate steps. A manual
+selection confirms the width choice for the pilot only.
+
+For `reference-validation-width-refinement-extend`, finish all seven fits
+and record a passing visual decision for every pilot specimen of the chosen
+candidate. Select a numerically eligible candidate manually. Provisional
+overrides cannot authorize training. The command checks the original
+attachment decision even after later stages change other parameters.
+Each selected width must lie strictly inside the range tested by the seven
+fits and the completed parent finalists together. The center duplicates a
+parent finalist. An upper neighbor can qualify when a larger value was
+already tested in the parent. Only the new finalist runs on each training
+cohort. Keep the parent and pilot available to verify the extension.
 
 The pilot limit applies separately to each of the seven candidates.
 The optimizer keeps the configured convergence tolerance and can finish

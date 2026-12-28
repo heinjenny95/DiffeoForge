@@ -205,6 +205,7 @@ def _write_checked_config(path: Path, config: dict[str, Any]) -> None:
 
 def _fresh_initialization(config: dict[str, Any]) -> None:
     """Keep the original decision and its learned fields out of new fits."""
+    config["project"].pop("cold_individual_initialization", None)
     config["project"]["parameter_provenance"]["recommendation"].pop("calibration_result", None)
     for key in ("initial_control_points", "initial_momenta", "initial_momenta_subjects"):
         config["model"]["deformation"].pop(key, None)
@@ -451,6 +452,15 @@ def create_reference_width_refinement_study(
         source_assessment_fingerprint=sensitivity_fingerprint,
     )
     refinement_plan = bind_axis_separated_width_refinement_plan(plan, proposal)
+    original = config["project"]["parameter_provenance"]["recommendation"]["calibration_result"]
+    history = {
+        "study_id": original["study_id"],
+        "decision_event_hash": original["decision_event_hash"],
+        "selected_values": original["selected_values"],
+        "validation_study_id": validation.study_id,
+        "preferred_finalist_id": selected_id,
+        "source_config_sha256": validation.plan.source_config_sha256,
+    }
 
     seed = copy.deepcopy(config)
     seed["project"]["name"] = f"{config['project']['name']} width refinement"
@@ -482,6 +492,7 @@ def create_reference_width_refinement_study(
             root / "study",
             pilot_max_iterations=pilot_max_iterations,
             portable_inputs=files,
+            width_refinement_history=history,
         )
         for candidate in snapshot.candidates:
             config = load_config(candidate.config_path)
@@ -491,6 +502,7 @@ def create_reference_width_refinement_study(
             "version": WIDTH_REFINEMENT_VERSION,
             "status": "planned_not_executed",
             "proposal": proposal.as_manifest(),
+            "history": history,
             "source": {
                 **_parent_identity(validation),
                 "sensitivity_assessment_directory": str(

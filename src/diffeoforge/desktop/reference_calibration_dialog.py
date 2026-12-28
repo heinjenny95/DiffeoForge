@@ -2774,6 +2774,11 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         from diffeoforge.desktop.pilot_shared_steps import reset_steps
 
         reset_steps(self)
+        width = self._snapshot.width_refinement
+        if width:
+            notice = QLabel(width["summary"])
+            notice.setWordWrap(True)
+            self.content_layout.addWidget(notice)
         if self._snapshot.status == "preparation_pending":
             choice = self._snapshot.selected_candidate_ids[stage.stage_id]
             for control in (
@@ -3037,6 +3042,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         automatic_mode = False
         fresh_guided = (
             stage.order == 1 and not self._sequence_info
+            and not width
             and not self._snapshot.attachment_comparison
             and not self.advanced_mode.isChecked()
             and not self._snapshot.plan.qc_recalibration_source

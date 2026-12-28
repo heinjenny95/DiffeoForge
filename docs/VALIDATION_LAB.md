@@ -204,7 +204,15 @@ to verify and adopt the original attempt.
 Before starting or resuming template robustness, DiffeoForge checks that
 the selected starting meshes have the same vertex count and the same ordered
 triangle indices, including winding. Coordinates may differ. You still need
-to establish anatomical correspondence. Holdout checks match exact filenames
+to establish anatomical correspondence. Each arm, including the baseline,
+starts from a uniform grid at the specified spacing on its own template
+and zero momenta. Learned or external fields stay with the source evidence.
+An atlas started from those fields cannot claim this comparison as evidence
+for the same initialization. All arm configurations and any checkpoints
+must pass validation before the first launch. Recreate an unfinished older
+study that relies on external starting fields. Completed reports remain readable.
+
+Holdout checks match exact filenames
 independently of directory order and preserve existing momentum row assignments.
 
 ```powershell

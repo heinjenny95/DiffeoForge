@@ -29,6 +29,7 @@ from diffeoforge.mesh_quality import (
     assess_triangle_mesh,
     enforce_mesh_quality,
 )
+from diffeoforge.reference_calibration import is_width_refinement_plan
 
 _REPORT_MARKER = '<meta name="generator" content="DiffeoForge preflight">'
 
@@ -518,9 +519,19 @@ def _parameter_provenance_html(config: Mapping[str, Any]) -> str:
             if feature is None
             else f"{float(feature):.8g} {calibration_plan['coordinate_unit']}"
         )
+        status_text = "planned — not executed"
+        result = recommendation.get("calibration_result")
+        if (
+            result and is_width_refinement_plan(calibration_plan)
+            and result["plan_fingerprint"] == calibration_plan["fingerprint"]
+        ):
+            status_text = (
+                f"pilot completed — decision {result['decision_event_hash'][:12]}, "
+                "full-cohort confirmation required"
+            )
         calibration_html = f"""
     <h3>Dataset-specific calibration plan</h3>
-    <p><strong>Status:</strong> planned — not executed<br>
+    <p><strong>Status:</strong> {escape(status_text)}<br>
       <strong>Plan fingerprint:</strong>
         <code>{escape(str(calibration_plan["fingerprint"]))}</code><br>
       <strong>Pilot cohort:</strong> {calibration_plan["pilot_subject_count"]} of

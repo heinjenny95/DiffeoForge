@@ -172,6 +172,9 @@ def test_reviewed_width_survives_stage_advance_and_reuses_original_training(
         original_config = load_config(original)
         frozen = validate_input_paths(original_config, original)
         config = load_config(run.config_path)
+        assert "calibration_result" not in config["project"]["parameter_provenance"][
+            "recommendation"
+        ]
         inputs = validate_input_paths(config, run.config_path)
         assert config["model"]["attachment"]["kernel_width"] == expected["attachment_kernel_width"]
         assert config["model"]["deformation"] == original_config["model"]["deformation"]

@@ -323,10 +323,15 @@ def _validation_configuration(
     config["input"]["subject_pattern"] = "*.vtk"
     config["output"]["directory"] = "./runs"
     set_study_iteration_budget(config, maximum_iterations)
-    result = config["project"]["parameter_provenance"]["recommendation"]["calibration_result"]
+    recommendation = config["project"]["parameter_provenance"]["recommendation"]
     # A supplied grid overrides the finalist's spacing, even without a pilot handoff.
     # Full-cohort momentum rows also cannot be used for a resampled cohort.
-    result.pop("full_cohort_initialization", None)
+    if _parameter_values(source) == finalist_values:
+        recommendation["calibration_result"].pop("full_cohort_initialization", None)
+    else:
+        # Changed widths are prospective training comparisons. The original
+        # selection remains available in the study's immutable source YAML.
+        recommendation.pop("calibration_result", None)
     deformation = config["model"]["deformation"]
     for key in ("initial_momenta", "initial_momenta_subjects", "initial_control_points"):
         deformation.pop(key, None)

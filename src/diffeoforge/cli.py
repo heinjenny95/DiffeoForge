@@ -759,7 +759,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Verify and show the current state of a calibration study.",
     )
     calibration_study_status.add_argument("study_directory", type=Path)
-    calibration_study_status.add_argument("--json", action="store_true")
+    status_format = calibration_study_status.add_mutually_exclusive_group()
+    status_format.add_argument("--json", action="store_true")
+    status_format.add_argument("--yaml", action="store_true")
 
     calibration_study_review = subparsers.add_parser(
         "reference-calibration-study-review",
@@ -2614,11 +2616,19 @@ def main(argv: Sequence[str] | None = None) -> int:
                     None if snapshot.report_html_path is None else str(snapshot.report_html_path)
                 ),
             }
+            if snapshot.width_refinement:
+                value["width_refinement"] = snapshot.width_refinement
             if args.json:
                 print(json.dumps(value, indent=2, ensure_ascii=False, sort_keys=True))
+            elif args.yaml:
+                import yaml
+
+                print(yaml.safe_dump(value, allow_unicode=True), end="")
             else:
                 print(f"Calibration study: {snapshot.study_directory}")
                 print(f"Status: {snapshot.status}")
+                if snapshot.width_refinement:
+                    print(snapshot.width_refinement["summary"])
                 if snapshot.current_stage is not None:
                     if snapshot.status == "preparation_pending":
                         choice = snapshot.selected_candidate_ids[snapshot.current_stage.stage_id]
