@@ -98,14 +98,25 @@ def _paused_manual_search(action, monkeypatch):
     return first
 
 
+@pytest.fixture(scope="module")
+def calibration_ui():
+    # Import before the function-scoped action fixture replaces the study
+    # loader. The dialog keeps its own reference after monkeypatch teardown.
+    from diffeoforge.desktop import reference_calibration_dialog
+
+    return reference_calibration_dialog
+
+
 @pytest.mark.parametrize("approved", [False, True])
-def test_review_failure_keeps_only_verified_explicit_continuation(action, monkeypatch, approved):
+def test_review_failure_keeps_only_verified_explicit_continuation(
+    action, monkeypatch, approved, calibration_ui,
+):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication, QLabel
 
-    from diffeoforge.desktop import reference_calibration_dialog as ui
     from diffeoforge.desktop.pilot_view_preparation import _guidance
 
+    ui = calibration_ui
     app = QApplication.instance() or QApplication([])
     first = _paused_manual_search(action, monkeypatch)
     first.visual_reviews[first.candidates[0].candidate_id] = approved

@@ -8,6 +8,7 @@ from test_adaptive_first_review import _desktop
 from test_adaptive_presentation import files
 from test_fit_preference_dialog import wait
 from test_paused_mark_recovery import _paused_manual_search
+from test_paused_mark_recovery import calibration_ui as calibration_ui
 from test_pilot_adaptive_run import action as action
 from test_reference_calibration_dialog import _model
 
@@ -15,14 +16,14 @@ from diffeoforge import pilot_adaptive_run as adaptive
 
 
 @pytest.fixture
-def paused(action, monkeypatch):
+def paused(action, monkeypatch, calibration_ui):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication, QLabel, QPushButton, QWidget
 
     from diffeoforge.desktop import guided_feedback, saved_fit_comparison
-    from diffeoforge.desktop import reference_calibration_dialog as ui
     from diffeoforge.desktop.preview_mesh_loader import PreviewMeshLoader
 
+    ui = calibration_ui
     app = QApplication.instance() or QApplication([])
     first = _paused_manual_search(action, monkeypatch)
     root = first.study_directory
