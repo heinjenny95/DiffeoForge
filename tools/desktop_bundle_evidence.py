@@ -67,6 +67,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         DesktopFreezeEvidenceError, subprocess.SubprocessError, OSError, TypeError, ValueError
     ) as error:
         print(f"ERROR: {error}")
+        for note in getattr(error, "__notes__", ()):
+            print(f"ERROR: {note}")
         return 2
     return 0
 

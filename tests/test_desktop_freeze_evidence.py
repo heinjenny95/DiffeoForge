@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import runpy
 import subprocess
 import sys
 from contextlib import contextmanager
@@ -9,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from diffeoforge.desktop import freeze_evidence
 from diffeoforge.desktop.freeze_evidence import (
     MANIFEST_NAME,
     MISSING_RELEASE_GATES,
@@ -278,6 +280,79 @@ def test_freeze_creation_removes_own_partial_writes(
 
     assert not (root / MANIFEST_NAME).exists()
     assert not (root / SIDECAR_NAME).exists()
+
+
+def test_freeze_creation_allows_retry_when_a_file_changes_after_inventory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = _bundle(tmp_path)
+    worker = root / "DiffeoForgeWorker.exe"
+    changed = worker.read_bytes().upper()
+
+    def verify_after_change(directory):
+        worker.write_bytes(changed)
+        return verify_desktop_freeze_evidence(directory)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(freeze_evidence, "verify_desktop_freeze_evidence", verify_after_change)
+        with pytest.raises(DesktopFreezeEvidenceError, match="SHA-256 differs.*Worker"):
+            _create(root)
+
+    assert worker.read_bytes() == changed
+    assert not (root / MANIFEST_NAME).exists()
+    assert not (root / SIDECAR_NAME).exists()
+    _create(root)
+    assert verify_desktop_freeze_evidence(root)["source"]["commit_sha"] == SOURCE_COMMIT
+
+
+@pytest.mark.parametrize("name", [MANIFEST_NAME, SIDECAR_NAME])
+def test_freeze_creation_preserves_replacement_during_final_verification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str,
+) -> None:
+    root = _bundle(tmp_path)
+    replacement = tmp_path / "replacement"
+    replacement.write_bytes(b"other evidence")
+
+    def verify_after_replacement(directory):
+        replacement.replace(directory / name)
+        return verify_desktop_freeze_evidence(directory)
+
+    monkeypatch.setattr(freeze_evidence, "verify_desktop_freeze_evidence", verify_after_replacement)
+    with pytest.raises(DesktopFreezeEvidenceError, match="not readable|malformed"):
+        _create(root)
+
+    assert (root / name).read_bytes() == b"other evidence"
+    other = SIDECAR_NAME if name == MANIFEST_NAME else MANIFEST_NAME
+    assert not (root / other).exists()
+
+
+def test_freeze_cli_reports_both_verification_and_cleanup_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    root = _bundle(tmp_path)
+    script = Path(__file__).parents[1] / "tools/desktop_bundle_evidence.py"
+    main = runpy.run_path(str(script))["main"]
+    discard = freeze_evidence._discard_created_file
+
+    def fail_verification(directory):
+        raise DesktopFreezeEvidenceError("final check failed")
+
+    def deny_sidecar_cleanup(path, identity):
+        if path == root / SIDECAR_NAME:
+            raise PermissionError("cleanup access denied")
+        discard(path, identity)
+
+    monkeypatch.setattr(freeze_evidence.platform, "platform", lambda: "Windows-test")
+    monkeypatch.setattr(freeze_evidence, "_default_package_versions", lambda: VERSIONS)
+    monkeypatch.setattr(freeze_evidence, "verify_desktop_freeze_evidence", fail_verification)
+    monkeypatch.setattr(freeze_evidence, "_discard_created_file", deny_sidecar_cleanup)
+    assert main(["create", str(root), "--source-commit", SOURCE_COMMIT]) == 2
+
+    output = capsys.readouterr().out
+    assert "ERROR: final check failed" in output
+    assert f"Could not remove incomplete {SIDECAR_NAME}: cleanup access denied" in output
+    assert (root / SIDECAR_NAME).is_file()
+    assert not (root / MANIFEST_NAME).exists()
 
 
 def test_desktop_freeze_verifier_rejects_tampered_missing_and_extra_files(

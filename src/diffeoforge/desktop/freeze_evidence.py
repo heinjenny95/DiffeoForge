@@ -462,6 +462,7 @@ def create_desktop_freeze_evidence(
         with sidecar_path.open("x", encoding="ascii", newline="\n") as handle:
             created.append((sidecar_path, os.fstat(handle.fileno())))
             handle.write(f"{hashlib.sha256(manifest_bytes).hexdigest()}  {MANIFEST_NAME}\n")
+        verify_desktop_freeze_evidence(root)
     except Exception as error:
         for path, identity in reversed(created):
             try:
@@ -471,7 +472,6 @@ def create_desktop_freeze_evidence(
             except OSError as cleanup_error:
                 error.add_note(f"Could not remove incomplete {path.name}: {cleanup_error}")
         raise
-    verify_desktop_freeze_evidence(root)
     return manifest_path
 
 
