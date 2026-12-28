@@ -21,6 +21,7 @@ import yaml
 
 from diffeoforge.analysis.pca_stability import compare_pca_stability
 from diffeoforge.atomic_io import write_text_safely
+from diffeoforge.backends.deformetrica_reference import validate_reference_config
 from diffeoforge.config import (
     ConfigurationError,
     load_config,
@@ -29,7 +30,13 @@ from diffeoforge.config import (
 )
 from diffeoforge.desktop.reference_prelaunch import DesktopReferenceLaunchRequest
 from diffeoforge.mesh import read_vtk_topology, sha256_file
-from diffeoforge.reference_pca import load_reference_momenta
+from diffeoforge.reference_atlas_handoff import initialization, learned_seed
+from diffeoforge.reference_calibration_metrics import _safe_staged_input_path
+from diffeoforge.reference_pca import (
+    ReferencePCAError,
+    load_reference_momenta,
+    read_deformetrica_control_points,
+)
 from diffeoforge.reference_recommendation import recommend_reference_parameters
 from diffeoforge.reference_runtime import launcher_identity
 from diffeoforge.reference_sensitivity_assessment import (
@@ -37,7 +44,11 @@ from diffeoforge.reference_sensitivity_assessment import (
     identity_bound_momenta_pca,
     verified_atlas_from_momenta_input,
 )
-from diffeoforge.reference_study_budget import set_study_iteration_budget, study_launch_request
+from diffeoforge.reference_study_budget import (
+    set_study_iteration_budget,
+    study_launch_request,
+    verify_study_iteration_budget,
+)
 from diffeoforge.reference_study_report import publish_study_reports
 from diffeoforge.reference_validation import ValidationRunEvidence
 from diffeoforge.reference_validation_metrics import (
@@ -326,8 +337,51 @@ def _arm_configuration(
     config["input"]["subject_pattern"] = "*.[vV][tT][kK]"
     config["output"]["directory"] = "./runs"
     set_study_iteration_budget(config, maximum_iterations)
+    # A learned basis belongs to its original template. Keep that handoff in
+    # the archived source only. All starts (including baseline) use the same
+    # spacing rule on their own geometry and zero initial momenta.
+    config["project"].pop("cold_individual_initialization", None)
+    provenance = config["project"].get("parameter_provenance", {})
+    result = provenance.get("recommendation", {}).get("calibration_result", {})
+    result.pop("full_cohort_initialization", None)
+    for key in ("initial_control_points", "initial_momenta", "initial_momenta_subjects"):
+        config["model"]["deformation"].pop(key, None)
     validate_schema(config)
     return config
+
+
+def _validate_arm_configurations(root: Path, manifest: Mapping[str, Any]) -> None:
+    """Resolve the actual saved YAML for every arm before allowing any fit."""
+    subjects = _subject_hashes(manifest)
+    for arm in manifest["arms"]:
+        path = _safe_path(root, arm["config"])
+        try:
+            config = load_config(path)
+            deformation = config["model"]["deformation"]
+            if (
+                learned_seed(config) or initialization(config)
+                or "initial_control_points" in deformation or "initial_momenta" in deformation
+            ):
+                raise ConfigurationError(
+                    "This arm uses an external starting field. Create a new study for "
+                    "per-template uniform grids and zero initial momenta."
+                )
+            validate_reference_config(config)
+            verify_study_iteration_budget(config, manifest["maximum_iterations"])
+            if launcher_identity(config["runtime"]["launcher"]) != manifest["launcher"]:
+                raise ConfigurationError("Launcher differs from the frozen study.")
+            inputs = validate_input_paths(config, path)
+            if inputs.template != _safe_path(root, arm["template_copy"]):
+                raise ConfigurationError("Configuration points to another starting template.")
+            if (
+                inputs.input_directory != root / "inputs" / "subjects"
+                or {p.name for p in inputs.subjects} != subjects.keys()
+            ):
+                raise ConfigurationError("Configuration selects a different frozen cohort.")
+        except (OSError, ConfigurationError) as error:
+            raise ReferenceTemplateRobustnessError(
+                f"Invalid template-robustness arm {arm['arm_id']}: {error}"
+            ) from error
 
 
 def create_reference_template_robustness_study(
@@ -344,7 +398,19 @@ def create_reference_template_robustness_study(
 
     source_path = Path(config_path).expanduser().resolve()
     source = load_config(source_path)
+    source_digest = sha256_file(source_path)
     inputs = validate_input_paths(source, source_path)
+    # With momenta the general path validator already checks the paired grid.
+    # A controls-only source must also be valid before discarding its field.
+    if inputs.initial_control_points is not None and inputs.initial_momenta is None:
+        try:
+            with inputs.initial_control_points.open(encoding="utf-8") as handle:
+                count = sum(bool(line.strip()) for line in handle)
+            read_deformetrica_control_points(inputs.initial_control_points, expected_count=count)
+        except (OSError, ValueError, ReferencePCAError) as error:
+            raise ReferenceTemplateRobustnessError(
+                f"Invalid initial control points: {error}"
+            ) from error
     if source["runtime"]["backend"] != "deformetrica_reference":
         raise ReferenceTemplateRobustnessError(
             "Template robustness currently requires the Deformetrica reference backend"
@@ -391,11 +457,20 @@ def create_reference_template_robustness_study(
             f"Template-robustness destination already exists: {root}"
         )
     template_digests = _validate_starting_topologies(selected)
+    basis = learned_seed(source) or initialization(source)
+    if basis and basis["template_sha256"] != template_digests[0]:
+        raise ReferenceTemplateRobustnessError(
+            "Source template changed after starting-field verification."
+        )
     root.mkdir(parents=True)
     try:
         source_copy = root / "source" / "atlas.yaml"
         source_copy.parent.mkdir(parents=True)
         shutil.copy2(source_path, source_copy)
+        if sha256_file(source_copy) != source_digest or load_config(source_copy) != source:
+            raise ReferenceTemplateRobustnessError(
+                "Source configuration changed during preparation."
+            )
         subjects_directory = root / "inputs" / "subjects"
         subject_records = []
         for subject in inputs.subjects:
@@ -459,7 +534,7 @@ def create_reference_template_robustness_study(
             "source_config": {
                 "original_path": str(source_path),
                 "copy": _relative(root, source_copy),
-                "sha256": sha256_file(source_copy),
+                "sha256": source_digest,
             },
             "launcher": launcher_identity(source["runtime"]["launcher"]),
             "maximum_iterations": iterations,
@@ -480,6 +555,10 @@ def create_reference_template_robustness_study(
                 "same_subject_cohort_across_arms": True,
                 "same_model_and_optimizer_parameters_across_arms": True,
                 "only_intended_difference": "initial template geometry",
+                "initialization": {
+                    "control_points": "uniform_grid_per_template",
+                    "momenta": "zero",
+                },
                 "subject_derived_starts_remain_in_subject_cohort": True,
             },
             "scientific_boundary": (
@@ -488,6 +567,7 @@ def create_reference_template_robustness_study(
                 "biological validity."
             ),
         }
+        _validate_arm_configurations(root, manifest)
         _write_json(root / TEMPLATE_ROBUSTNESS_MANIFEST, manifest, overwrite=False)
         write_text_safely(
             root / TEMPLATE_ROBUSTNESS_DIGEST,
@@ -520,13 +600,21 @@ def _subject_hashes(manifest: Mapping[str, Any]) -> dict[str, str]:
     return expected
 
 
-def _verify_arm_cohort(run: Path, expected: Mapping[str, str], config_sha256: str) -> None:
-    """Recheck completed arms and checkpoints, including those staged by older versions."""
+def _verify_staged_arm(
+    run: Path, arm: Mapping[str, Any], expected_subjects: Mapping[str, str] | None = None,
+) -> None:
+    """Bind the staged template even if the original was restored after launch."""
     try:
         manifest = _read_manifest(run)
-        if manifest["source_config"]["sha256"] != config_sha256:
+        if manifest["source_config"]["sha256"] != arm["config_sha256"]:
             raise ConfigurationError("Run does not belong to the frozen arm")
-        verify_staged_subjects(run, manifest, expected)
+        templates = [record for record in manifest["inputs"] if record["role"] == "template"]
+        if len(templates) != 1 or templates[0]["geometry"]["sha256"] != arm["template_sha256"]:
+            raise ConfigurationError("Staged starting template differs from the frozen arm")
+        _safe_staged_input_path(run, templates[0])
+        # Metric collection already checks subjects. Reload and retry need their own check.
+        if expected_subjects is not None:
+            verify_staged_subjects(run, manifest, expected_subjects)
     except (OSError, ConfigurationError) as error:
         raise ReferenceTemplateRobustnessError(
             f"Cannot verify staged template cohort in {run}: {error}"
@@ -553,6 +641,11 @@ def _verify_manifest(root: Path) -> dict[str, Any]:
         raise ReferenceTemplateRobustnessError(
             f"Unsupported template-robustness version: {manifest.get('study_version')}"
         )
+    _verify_frozen_inputs(root, manifest)
+    return manifest
+
+
+def _verify_frozen_inputs(root: Path, manifest: Mapping[str, Any]) -> None:
     _verify_frozen_cohort(
         root / "inputs" / "subjects", _subject_hashes(manifest),
         error=ReferenceTemplateRobustnessError,
@@ -570,11 +663,13 @@ def _verify_manifest(root: Path) -> dict[str, Any]:
             )
     for arm in manifest["arms"]:
         template = _safe_path(root, arm["template_copy"])
-        if not template.is_file() or sha256_file(template) != arm["template_sha256"]:
+        if (
+            template != root / arm["template_copy"] or not template.is_file()
+            or sha256_file(template) != arm["template_sha256"]
+        ):
             raise ReferenceTemplateRobustnessError(
                 f"Starting-template copy changed or is absent: {template}"
             )
-    return manifest
 
 
 def _evidence_from_manifest(value: Mapping[str, object]) -> ValidationRunEvidence:
@@ -635,7 +730,7 @@ def _run_states(
                 raise ReferenceTemplateRobustnessError(
                     f"Evidence differs from frozen template cohort: {arm_id}"
                 )
-            _verify_arm_cohort(run_directory, expected, arm["config_sha256"])
+            _verify_staged_arm(run_directory, arm, expected)
             error = None
         elif orphaned:
             status = "orphaned"
@@ -859,6 +954,10 @@ def load_reference_template_robustness_study(
         (event for event in reversed(events) if event["event"] == "study_completed"),
         None,
     )
+    # Finished older studies retain their recorded field policy and report.
+    # Never rewrite their configurations or depend on old external seed paths.
+    if completion is None or "initialization" in manifest["design"]:
+        _validate_arm_configurations(root, manifest)
     assessment = None
     report_json = None
     report_html = None
@@ -922,10 +1021,7 @@ def _finalize(root: Path) -> ReferenceTemplateRobustnessSnapshot:
     manifest = _verify_manifest(root)
     assessment = _assess(snapshot, manifest)
     report = _report_payload(snapshot, manifest, assessment)
-    _verify_frozen_cohort(
-        root / "inputs" / "subjects", _subject_hashes(manifest),
-        error=ReferenceTemplateRobustnessError,
-    )
+    _verify_frozen_inputs(root, manifest)
     reports = publish_study_reports(
         root,
         json_name=TEMPLATE_ROBUSTNESS_REPORT_JSON,
@@ -985,10 +1081,7 @@ class ReferenceTemplateRobustnessRunner(_ReferenceStudyRunner):
             return snapshot
         manifest = _verify_manifest(self.study_directory)
         expected = _subject_hashes(manifest)
-        verify_inputs = partial(
-            _verify_frozen_cohort, self.study_directory / "inputs" / "subjects", expected,
-            error=ReferenceTemplateRobustnessError,
-        )
+        verify_inputs = partial(_verify_frozen_inputs, self.study_directory, manifest)
         # Older studies could freeze incompatible starts. Check every arm before
         # recording the first attempt, including arms already completed on resume.
         if not self._cancel_requested and any(run.status != "completed" for run in snapshot.runs):
@@ -1001,12 +1094,26 @@ class ReferenceTemplateRobustnessRunner(_ReferenceStudyRunner):
                 raise ReferenceTemplateRobustnessError(
                     "Starting-template copy changed during topology verification"
                 )
-        for state in snapshot.runs:
-            if state.status == "completed" or self._cancel_requested:
-                continue
+        pending = [
+            (state, arm) for state, arm in zip(snapshot.runs, manifest["arms"], strict=True)
+            if state.status != "completed"
+        ]
+
+        def bind_request(state, arm):
             request = _launch_request(self.study_directory, manifest, state)
             if request.resume_source is not None:
-                _verify_arm_cohort(request.resume_source, expected, request.expected_config_sha256)
+                _verify_staged_arm(request.resume_source, arm, expected)
+            return request
+
+        # A bad later checkpoint must block the first launch too. Rebind at
+        # dispatch because earlier arms may take a long time to finish.
+        for state, arm in pending[1:]:
+            if state.attempts and not self._cancel_requested:
+                bind_request(state, arm)
+        for state, arm in pending:
+            if self._cancel_requested:
+                break
+            request = bind_request(state, arm)
             if self._cancel_requested:
                 break
             started = _append_event(
@@ -1027,6 +1134,7 @@ class ReferenceTemplateRobustnessRunner(_ReferenceStudyRunner):
                 )
                 if result is not None and result.completed:
                     verify_inputs()
+                    _verify_staged_arm(request.destination, arm)
                     evidence = collect_reference_validation_run_evidence(
                         request.destination,
                         run_id=state.arm_id,
