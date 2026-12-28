@@ -536,6 +536,16 @@ def stage_receipt(snapshot, identifier, contract):
     from diffeoforge.regional_fit import instruction_regions
 
     contract = _contract(contract)
+    candidate = next(c for c in snapshot.candidates if c.candidate_id == identifier)
+    run = study.calibration_candidate_run_directory(candidate)
+    try:
+        result = json.loads((run / "result.json").read_text(encoding="utf-8"))
+    except ValueError as error:
+        raise ValueError("Invalid native result.json") from error
+    if (not isinstance(result, dict) or result.get("status") != "completed"
+            or type(result.get("return_code")) is not int or result["return_code"] != 0
+            or result.get("execution_error") is not None):
+        raise ValueError("No successful native completion in result.json")
     field = inspect_field(snapshot, identifier)
     info = guided.record(snapshot)
     marker = _marker(info)
@@ -544,7 +554,6 @@ def stage_receipt(snapshot, identifier, contract):
     marks, red, green = _regions(info, contract)
     if instruction_regions(field["bundle"]["plan"]) != marks:
         raise ValueError("Actual regional fitting instructions differ from the declared marks")
-    candidate = next(c for c in snapshot.candidates if c.candidate_id == identifier)
     subject = candidate.metrics["attachment_comparison"]["subjects"][field["reference"]["target"]]
     quality = subject.get("regional_quality")
     if not quality or quality.get("marked_regions") != marks:
@@ -587,8 +596,6 @@ def stage_receipt(snapshot, identifier, contract):
     limits = contract.get("global_limits")
     tails = global_tails(subject) if limits else None
     regression = bool(limits and any(tails[k] > limits[k] for k in limits))
-    run = study.calibration_candidate_run_directory(candidate)
-    result = json.loads((run / "result.json").read_text(encoding="utf-8"))
     duration = _number(
         result.get("duration_seconds", candidate.metrics.get("runtime_seconds")), "native duration"
     )

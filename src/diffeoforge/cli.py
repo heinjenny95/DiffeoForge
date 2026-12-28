@@ -1445,12 +1445,26 @@ def _study_run_error(error: Exception, events: set[str]) -> int:
 
 def _study_run_outcome(result, events: set[str], *, calibration: bool = False) -> int:
     """Check technical completion without interpreting the scientific verdict."""
+    from diffeoforge import pilot_adaptive_run as adaptive
+
+    bounded = calibration and adaptive.marker(getattr(result, "attachment_comparison", None) or {})
     # A safe cancellation and a failed run can both leave ready_to_retry.
-    # Only an interruption from this invocation indicates user cancellation.
-    if events.intersection({"run_interrupted", "candidate_interrupted"}):
+    # A bounded action also interrupts candidates at an automatic deadline.
+    if "adaptive_cancelled" in events or (
+        not bounded and events.intersection({"run_interrupted", "candidate_interrupted"})
+    ):
         print("Study execution cancelled. Completed work is preserved.", file=sys.stderr)
         return 130
-    if calibration and result.status == "awaiting_review":
+    if bounded:
+        # --complete can return an existing review snapshot without replaying
+        # the adaptive callback. Always verify its journal and reservations.
+        try:
+            adaptive.verify_execution(result)
+        except adaptive.EVIDENCE_ERRORS as error:
+            print(f"ERROR: Adaptive execution failed or is incomplete. {error}", file=sys.stderr)
+            return 1
+        complete = result.status in {"ready", "awaiting_review"}
+    elif calibration and result.status == "awaiting_review":
         # A stage ends at the visual review gate, including with --complete.
         states = {candidate.status for candidate in result.candidates}
         complete = "completed" in states and states <= {
@@ -2655,6 +2669,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             def show_calibration_event(event) -> None:
                 kind = str(event["event"])
                 study_events.add(kind)
+                if (kind == "adaptive_fit_finished"
+                        and event.get("completion_reason") == "cancelled"):
+                    study_events.add("adaptive_cancelled")
                 candidate_id = str(event.get("candidate_id", ""))
                 prefix = (
                     f"[candidate {candidate_order.get(candidate_id, '?')}/"
@@ -2691,7 +2708,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 elif kind in {"candidate_failed", "candidate_interrupted"}:
                     print(f"{prefix} {kind}: {event['error']}", flush=True)
                 elif kind == "stage_awaiting_review":
-                    if not args.complete:
+                    if not args.complete and "bounded_adaptive_progress" not in study_events:
                         print("All candidate attempts finished; researcher selection is required.")
                 elif kind == "automatic_stage_selected":
                     print(
@@ -2708,6 +2725,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 else runner.run_current_stage(event_callback=show_calibration_event)
             )
             print(f"Calibration status: {result.status}")
+            outcome = _study_run_outcome(result, study_events, calibration=True)
+            if outcome:
+                return outcome
             if result.status == "completed":
                 print(f"Recommended full-cohort config: {result.final_config_path}")
                 print(f"Recommendation report: {result.report_html_path}")
@@ -2730,7 +2750,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 130
         except (ConfigurationError, OSError, RuntimeError, TypeError, ValueError) as error:
             return _study_run_error(error, study_events)
-        return _study_run_outcome(result, study_events, calibration=True)
+        return 0
 
     if args.command == "reference-calibration-study-review":
         try:

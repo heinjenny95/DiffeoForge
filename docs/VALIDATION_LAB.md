@@ -263,6 +263,15 @@ the results. An inconclusive or negative scientific verdict can still return
 0. Calibration pauses for visual review even with `--complete`. A successful
 status query only indicates that the study state could be read.
 
+An adaptive pilot records its technical stop in the `completion_reason`
+field of `adaptive_fit_finished`. The run command checks the recorded
+reason, the iteration ledger and the saved native evidence on reopening,
+including with `--complete`. A deadline can end a fully verified trial at
+review. Missing evidence, a failed handoff or a reservation still held
+for an incomplete trial returns 1. Only cancellation of the current
+invocation returns 130. Older journals that combine cancellation and a
+deadline are preserved and report an incomplete run when reopened.
+
 ## Independent synthetic ground truth
 
 The lab also supplies an analytic benchmark generator that does not use

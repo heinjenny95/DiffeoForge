@@ -780,12 +780,11 @@ def test_internal_reference_needs_completed_ledger_receipt_and_current_hashes(ac
     assert not orchestration.trusted_reference(result, ref)
 
 
-def test_real_batch_prepares_declared100_without_dispatch_or_source_rewrites(tmp_path, monkeypatch):
-    """Real study/batch persistence; finite numerical guard has separate bridge tests."""
+def prepare_real_batch(tmp_path, monkeypatch):
+    """Prepare a real study with an isolated synthetic source field."""
     from test_guided_direction_flow import _marked_fit
 
     from diffeoforge import guided_feedback, guided_strategy
-    from diffeoforge.config import load_config
 
     base, identifier = _marked_fit(tmp_path, monkeypatch)
     arguments = guided_strategy._plan_transition(
@@ -806,9 +805,6 @@ def test_real_batch_prepares_declared100_without_dispatch_or_source_rewrites(tmp
         native_receipt_sha256=h("separately-tested-guard"),
     )
     # This fixture represents a guarded field, without ordinary native exports.
-    monkeypatch.setattr(native, "ordinary_start", lambda *_, **_kw: False)
-    monkeypatch.setattr(native, "inspect_field", lambda *_: field)
-
     def baseline(_snapshot, _identifier, contract, *, red_errors, regions):
         return dict(
             field,
@@ -825,21 +821,30 @@ def test_real_batch_prepares_declared100_without_dispatch_or_source_rewrites(tmp
             outside_error=0.0,
         )
 
-    monkeypatch.setattr(native, "baseline_receipt", baseline)
-    monkeypatch.setattr(
-        study.ReferenceCalibrationStudyRunner,
-        "run_current_stage",
-        lambda *_a, **_k: pytest.fail("Preparation dispatched a numerical job"),
-    )
     preserved = {p: sha256_file(p) for p in base.study_directory.rglob("*") if p.is_file()}
-    result = orchestration.prepare(arguments)
-    reopened = study.load_reference_calibration_study(result.study_directory)
+    with monkeypatch.context() as source:
+        source.setattr(native, "ordinary_start", lambda *_, **_kw: False)
+        source.setattr(native, "inspect_field", lambda *_: field)
+        source.setattr(native, "baseline_receipt", baseline)
+        source.setattr(
+            study.ReferenceCalibrationStudyRunner,
+            "run_current_stage",
+            lambda *_a, **_k: pytest.fail("Preparation dispatched a numerical job"),
+        )
+        result = orchestration.prepare(arguments)
+    assert all(sha256_file(p) == v for p, v in preserved.items())
+    return study.load_reference_calibration_study(result.study_directory)
+
+
+def test_real_batch_prepares_declared100_without_dispatch_or_source_rewrites(tmp_path, monkeypatch):
+    from diffeoforge.config import load_config
+
+    reopened = prepare_real_batch(tmp_path, monkeypatch)
     assert reopened.attachment_comparison["iterations"] == 100
     mark = orchestration.marker(reopened.attachment_comparison)
     assert policy.iterative_search(mark["contract"]) and mark["plan"]["round_index"] == 0
     assert load_config(reopened.candidates[0].config_path)["optimization"]["max_iterations"] == 100
     assert reopened.candidates[0].attempts == 0 and not reopened.visual_reviews
-    assert all(sha256_file(p) == v for p, v in preserved.items())
 
 
 def test_cancel_before_dispatch_is_terminal_and_does_not_spend_or_resume(action):

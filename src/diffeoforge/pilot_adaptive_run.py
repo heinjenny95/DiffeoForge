@@ -24,6 +24,9 @@ from diffeoforge.regional_evaluation import sibling_prefix_cache
 
 MAX_WALL_SECONDS = 7 * 24 * 3600
 ORDINARY_WARM_ITERATIONS = 40
+# Evidence can be missing, malformed, or rejected by a native field verifier.
+EVIDENCE_ERRORS = (OSError, RuntimeError, ValueError, LookupError, TypeError, AttributeError,
+                   OverflowError, StopIteration)
 _EXTENSION_DIRECTORY = "extension-300"
 _LATEST_SEARCH = "fit-search-latest.json"
 _POINTER_LIMIT = 4 * 1024 * 1024
@@ -699,8 +702,6 @@ def authorize_launch(root, manifest, candidate_id):
 
 def trusted_reference(snapshot, reference):
     """Accept a bound completed internal field, never fabricate inspection."""
-    from diffeoforge import pilot_adaptive_native as native
-
     mark = marker(_record(snapshot))
     if not mark:
         return False
@@ -717,7 +718,13 @@ def trusted_reference(snapshot, reference):
     receipt = completed[0]["receipt"]
     if not policy._feasible(receipt, state.contract):
         return False
-    field = native.inspect_field(snapshot, reference["candidate_id"])
+    return _matches_native_field(snapshot, receipt)
+
+
+def _matches_native_field(snapshot, receipt):
+    from diffeoforge import pilot_adaptive_native as native
+
+    field = native.inspect_field(snapshot, receipt["reference"]["candidate_id"])
     return all(field.get(key) is True for key in ("accepted", "finite", "normal_terminal")) and all(
         field[key] == receipt[key]
         for key in ("field_sha256", "basis_sha256", "native_receipt_sha256")
@@ -753,6 +760,18 @@ def _can_resume_checks(snapshot, mark, state, finish):
             and adaptive_check_failure(snapshot, finish) is not None)
 
 
+def _verify_finish(event, ledger, state):
+    ref = state.best_feasible.get("reference")
+    if (
+        event.get("best_reference") != ref
+        or event.get("ledger") != str(ledger)
+        or event.get("contract_sha256") != policy.digest(state.contract)
+        or event.get("spent") != state.spent
+        or event.get("held_iterations") != state.held
+    ):
+        raise ValueError("Adaptive final recommendation no longer matches its ledger")
+
+
 def finished_reference(snapshot, *, with_label=False):
     from diffeoforge import reference_calibration_study as study
 
@@ -763,16 +782,45 @@ def finished_reference(snapshot, *, with_label=False):
     event = _current_finish(study._load_events(snapshot.study_directory))
     if not event:
         return None
-    ref = state.best_feasible.get("reference")
-    if (
-        event.get("best_reference") != ref
-        or event.get("ledger") != str(ledger)
-        or event.get("contract_sha256") != policy.digest(state.contract)
-        or event.get("spent") != state.spent
-        or event.get("held_iterations") != state.held
-    ):
-        raise ValueError("Adaptive final recommendation no longer matches its ledger")
+    _verify_finish(event, ledger, state)
     return _verified_best_reference(state, context, with_label=with_label)
+
+
+def verify_execution(snapshot):
+    """Verify technical completion independently of the retained fit's scientific merit."""
+    from diffeoforge import reference_calibration_study as study
+
+    mark = marker(_record(snapshot))
+    ledger, state, context = _context(mark)
+    events = study._load_events(snapshot.study_directory)
+    ending = _current_finish(events)
+    if ending:
+        _verify_finish(ending, ledger, state)
+        if "completion_reason" in ending:
+            if ending["completion_reason"] not in {"review", "deadline"}:
+                raise ValueError(ending["reason"])
+        elif ending["reason"].startswith((
+            "Stopped by cancellation", "The next controlled stage could not be prepared",
+        )):
+            # Legacy journals combined deadlines and cancellation. An ambiguous
+            # old interruption is never a cancellation of this invocation.
+            raise ValueError(ending["reason"])
+    elif not _review_successor(snapshot, mark, state, events):
+        raise ValueError("No verified adaptive stop or first-stage review pause")
+    if (state.held or not state.stages or any(s["status"] != "completed" for s in state.stages)
+            or state.stages[-1]["plan"] != mark["plan"] or len(snapshot.candidates) != 1
+            or snapshot.candidates[0].status != "completed"):
+        raise ValueError("The adaptive action has incomplete or unsettled work")
+    if any(not s["receipt"]["finite"] or s["receipt"].get("native_accepted") is False
+           for s in state.stages):
+        raise ValueError("An adaptive child lacks a finite accepted native field")
+    # A rejected trial still needs intact evidence, even when the retained
+    # recommendation comes from an earlier stage.
+    retained = _verified_best_reference(state, context) if ending else None
+    receipt = state.stages[-1]["receipt"]
+    if (receipt["reference"] != _reference(snapshot, snapshot.candidates[0].candidate_id)
+            or (receipt["reference"] != retained and not _matches_native_field(snapshot, receipt))):
+        raise ValueError("The completed adaptive child no longer matches its evidence")
 
 
 def _verified_best_reference(state, context, *, with_label=False):
@@ -1298,13 +1346,14 @@ def _next_child(current, ledger, state, context, decision):
     return guided._batch(**args)
 
 
-def _finish(snapshot, state, ledger, reason, callback):
+def _finish(snapshot, state, ledger, reason, callback, *, completion_reason):
     from diffeoforge import reference_calibration_study as study
 
     payload = dict(
         best_reference=copy.deepcopy(state.best_feasible["reference"]),
         spent=state.spent,
         total=state.contract["total_iterations"],
+        completion_reason=completion_reason,
         reason=reason,
         requires_review=True,
         anatomical_approval=False,
@@ -1385,10 +1434,26 @@ def run(runner, event_callback=None, *, candidate_ids=None):
     # saved field. It can never extend the original optimizer allowance.
     checks_only = bool(ending and state.expired)
     deadline = None
+    timed_out = False
+
+    def expire():
+        nonlocal timed_out
+        if not runner._cancel_requested:
+            timed_out = True
+            runner.request_cancel()
+
+    def stopped():
+        return _finish(
+            current, state, ledger,
+            ("The adaptive deadline ended. Review the retained field." if timed_out
+             else "Stopped by cancellation. Review the retained field."),
+            event_callback, completion_reason="deadline" if timed_out else "cancelled",
+        )
+
     if state.deadline is not None:
         seconds = (state.contract["wall_seconds"] if checks_only
                    else max(0, state.deadline - time.time()))
-        deadline = threading.Timer(seconds, runner.request_cancel)
+        deadline = threading.Timer(seconds, expire)
         deadline.daemon = True
         deadline.start()
     try:
@@ -1402,8 +1467,11 @@ def run(runner, event_callback=None, *, candidate_ids=None):
             candidate = current.candidates[0]
             if (not runner._cancel_requested and candidate.status == "pending"
                     and candidate.attempts == 0):
+                if state.expired:
+                    expire()
+                    return stopped()
                 if not study._mesh_filters_ready(runner):
-                    return current
+                    return stopped()
                 authorize_launch(
                     current.study_directory,
                     study._verify_manifest(current.study_directory),
@@ -1436,7 +1504,12 @@ def run(runner, event_callback=None, *, candidate_ids=None):
             if active and candidate.status == "completed":
                 try:
                     receipt = native.stage_receipt(current, candidate.candidate_id, state.contract)
-                except (OSError, ValueError) as error:
+                    if receipt["reference"] != _reference(current, candidate.candidate_id):
+                        raise ValueError("The completed child changed during verification")
+                    policy._receipt(receipt, state.contract, stage=active)
+                except EVIDENCE_ERRORS as error:
+                    if isinstance(error, InterruptedError) and runner._cancel_requested:
+                        return stopped()
                     return _finish(
                         current,
                         state,
@@ -1444,8 +1517,8 @@ def run(runner, event_callback=None, *, candidate_ids=None):
                         "Completed-child evidence could not be verified; its reservation "
                         "remains held. " + str(error)[:1000],
                         event_callback,
+                        completion_reason="invalid_evidence",
                     )
-                receipt["reference"] = _reference(current, candidate.candidate_id)
                 state = policy.complete_stage(
                     ledger,
                     active["stage_id"],
@@ -1454,13 +1527,7 @@ def run(runner, event_callback=None, *, candidate_ids=None):
                     expected_head=state.head,
                 )
             if runner._cancel_requested:
-                return _finish(
-                    current,
-                    state,
-                    ledger,
-                    "Stopped by cancellation or the deadline; retained field needs review.",
-                    event_callback,
-                )
+                return stopped()
             if state.active:
                 return _finish(
                     current,
@@ -1469,16 +1536,19 @@ def run(runner, event_callback=None, *, candidate_ids=None):
                     "Native or QC evidence is incomplete; the reservation remains held. "
                     "Review the retained field.",
                     event_callback,
+                    completion_reason="unsettled",
                 )
             if checks_only:
                 return _finish(
                     current, state, ledger,
                     "Saved fit checks finished after the action deadline. No further fitting ran.",
                     event_callback,
+                    completion_reason="deadline",
                 )
             decision = policy.next_decision(state)
             if decision["kind"] != "stage":
-                return _finish(current, state, ledger, decision["reason"], event_callback)
+                return _finish(current, state, ledger, decision["reason"], event_callback,
+                               completion_reason="deadline" if state.expired else "review")
             _require_latest(current.study_directory)
             if interactive and len(state.stages) == 1:
                 # This also covers a completed check-only retry. Keep the action
@@ -1492,14 +1562,16 @@ def run(runner, event_callback=None, *, candidate_ids=None):
                 continuation = None
             try:
                 current = _next_child(current, ledger, state, context, decision)
-            except (OSError, ValueError, InterruptedError) as error:
+            except EVIDENCE_ERRORS as error:
+                if isinstance(error, InterruptedError) and runner._cancel_requested:
+                    return stopped()
                 # Preparation can refuse an unsupported complete basis or an
                 # unresolved frame. It spent no new optimizer allowance and
                 # must not replace the last qualified field with a dead end.
                 return _finish(current, state, ledger,
                     "The next controlled stage could not be prepared. Retained fields "
                     "and partial preparation evidence stay saved; no fallback ran. "
-                    + str(error)[:1000], event_callback)
+                    + str(error)[:1000], event_callback, completion_reason="preparation_failed")
             runner.study_directory = current.study_directory
     finally:
         if deadline is not None:
