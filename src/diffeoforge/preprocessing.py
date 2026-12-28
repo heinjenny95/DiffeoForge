@@ -44,6 +44,7 @@ from diffeoforge.config import ConfigurationError
 from diffeoforge.initialization import detect_template, verify_alignment_sources
 from diffeoforge.mesh import sha256_file, write_vtk_polydata
 from diffeoforge.surface_io import (
+    STL_READER_VERSION,
     SurfaceMeshMetadata,
     canonical_vtk_filename,
     is_supported_surface_path,
@@ -145,6 +146,7 @@ class LandmarkAlignmentPreview:
     @property
     def settings(self) -> dict[str, object]:
         return {
+            **_reader_settings(self.source_paths),
             "mesh_scale_version": MESH_SCALE_VERSION,
             "scaling_mode": self.scaling_mode.value,
             "scaling_label": self.scaling_label,
@@ -352,6 +354,13 @@ def _canonical_hash(value: object) -> str:
     return hashlib.sha256(rendered).hexdigest()
 
 
+def _reader_settings(paths: Sequence[Path]) -> dict[str, str]:
+    """Keep prior non-STL fingerprints while excluding unchecked STL conversions."""
+    if any(path.suffix.casefold() == ".stl" for path in paths):
+        return {"stl_reader_version": STL_READER_VERSION}
+    return {}
+
+
 def _conversion_binding(source_names, source_hashes):
     return {
         "conversion_version": CONVERSION_VERSION,
@@ -395,6 +404,9 @@ def verify_existing_aligned_conversion(
         ):
             raise ValueError("invalid conversion source records")
         binding = _conversion_binding(source_names, source_hashes)
+        # Verify historical receipts against their original conversion policy.
+        if "stl_reader_version" in receipt:
+            binding["stl_reader_version"] = receipt["stl_reader_version"]
         fingerprint = _canonical_hash(binding)
         if (
             receipt["conversion_version"] != CONVERSION_VERSION
@@ -457,7 +469,10 @@ def prepare_existing_aligned_inputs(
     source_names = tuple(path.name for path in source_paths)
     verify_alignment_sources(expected_sources, zip(source_names, source_hashes, strict=True))
     vtk_names = tuple(canonical_vtk_filename(path) for path in source_paths)
-    fingerprint = _canonical_hash(_conversion_binding(source_names, source_hashes))
+    reader_settings = _reader_settings(source_paths)
+    fingerprint = _canonical_hash({
+        **_conversion_binding(source_names, source_hashes), **reader_settings,
+    })
     root = Path(project_directory).expanduser().resolve() / "preprocessing"
     if _linked_path(root):
         raise ConfigurationError(
@@ -536,6 +551,7 @@ def prepare_existing_aligned_inputs(
             if progress_callback is not None:
                 progress_callback(index, len(source_paths), path)
         receipt = {
+            **reader_settings,
             "conversion_version": CONVERSION_VERSION,
             "method": "format_only",
             "fingerprint": fingerprint,
@@ -719,6 +735,7 @@ def preview_landmark_alignment(
             "A mesh or landmark file changed while the Procrustes preview was computed"
         )
     settings = {
+        **_reader_settings(source_paths),
         "mesh_scale_version": MESH_SCALE_VERSION,
         "scaling_mode": selected_scaling_mode.value,
         "target_size": normalized_target_size,
@@ -868,6 +885,7 @@ def _reuse_aligned_inputs(project, directory, landmarks, template, pattern, sett
         raise ConfigurationError("Refusing symbolic-link preprocessing directory")
     template_path, subjects = _select_inputs(directory, template, pattern)
     paths = (template_path, *subjects)
+    settings = {**settings, **_reader_settings(paths)}
     hashes = []
     for index, path in enumerate(paths):
         if progress_callback:

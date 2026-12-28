@@ -288,6 +288,70 @@ def test_method_view_images_follow_specimen_order_and_cannot_cross_runs(qapp, tm
     assert applied == [[blue, red]] and viewer.canvas.mesh_view_label == "Chosen"
 
 
+def test_reopening_main_window_never_creates_audio_and_releases_video_objects(qapp):
+    from conftest import _delete_closed_test_windows
+    from PySide6.QtMultimedia import QAudioOutput
+    from shiboken6 import isValid
+
+    from diffeoforge.desktop.widgets import DiffeoForgeWindow
+
+    existing = {id(w) for w in qapp.topLevelWidgets()}
+    for _ in range(3):
+        window = DiffeoForgeWindow()
+        panel = window.visualization_panel
+        objects = (window, panel, panel.player, panel.video_sink)
+        try:
+            assert panel.player.source().isEmpty()
+            assert panel.player.audioOutput() is None
+            assert not window.findChildren(QAudioOutput)
+            assert panel.player.videoSink() is panel.video_sink
+        finally:
+            window.close()
+            _delete_closed_test_windows(existing)
+        assert all(not isValid(obj) for obj in objects)
+
+
+def test_single_movie_plays_pauses_seeks_and_loops_without_audio(qapp, tmp_path):
+    import imageio.v2 as imageio
+    from PySide6.QtMultimedia import QMediaPlayer
+
+    path = tmp_path / "PC1-six-views.mp4"
+    with imageio.get_writer(path, fps=12, codec="libx264", macro_block_size=1) as writer:
+        for color in ([220, 30, 20], [20, 30, 220]):
+            for _ in range(6):
+                writer.append_data(np.full((48, 64, 3), color, dtype=np.uint8))
+
+    panel = VisualizationPanel()
+    player = panel.player
+
+    def frame_is_red():
+        image = panel.video._source
+        if image.isNull():
+            return None
+        color = image.pixelColor(32, 24)
+        return color.red() > color.blue()
+
+    try:
+        panel.video_combo.addItem("PC1", path)
+        wait_for(qapp, lambda: player.duration() > 0 and frame_is_red() is True)
+        assert player.audioOutput() is None
+        assert player.loops() == QMediaPlayer.Loops.Infinite.value
+        panel.play.click()
+        wait_for(qapp, lambda: player.position() > 0)
+        panel.play.click()
+        wait_for(qapp, lambda: player.playbackState() == QMediaPlayer.PlaybackState.PausedState)
+        panel.slider.sliderMoved.emit(3 * player.duration() // 4)
+        wait_for(qapp, lambda: frame_is_red() is False)
+        panel.play.click()
+        # A decoded red frame after the blue half demonstrates the loop.
+        wait_for(qapp, lambda: frame_is_red() is True)
+        wait_for(qapp, lambda: frame_is_red() is False)
+        assert player.audioOutput() is None
+    finally:
+        panel.clear()
+        panel.close()
+
+
 def test_combined_video_export_has_shared_frames_and_preserves_verified_sources(qapp, tmp_path):
     import imageio.v2 as imageio
 
@@ -306,10 +370,13 @@ def test_combined_video_export_has_shared_frames_and_preserves_verified_sources(
     comparison = VideoComparison()
     comparison.load([(path.stem, path) for path, _ in entries])
     assert len(comparison.players) == 2
+    assert all(player.audioOutput() is None for player in comparison.players)
     wait_for(qapp, lambda: all(player.duration() > 0 for player in comparison.players))
     comparison.toggle()
+    assert comparison.clock.isActive()
     wait_for(qapp, lambda: all(player.position() > 200 for player in comparison.players))
     comparison.pause()
+    assert not comparison.clock.isActive()
     comparison.seek(100)
     assert [player.position() for player in comparison.players] == [100, 100]
     comparison.clear()

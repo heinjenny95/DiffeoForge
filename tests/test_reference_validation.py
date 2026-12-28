@@ -4,6 +4,7 @@ import json
 import shutil
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,6 +12,7 @@ import pytest
 import yaml
 
 import diffeoforge.reference_holdout_study as holdout_study_module
+import diffeoforge.reference_validation as validation_module
 import diffeoforge.reference_validation_study as validation_study_module
 from diffeoforge.cli import main
 from diffeoforge.config import load_config, validate_input_paths
@@ -19,11 +21,13 @@ from diffeoforge.desktop.project_setup import (
     ProjectSetupRequest,
     create_project,
 )
-from diffeoforge.mesh import sha256_file
+from diffeoforge.mesh import read_vtk_polydata, sha256_file, write_vtk_polydata
 from diffeoforge.reference_calibration import build_reference_calibration_plan
 from diffeoforge.reference_calibration_study import (
+    STUDY_EVENTS,
     STUDY_MANIFEST,
     _append_event,
+    _final_configuration,
     _load_events,
     create_reference_calibration_study,
 )
@@ -56,14 +60,26 @@ ROOT = Path(__file__).parents[1]
 MESH_DIRECTORY = ROOT / "examples" / "synthetic" / "meshes"
 
 
-def _calibrated_project(tmp_path: Path, *, smallest_feature: float | None = 0.1) -> Path:
+def _calibrated_project(
+    tmp_path: Path, *, smallest_feature: float | None = 0.1, learned_seed: bool = False,
+    subject_names: tuple[str, ...] | None = None,
+) -> Path:
     mesh_directory = tmp_path / "meshes"
     mesh_directory.mkdir()
     shutil.copy2(MESH_DIRECTORY / "template.vtk", mesh_directory / "template.vtk")
     sources = sorted(MESH_DIRECTORY.glob("subject-*.vtk"))
     for index in range(10):
-        shutil.copy2(sources[index % len(sources)], mesh_directory / f"subject-{index:02d}.vtk")
-    cohort = (mesh_directory / "template.vtk", *sorted(mesh_directory.glob("subject-*.vtk")))
+        mesh = read_vtk_polydata(sources[index % len(sources)])
+        scale = 1.0 + index * 0.01
+        write_vtk_polydata(
+            mesh_directory / (
+                subject_names[index] if subject_names else f"subject-{index:02d}.vtk"
+            ),
+            [(scale * x, y, z) for x, y, z in mesh.vertices],
+            mesh.triangles,
+        )
+    template = mesh_directory / "template.vtk"
+    cohort = (template, *sorted(path for path in mesh_directory.glob("*.vtk") if path != template))
     recommendation = recommend_reference_parameters(
         cohort,
         alignment_basis="declared_gpa",
@@ -89,33 +105,63 @@ def _calibrated_project(tmp_path: Path, *, smallest_feature: float | None = 0.1)
             reference_parameter_recommendation=provenance,
         )
     )
-    config = yaml.safe_load(result.config_path.read_text(encoding="utf-8"))
-    config["project"]["parameter_provenance"]["recommendation"]["calibration_result"] = {
-        "version": "0.1",
-        "status": "completed",
-        "study_id": "reference-calibration-test",
-        "plan_fingerprint": calibration.fingerprint,
-        "study_manifest_sha256": "a" * 64,
-        "decision_event_hash": "b" * 64,
-        "selected_candidate_ids": {
-            "attachment": calibration.stages[0].candidates[0].candidate_id,
-            "deformation": calibration.stages[1].candidates[0].candidate_id,
-            "noise": calibration.stages[2].candidates[0].candidate_id,
-            "timepoints": calibration.stages[3].candidates[0].candidate_id,
+    # Use the actual pilot manifest, decisions and final configuration writer.
+    # Only the numerical fits and the researcher's choices are synthetic.
+    root = result.config_path.parent / "calibration" / "completed"
+    study = create_reference_calibration_study(result.config_path, root)
+    if learned_seed:
+        last = study.plan.stages[-1]
+        finer = last.candidates[-1].values["timepoints"] + 10
+        _append_event(
+            root, "integration_resolution_added",
+            {
+                "version": "integration-extension-v1",
+                "stage_id": last.stage_id,
+                "candidate": {
+                    "candidate_id": f"timepoints-{len(last.candidates) + 1:02d}",
+                    "parameter_values": {"timepoints": finer},
+                    "label": "Finer integration check",
+                    "rationale": "Synthetic overlay fixture",
+                },
+            },
+        )
+    selected = {}
+    values = {}
+    for stage in study.plan.stages:
+        candidate = stage.candidates[len(stage.candidates) // 2]
+        selected[stage.stage_id] = candidate.candidate_id
+        values.update(candidate.values)
+        _append_event(
+            root, "candidate_completed",
+            {
+                "stage_id": stage.stage_id,
+                "candidate_id": candidate.candidate_id,
+                "metrics": {"final_iteration": 8, "runtime_seconds": 1.0, "maximum_iterations": 10},
+            },
+        )
+        decision = _append_event(
+            root, "stage_selected",
+            {
+                "stage_id": stage.stage_id,
+                "candidate_id": candidate.candidate_id,
+                "parameter_values": candidate.values,
+                "visual_approvals": {candidate.candidate_id: True},
+            },
+        )
+    final = _final_configuration(
+        root, json.loads((root / STUDY_MANIFEST).read_bytes()), values, selected,
+        dict.fromkeys(selected, "researcher_manual"), decision["event_hash"],
+    )
+    if learned_seed:
+        _add_learned_seed(final, study)
+    _append_event(
+        root, "study_completed",
+        {
+            "final_config": "selected/atlas-calibrated.yaml",
+            "final_config_sha256": sha256_file(final),
         },
-        "selected_values": {
-            "attachment_kernel_width": config["model"]["attachment"]["kernel_width"],
-            "deformation_kernel_width": config["model"]["deformation"]["kernel_width"],
-            "initial_control_point_spacing": config["model"]["deformation"][
-                "initial_control_point_spacing"
-            ],
-            "noise_std": config["model"]["noise_std"],
-            "timepoints": config["model"]["deformation"]["timepoints"],
-        },
-        "full_cohort_confirmation_required": True,
-    }
-    result.config_path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
-    return result.config_path
+    )
+    return final
 
 
 def test_validation_plan_is_deterministic_hash_bound_and_separates_holdout(
@@ -131,6 +177,7 @@ def test_validation_plan_is_deterministic_hash_bound_and_separates_holdout(
     assert first.subject_count == 10
     assert len(first.heldout_subjects) == 2
     assert not set(first.training_subjects) & set(first.heldout_subjects)
+    assert len({subject.sha256 for subject in first.subjects}) == first.subject_count
     assert set(first.training_subjects) | set(first.heldout_subjects) == {
         subject.filename for subject in first.subjects
     }
@@ -147,6 +194,67 @@ def test_validation_plan_is_deterministic_hash_bound_and_separates_holdout(
     assert "Fixed-template registration" in validation_plan_json(first)
 
 
+@pytest.mark.parametrize("duplicate_pilot", [False, True])
+def test_validation_rejects_identical_subjects_before_freezing(
+    tmp_path: Path, duplicate_pilot: bool
+) -> None:
+    config = _calibrated_project(tmp_path)
+    plan = build_reference_validation_plan(config)
+    inputs = validate_input_paths(load_config(config), config)
+    pilot = load_config(config)["project"]["parameter_provenance"]["recommendation"][
+        "calibration_plan"
+    ]["selected_pilot_subjects"]
+    pilot_names = {subject["filename"] for subject in pilot}
+    source = next(
+        name for name in plan.training_subjects if (name in pilot_names) == duplicate_pilot
+    )
+    target = plan.heldout_subjects[0]
+    shutil.copyfile(inputs.input_directory / source, inputs.input_directory / target)
+
+    with pytest.raises(ReferenceValidationError, match="identical") as error:
+        create_reference_validation_study(config, tmp_path / "study")
+    assert source in str(error.value) and target in str(error.value)
+    assert not (tmp_path / "study").exists()
+
+
+def test_duplicate_legacy_subjects_cannot_seed_an_extension(tmp_path: Path) -> None:
+    plan = build_reference_validation_plan(_calibrated_project(tmp_path))
+    first, second, *others = plan.subjects
+    duplicate = replace(second, sha256=first.sha256)
+    legacy = replace(plan, subjects=(first, duplicate, *others))
+    new = replace(plan.finalists[0], finalist_id="new-width")
+    with pytest.raises(ReferenceValidationError, match="identical"):
+        extend_reference_validation_plan(legacy, new)
+
+
+def test_legacy_duplicate_cohort_is_readable_but_cannot_resume(tmp_path, monkeypatch):
+    final = _calibrated_project(tmp_path)
+    config = load_config(final)
+    inputs = validate_input_paths(config, final)
+    pilot = config["project"]["parameter_provenance"]["recommendation"][
+        "calibration_plan"
+    ]["selected_pilot_subjects"]
+    pilot_names = {subject["filename"] for subject in pilot}
+    targets = [p for p in inputs.subjects if p.name not in pilot_names]
+    sources = [p for p in inputs.subjects if p.name in pilot_names]
+    pairs = list(zip(sources[:2], targets[:2], strict=True))
+    for source, target in pairs:
+        shutil.copyfile(source, target)
+    with pytest.raises(ReferenceValidationError, match="identical") as error:
+        build_reference_validation_plan(final)
+    assert all(p.name in str(error.value) for pair in pairs for p in pair)
+
+    # Simulate the former planner, which only considered filenames.
+    root = tmp_path / "legacy"
+    with monkeypatch.context() as legacy:
+        legacy.setattr(validation_module, "_require_unique_subject_hashes", lambda _: None)
+        original = create_reference_validation_study(final, root, resample_count=1)
+    assert load_reference_validation_study(root) == original
+    with pytest.raises(ReferenceValidationError, match="identical"):
+        ReferenceValidationStudyRunner(root, controller_factory=_CompletedController).run_all()
+    assert load_reference_validation_study(root) == original
+
+
 def test_validation_plan_requires_completed_calibration(tmp_path: Path) -> None:
     config = _calibrated_project(tmp_path)
     loaded = yaml.safe_load(config.read_text(encoding="utf-8"))
@@ -157,49 +265,69 @@ def test_validation_plan_requires_completed_calibration(tmp_path: Path) -> None:
         build_reference_validation_plan(config)
 
 
-def _completed_pilot_with_learned_seed(tmp_path: Path) -> tuple[Path, Path]:
-    source = _calibrated_project(tmp_path)
-    config = yaml.safe_load(source.read_text(encoding="utf-8"))
-    original = validate_input_paths(config, source)
-    root = source.parent / "calibration" / "completed"
-    study = create_reference_calibration_study(source, root)
-    last = study.plan.stages[-1]
-    finer = last.candidates[-1].values["timepoints"] + 10
-    _append_event(
-        root, "integration_resolution_added",
-        {
-            "version": "integration-extension-v1",
-            "stage_id": last.stage_id,
-            "candidate": {
-                "candidate_id": f"timepoints-{len(last.candidates) + 1:02d}",
-                "parameter_values": {"timepoints": finer},
-                "label": "Finer integration check",
-                "rationale": "Synthetic overlay fixture",
-            },
-        },
-    )
+@pytest.mark.parametrize(
+    ("section", "key"),
+    [
+        ("attachment", "kernel_width"),
+        ("deformation", "kernel_width"),
+        ("deformation", "initial_control_point_spacing"),
+        ("deformation", "timepoints"),
+        (None, "noise_std"),
+    ],
+)
+def test_unseeded_pilot_checks_actual_model_against_saved_decision(
+    tmp_path: Path, section: str | None, key: str
+) -> None:
+    final = _calibrated_project(tmp_path)
+    digest = sha256_file(final)
+    original = build_reference_validation_plan(final)
+    config = load_config(final)
+    model = config["model"]
+    group = model[section] if section else model
+    group[key] += 1
+    copy = final.with_name("different-model.yaml")
+    copy.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+    with pytest.raises(ReferenceValidationError, match="saved decision"):
+        create_reference_validation_study(copy, tmp_path / "invalid")
+    assert not (tmp_path / "invalid").exists()
+    assert sha256_file(final) == digest
+    assert build_reference_validation_plan(final) == original
+
+
+@pytest.mark.parametrize("damage", ["missing", "changed", "manifest", "selected", "detached"])
+def test_unseeded_pilot_requires_verifiable_calibration(tmp_path: Path, damage: str) -> None:
+    final = _calibrated_project(tmp_path)
+    root = final.parent.parent
+    journal = root / STUDY_EVENTS
+    if damage == "missing":
+        journal.unlink()
+    elif damage == "changed":
+        journal.write_bytes(journal.read_bytes().replace(b"stage_selected", b"choice_changed"))
+    elif damage == "manifest":
+        with (root / STUDY_MANIFEST).open("ab") as stream:
+            stream.write(b"\n")
+    elif damage == "selected":
+        config = load_config(final)
+        result = config["project"]["parameter_provenance"]["recommendation"]["calibration_result"]
+        result["selected_values"]["noise_std"] *= 2
+        final = final.with_name("different-choice.yaml")
+        final.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+    else:
+        final = Path(shutil.copyfile(final, tmp_path / "detached.yaml"))
+    # Historical configs remain readable even when a new validation cannot be started.
+    assert load_config(final)["model"]
+    with pytest.raises(ReferenceValidationError, match="pilot|Pilot"):
+        build_reference_validation_plan(final)
+
+
+def _add_learned_seed(final, study):
+    config = load_config(final)
+    original = validate_input_paths(config, final)
+    root = study.study_directory
     result = config["project"]["parameter_provenance"]["recommendation"]["calibration_result"]
     effective = overlay_plan(study.plan, _load_events(root))
     assert effective.fingerprint != study.plan.fingerprint
-    for stage in study.plan.stages:
-        selected = result["selected_candidate_ids"][stage.stage_id]
-        decision = _append_event(
-            root, "stage_selected",
-            {
-                "stage_id": stage.stage_id,
-                "candidate_id": selected,
-                "parameter_values": {
-                    name: result["selected_values"][name] for name in stage.candidates[0].values
-                },
-                "visual_approvals": {selected: True},
-            },
-        )
-    result.update(
-        study_id=study.study_id,
-        study_manifest_sha256=sha256_file(root / STUDY_MANIFEST),
-        plan_fingerprint=effective.fingerprint,
-        decision_event_hash=decision["event_hash"],
-    )
+    result["plan_fingerprint"] = effective.fingerprint
     seed = root / "seed"
     seed.mkdir()
     template = seed / "learned.vtk"
@@ -236,23 +364,14 @@ def _completed_pilot_with_learned_seed(tmp_path: Path) -> tuple[Path, Path]:
         initial_control_points=str(controls), initial_momenta=str(momenta),
         initial_momenta_subjects=names,
     )
-    final = root / "selected" / "atlas-calibrated.yaml"
-    final.parent.mkdir()
     final.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
-    _append_event(
-        root, "study_completed",
-        {
-            "final_config": "selected/atlas-calibrated.yaml",
-            "final_config_sha256": sha256_file(final),
-        },
-    )
-    return final, original.template
 
 
 def test_validation_resolves_completed_pilot_overlay_and_rebases_each_finalist(
     tmp_path: Path,
 ) -> None:
-    final, original_template = _completed_pilot_with_learned_seed(tmp_path)
+    final = _calibrated_project(tmp_path, learned_seed=True)
+    original_template = tmp_path / "meshes" / "template.vtk"
     digest = sha256_file(final)
     atlas = load_config(final)
     recommendation = atlas["project"]["parameter_provenance"]["recommendation"]
@@ -280,7 +399,7 @@ def test_validation_resolves_completed_pilot_overlay_and_rebases_each_finalist(
 def test_validation_rejects_unproved_revision_of_the_completed_pilot(
     tmp_path: Path, field: str,
 ) -> None:
-    final, _ = _completed_pilot_with_learned_seed(tmp_path)
+    final = _calibrated_project(tmp_path, learned_seed=True)
     config = yaml.safe_load(final.read_text(encoding="utf-8"))
     result = config["project"]["parameter_provenance"]["recommendation"]["calibration_result"]
     result[field] = "c" * 64
@@ -510,7 +629,9 @@ def test_validation_runner_resumes_runs_and_publishes_scoped_report(
     )
     winner = snapshot.plan.finalists[0].finalist_id
 
-    def collect(run_directory: Path, *, run_id: str, finalist_id: str, cohort_id: str):
+    def collect(
+        run_directory: Path, *, run_id: str, finalist_id: str, cohort_id: str, expected_subjects
+    ):
         winning = finalist_id == winner
         return ValidationRunEvidence(
             run_id=run_id,
@@ -523,6 +644,7 @@ def test_validation_runner_resumes_runs_and_publishes_scoped_report(
             distortion_p95=0.04 if winning else 0.15,
             runtime_seconds=10.0,
             atlas_path=str(run_directory / "atlas.vtk"),
+            subject_residual_p95=tuple((name, 0.1) for name in expected_subjects),
         )
 
     monkeypatch.setattr(
@@ -564,7 +686,9 @@ def test_width_refinement_extension_reuses_parent_and_runs_only_new_finalist(
     parent_winner = parent_snapshot.plan.finalists[0].finalist_id
     collected_run_ids: list[str] = []
 
-    def collect(run_directory: Path, *, run_id: str, finalist_id: str, cohort_id: str):
+    def collect(
+        run_directory: Path, *, run_id: str, finalist_id: str, cohort_id: str, expected_subjects
+    ):
         collected_run_ids.append(run_id)
         winning = finalist_id in {parent_winner, "width-refined"}
         return ValidationRunEvidence(
@@ -578,6 +702,7 @@ def test_width_refinement_extension_reuses_parent_and_runs_only_new_finalist(
             distortion_p95=0.04 if winning else 0.15,
             runtime_seconds=10.0,
             atlas_path=str(run_directory / "atlas.vtk"),
+            subject_residual_p95=tuple((name, 0.1) for name in expected_subjects),
         )
 
     monkeypatch.setattr(
@@ -641,15 +766,19 @@ def test_width_refinement_extension_reuses_parent_and_runs_only_new_finalist(
 def _completed_parent_validation(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    *,
+    subject_names: tuple[str, ...] | None = None,
 ):
     snapshot = create_reference_validation_study(
-        _calibrated_project(tmp_path),
+        _calibrated_project(tmp_path, subject_names=subject_names),
         tmp_path / "validation-study",
         resample_count=1,
     )
     winner = snapshot.plan.finalists[0].finalist_id
 
-    def collect(run_directory: Path, *, run_id: str, finalist_id: str, cohort_id: str):
+    def collect(
+        run_directory: Path, *, run_id: str, finalist_id: str, cohort_id: str, expected_subjects
+    ):
         winning = finalist_id == winner
         return ValidationRunEvidence(
             run_id=run_id,
@@ -662,6 +791,7 @@ def _completed_parent_validation(
             distortion_p95=0.04 if winning else 0.15,
             runtime_seconds=10.0,
             atlas_path=str(run_directory / "atlas.vtk"),
+            subject_residual_p95=tuple((name, 0.1) for name in expected_subjects),
         )
 
     monkeypatch.setattr(
@@ -688,6 +818,39 @@ def _completed_parent_validation(
             "0 0 0\n1 1 1\n", encoding="ascii"
         )
     return completed
+
+
+@pytest.mark.parametrize("order", ["native", "posix", "windows"])
+def test_holdout_freeze_compares_exact_names_independently_of_discovery_order(
+    tmp_path, monkeypatch, order
+):
+    # Give the two reserved geometries names whose path sort differs by OS.
+    names = [f"subject-{i:02d}.vtk" for i in range(10)]
+    names[4], names[8] = "Z.vtk", "a.vtk"
+    parent = _completed_parent_validation(tmp_path, monkeypatch, subject_names=tuple(names))
+    assert set(parent.plan.heldout_subjects) == {"Z.vtk", "a.vtk"}
+
+    def trained(run_directory):
+        directory = run_directory / "trained-model"
+        mesh = directory / "estimated-template.vtk"
+        points = directory / "estimated-control-points.txt"
+        return mesh, sha256_file(mesh), points, sha256_file(points), mesh.name, points.name
+
+    def discover(config, path):
+        summary = validate_input_paths(config, path)
+        if order == "native":
+            return summary
+        key = str.casefold if order == "windows" else str
+        return replace(summary, subjects=tuple(sorted(summary.subjects, key=lambda p: key(p.name))))
+
+    monkeypatch.setattr(holdout_study_module, "_trained_model_artifacts", trained)
+    monkeypatch.setattr(holdout_study_module, "validate_input_paths", discover)
+    snapshot = create_reference_holdout_study(parent.study_directory)
+    assert snapshot.heldout_subjects == parent.plan.heldout_subjects
+    prepared = prepare_run(snapshot.runs[0].config_path, run_id="mixed-order")
+    manifest = verify_prepared_run(prepared)
+    labels = [Path(i["source_path"]).name for i in manifest["inputs"] if i["role"] == "subject"]
+    assert labels == [p.name for p in sorted(map(Path, parent.plan.heldout_subjects))]
 
 
 def test_holdout_study_freezes_trained_models_and_exact_reserved_subjects(
@@ -774,7 +937,9 @@ def test_holdout_runner_reports_paired_subject_support(
     snapshot = create_reference_holdout_study(parent.study_directory)
     winner = parent.plan.finalists[0].finalist_id
 
-    def collect(run_directory: Path, *, run_id: str, finalist_id: str, cohort_id: str):
+    def collect(
+        run_directory: Path, *, run_id: str, finalist_id: str, cohort_id: str, expected_subjects
+    ):
         winning = finalist_id == winner
         value = 0.01 if winning else 0.25
         return ValidationRunEvidence(
@@ -787,7 +952,7 @@ def test_holdout_runner_reports_paired_subject_support(
             external_residual_p95=value,
             distortion_p95=0.02 if winning else 0.2,
             runtime_seconds=5.0,
-            subject_residual_p95=tuple((name, value) for name in snapshot.heldout_subjects),
+            subject_residual_p95=tuple((name, value) for name in expected_subjects),
         )
 
     monkeypatch.setattr(

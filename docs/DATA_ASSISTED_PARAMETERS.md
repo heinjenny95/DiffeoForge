@@ -201,6 +201,16 @@ distinguishes surface-detail scale, deformation reach, and control density
 before any additional full-cohort comparison is authorized. Its result remains
 pilot evidence and cannot replace heldout or anatomical validation.
 
+Keep the original calibration YAML, cohort and initialization files available
+until preparation finishes. The command resolves paths from the original YAML,
+checks the inputs, and copies them into the new bundle. Allow disk space for
+the full cohort. Move the entire bundle together, including `seed/` and `study/`.
+The verified full-cohort configuration is in `seed/atlas-width-refinement.yaml`.
+All seven pilot candidates use the original validation template, a fresh grid
+at the requested spacing and zero initial momenta. Reusing the learned grid
+would override the spacing under test, and full-cohort momentum rows need
+not correspond to the pilot subset.
+
 The pilot-subject heuristic covers geometric diversity only. It cannot infer
 biological strata that are absent from mesh coordinates. A manuscript study
 must therefore confirm representation of relevant groups and may replace or

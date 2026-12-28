@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -106,6 +107,95 @@ def test_metadata_requires_exact_subject_identity(
 def _read_table(directory: Path, name: str) -> list[dict[str, str]]:
     with (directory / name).open(encoding="utf-8", newline="") as stream:
         return list(csv.DictReader(stream))
+
+
+@pytest.mark.parametrize("id_column", ["subject", "PC1", "metadata:PC1"])
+def test_joined_metadata_preserves_every_identity_score_and_column(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, id_column: str
+) -> None:
+    _, bundle = _source(tmp_path, monkeypatch)
+    original, source = metadata_module._source_bundle(bundle)
+    labels = ("-A.vtk", "'-A.vtk", "''-A.vtk", "Müller,杏", 'a"b', "c\rd")
+    pca = replace(original, sample_labels=labels)
+    monkeypatch.setattr(metadata_module, "_source_bundle", lambda path: (pca, source))
+    columns = [
+        name for name in (
+            "PC1", "PC2", "subject_id", "metadata:PC1", "metadata:metadata:PC1",
+            "=variable", "'=variable", 'Länge, "mm"',
+        )
+        if name != id_column
+    ]
+    path = tmp_path / "input.csv"
+    records = {
+        label: [-100 * (i + 1) - j for j in range(len(columns))]
+        for i, label in enumerate(labels)
+    }
+    with path.open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow([id_column, *columns])
+        for label in reversed(labels):
+            writer.writerow([label, *records[label]])
+
+    root = tmp_path / "report"
+    report = write_pca_metadata_analysis(bundle, path, root, id_column=id_column, component_limit=1)
+    assert verify_pca_metadata_analysis(root) == report
+    with (root / metadata_module.PCA_METADATA_JOINED).open(encoding="utf-8", newline="") as f:
+        reader = csv.DictReader(f, strict=True)
+        assert len(set(reader.fieldnames)) == 1 + pca.number_of_components + len(columns)
+        result = list(reader)
+    mapping = report.manifest["analysis"]["metadata"]["joined_csv_headers"]
+    assert set(mapping) == {id_column, *columns}
+    assert mapping["subject_id"].startswith("metadata:")
+    assert mapping["PC2"].startswith("metadata:")
+    assert mapping["=variable"] == "'=variable"
+    assert mapping["'=variable"] == "''=variable"
+    assert len({row[mapping[id_column]] for row in result}) == len(labels)
+    for i, (row, label) in enumerate(zip(result, labels, strict=True)):
+        assert row[mapping[id_column]].removeprefix("'") == label
+        assert None not in row and None not in row.values()
+        assert [float(row[mapping[name]]) for name in columns] == records[label]
+        for j, value in enumerate(pca.scores[i], start=1):
+            assert float(row[f"PC{j}"]) == value
+    priorities = _read_table(root, metadata_module.PCA_METADATA_OUTLIERS)
+    assert {row["subject"].removeprefix("'") for row in priorities} == set(labels)
+
+
+def test_whitespace_in_distinct_identifiers_headers_and_categories_survives_the_join(
+    tmp_path, monkeypatch
+):
+    _, bundle = _source(tmp_path, monkeypatch)
+    original, source = metadata_module._source_bundle(bundle)
+    labels = ("A", "\tA", "A ", " B", "B", "B ")
+    pca = replace(original, sample_labels=labels)
+    monkeypatch.setattr(metadata_module, "_source_bundle", lambda path: (pca, source))
+    path = tmp_path / "source.csv"
+    with path.open("w", encoding="utf-8", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["subject", "group", "\tgroup"])
+        for label in labels:
+            writer.writerow([label, label, "\tother"])
+    root = tmp_path / "report"
+    write_pca_metadata_analysis(bundle, path, root)
+    joined = _read_table(root, metadata_module.PCA_METADATA_JOINED)
+    assert [row["subject"].removeprefix("'") for row in joined] == list(labels)
+    assert [row["group"] for row in joined] == [row["subject"] for row in joined]
+    assert all(row["'\tgroup"] == "'\tother" for row in joined)
+
+
+def test_v03_metadata_verifies_with_its_original_escaping_without_rewriting(tmp_path, monkeypatch):
+    labels, bundle = _source(tmp_path, monkeypatch)
+    source = tmp_path / "source.csv"
+    source.write_text(
+        "subject,group\n" + "".join(f"{label},'-A\n" for label in labels), encoding="utf-8"
+    )
+    target = tmp_path / "archive"
+    with monkeypatch.context() as old:
+        old.setattr(metadata_module, "PCA_METADATA_VERSION", "0.3")
+        artifact = write_pca_metadata_analysis(bundle, source, target)
+    before = _metadata_bytes(target)
+    assert _read_table(target, metadata_module.PCA_METADATA_JOINED)[0]["group"] == "'-A"
+    assert verify_pca_metadata_analysis(target) == artifact
+    assert _metadata_bytes(target) == before
 
 
 def test_metadata_category_order_survives_independent_processes(tmp_path: Path) -> None:
@@ -524,6 +614,7 @@ def test_metadata_svg_legacy_empty_plots_require_separate_export(
     root = tmp_path / "archived"
     manifest = write_pca_metadata_analysis(bundle, metadata, root).manifest
     manifest["artifact_version"] = manifest["analysis"]["analysis_version"] = "0.2"
+    del manifest["analysis"]["metadata"]["joined_csv_headers"]
     (root / metadata_module.PCA_METADATA_ANALYSIS).write_bytes(
         metadata_module._canonical_json(manifest["analysis"]).encode("utf-8")
     )

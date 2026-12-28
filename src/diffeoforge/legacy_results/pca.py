@@ -271,13 +271,13 @@ def verify_modern_pca_bundle(directory: Path | str) -> VerifiedModernPCABundle:
         pca,
     )
     for relative_path, expected_rows, label in (
-        (manifest["pca"]["scores_path"], pca_score_rows(pca), "Modern PCA scores"),
+        (manifest["pca"]["scores_path"], pca_score_rows(pca, legacy=True), "Modern PCA scores"),
         (
             manifest["pca"]["loadings_path"],
-            pca_loading_rows(pca),
+            pca_loading_rows(pca, legacy=True),
             "Modern PCA loadings",
         ),
-        (manifest["pca"]["mean_path"], pca_mean_rows(pca), "Modern PCA mean"),
+        (manifest["pca"]["mean_path"], pca_mean_rows(pca, legacy=True), "Modern PCA mean"),
     ):
         _assert_numeric_rows_close(
             _read_csv(_safe_path(root, relative_path, label), label),

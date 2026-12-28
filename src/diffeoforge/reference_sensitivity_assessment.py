@@ -28,12 +28,13 @@ from diffeoforge.reference_validation_study import (
     VALIDATION_EVENTS,
     VALIDATION_MANIFEST,
     ReferenceValidationStudySnapshot,
+    _archived_parent_for_verification,
     load_reference_validation_study,
 )
 from diffeoforge.runs import publish_directory_exclusive
 from diffeoforge.strict_json import load_strict_json_object
 
-SENSITIVITY_ASSESSMENT_VERSION = "0.1"
+SENSITIVITY_ASSESSMENT_VERSION = "0.2"
 SENSITIVITY_ASSESSMENT_JSON = "sensitivity-assessment.json"
 SENSITIVITY_ASSESSMENT_SIDECAR = "sensitivity-assessment.sha256"
 SENSITIVITY_ASSESSMENT_HTML = "sensitivity-assessment.html"
@@ -262,6 +263,7 @@ def _assessment_payload(
     variance_target: float,
     minimum_pca_similarity: float,
     created_at: str,
+    artifact_version: str = SENSITIVITY_ASSESSMENT_VERSION,
 ) -> dict[str, object]:
     snapshot = load_reference_validation_study(study_directory)
     if snapshot.status != "completed" or snapshot.assessment is None:
@@ -270,6 +272,8 @@ def _assessment_payload(
         )
     if snapshot.report_json_path is None:
         raise ReferenceSensitivityAssessmentError("Validation Lab report is missing")
+    if artifact_version == "0.1":
+        snapshot = _archived_parent_for_verification(snapshot)
     if (
         isinstance(template_margin_multiplier, bool)
         or not isinstance(template_margin_multiplier, (int, float))
@@ -410,7 +414,7 @@ def _assessment_payload(
         warnings.append("At least one paired PCA structure comparison misses the engineering gate.")
 
     return {
-        "artifact_version": SENSITIVITY_ASSESSMENT_VERSION,
+        "artifact_version": artifact_version,
         "created_at": created_at,
         "source": {
             "validation_study_directory": str(snapshot.study_directory),
@@ -616,7 +620,7 @@ def verify_reference_sensitivity_assessment(
     }
     if set(manifest) != required:
         raise ReferenceSensitivityAssessmentError("Sensitivity assessment fields differ")
-    if manifest["artifact_version"] != SENSITIVITY_ASSESSMENT_VERSION:
+    if manifest["artifact_version"] not in ("0.1", SENSITIVITY_ASSESSMENT_VERSION):
         raise ReferenceSensitivityAssessmentError(
             f"Unsupported sensitivity assessment version: {manifest['artifact_version']}"
         )
@@ -641,6 +645,7 @@ def verify_reference_sensitivity_assessment(
         variance_target=float(thresholds["pca_variance_target"]),
         minimum_pca_similarity=float(thresholds["minimum_pca_score_similarity"]),
         created_at=str(manifest["created_at"]),
+        artifact_version=manifest["artifact_version"],
     )
     if manifest != recomputed:
         raise ReferenceSensitivityAssessmentError(

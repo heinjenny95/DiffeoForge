@@ -49,6 +49,28 @@ def test_same_sized_but_swapped_cohort_is_rejected(tmp_path):
         validate_input_paths(config, path)
 
 
+def test_native_momenta_binding_survives_reversed_discovery(tmp_path, monkeypatch):
+    path = warm_config(tmp_path)
+    meshes = tmp_path / "meshes"
+    (meshes / "subject-b.vtk").rename(meshes / "subject-Z.vtk")
+    subjects = sorted(meshes.glob("subject-*.vtk"))
+    config = load_config(path)
+    order = [item.name for item in subjects]
+    config["model"]["deformation"]["initial_momenta_subjects"] = order
+    glob = Path.glob
+
+    def reverse(directory, pattern):
+        if directory == meshes and pattern == "subject-*.vtk":
+            return reversed(subjects)
+        return glob(directory, pattern)
+
+    monkeypatch.setattr(Path, "glob", reverse)
+    assert validate_input_paths(config, path).subjects == tuple(subjects)
+    order.reverse()
+    with pytest.raises(ConfigurationError, match="subject order"):
+        validate_input_paths(config, path)
+
+
 @pytest.mark.parametrize(
     "text", ["1 2 3\n0 0 0\n0 0 0\n", "2 2 3\n0 0 0\n0 0 nan\n0 0 0\n0 0 0\n", "2 3 3\n0 0 0\n", ""]
 )

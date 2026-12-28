@@ -12,7 +12,7 @@ import shutil
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
 from uuid import uuid4
 
 import numpy as np
@@ -26,13 +26,8 @@ from diffeoforge.config import (
     validate_input_paths,
     validate_schema,
 )
-from diffeoforge.desktop.reference_execution_controller import (
-    ReferenceExecutionController,
-    ReferenceExecutionControllerResult,
-)
 from diffeoforge.desktop.reference_prelaunch import DesktopReferenceLaunchRequest
-from diffeoforge.desktop.reference_worker_protocol import DesktopReferenceWorkerEvent
-from diffeoforge.mesh import sha256_file
+from diffeoforge.mesh import read_vtk_topology, sha256_file
 from diffeoforge.reference_pca import load_reference_momenta
 from diffeoforge.reference_recommendation import recommend_reference_parameters
 from diffeoforge.reference_runtime import launcher_identity
@@ -41,9 +36,15 @@ from diffeoforge.reference_sensitivity_assessment import (
     identity_bound_momenta_pca,
     verified_atlas_from_momenta_input,
 )
+from diffeoforge.reference_study_budget import set_study_iteration_budget, study_launch_request
+from diffeoforge.reference_study_report import publish_study_reports
 from diffeoforge.reference_validation import ValidationRunEvidence
 from diffeoforge.reference_validation_metrics import (
     collect_reference_validation_run_evidence,
+)
+from diffeoforge.reference_validation_study import (
+    _ReferenceStudyRunner,
+    validation_study_writer_lock,
 )
 
 TEMPLATE_ROBUSTNESS_VERSION = "0.1"
@@ -59,17 +60,6 @@ class ReferenceTemplateRobustnessError(ConfigurationError):
     """Raised when a multi-start study is invalid or cannot progress."""
 
 
-class _Controller(Protocol):
-    def run(
-        self,
-        *,
-        event_callback: Callable[[DesktopReferenceWorkerEvent], None] | None = None,
-    ) -> ReferenceExecutionControllerResult: ...
-
-    def request_cancel(self) -> bool: ...
-
-
-ControllerFactory = Callable[[DesktopReferenceLaunchRequest], _Controller]
 StudyEventCallback = Callable[[Mapping[str, object]], None]
 
 
@@ -278,6 +268,38 @@ def _diverse_subject_starts(config: Mapping[str, Any], inputs, count: int) -> tu
     return tuple(paths[observations[index].filename] for index in selected)
 
 
+def _validate_starting_topologies(paths: tuple[Path, ...]) -> tuple[str, ...]:
+    """Bind each start to the bytes checked for compare_ordered_atlas_templates."""
+
+    digests = []
+    for index, path in enumerate(paths):
+        try:
+            metadata, faces = read_vtk_topology(path)
+        except ConfigurationError as error:
+            raise ReferenceTemplateRobustnessError(
+                f"Cannot verify starting template {path.name}: {error}"
+            ) from error
+        digests.append(metadata.sha256)
+        if index == 0:
+            baseline, ordered_faces = metadata, faces
+            continue
+        if metadata.points != baseline.points:
+            difference = f"{metadata.points} vertices instead of {baseline.points}"
+        elif metadata.cells != baseline.cells:
+            difference = f"{metadata.cells} triangles instead of {baseline.cells}"
+        elif faces != ordered_faces:
+            difference = "triangle connectivity, order or winding differs"
+        else:
+            del faces
+            continue
+        raise ReferenceTemplateRobustnessError(
+            f"Starting template {path.name} does not share ordered topology with "
+            f"{paths[0].name}: {difference}. For direct vertex displacement, prepare "
+            "a study with corresponding vertex indices and identical ordered triangles."
+        )
+    return tuple(digests)
+
+
 def _arm_configuration(
     source: Mapping[str, Any],
     *,
@@ -297,7 +319,7 @@ def _arm_configuration(
     ).replace("\\", "/")
     config["input"]["subject_pattern"] = "*.vtk"
     config["output"]["directory"] = "./runs"
-    config["optimization"]["max_iterations"] = maximum_iterations
+    set_study_iteration_budget(config, maximum_iterations)
     validate_schema(config)
     return config
 
@@ -362,6 +384,7 @@ def create_reference_template_robustness_study(
         raise ReferenceTemplateRobustnessError(
             f"Template-robustness destination already exists: {root}"
         )
+    template_digests = _validate_starting_topologies(selected)
     root.mkdir(parents=True)
     try:
         source_copy = root / "source" / "atlas.yaml"
@@ -385,7 +408,7 @@ def create_reference_template_robustness_study(
         for index, template in enumerate(selected):
             arm_id = "baseline" if index == 0 else f"diverse-start-{index:02d}"
             template_copy = root / "starting-templates" / f"{arm_id}.vtk"
-            digest = sha256_file(template)
+            digest = template_digests[index]
             _link_or_copy(template, template_copy, digest)
             config_directory = root / "run-specs" / arm_id
             config_directory.mkdir(parents=True)
@@ -856,20 +879,20 @@ def _finalize(root: Path) -> ReferenceTemplateRobustnessSnapshot:
     manifest = _verify_manifest(root)
     assessment = _assess(snapshot, manifest)
     report = _report_payload(snapshot, manifest, assessment)
-    json_path = root / TEMPLATE_ROBUSTNESS_REPORT_JSON
-    html_path = root / TEMPLATE_ROBUSTNESS_REPORT_HTML
-    json_path.parent.mkdir(parents=True, exist_ok=True)
-    _write_json(json_path, report, overwrite=False)
-    write_text_safely(html_path, _report_html(report), overwrite=False)
+    reports = publish_study_reports(
+        root,
+        json_name=TEMPLATE_ROBUSTNESS_REPORT_JSON,
+        json_text=_canonical_json(report, indent=2),
+        html_name=TEMPLATE_ROBUSTNESS_REPORT_HTML,
+        html_text=_report_html(report),
+        error_type=ReferenceTemplateRobustnessError,
+    )
     _append_event(
         root,
         "study_completed",
         {
             "assessment_status": assessment["status"],
-            "report_json": _relative(root, json_path),
-            "report_json_sha256": sha256_file(json_path),
-            "report_html": _relative(root, html_path),
-            "report_html_sha256": sha256_file(html_path),
+            **reports,
         },
     )
     return load_reference_template_robustness_study(root)
@@ -880,59 +903,58 @@ def _launch_request(
     manifest: Mapping[str, Any],
     state: TemplateRobustnessRunState,
 ) -> DesktopReferenceLaunchRequest:
-    attempt = state.attempts + 1
-    attempt_id = f"attempt-{attempt:02d}"
-    destination = (state.config_path.parent / "runs" / attempt_id).resolve()
-    launcher = manifest["launcher"]
-    return DesktopReferenceLaunchRequest(
+    return study_launch_request(
         request_id=f"template-robustness-{uuid4().hex}",
         config_path=state.config_path,
-        destination=destination,
-        run_id=attempt_id,
-        expected_config_sha256=sha256_file(state.config_path),
-        launcher_engine=launcher.get("engine"),
-        launcher_image=launcher.get("image"),
-        launcher_type=str(launcher["type"]),
-        launcher_distribution=launcher.get("distribution"),
-        launcher_executable=launcher.get("executable"),
+        manifest=manifest,
+        attempts=state.attempts,
+        previous_run=state.run_directory,
+        orphaned=state.status == "orphaned",
+        error_type=ReferenceTemplateRobustnessError,
+        expected_config_sha256=next(
+            item["config_sha256"] for item in manifest["arms"] if item["arm_id"] == state.arm_id
+        ),
     )
 
 
-class ReferenceTemplateRobustnessRunner:
+class ReferenceTemplateRobustnessRunner(_ReferenceStudyRunner):
     """Execute missing multi-start arms sequentially and resume safely."""
-
-    def __init__(
-        self,
-        study_directory: Path | str,
-        *,
-        controller_factory: ControllerFactory = ReferenceExecutionController,
-    ) -> None:
-        self.study_directory = Path(study_directory).expanduser().resolve()
-        self._controller_factory = controller_factory
-        self._active_controller: _Controller | None = None
-        self._cancel_requested = False
-
-    def request_cancel(self) -> bool:
-        if self._cancel_requested:
-            return False
-        self._cancel_requested = True
-        if self._active_controller is not None:
-            self._active_controller.request_cancel()
-        return True
 
     def run_all(
         self,
         *,
         event_callback: StudyEventCallback | None = None,
     ) -> ReferenceTemplateRobustnessSnapshot:
+        with validation_study_writer_lock(
+            self.study_directory, error_type=ReferenceTemplateRobustnessError,
+        ):
+            return self._run_all(event_callback=event_callback)
+
+    def _run_all(
+        self, *, event_callback: StudyEventCallback | None = None,
+    ) -> ReferenceTemplateRobustnessSnapshot:
         snapshot = load_reference_template_robustness_study(self.study_directory)
         if snapshot.status == "completed":
             return snapshot
         manifest = _verify_manifest(self.study_directory)
+        # Older studies could freeze incompatible starts. Check every arm before
+        # recording the first attempt, including arms already completed on resume.
+        if not self._cancel_requested and any(run.status != "completed" for run in snapshot.runs):
+            templates = tuple(
+                _safe_path(self.study_directory, arm["template_copy"]) for arm in manifest["arms"]
+            )
+            if _validate_starting_topologies(templates) != tuple(
+                arm["template_sha256"] for arm in manifest["arms"]
+            ):
+                raise ReferenceTemplateRobustnessError(
+                    "Starting-template copy changed during topology verification"
+                )
         for state in snapshot.runs:
             if state.status == "completed" or self._cancel_requested:
                 continue
             request = _launch_request(self.study_directory, manifest, state)
+            if self._cancel_requested:
+                break
             started = _append_event(
                 self.study_directory,
                 "run_started",
@@ -945,27 +967,9 @@ class ReferenceTemplateRobustnessRunner:
                     ),
                 },
             )
-            if event_callback is not None:
-                event_callback(started)
-            controller = self._controller_factory(request)
-            self._active_controller = controller
-
-            def forward(
-                event: DesktopReferenceWorkerEvent,
-                arm_id: str = state.arm_id,
-            ) -> None:
-                if event_callback is not None:
-                    event_callback(
-                        {
-                            "event": "worker_event",
-                            "arm_id": arm_id,
-                            "worker_event": event.as_dict(),
-                        }
-                    )
-
             try:
-                result = controller.run(event_callback=forward)
-                if result.completed:
+                result = self._run_controller(request, started, event_callback)
+                if result is not None and result.completed:
                     evidence = collect_reference_validation_run_evidence(
                         request.destination,
                         run_id=state.arm_id,
@@ -991,13 +995,14 @@ class ReferenceTemplateRobustnessRunner:
                         {
                             "arm_id": state.arm_id,
                             "attempt": state.attempts + 1,
-                            "run_directory": _relative(
-                                self.study_directory, request.destination
+                            "run_directory": (
+                                None if result is None
+                                or getattr(result, "outcome", None) == "stopped_before_prepare"
+                                else _relative(self.study_directory, request.destination)
                             ),
                             "error": "Template-robustness execution was cancelled safely.",
                         },
                     )
-                    self._cancel_requested = True
             except Exception as error:
                 terminal = _append_event(
                     self.study_directory,
@@ -1013,8 +1018,6 @@ class ReferenceTemplateRobustnessRunner:
                         "error": str(error),
                     },
                 )
-            finally:
-                self._active_controller = None
             if event_callback is not None:
                 event_callback(terminal)
         updated = load_reference_template_robustness_study(self.study_directory)

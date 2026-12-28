@@ -14,8 +14,9 @@ import hashlib
 import json
 import math
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from itertools import combinations
 from pathlib import Path
 from typing import Any, Literal
 
@@ -33,7 +34,7 @@ from diffeoforge.reference_recommendation import (
 )
 
 VALIDATION_PLAN_VERSION = "0.1"
-VALIDATION_ASSESSMENT_VERSION = "0.1"
+VALIDATION_ASSESSMENT_VERSION = "0.2"
 ValidationPhase = Literal["training_confirmation", "resampling_stability"]
 
 
@@ -80,6 +81,23 @@ class ValidationSubject:
             "source_subject_index": self.source_subject_index,
             "role": self.role,
         }
+
+
+def _require_unique_subject_hashes(pairs: Iterable[tuple[str, str]]) -> None:
+    by_digest: dict[str, list[str]] = {}
+    for name, digest in pairs:
+        by_digest.setdefault(digest, []).append(name)
+    duplicates = [", ".join(group) for group in by_digest.values() if len(group) > 1]
+    if duplicates:
+        raise ReferenceValidationError(
+            "Validation requires distinct specimens. Resolve identical mesh files "
+            "before splitting the cohort: " + "; ".join(duplicates)
+        )
+
+
+def require_unique_validation_subjects(subjects: Sequence[ValidationSubject]) -> None:
+    """Prevent new work on a duplicate cohort while retaining historical reports."""
+    _require_unique_subject_hashes((s.filename, s.sha256) for s in subjects)
 
 
 @dataclass(frozen=True)
@@ -200,6 +218,15 @@ def extend_reference_validation_plan(
 ) -> ReferenceValidationPlan:
     """Return a full plan that adds one finalist to every frozen parent cohort."""
 
+    require_valid_validation_design(plan)
+    return _extended_validation_plan(plan, finalist)
+
+
+def _extended_validation_plan(
+    plan: ReferenceValidationPlan,
+    finalist: ValidationFinalist,
+) -> ReferenceValidationPlan:
+    """Reconstruct even a historical extension for read-only evidence verification."""
     if any(item.finalist_id == finalist.finalist_id for item in plan.finalists):
         raise ReferenceValidationError(
             f"Validation finalist already exists: {finalist.finalist_id}"
@@ -397,6 +424,23 @@ def _diverse_selection(
     return tuple(observations[index].filename for index in selected)
 
 
+def _resample_size(training: tuple[str, ...], count: int, fraction: float) -> int:
+    total = len(training)
+    if total < 5 or len(set(training)) != total:
+        raise ReferenceValidationError("Resampling needs at least five distinct training subjects")
+    if type(count) is not int or not 1 <= count <= 20 or not 0.5 <= fraction <= 0.95:
+        raise ReferenceValidationError("Invalid training resample count or fraction")
+    size = min(total - 1, max(3, round(total * fraction)))
+    # Every nonempty proper subset size admits at least 'total' combinations.
+    # Avoid computing huge binomial coefficients for large studies.
+    if count > total and count > (available := math.comb(total, size)):
+        raise ReferenceValidationError(
+            f"Only {available} distinct resamples of {size} from {total} training subjects "
+            f"are possible. Reduce resample_count from {count} or change resample_fraction."
+        )
+    return size
+
+
 def _resample_cohorts(
     training: tuple[str, ...],
     *,
@@ -404,8 +448,9 @@ def _resample_cohorts(
     fraction: float,
     seed: str,
 ) -> tuple[ValidationCohort, ...]:
-    size = max(3, min(len(training), int(round(len(training) * fraction))))
+    size = _resample_size(training, count, fraction)
     ranked: list[tuple[str, ...]] = []
+    seen: set[frozenset[str]] = set()
     for index in range(count):
         order = sorted(
             training,
@@ -413,7 +458,14 @@ def _resample_cohorts(
                 f"{seed}:{index}:{name}".encode()
             ).hexdigest(),
         )
-        ranked.append(tuple(sorted(order[:size], key=str.casefold)))
+        # The first combination is the original seeded draw. After a collision
+        # at most 'index' further combinations are needed to find an unused one.
+        for candidate in combinations(order, size):
+            members = frozenset(candidate)
+            if members not in seen:
+                seen.add(members)
+                ranked.append(tuple(sorted(candidate, key=str.casefold)))
+                break
     return tuple(
         ValidationCohort(
             cohort_id=f"resample-{index + 1:02d}",
@@ -426,6 +478,63 @@ def _resample_cohorts(
         )
         for index, subjects in enumerate(ranked)
     )
+
+
+def require_distinct_validation_cohorts(plan: ReferenceValidationPlan) -> None:
+    """Require one full training cohort and distinct proper subsets for all finalists."""
+    size = _resample_size(plan.training_subjects, plan.resample_count, plan.resample_fraction)
+    training = frozenset(plan.training_subjects)
+    if (
+        training != {s.filename for s in plan.subjects if s.role == "training"}
+        or training.intersection(plan.heldout_subjects)
+    ):
+        raise ReferenceValidationError("Training subjects differ from the frozen partition")
+    cohorts = {c.cohort_id: c for c in plan.cohorts}
+    if (
+        "training-confirmation" not in cohorts
+        or len(cohorts) != len(plan.cohorts)
+        or len(cohorts) != plan.resample_count + 1
+    ):
+        raise ReferenceValidationError("Missing or repeated validation cohort identifiers")
+    seen: set[frozenset[str]] = set()
+    for cohort in plan.cohorts:
+        members = frozenset(cohort.subject_filenames)
+        if len(members) != len(cohort.subject_filenames) or members in seen:
+            raise ReferenceValidationError(f"Repeated subjects or cohort: {cohort.cohort_id}")
+        seen.add(members)
+        if cohort.cohort_id == "training-confirmation":
+            if cohort.phase != "training_confirmation" or members != training:
+                raise ReferenceValidationError("Confirmation must use every training subject")
+        elif (
+            cohort.phase != "resampling_stability"
+            or len(members) != size
+            or not members < training
+        ):
+            raise ReferenceValidationError(
+                f"Resample {cohort.cohort_id} must use a proper subset of {size} training subjects"
+            )
+
+    pending = {(cid, f.finalist_id) for cid in cohorts for f in plan.finalists}
+    for run in plan.run_specs:
+        pair = (run.cohort_id, run.finalist_id)
+        if pair not in pending:
+            raise ReferenceValidationError(f"Unexpected or repeated validation run: {run.run_id}")
+        pending.remove(pair)
+        cohort = cohorts[run.cohort_id]
+        if (
+            run.phase != cohort.phase
+            or len(run.subject_filenames) != len(cohort.subject_filenames)
+            or set(run.subject_filenames) != set(cohort.subject_filenames)
+        ):
+            raise ReferenceValidationError(f"Run differs from frozen cohort: {run.run_id}")
+    if pending:
+        raise ReferenceValidationError("Every finalist must run on every validation cohort")
+
+
+def require_valid_validation_design(plan: ReferenceValidationPlan) -> None:
+    """Check both subject content and the actual membership of every run."""
+    require_unique_validation_subjects(plan.subjects)
+    require_distinct_validation_cohorts(plan)
 
 
 def build_reference_validation_plan(
@@ -471,10 +580,13 @@ def _verified_completed_pilot(
         raise ReferenceValidationError(
             "Restore the completed pilot study to verify its saved plan and result."
         )
-    with calibration.calibration_verification_scope():
-        manifest = calibration._verify_manifest(root)
-        snapshot = calibration.load_reference_calibration_study(root, _restore_reviews=False)
-        events = calibration._load_events(root)
+    try:
+        with calibration.calibration_verification_scope():
+            manifest = calibration._verify_manifest(root)
+            snapshot = calibration.load_reference_calibration_study(root, _restore_reviews=False)
+            events = calibration._load_events(root)
+    except (ConfigurationError, OSError) as error:
+        raise ReferenceValidationError(f"Cannot verify the completed pilot: {error}") from error
     if snapshot.status != "completed" or snapshot.final_config_path is None:
         raise ReferenceValidationError("Validation Lab requires a completed pilot study")
     final_config = load_config(snapshot.final_config_path)
@@ -487,6 +599,7 @@ def _verified_completed_pilot(
          if event["event"] == "stage_selected" and event.get("stage_id") == last_stage),
         {},
     )
+    model_values = _parameter_values(config)
     if (
         manifest["plan_fingerprint"] != declared.fingerprint
         or snapshot.study_id != result.get("study_id")
@@ -499,7 +612,8 @@ def _verified_completed_pilot(
         or any(result.get(key) != final_result.get(key) for key in (
             "study_manifest_sha256", "decision_event_hash", "plan_fingerprint",
         ))
-        or _parameter_values(config) != _parameter_values(final_config)
+        or model_values != _parameter_values(final_config)
+        or any(model_values.get(key) != value for key, value in snapshot.selected_values.items())
         or config["model"]["attachment"]["type"] != final_config["model"]["attachment"]["type"]
     ):
         raise ReferenceValidationError(
@@ -544,13 +658,12 @@ def _plan_and_inputs(
     calibration_plan = reference_calibration_plan_from_provenance(
         calibration_plan_record
     )
-    if (calibration_record.get("plan_fingerprint") != calibration_plan.fingerprint
-            or calibration_record.get("full_cohort_initialization")):
-        effective_plan, original_template = _verified_completed_pilot(
-            source, config, calibration_plan, calibration_record
-        )
-        if calibration_record["plan_fingerprint"] != calibration_plan.fingerprint:
-            calibration_plan = effective_plan
+    # A plan fingerprint identifies the search space, not the researcher's
+    # actual choice. Verify the journal even when no learned field was saved.
+    calibration_plan, original_template = _verified_completed_pilot(
+        source, config, calibration_plan, calibration_record
+    )
+    if calibration_record.get("full_cohort_initialization"):
         # Validation trains every finalist from the original template and its own
         # control grid. Full-cohort learned fields cannot initialize a resample.
         template = inputs.cohort_template or original_template
@@ -565,6 +678,7 @@ def _plan_and_inputs(
             "Pilot plan template bytes differ from the current template"
         )
     subject_hashes = {path.name: sha256_file(path) for path in inputs.subjects}
+    _require_unique_subject_hashes(subject_hashes.items())
     if any(subject_hashes.get(subject.filename) != subject.sha256
            for subject in calibration_plan.selected_pilot_subjects):
         raise ReferenceValidationError("Pilot specimen identities or mesh bytes differ")
@@ -699,8 +813,8 @@ def _plan_and_inputs(
             "Within each identical cohort, retain candidates whose external surface "
             "error is practically equivalent to the lowest observed error.",
             "Among equivalent candidates prefer lower deformation distortion, then "
-            "the smoother deformation model; runtime is reported but is not an "
-            "anatomical-quality metric.",
+            "the smoother deformation model. Unresolved ties count as comparisons "
+            "without a win. Runtime is reported separately.",
             "Require the same finalist to win at least 80% of predeclared cohort "
             "comparisons before calling the recommendation robust.",
         ),
@@ -726,6 +840,7 @@ def _plan_and_inputs(
             "Automatic geometric evidence cannot decide biological plausibility.",
         ),
     )
+    require_valid_validation_design(plan)
     return plan, inputs
 
 
@@ -920,6 +1035,15 @@ class ReferenceValidationAssessment:
         }
 
 
+def unique_maximum(values: Mapping[str, float]) -> str | None:
+    """Resolve a scientific comparison without using IDs or insertion order."""
+    if not values:
+        return None
+    best = max(values.values())
+    leaders = [key for key, value in values.items() if value == best]
+    return leaders[0] if len(leaders) == 1 else None
+
+
 def assess_reference_validation(
     plan: ReferenceValidationPlan,
     evidence: Sequence[ValidationRunEvidence],
@@ -950,7 +1074,14 @@ def assess_reference_validation(
         if plan.smallest_relevant_feature is not None
         else "0.5% of template diagonal; a numerical fallback, not a biological threshold"
     )
+    # Archived studies remain readable, but repeated cohorts cannot supply votes.
+    design_error = None
+    try:
+        require_valid_validation_design(plan)
+    except ReferenceValidationError as error:
+        design_error = str(error)
     wins: Counter[str] = Counter()
+    widths = {f.finalist_id: f.values["deformation_kernel_width"] for f in plan.finalists}
     eligible_groups: Counter[str] = Counter()
     reasons: dict[str, list[str]] = {
         finalist.finalist_id: [] for finalist in plan.finalists
@@ -981,7 +1112,7 @@ def assess_reference_validation(
                 _finite_nonnegative("distortion", item.distortion_p95)
                 valid.append(item)
                 eligible_groups[item.finalist_id] += 1
-        if not valid:
+        if design_error or len(valid) != len(plan.finalists):
             continue
         best_error = min(float(item.external_residual_p95) for item in valid)
         equivalent = [
@@ -996,18 +1127,11 @@ def assess_reference_validation(
             if float(item.distortion_p95)
             <= best_distortion + max(best_distortion * 0.02, 1e-12)
         ]
-        finalist_by_id = {item.finalist_id: item for item in plan.finalists}
-        winner = max(
-            distortion_equivalent,
-            key=lambda item: (
-                finalist_by_id[item.finalist_id].values[
-                    "deformation_kernel_width"
-                ],
-                -float(item.runtime_seconds or math.inf),
-                item.finalist_id,
-            ),
+        winner = unique_maximum(
+            {item.finalist_id: widths[item.finalist_id] for item in distortion_equivalent}
         )
-        wins[winner.finalist_id] += 1
+        if winner is not None:
+            wins[winner] += 1
 
     completed_group_count = sum(
         all(f"{cohort.cohort_id}--{item.finalist_id}" in supplied for item in plan.finalists)
@@ -1049,12 +1173,11 @@ def assess_reference_validation(
                 rejection_reasons=tuple(dict.fromkeys(reasons[finalist.finalist_id])),
             )
         )
-    ranked = sorted(
-        assessments,
-        key=lambda item: (-item.group_win_count, item.finalist_id),
+    winner = unique_maximum(wins)
+    support = (
+        max(wins.values(), default=0) / completed_group_count
+        if completed_group_count and not design_error else None
     )
-    winner = ranked[0] if ranked and ranked[0].group_win_count else None
-    support = winner.group_win_fraction if winner else None
     all_complete = not missing and completed_group_count == len(plan.cohorts)
     all_valid = all(
         item.completed
@@ -1067,6 +1190,9 @@ def assess_reference_validation(
     if not all_complete:
         status = "incomplete"
         confidence = "not assessed"
+    elif design_error:
+        status = "failed_validity_gate"
+        confidence = "not robust due to invalid cohort design"
     elif not all_valid:
         status = "failed_validity_gate"
         confidence = "not robust; at least one finalist failed a validity gate"
@@ -1085,21 +1211,22 @@ def assess_reference_validation(
             "No biological equivalence margin was supplied; the numerical fallback "
             "must not be described as an anatomical threshold."
         )
+    if design_error:
+        warnings.append(f"Invalid cohort design. {design_error}")
     if all_complete and not all_valid:
         warnings.append(
             "At least one frozen finalist was incomplete, nonconverged, invalid, or "
             "missing a common external metric; automatic robustness is refused."
         )
-    if all_complete and support is not None and support < 0.80:
+    if status in {"ambiguous", "sensitive"}:
         warnings.append(
-            "The preferred finalist changed too often across cohort resamples for a "
-            "robust automatic recommendation."
+            "No finalist won 80% of cohort comparisons. Unresolved ties award no win."
         )
     return ReferenceValidationAssessment(
         version=VALIDATION_ASSESSMENT_VERSION,
         plan_fingerprint=plan.fingerprint,
         status=status,
-        recommended_finalist_id=winner.finalist_id if winner else None,
+        recommended_finalist_id=winner if status == "robust_within_search_space" else None,
         confidence=confidence,
         winner_support=support,
         practical_error_margin=margin,

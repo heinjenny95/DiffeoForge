@@ -171,7 +171,10 @@ def select_subject_files(
     extensions: tuple[str, ...],
     cohort_template: Path | None = None,
 ) -> tuple[Path, ...]:
-    """Resolve a mesh glob in stable order, excluding templates and non-file entries."""
+    """Keep the native path order used by existing input and momenta rows.
+
+    Cohort membership checks must compare names independently of this order.
+    """
     try:
         candidates = sorted(path.resolve() for path in directory.glob(pattern) if path.is_file())
     except (OSError, ValueError, NotImplementedError) as error:
@@ -313,7 +316,7 @@ def validate_input_paths(
 
     cold = cold_individual_start_enabled(handoff)
     if handoff and not cold:
-        verify_preserved_subjects(handoff, [p.name for p in subjects])
+        verify_preserved_subjects(config, handoff, [p.name for p in subjects])
 
     result = InputSummary(
         input_directory=input_directory,

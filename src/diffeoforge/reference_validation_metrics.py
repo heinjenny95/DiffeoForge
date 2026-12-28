@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path, PurePosixPath
 
 import numpy as np
@@ -10,6 +10,7 @@ import numpy as np
 from diffeoforge.config import ConfigurationError
 from diffeoforge.mesh import TriangleMesh, read_vtk_polydata
 from diffeoforge.reference_calibration_metrics import (
+    _safe_staged_input_path,
     collect_reference_calibration_run_metrics,
 )
 from diffeoforge.reference_validation import ValidationRunEvidence
@@ -195,6 +196,7 @@ def collect_reference_validation_run_evidence(
     run_id: str,
     finalist_id: str,
     cohort_id: str,
+    expected_subjects: Mapping[str, str] | None = None,
     progress_callback: Callable[[str, int, int], None] | None = None,
 ) -> ValidationRunEvidence:
     """Verify a run and collect common external finalist-comparison evidence."""
@@ -202,17 +204,26 @@ def collect_reference_validation_run_evidence(
     run = Path(run_directory).expanduser().resolve()
     if progress_callback is not None:
         progress_callback("Verifying completed run and geometric evidence", 0, 0)
-    base = collect_reference_calibration_run_metrics(run)
     report = collect_run_report(run)
-    effective_input = report.manifest["effective_config"]["input"]
-    input_directory = Path(str(effective_input["directory"])).expanduser().resolve()
-    template_path = Path(str(effective_input["template"])).expanduser().resolve()
-    pattern = str(effective_input["subject_pattern"])
-    subjects = {
-        path.name: path.resolve()
-        for path in sorted(input_directory.glob(pattern))
-        if path.is_file() and path.resolve() != template_path
-    }
+    # Measure the bytes actually staged for this run. Re-globbing the source
+    # directory can silently change the comparison after registration.
+    subjects: dict[str, Path] = {}
+    for record in report.manifest["inputs"]:
+        if record["role"] != "subject":
+            continue
+        path = _safe_staged_input_path(run, record)
+        if path.name in subjects:
+            raise ConfigurationError(f"Validation run contains duplicate subject {path.name}")
+        if (
+            expected_subjects is not None
+            and expected_subjects.get(path.name) != record["geometry"]["sha256"]
+        ):
+            raise ConfigurationError(f"Staged input differs from frozen cohort: {path.name}")
+        subjects[path.name] = path
+    if not subjects or (
+        expected_subjects is not None and subjects.keys() != expected_subjects.keys()
+    ):
+        raise ConfigurationError("Staged subject names differ from the frozen cohort")
     reconstructions: dict[str, Path] = {}
     for record in report.inventory:
         relative = str(record["path"])
@@ -227,6 +238,7 @@ def collect_reference_validation_run_evidence(
         reconstructions[subject] = _safe_output_path(run, relative)
     if set(reconstructions) != set(subjects):
         raise ConfigurationError("Validation reconstructions do not match the predeclared cohort")
+    base = collect_reference_calibration_run_metrics(run)
     parts: list[np.ndarray] = []
     subject_values: list[tuple[str, float]] = []
     for subject in sorted(subjects):
