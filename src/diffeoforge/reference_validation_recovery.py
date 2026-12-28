@@ -19,7 +19,6 @@ from diffeoforge import reference_validation_metrics
 from diffeoforge.atomic_io import write_text_safely
 from diffeoforge.config import load_config, validate_input_paths
 from diffeoforge.mesh import sha256_file
-from diffeoforge.reference_validation import require_valid_validation_design
 from diffeoforge.reference_validation_metrics import (
     VALIDATION_METRIC_VERSION,
     collect_reference_validation_run_evidence,
@@ -193,6 +192,8 @@ def _completed_backend(run: Path) -> RunReport:
 
 
 def _binding(snapshot: Study, state: ValidationStudyRunState) -> dict:
+    if isinstance(snapshot, ReferenceValidationStudySnapshot):
+        snapshot.require_executable_design()
     root, run = snapshot.study_directory, _attempt(state)
     origin = _attempt_origin(snapshot, state)
     report = _completed_backend(run)
@@ -430,8 +431,6 @@ def _adopt_recovery(
         if existing:
             return _finish_if_ready(snapshot)
         raise ReferenceValidationStudyError("Completed validation evidence will not be overwritten")
-    if isinstance(snapshot, ReferenceValidationStudySnapshot):
-        require_valid_validation_design(snapshot.plan)
     # A display-only backend_status is insufficient proof. Hold each unclosed
     # attempt through publication, including any other completed orphans.
     for item in snapshot.runs:

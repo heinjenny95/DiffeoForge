@@ -27,10 +27,14 @@ the effective plan reconstructed from the pilot journal, and the saved selection
 This also applies when the plan stayed unchanged and no learned field was saved.
 Keep the completed pilot study with the atlas configuration so the selected
 model values can be checked. If the records are missing, restore the study
-before starting a new validation. For a pilot-initialized atlas,
-each validation cohort starts from the verified original template. Each finalist
-builds a control grid at its declared spacing. The learned full-cohort field
-stays bound to the source atlas.
+before starting a new validation. Each validation cohort starts from the
+verified original template with zero initial momenta. Each finalist builds
+a control grid at its declared spacing, even when the source configuration
+specifies an external grid. Explicit full-cohort starting files are copied
+and hashed separately for the archived width-refinement seed. Learned fields
+remain bound to the pilot hashes. You can inspect an older study whose run
+configurations refer to an external grid. Start a new validation to compare
+the declared spacings or generate further evidence.
 
 Validation Lab rejects byte-identical subject meshes before splitting the
 cohort. Check the reported filenames against the specimen inventory, resolve
@@ -48,8 +52,9 @@ the same groups. An impossible request fails before any runs are staged.
 Reduce the number of resamples or choose another fraction in that case.
 
 The exact VTK filenames and content hashes are fixed for every training,
-resampling and holdout cohort. Added, missing or changed meshes block the
-study. Distance measurements use the verified inputs staged for each run.
+resampling, holdout and template robustness cohort. Added, missing or changed
+meshes block the study. Distance measurements use the verified inputs staged
+for each run. Keep these files with the study when restoring a backup.
 
 After the training/resampling comparison completes, DiffeoForge creates a
 separate SHA-bound holdout study. For each finalist it copies the estimated
@@ -234,6 +239,12 @@ The holdout extension has its own immutable manifest, digest, event ledger, run
 specifications, and JSON/HTML report. It binds the parent study manifest, parent
 training report, training-run result inventories, estimated templates, estimated
 control points, and exact heldout mesh bytes by SHA-256.
+
+Restore the holdout journal together with its own manifest, attempt
+directories and results. Opening the study checks each completed attempt
+against the local configuration, model, cohort and output inventory. New
+completions also record digests of the backend manifest, result and inventory.
+If the journal belongs to another study, restore the matching backup.
 
 ### Exit codes for study execution
 

@@ -124,7 +124,7 @@ def default_reference_width_refinement_directory(
 
 def _validated_source(
     validation: ReferenceValidationStudySnapshot,
-) -> tuple[dict[str, Any], InputSummary, Path]:
+) -> tuple[dict[str, Any], InputSummary, Path, dict[str, str]]:
     """Resolve the frozen YAML from its original directory, including extensions."""
     directory = validation.study_directory
     manifest = _verify_manifest(directory)
@@ -146,11 +146,31 @@ def _validated_source(
             "Original calibration configuration changed or is absent"
         )
     config = dict(load_config(saved))
+    # Never re-seal whatever happens to occupy an external path today.
+    # The validation manifest binds explicit files, the pilot binds learned ones.
+    handoff = learned_seed(config)
+    digests = {}
+    deformation = config["model"]["deformation"]
+    for key, digest_key in (
+        ("initial_control_points", "control_points_sha256"),
+        ("initial_momenta", "initial_momenta_sha256"),
+    ):
+        if not deformation.get(key):
+            continue
+        if handoff:
+            digests[key] = handoff[digest_key]
+        else:
+            bound = manifest["inputs"].get("initialization", {}).get(key)
+            if not bound:
+                raise ReferenceWidthRefinementError(
+                    "Unbound starting field. Prepare a new validation study first."
+                )
+            deformation[key] = str(_safe_path(directory, bound["copy"]))
+            digests[key] = bound["sha256"]
     inputs = validate_input_paths(config, source)
     expected = {subject.filename: subject.sha256 for subject in validation.plan.subjects}
     if {path.name: sha256_file(path) for path in inputs.subjects} != expected:
         raise ReferenceWidthRefinementError("Source cohort differs from the validation study")
-    handoff = learned_seed(config)
     if handoff and handoff.get("subject_sha256", expected) != expected:
         raise ReferenceWidthRefinementError("Seed cohort differs from the validation study")
     if not handoff and sha256_file(inputs.template) != validation.plan.template_sha256:
@@ -160,7 +180,7 @@ def _validated_source(
         with inputs.initial_control_points.open(encoding="utf-8") as handle:
             count = sum(bool(line.strip()) for line in handle)
         read_deformetrica_control_points(inputs.initial_control_points, expected_count=count)
-    return config, inputs, template
+    return config, inputs, template, digests
 
 
 def _write_checked_config(path: Path, config: dict[str, Any]) -> None:
@@ -178,6 +198,7 @@ def _freeze_seed(
     inputs: InputSummary,
     template: Path,
     validation: ReferenceValidationStudySnapshot,
+    digests: dict[str, str],
 ) -> tuple[Path, Path, dict[str, str]]:
     """Preserve the full seed separately from the original-grid pilot."""
     directory = root / "seed"
@@ -205,14 +226,8 @@ def _freeze_seed(
             inputs.template, "initial/template.vtk", handoff["template_sha256"],
         )
     deformation = seed["model"]["deformation"]
-    for key, digest_key in (
-        ("initial_control_points", "control_points_sha256"),
-        ("initial_momenta", "initial_momenta_sha256"),
-    ):
-        path = getattr(inputs, key)
-        if path is not None:
-            digest = handoff[digest_key] if handoff else sha256_file(path)
-            deformation[key] = stage(path, f"initial/{key}.txt", digest)
+    for key, digest in digests.items():
+        deformation[key] = stage(getattr(inputs, key), f"initial/{key}.txt", digest)
     seed_path = directory / "atlas-width-refinement.yaml"
     _write_checked_config(seed_path, seed)
     files[seed_path.relative_to(root).as_posix()] = sha256_file(seed_path)
@@ -298,7 +313,8 @@ def create_reference_width_refinement_study(
         raise ReferenceWidthRefinementError("Preferred Validation Lab finalist is absent")
     center = {name: float(finalist.values[name]) for name in WIDTH_PARAMETERS}
 
-    config, inputs, template = _validated_source(validation)
+    validation.require_executable_design()
+    config, inputs, template, digests = _validated_source(validation)
     plan = _calibration_plan(config)
     sensitivity_fingerprint = sha256_file(
         sensitivity.artifact_directory / SENSITIVITY_ASSESSMENT_JSON
@@ -334,7 +350,9 @@ def create_reference_width_refinement_study(
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target.parent, prefix=".width-") as work:
         root = Path(work)
-        seed_path, pilot_path, files = _freeze_seed(root, seed, inputs, template, validation)
+        seed_path, pilot_path, files = _freeze_seed(
+            root, seed, inputs, template, validation, digests,
+        )
         snapshot = create_reference_calibration_study(
             pilot_path,
             root / "study",

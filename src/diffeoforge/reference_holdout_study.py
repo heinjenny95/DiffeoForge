@@ -33,7 +33,6 @@ from diffeoforge.reference_validation import (
     VALIDATION_ASSESSMENT_VERSION,
     ReferenceValidationError,
     ValidationRunEvidence,
-    require_valid_validation_design,
     unique_maximum,
 )
 from diffeoforge.reference_validation_metrics import (
@@ -445,7 +444,7 @@ def create_reference_holdout_study(
         raise ReferenceHoldoutStudyError(
             "Fixed-template holdout requires a completed Validation Lab training study"
         )
-    require_valid_validation_design(parent_snapshot.plan)
+    parent_snapshot.require_executable_design()
     if parent_snapshot.assessment.status not in {
         "robust_within_search_space", "ambiguous", "sensitive"
     }:
@@ -652,7 +651,7 @@ def _verify_manifest(root: Path, *, for_execution: bool = False) -> dict[str, An
     parent_root = Path(manifest["parent"]["study_directory"]).expanduser().resolve()
     parent_snapshot = load_reference_validation_study(parent_root)
     if for_execution:
-        require_valid_validation_design(parent_snapshot.plan)
+        parent_snapshot.require_executable_design()
     if parent_snapshot.study_id != manifest["parent"]["study_id"]:
         raise ReferenceHoldoutStudyError("Parent Validation Lab identity differs")
     if sha256_file(parent_root / "validation-study.json") != manifest["parent"]["manifest_sha256"]:

@@ -34,11 +34,15 @@ from diffeoforge.reference_validation_study import (
 )
 
 
-def _boundary(tmp_path, monkeypatch, *, relative=True, learned=True):
+def _boundary(tmp_path, monkeypatch, *, relative=True, learned=True, external=False):
     base = tmp_path / "München pilot"
     base.mkdir()
     original = _calibrated_project(base, learned_seed=bool(learned))
     config = load_config(original)
+    if external:
+        controls = base / "external.txt"
+        controls.write_text("0 1 2\n3 4 5\n")
+        config["model"]["deformation"]["initial_control_points"] = str(controls)
     if learned == "zero":
         handoff = learned_seed(config)
         handoff["method"] = ZERO_METHOD
@@ -79,6 +83,30 @@ def _boundary(tmp_path, monkeypatch, *, relative=True, learned=True):
         lambda directory: ReferenceSensitivityAssessmentArtifact(directory, report),
     )
     return source, lab, sensitivity
+
+
+@pytest.mark.parametrize("damage", ["changed", "deleted"])
+def test_refinement_reuses_original_external_grid_only_in_archived_seed(
+    tmp_path, monkeypatch, damage,
+):
+    source, lab, sensitivity = _boundary(
+        tmp_path, monkeypatch, learned=False, external=True, relative=False,
+    )
+    controls = validate_input_paths(load_config(source), source).initial_control_points
+    expected = sha256_file(controls)
+    if damage == "changed":
+        controls.write_text("1 2 3\n4 5 6\n")
+    else:
+        controls.unlink()
+    bundle = tmp_path / "pilot"
+    study = refinement.create_reference_width_refinement_study(lab, sensitivity, bundle)
+    saved = bundle / "seed/atlas-width-refinement.yaml"
+    frozen = validate_input_paths(load_config(saved), saved)
+    assert sha256_file(frozen.initial_control_points) == expected
+    assert len(study.candidates) == 7
+    for candidate in study.candidates:
+        config = load_config(candidate.config_path)
+        assert validate_input_paths(config, candidate.config_path).initial_control_points is None
 
 
 @pytest.mark.parametrize(

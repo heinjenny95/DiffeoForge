@@ -23,6 +23,7 @@ import yaml
 from diffeoforge.atomic_io import write_text_safely
 from diffeoforge.config import (
     ConfigurationError,
+    InputSummary,
     load_config,
     validate_input_paths,
     validate_schema,
@@ -34,6 +35,7 @@ from diffeoforge.desktop.reference_execution_controller import (
 from diffeoforge.desktop.reference_prelaunch import DesktopReferenceLaunchRequest
 from diffeoforge.desktop.reference_worker_protocol import DesktopReferenceWorkerEvent
 from diffeoforge.mesh import sha256_file
+from diffeoforge.reference_atlas_handoff import learned_seed
 from diffeoforge.reference_calibration_study import (
     STUDY_EVENTS as CALIBRATION_EVENTS,
 )
@@ -260,6 +262,43 @@ def _append_event(root: Path, event: str, payload: Mapping[str, object]) -> dict
     return record
 
 
+def _freeze_explicit_initialization(
+    root: Path, source: Path, config: dict[str, Any], inputs: InputSummary,
+) -> dict[str, dict[str, str]]:
+    """Keep the original full-cohort starting field separate from the spacing trials."""
+    if learned_seed(config) or inputs.initial_control_points is None:
+        # A learned pilot already carries the expected hashes in the sealed source YAML.
+        return {}
+    records = {}
+    frozen = copy.deepcopy(config)
+    for key in ("initial_control_points", "initial_momenta"):
+        path = getattr(inputs, key)
+        if path is None:
+            continue
+        target = root / "source" / f"{key}.txt"
+        digest = sha256_file(path)
+        _copy_bound(path, target, digest)
+        frozen["model"]["deformation"][key] = str(target)
+        records[key] = {"copy": _relative(root, target), "sha256": digest}
+
+    # Check the copied pair together, including the original subject row order.
+    # Without momenta the general path validator only checks the grid file's size.
+    validate_input_paths(frozen, source)
+    if inputs.initial_momenta is None:
+        from diffeoforge.reference_pca import ReferencePCAError, read_deformetrica_control_points
+
+        controls = root / records["initial_control_points"]["copy"]
+        try:
+            with controls.open(encoding="utf-8") as handle:
+                count = sum(bool(line.strip()) for line in handle)
+            read_deformetrica_control_points(controls, expected_count=count)
+        except (OSError, ValueError, ReferencePCAError) as error:
+            raise ReferenceValidationStudyError(
+                f"Invalid initial control points: {error}"
+            ) from error
+    return records
+
+
 def _validation_configuration(
     source: Mapping[str, Any],
     *,
@@ -284,10 +323,12 @@ def _validation_configuration(
     config["output"]["directory"] = "./runs"
     set_study_iteration_budget(config, maximum_iterations)
     result = config["project"]["parameter_provenance"]["recommendation"]["calibration_result"]
-    if result.pop("full_cohort_initialization", None):
-        deformation = config["model"]["deformation"]
-        for key in ("initial_momenta", "initial_momenta_subjects", "initial_control_points"):
-            deformation.pop(key, None)
+    # A supplied grid overrides the finalist's spacing, even without a pilot handoff.
+    # Full-cohort momentum rows also cannot be used for a resampled cohort.
+    result.pop("full_cohort_initialization", None)
+    deformation = config["model"]["deformation"]
+    for key in ("initial_momenta", "initial_momenta_subjects", "initial_control_points"):
+        deformation.pop(key, None)
     targets = {
         "attachment_kernel_width": ("attachment", "kernel_width"),
         "deformation_kernel_width": ("deformation", "kernel_width"),
@@ -349,6 +390,17 @@ class ReferenceValidationStudySnapshot:
     def completed_run_count(self) -> int:
         return sum(run.status == "completed" for run in self.runs)
 
+    def require_executable_design(self) -> None:
+        """Old studies with mutable starting fields remain available for inspection."""
+        require_valid_validation_design(self.plan)
+        for run in self.runs:
+            deformation = load_config(run.config_path)["model"]["deformation"]
+            if deformation.get("initial_control_points") or deformation.get("initial_momenta"):
+                raise ReferenceValidationStudyError(
+                    f"Validation run {run.run_id} uses an external starting field. "
+                    "Create a new study to compare the declared grid spacings."
+                )
+
 
 def _archived_parent_for_verification(
     snapshot: ReferenceValidationStudySnapshot,
@@ -403,6 +455,7 @@ def create_reference_validation_study(
     try:
         source_copy = root / "source" / "atlas-calibrated.yaml"
         _copy_bound(source_path, source_copy, plan.source_config_sha256)
+        initialization = _freeze_explicit_initialization(root, source_path, source_config, inputs)
         template_copy = root / "inputs" / "template" / inputs.template.name
         _copy_bound(inputs.template, template_copy, plan.template_sha256)
         source_subjects = {path.name: path for path in inputs.subjects}
@@ -476,6 +529,7 @@ def create_reference_validation_study(
                 "sha256": sha256_file(source_copy),
             },
             "inputs": {
+                "initialization": initialization,
                 "template": {
                     "copy": _relative(root, template_copy),
                     "sha256": sha256_file(template_copy),
@@ -606,6 +660,7 @@ def create_reference_validation_width_refinement_extension_study(
         raise ReferenceValidationStudyError(
             "Width-refinement validation requires a completed parent Validation Lab"
         )
+    parent.require_executable_design()
     parent_root = parent.study_directory
     parent_manifest = _verify_manifest(parent_root)
     parent_events = _load_events(parent_root)
@@ -820,7 +875,7 @@ def _verify_frozen_cohort(
     directory: Path,
     expected: Mapping[str, str],
     *,
-    error: type[ReferenceValidationError] = ReferenceValidationStudyError,
+    error: type[ConfigurationError] = ReferenceValidationStudyError,
 ) -> None:
     """Require the exact mesh inventory. The worker expands *.vtk at launch."""
     try:
@@ -863,6 +918,7 @@ def _verify_manifest(root: Path) -> dict[str, Any]:
         raise ReferenceValidationStudyError("Validation study plan binding differs")
     bound = [
         manifest["source_config"],
+        *manifest["inputs"].get("initialization", {}).values(),
         manifest["inputs"]["template"],
         *manifest["inputs"]["subjects"],
         *manifest["runs"],
@@ -1279,7 +1335,7 @@ def _finalize_study(root: Path) -> ReferenceValidationStudySnapshot:
     snapshot = load_reference_validation_study(root)
     if snapshot.status == "completed":
         return snapshot
-    require_valid_validation_design(snapshot.plan)
+    snapshot.require_executable_design()
     if any(run.evidence is None for run in snapshot.runs):
         raise ReferenceValidationStudyError(
             "Validation report requires every predeclared run to complete"
@@ -1418,7 +1474,7 @@ class ReferenceValidationStudyRunner(_ReferenceStudyRunner):
         snapshot = load_reference_validation_study(self.study_directory)
         if snapshot.status == "completed":
             return snapshot
-        require_valid_validation_design(snapshot.plan)
+        snapshot.require_executable_design()
         cohorts = _cohort_hashes(snapshot.plan)
         manifest = _verify_manifest(self.study_directory)
         recovery_required: list[str] = []
