@@ -32,6 +32,37 @@ def _object(raw):
     return value
 
 
+def require_stopped_backend(run):
+    """A failed controller is not proof that its numerical process exited."""
+    from diffeoforge.run_ownership import claim_run
+    from diffeoforge.runs import BackendShutdownUnverified, _control_receipt
+
+    journal = run / 'events.jsonl'
+    token = run / 'logs/backend-control-token'
+    receipt = run / 'logs/backend-control.json'
+    if not any(path.exists() or path.is_symlink() for path in (journal, token, receipt)):
+        return  # A prelaunch failure can leave no native run.
+    try:
+        with claim_run(run):
+            events = [_object(row) for row in _bytes(journal).splitlines() if row.strip()]
+            if not events or events[-1].get('event') not in {
+                'prepared', 'interrupted', 'failed', 'completed'
+            }:
+                raise ValueError('No terminal native event')
+            started = next((e for e in reversed(events) if e.get('event') == 'started'), {})
+            if 'backend_token_sha256' in started or token.exists() or receipt.exists():
+                value = _bytes(token, _SMALL_LIMIT).decode('ascii')
+                proof = _control_receipt(run, value)
+                digest = proof['token_sha256']
+                if started.get('backend_token_sha256', digest) != digest:
+                    raise ValueError('Launch token changed')
+    except (OSError, ValueError, BackendShutdownUnverified) as error:
+        raise ValueError(
+            'The saved backend lifecycle changed or shutdown is unverified. '
+            'Check the original worker and recover its run before continuing.'
+        ) from error
+
+
 def binding(run, config):
     """Bind bounded metadata proving a completed native fit; never read geometry."""
     run, config = Path(run), Path(config)
@@ -61,6 +92,9 @@ def binding(run, config):
             or not isinstance(inventory.get('files'), list)
             or not events or events[0].get('event') != 'prepared'
             or events[0].get('run_id') != run.name
+            or any(e.get('backend_token_sha256', hashes['logs/backend-control-token'])
+                   != hashes['logs/backend-control-token'] for e in events
+                   if e.get('event') == 'started')
             or events[-1].get('event') != 'completed'
             or type(events[-1].get('return_code')) is not int
             or events[-1]['return_code'] != 0
@@ -230,8 +264,13 @@ def _completed_hint(run):
         status = events[-1].get('event')
         if status == 'completed' or (result and result.get('status') == 'completed'):
             return True
-        if result is None and status in {'prepared', 'started', 'failed', 'interrupted'}:
+        if result is None and status in {'prepared', 'failed', 'interrupted'}:
             return False
+        if (result and status == 'interrupted' and result.get('status') == status
+                and result.get('return_code') is None and events[-1].get('return_code') is None
+                and isinstance(result.get('recovery'), dict)
+                and result['recovery'].get('process_stopped_confirmed') is True):
+            return False  # Explicit recovery after a confirmed stop has no worker exit code.
         if (result and status in {'failed', 'interrupted'}
                 and result.get('status') == status
                 and type(result.get('return_code')) is int

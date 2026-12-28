@@ -2793,6 +2793,39 @@ class ReferenceCalibrationStudyRunner:
             )
         ):
             return run_comparison(self, event_callback, candidate_ids=candidate_ids)
+        from diffeoforge.pilot_execution_recovery import candidate_writer
+
+        # Resolve adaptive and method dispatch first. They can change the study
+        # directory, and method comparisons already own the destination lease.
+        with candidate_writer(
+            self.study_directory, comparison=getattr(self, "_method_comparison_dispatch", False)
+        ):
+            return self._run_candidate_batch(
+                event_callback=event_callback, integration_tolerances=integration_tolerances,
+                candidate_ids=candidate_ids,
+            )
+
+    def _run_candidate_batch(
+        self, *, event_callback: StudyEventCallback | None,
+        integration_tolerances: Mapping[str, float] | None, candidate_ids: set[str] | None,
+    ) -> ReferenceCalibrationStudySnapshot:
+        from diffeoforge.pilot_adaptive_run import marker as adaptive_marker
+        from diffeoforge.reference_qualification_resume import require_stopped_backend
+
+        snapshot = load_reference_calibration_study(self.study_directory)
+        if snapshot.status == "preparation_pending":
+            raise ReferenceCalibrationStudyError(
+                "Finish the recorded stage preparation before running the next stage"
+            )
+        if any(c.status == "orphaned" for c in snapshot.candidates):
+            raise ReferenceCalibrationStudyError(
+                "This pilot has an unfinished candidate. Verify the original worker and "
+                "recover the saved attempt before starting another fit."
+            )
+        for candidate in snapshot.candidates:
+            if candidate.status in {"interrupted", "failed"} and candidate.run_directory:
+                require_stopped_backend(candidate.run_directory)
+        marked = adaptive_marker(snapshot.attachment_comparison or {})
         checks_resume = getattr(self, "_adaptive_checks_resume", None)
         if checks_resume is not None:
             from diffeoforge.pilot_adaptive_run import _can_resume_checks, _context
@@ -3115,6 +3148,8 @@ class ReferenceCalibrationStudyRunner:
                 self._active_controller = None
             if event_callback is not None:
                 event_callback(terminal)
+            if not native_completed:
+                require_stopped_backend(request.destination)
         updated = load_reference_calibration_study(self.study_directory)
         if not self._cancel_requested and all(
             candidate.status in {

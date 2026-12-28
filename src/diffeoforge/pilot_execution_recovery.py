@@ -3,6 +3,7 @@
 import platform
 import socket
 import sys
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
@@ -11,12 +12,14 @@ from diffeoforge import reference_calibration_study as study
 from diffeoforge.mesh import sha256_file
 from diffeoforge.pilot_projection_worker import active, stage_lock
 from diffeoforge.reference_qualification_resume import binding
+from diffeoforge.run_ownership import claim_run
 
 # Old DiffeoForge versions exclude other method runners using this directory.
 LOCK = "method-comparison-active.lock"
 LEASE = "method-comparison-worker-v1"
 BUSY = ("This pilot still has an execution lock. Check the original Pilot window, "
         "then refresh the saved pilot to see the latest attempt.")
+_current = threading.local()
 
 
 def _host() -> str:
@@ -61,6 +64,8 @@ def writer(root):
             if not any(lock.iterdir()):
                 lock.rmdir()
             raise
+        previous = getattr(_current, "root", None)
+        _current.root = root
         try:
             yield
         except BaseException:
@@ -72,6 +77,23 @@ def writer(root):
             raise
         else:
             _release_marker(root, owner)
+        finally:
+            _current.root = previous
+
+
+@contextmanager
+def candidate_writer(root, *, comparison):
+    """Only the calling comparison may delegate its lease to the candidate batch."""
+    if comparison and getattr(_current, "root", None) == root:
+        # A progress callback must not re-enter the batch on the borrowed lease.
+        _current.root = None
+        try:
+            yield
+        finally:
+            _current.root = root
+    else:
+        with writer(root):
+            yield
 
 
 def _attempts(root, owner):
@@ -119,7 +141,9 @@ def _evidence(snapshot, owner):
             or candidate.attempts != start["attempt"] or not run
             or run != study._safe_study_path(root, start["run_directory"])):
         raise ValueError("Saved attempt or run directory changed")
-    native = binding(run, candidate.config_path)
+    # A worker's inherited run lease can outlive the study controller.
+    with claim_run(run):
+        native = binding(run, candidate.config_path)
     expected = start.get("completed_native_fit")
     if ((expected is not None and expected != native)
             or (reconciled and (latest.get("recovered_start") != start["event_hash"]

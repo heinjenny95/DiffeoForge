@@ -403,8 +403,18 @@ append-only hash chain containing candidate attempts, verified metrics,
 visual-QC status, selection mode, and selections.
 The completed study adds `selected/pilot-calibration-report.json` and
 `selected/pilot-calibration-report.html`, both hash-bound by the terminal event.
-Cancellation never overwrites a run: completed candidates remain complete, and
-continuing creates a new immutable attempt for the interrupted candidate.
+Cancellation preserves completed candidates and each interrupted attempt.
+
+A calibration holds one execution lock per study through all candidate
+checks and publication of the stage result. Other windows and command-line
+clients may inspect the study. A competing start stops before it can record
+another attempt. Different studies can run independently.
+
+After an unexpected shutdown, check the original worker before continuing.
+Keep the execution marker and the run directory together with the journal.
+An unfinished candidate or a backend whose shutdown cannot be verified
+blocks further fits. Recovering a verified completed native fit resumes
+only its remaining checks. Recovery never grants visual approval.
 
 Automatic evidence currently includes:
 

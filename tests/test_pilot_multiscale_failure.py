@@ -46,7 +46,7 @@ def test_shared_template_failures_diagnose_input_and_block_rerun(
     manifest = dict(source_config=dict(copy="config.yml"),
                     attachment_comparison=snapshot.attachment_comparison)
     monkeypatch.setattr(study, "load_reference_calibration_study", lambda _: snapshot)
-    monkeypatch.setattr(study, "_read_json", lambda *_: manifest)
+    study._write_json(tmp_path / study.STUDY_MANIFEST, manifest, overwrite=False)
     monkeypatch.setattr(study, "_verify_manifest", lambda *_: manifest)
     monkeypatch.setattr(study, "load_config", lambda _: {})
     snapshot.current_stage.stage_id = "01-attachment"
