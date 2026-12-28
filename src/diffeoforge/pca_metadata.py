@@ -175,7 +175,7 @@ def _metadata_rows(
     *,
     id_column: str,
     sample_labels: tuple[str, ...],
-    version: str,
+    version: str = PCA_METADATA_VERSION,
 ) -> tuple[tuple[str, ...], dict[str, dict[str, str]]]:
     try:
         with path.open("r", encoding="utf-8-sig", errors="strict", newline="") as handle:

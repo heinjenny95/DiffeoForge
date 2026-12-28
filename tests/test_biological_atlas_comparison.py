@@ -1,3 +1,4 @@
+import json
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -90,6 +91,20 @@ def test_report_pairs_verified_scores_leaves_sources_unchanged(tmp_path, monkeyp
     assert "1.000" in page
     with pytest.raises(FileExistsError):
         _write(left, right, metadata, target)
+
+
+def test_group_comparison_keeps_distinct_specimens_with_leading_spaces(tmp_path, monkeypatch):
+    left, right, metadata = _sources(tmp_path, monkeypatch)
+    for review in (left, right):
+        labels = tuple(" shape0.vtk" if s == "shape3.vtk" else s for s in review.pca.sample_labels)
+        review.pca = replace(review.pca, sample_labels=labels)
+    text = metadata.read_text(encoding="utf-8").replace("shape3.vtk", " shape0.vtk")
+    metadata.write_text(text, encoding="utf-8")
+    target = tmp_path / "comparison"
+    _write(left, right, metadata, target)
+    groups = json.loads((target / group.DATA_NAME).read_bytes())["metadata"]
+    assert groups["reference_ids"] == ["shape0.vtk", "shape1.vtk", "shape2.vtk"]
+    assert groups["comparison_ids"] == [" shape0.vtk", "shape4.vtk", "shape5.vtk"]
 
 
 def test_reject_metadata_missing_specimen_and_source_nested_output(tmp_path, monkeypatch):
