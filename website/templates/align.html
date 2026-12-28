@@ -1,0 +1,23 @@
+<figure id="alignOverlay" class="sampleView">
+ <div class="meshView">
+ <canvas id="alignModel" role="img" aria-label="Twelve trochanters aligned using three landmarks." tabindex="0"></canvas>
+ <div id="alignPoints" class="landmarkLabels" aria-hidden="true"></div>
+ <span class="noLayers" id="alignEmpty" hidden>Select a surface below to display it.</span>
+ </div>
+ <div class="layerBar">
+ <div class="stages" role="group" aria-label="Alignment">
+  <button type="button" aria-pressed="false" id="alignBefore">Before</button>
+  <button type="button" aria-pressed="true" id="alignAfter">After</button></div><select id="alignSelect" aria-label="Compare with the template">$align_options</select>
+ <div class="meshLayers"><label><input id="alignMarks" type="checkbox" checked>Landmarks</label></div>
+ <div class="tools">
+ <button id="alignReset" type="button" class="square" title="Reset view" aria-label="Reset view"><svg aria-hidden="true" focusable="false" width="17" height="17" class="icon"><use href="#i-RotateCcw"/></svg></button>
+ <button id="alignFull" type="button" class="square" title="Full screen" aria-label="View in full screen"><svg aria-hidden="true" focusable="false" width="17" height="17" class="icon"><use href="#i-Maximize2"/></svg><svg aria-hidden="true" focusable="false" width="17" height="17" class="icon"><use href="#i-Minimize2"/></svg></button>
+ </div></div>
+ <figcaption>
+ <div id="alignPair" class="pairKey" role="group" aria-label="Visible specimens" hidden>
+ <label><input id="alignTemplate" type="checkbox" checked>$template_id (template)</label>
+ <label><input id="alignOther" type="checkbox" checked><span id="alignName"></span></label>
+ </div>
+ <span id="alignCaption" aria-live="polite"></span></figcaption>
+ </figure>
+ <figure id="alignFallback" hidden><a class="zoom" href="assets/align.png" aria-label="Enlarge image. Twelve trochanters aligned using three landmarks."><img loading="lazy" src="assets/align.png" alt="Twelve trochanters aligned using three landmarks."><span><svg aria-hidden="true" focusable="false" width="17" height="17" class="icon"><use href="#i-Maximize2"/></svg></span></a><figcaption>Twelve trochanters aligned using three landmarks.</figcaption></figure>

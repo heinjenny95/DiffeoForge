@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en" id="top">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DiffeoForge — 3D morphometrics with Deformetrica 4.3</title><meta name="description" content="DiffeoForge is a desktop application for 3D morphometrics built on Deformetrica 4.3.">
+<meta name="robots" content="noindex,nofollow"><link rel="icon" href="assets/logo.png">
+
+<link rel="stylesheet" href="style.css">
+<script defer src="ui.js"></script>
+$scripts
+</head><body>$icons<a class="skip" href="#main">Skip to content</a>
+<header><div class="wrap top">
+<h1 class="mast" id="headline"><a class="brand" href="#top" aria-label="DiffeoForge"><img src="assets/logo.png" height="38" width="38" alt="">DiffeoForge</a></h1>
+<nav id="menu" aria-label="Main navigation">
+<a href="#workflow">Workflow</a>
+<a href="$tutorial_url" >Tutorial</a>
+<a href="#docs">Documentation</a>
+<a href="#faq">FAQ</a>
+</nav>
+<a class="git" href="https://github.com/heinjenny95/DiffeoForge"><svg aria-hidden="true" focusable="false" width="19" height="19" class="icon"><use href="#i-Github"/></svg><span>GitHub</span></a>
+<button id="menuButton" class="square" aria-controls="menu" aria-expanded="false" aria-label="Toggle navigation"><svg aria-hidden="true" focusable="false" width="23" height="23" class="icon"><use href="#i-Menu"/></svg></button>
+</div></header><main id="main">
+<section class="hero" aria-labelledby="headline"><div class="wrap display">
+<div class="copy">
+<p>DiffeoForge is a desktop application for 3D morphometrics built on <a href="https://github.com/heinjenny95/DiffeoForge/blob/main/docs/REFERENCE_BACKEND.md">Deformetrica 4.3</a>.</p>
+<p>Deformetrica builds an atlas from a set of anatomical surfaces by estimating a common template and the deformations that map it onto each specimen.</p>
+<p>Users assess how well trial reconstructions capture each specimen’s anatomy. DiffeoForge’s interactive pilot uses this feedback to adjust the model parameters, so users do not have to set numerical values themselves. Once the atlas is fitted, users can examine how shape varies among specimens.</p>
+<div class="access">
+<div class="resource"><h2>Installer</h2><div class="actions"><button type="button" class="button pending" aria-label="Installer coming with v1.0.0" disabled><svg aria-hidden="true" focusable="false" width="19" height="19" class="icon"><use href="#i-Download"/></svg>Coming with v1.0.0</button><a href="https://github.com/heinjenny95/DiffeoForge#run-from-source">Run from source</a></div></div>
+$downloads
+</div>
+</div>
+$hero
+</div></section>
+<section class="section wrap" id="workflow"><div class="head" id="explore"><span class="anchor" id="import"></span><span class="anchor" id="align"></span><span class="anchor" id="pilot"></span><span class="anchor" id="atlas"></span><h2>Workflow</h2><div class="tabs" role="tablist" aria-label="Workflow steps">
+<button role="tab" id="tab1" aria-selected="true" aria-controls="panel1" tabindex="0">Import</button>
+<button role="tab" id="tab2" aria-selected="false" aria-controls="panel2" tabindex="-1">Align</button>
+<button role="tab" id="tab3" aria-selected="false" aria-controls="panel3" tabindex="-1">Pilot</button>
+<button role="tab" id="tab4" aria-selected="false" aria-controls="panel4" tabindex="-1">Atlas</button>
+<button role="tab" id="tab5" aria-selected="false" aria-controls="panel5" tabindex="-1">Explore</button></div></div>
+<article class="step" id="panel1" role="tabpanel" aria-labelledby="tab1" >
+ <div><h3>Choose a starting template</h3><p>Load the surfaces and check their geometry. Review any open boundaries or separate components. Choose a complete, representative specimen as your starting template, or ask DiffeoForge to suggest one.</p>$step1</div>
+ $import_figure</article>
+<article class="step" id="panel2" role="tabpanel" aria-labelledby="tab2" hidden>
+ <div><h3>Bring the surfaces into alignment</h3><p>For unaligned specimens, import or place corresponding landmarks. Decide whether to retain size differences and inspect the superimposed surfaces before fitting the atlas.</p>$step2</div>
+ $align_figure</article>
+<article class="step" id="panel3" role="tabpanel" aria-labelledby="tab3" hidden>
+ <div><h3>Check the fit on contrasting shapes</h3><p>Compare the Current and Varifold fits and choose one for the pilot. Inspect each reconstruction against the original surface. If a fit needs improvement, you can ask for another trial or $mark_link for correction.</p>$step3</div>
+ $pilot_figure</article>$atlas$explore</section>
+<section class="wrap section docs" id="docs"><h2>Documentation</h2>
+<div class="refs">
+<a href="https://github.com/heinjenny95/DiffeoForge/blob/main/docs/USER_GUIDE.md"><strong>Desktop guide</strong><span>Set up a project, choose an alignment and review a fit.</span><svg aria-hidden="true" focusable="false" width="15" height="15" class="icon"><use href="#i-ArrowUpRight"/></svg></a><a href="https://github.com/heinjenny95/DiffeoForge#run-from-source"><strong>Run from source</strong><span>Install the interface with Python and configure the atlas engine.</span><svg aria-hidden="true" focusable="false" width="15" height="15" class="icon"><use href="#i-ArrowUpRight"/></svg></a>
+<a href="https://github.com/heinjenny95/DiffeoForge/blob/main/docs/PUBLIC_REFERENCE_WALKTHROUGH.md"><strong>Try sample meshes</strong><span>Follow a small example with five synthetic subjects and a template.</span><svg aria-hidden="true" focusable="false" width="15" height="15" class="icon"><use href="#i-ArrowUpRight"/></svg></a>
+<a href="https://github.com/heinjenny95/DiffeoForge/blob/main/docs/REFERENCE_PCA.md"><strong>Shape analysis</strong><span>Compare methods for analysing fitted deformations.</span><svg aria-hidden="true" focusable="false" width="15" height="15" class="icon"><use href="#i-ArrowUpRight"/></svg></a>
+<a href="https://github.com/heinjenny95/DiffeoForge/blob/main/docs/R_EXPORT.md"><strong>Export to R</strong><span>Work with PCA scores or landmarks in R and geomorph.</span><svg aria-hidden="true" focusable="false" width="15" height="15" class="icon"><use href="#i-ArrowUpRight"/></svg></a><a href="https://github.com/heinjenny95/DiffeoForge/issues"><strong>Get help</strong><span>Search reported issues or ask for help with a public example.</span><svg aria-hidden="true" focusable="false" width="15" height="15" class="icon"><use href="#i-ArrowUpRight"/></svg></a></div></section>
+<section class="section wrap faq" id="faq"><h2>Common questions</h2><div>
+<details><summary>Can I use DiffeoForge today?<svg aria-hidden="true" focusable="false" width="20" height="20" class="icon"><use href="#i-Plus"/></svg></summary><p>The desktop installer is planned for v1.0.0. You can explore the <a href="$tutorial_url">worked example</a> without installing the application. To run the development version, follow the <a href="https://github.com/heinjenny95/DiffeoForge#run-from-source">source setup</a>. Atlas fitting requires a separate <a href="https://github.com/heinjenny95/DiffeoForge/blob/main/docs/REFERENCE_BACKEND.md">Deformetrica 4.3.0 environment</a>.</p></details>
+<details><summary>Which files can I use?<svg aria-hidden="true" focusable="false" width="20" height="20" class="icon"><use href="#i-Plus"/></svg></summary><p>Start with triangular surface meshes in VTK, PLY, OBJ or STL format. Keep the originals and perform any repairs on copies. Check that the meshes have the same units and include the anatomy you want to compare.</p></details>
+<details><summary>Do I need landmarks?<svg aria-hidden="true" focusable="false" width="20" height="20" class="icon"><use href="#i-Plus"/></svg></summary><p>You can use already aligned meshes. Otherwise, supply at least three corresponding landmarks that do not lie on a straight line. They guide the initial alignment. DiffeoForge then fits the surfaces directly.</p></details>
+<details><summary>How long does an atlas take?<svg aria-hidden="true" focusable="false" width="20" height="20" class="icon"><use href="#i-Plus"/></svg></summary><p>Computing time depends on the meshes, sample size, settings and hardware.$timing</p></details>
+<details><summary>How should I cite the software?<svg aria-hidden="true" focusable="false" width="20" height="20" class="icon"><use href="#i-Plus"/></svg></summary><p>Record the build or commit used for the analysis and the version of Deformetrica. Check the <a href="https://github.com/heinjenny95/DiffeoForge/blob/main/CITATION.cff">citation file</a> for the current details.</p></details>
+<details><summary>What are the licence terms?<svg aria-hidden="true" focusable="false" width="20" height="20" class="icon"><use href="#i-Plus"/></svg></summary><p>DiffeoForge uses the <a href="https://github.com/heinjenny95/DiffeoForge/blob/main/LICENSE">MIT licence</a>. Deformetrica is a separate component with its own non-commercial terms for research, education and evaluation. See the <a href="https://github.com/heinjenny95/DiffeoForge#data-and-license">licence notes</a>.</p></details></div></section></main>
+<footer><div class="wrap"><a class="brand" href="#top"><img src="assets/logo.png" height="38" width="38" alt="">DiffeoForge</a>
+<a href="https://github.com/heinjenny95/DiffeoForge/blob/main/CITATION.cff">Cite DiffeoForge</a><a href="https://github.com/heinjenny95/DiffeoForge/blob/main/LICENSE">License</a><a href="https://github.com/heinjenny95/DiffeoForge/issues/new/choose">Report an issue <svg aria-hidden="true" focusable="false" width="16" height="16" class="icon"><use href="#i-ArrowUpRight"/></svg></a>
+</div></footer>
+<dialog id="zoom" aria-label="Enlarged illustration"><form method="dialog"><button class="square" aria-label="Close image"><svg aria-hidden="true" focusable="false" width="20" height="20" class="icon"><use href="#i-X"/></svg></button></form><img alt=""></dialog>
+</body></html>

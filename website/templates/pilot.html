@@ -1,0 +1,18 @@
+<figure id="pilotOverlay">
+<div class="meshView">
+<canvas id="pilotModel" tabindex="0" role="img" aria-label="$review_id, aligned original and atlas reconstruction. Drag or use arrow keys to rotate. Press Home to reset the view."></canvas>
+<p id="noSurface" hidden>Select a surface below to display it.</p>
+</div>
+<div class="layerBar">
+<div class="meshLayers" role="group" aria-label="Visible surfaces">
+<label><input id="showOriginal" type="checkbox" checked>Original</label>
+<label><input id="showReconstruction" type="checkbox" checked>Reconstruction</label>
+</div>
+<div class="tools">
+<button id="pilotReset" type="button" class="square" title="Reset view" aria-label="Reset overlay view"><svg aria-hidden="true" focusable="false" width="17" height="17" class="icon"><use href="#i-RotateCcw"/></svg></button>
+<button id="pilotFull" type="button" class="square" title="Full screen" aria-label="View overlay in full screen"><svg aria-hidden="true" focusable="false" width="17" height="17" class="icon"><use href="#i-Maximize2"/></svg><svg aria-hidden="true" focusable="false" width="17" height="17" class="icon"><use href="#i-Minimize2"/></svg></button>
+</div>
+</div>
+<figcaption>$review_id during atlas review. Drag to rotate. Show either surface or both.</figcaption>
+</figure>
+<figure id="pilotFallback" hidden><a class="zoom" href="assets/qc.png" aria-label="Enlarge image. $review_id during atlas review."><img loading="lazy" src="assets/qc.png" alt="$review_id during atlas review."><span><svg aria-hidden="true" focusable="false" width="17" height="17" class="icon"><use href="#i-Maximize2"/></svg></span></a><figcaption>$review_id during atlas review. The original surface is shown in orange and its reconstruction in blue.</figcaption></figure>

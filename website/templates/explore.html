@@ -1,0 +1,19 @@
+<article class="heatmaps" id="panel5" role="tabpanel" aria-labelledby="tab5" hidden>
+<h3 class="sr">Trochanter shape along the first three principal components</h3>
+<figure id="heatFigure">
+<div class="pcLabels">$labels</div>
+<video id="heatVideo" playsinline muted loop preload="none" width="1260" height="320" poster="assets/trochanter-pc1-pc3.png" src="assets/trochanter-pc1-pc3.mp4" aria-label="Surface displacement along PC1, PC2 and PC3 in the same view of a weevil trochanter. Silent animation." aria-describedby="heatCaption"></video>
+<div class="player heatPlayer">
+<button id="heatPlay" class="square" type="button" aria-label="Play heatmaps" title="Play or pause the heatmaps"><svg aria-hidden="true" focusable="false" width="17" height="17" class="icon"><use href="#i-Play"/></svg><svg aria-hidden="true" focusable="false" width="17" height="17" class="icon"><use href="#i-Pause"/></svg></button>
+<label class="slider"><span class="sr">Score on each principal component in standard deviations</span>
+<input id="heatScore" type="range" min="-2" max="2" step="0.01" value="-2">
+<span class="scale" aria-hidden="true"><span>−2 SD</span><span>Mean</span><span>+2 SD</span></span></label>
+<output for="heatScore" id="heatReadout" aria-live="off">−2.00 SD</output>
+<button id="heatFull" class="square" type="button" aria-label="View heatmaps in full screen" title="Full screen"><svg aria-hidden="true" focusable="false" width="18" height="18" class="icon"><use href="#i-Maximize2"/></svg><svg aria-hidden="true" focusable="false" width="18" height="18" class="icon"><use href="#i-Minimize2"/></svg></button>
+</div>
+<figcaption id="heatCaption">
+<div>Each animation shows how trochanter shape varies along one principal component. Percentages give the share of total variation. ‘Extrapolated’ marks scores outside the observed range for that axis. <a href="tutorial.html#step7">Tutorial, step 7</a></div>
+<div class="heatLegend">Displacement from the mean (model units)<div>0<span></span>$maximum</div></div>
+</figcaption>
+</figure>
+</article>

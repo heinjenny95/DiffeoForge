@@ -1,0 +1,14 @@
+# A build can contain unpublished specimens. Keep data and output out of source control.
+/_dist/
+/example/
+/example.json
+/tutorial-body.html
+*.mp4
+*.pdf
+*.zip
+*.obj
+*.ply
+*.vtk
+*.stl
+*.png
+/static/assets/*.js

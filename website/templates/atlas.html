@@ -1,0 +1,29 @@
+<article id="panel4" class="atlas" role="tabpanel" aria-labelledby="tab4" hidden>
+<div class="atlasIntro">
+<h3>Atlas morphospace</h3>
+<p>Fit the atlas with the settings from the pilot and review the reconstructions before running PCA. $atlas_summary</p>
+<a href="tutorial.html#step5">Tutorial, steps 5–6</a>
+</div>
+<figure class="morphoChart">
+<div class="morphoFrame">
+<svg id="morpho" role="group" aria-label="Rotatable plot of the first three principal component scores" aria-describedby="morphoTip" tabindex="0" data-ratios="$ratios">
+<g id="morphoGrid"></g><g id="morphoGuides"></g><g id="morphoPoints"></g><g id="morphoLabel" pointer-events="none"></g>
+</svg>
+</div>
+<figcaption>
+<span id="morphoTip">Drag to rotate. Select a point to see its reconstruction.</span>
+<div class="tools"><button type="button" class="square" id="morphoLabels" aria-label="Label all specimens" aria-pressed="false" title="Label all specimens"><svg aria-hidden="true" focusable="false" width="18" height="18" class="icon"><use href="#i-Tags"/></svg></button>
+<button type="button" class="square" id="morphoReset" aria-label="Reset morphospace view" title="Reset view"><svg aria-hidden="true" focusable="false" width="17" height="17" class="icon"><use href="#i-RotateCcw"/></svg></button>
+<button type="button" class="square" id="morphoFull" aria-label="View atlas in full screen" title="Full screen"><svg aria-hidden="true" focusable="false" width="17" height="17" class="icon"><use href="#i-Maximize2"/></svg><svg aria-hidden="true" focusable="false" width="17" height="17" class="icon"><use href="#i-Minimize2"/></svg></button></div>
+</figcaption>
+</figure>
+<div class="specimenInfo">
+<div class="specimenPick"><button class="square" id="prevSpec" type="button" aria-label="Previous specimen"><svg aria-hidden="true" focusable="false" width="20" height="20" class="icon"><use href="#i-ChevronLeft"/></svg></button>
+<strong id="specimenID">$review_id</strong><button class="square" id="nextSpec" type="button" aria-label="Next specimen"><svg aria-hidden="true" focusable="false" width="20" height="20" class="icon"><use href="#i-ChevronRight"/></svg></button></div>
+<div class="specimenDetail">
+<div id="specimenThumb">$cards</div>
+<dl id="specimenScores" aria-label="Principal component scores"><dt>PC1</dt><dd></dd><dt>PC2</dt><dd></dd><dt>PC3</dt><dd></dd></dl>
+</div>
+<span id="selectedSpec" class="sr" role="status"></span>
+</div>
+</article>
