@@ -3254,7 +3254,12 @@ def _stage_evidence(
     *,
     integration_comparisons: bool = True,
 ) -> tuple[CalibrationCandidateEvidence, ...]:
-    visual_approvals = {**visual_approvals, **snapshot.visual_reviews}
+    # A preview can veto a fit, but cannot undo a saved rejection. Selection
+    # below requires the user to reconcile disagreements before advancing.
+    reviews = dict(snapshot.visual_reviews)
+    for identifier, approved in visual_approvals.items():
+        if approved is False or identifier not in reviews:
+            reviews[identifier] = approved
     completed = {
         candidate.candidate_id: candidate
         for candidate in snapshot.candidates
@@ -3354,7 +3359,7 @@ def _stage_evidence(
                 numerical_atlas_rms=(comparison[0] if comparison is not None else None),
                 objective_relative_difference=(comparison[1] if comparison is not None else None),
                 residual_relative_difference=(comparison[2] if comparison is not None else None),
-                review_approved=visual_approvals.get(candidate.candidate_id),
+                review_approved=reviews.get(candidate.candidate_id),
                 notes=((candidate.error,) if candidate.error else ()),
                 subject_residual_p95=subject_residuals,
                 subject_normalized_residual_p95=tuple(
@@ -4233,31 +4238,41 @@ def _select_and_prepare(
         and not (retaining and snapshot.status == "ready")
     ):
         raise ReferenceCalibrationStudyError("The current calibration stage is not awaiting review")
-    visual_approvals = {**visual_approvals, **snapshot.visual_reviews}
     if snapshot.visual_reviews.get(selected_candidate_id) is not True:
         raise ReferenceCalibrationStudyError(
             "Every pilot specimen must pass recorded visual QC before selecting this option. "
             "A numerical leader or a provisional override is not anatomical approval."
         )
-    if snapshot.plan.qc_recalibration_source and (
-        visual_approvals.get(selected_candidate_id) is not True
-        or not selection_mode.startswith("researcher_")
-    ):
+    if snapshot.plan.qc_recalibration_source and not selection_mode.startswith("researcher_"):
         raise ReferenceCalibrationStudyError(
             "QC recalibration requires explicit visual approval of the selected candidate, "
             "including concerns and controls"
         )
     candidate_ids = {candidate.candidate_id for candidate in snapshot.candidates}
-    unexpected_review_ids = set(visual_approvals) - candidate_ids
+    visual_approvals = dict(visual_approvals)
+    unexpected_review_ids = (set(visual_approvals) | set(snapshot.visual_reviews)) - candidate_ids
     if unexpected_review_ids:
         raise ReferenceCalibrationStudyError(
-            "Optional visual-QC decisions contain unknown candidates: "
+            "Visual-QC decisions contain unknown candidates: "
             + ", ".join(sorted(unexpected_review_ids))
         )
-    if any(not isinstance(value, bool) for value in visual_approvals.values()):
-        raise ReferenceCalibrationStudyError(
-            "Optional visual-QC decisions must be true or false when recorded"
-        )
+    # Check the caller's decisions before merging them with bound reviews.
+    # Only a new specimen review can revise a saved decision. A pending
+    # selection replays its exact historical record, verified again below.
+    for identifier, approved in visual_approvals.items():
+        if type(approved) is not bool:
+            raise ReferenceCalibrationStudyError("Visual-QC decisions must be true or false")
+        saved = snapshot.visual_reviews.get(identifier)
+        if saved is not None and approved is not saved:
+            raise CandidateReviewConflict(
+                f"Conflicting visual QC for {identifier}. Reload the pilot and update "
+                "the specimen review before selecting a candidate."
+            )
+        if approved and saved is None and not resuming:
+            raise ReferenceCalibrationStudyError(
+                f"Approval of {identifier} requires recorded visual QC for every pilot specimen."
+            )
+    visual_approvals.update(snapshot.visual_reviews)
     assessment = assess_reference_calibration_snapshot(
         replace(snapshot, status="awaiting_review"),
         visual_approvals=visual_approvals,

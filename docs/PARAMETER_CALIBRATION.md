@@ -385,23 +385,22 @@ unordered, or exceeded limits and never overwrites a destination. It copies
 the bound pilot inputs, imports completed source metrics with their event
 hashes, and prepares configs for the combined candidate set. The ordinary
 study runner skips preserved candidates and executes only the new outward
-neighbors. With `--complete`, it automatically creates further deterministic
-successors while the winner remains on a boundary and the inherited limits
-permit another outward step. Loading or continuing any successor fails closed
-if the cited source manifest or event chain changes.
+neighbors. Loading or continuing a successor stops if its source manifest
+or event chain changes. Both the regular run and `--complete` pause at the
+current stage for visual review.
 
-`--complete` is the standard one-operation route. Omit it to run only the
-current stage, then use `reference-calibration-study-review` for the advanced
-manual route.
-
-Use repeatable `--approve CANDIDATE_ID` or `--reject CANDIDATE_ID` arguments
-only when optional visual QC was actually performed. Omitting both records the
-visual-review status as `not_performed`.
+Record a passing visual review of every pilot specimen for the chosen
+candidate before using `reference-calibration-study-review --select`.
+Omitting the flags keeps saved reviews. Unreviewed alternatives remain
+`not_performed`. Repeat `--approve CANDIDATE_ID` to confirm recorded passes
+or `--reject CANDIDATE_ID` to veto an alternative. Conflicting decisions
+stop selection before the next stage is prepared. Update the specimen
+review to revise a saved decision.
 
 `study.json` and its SHA-256 bind the plan, copied pilot inputs, source
 configuration, launcher, and pilot iteration cap. `events.jsonl` is an
 append-only hash chain containing candidate attempts, verified metrics,
-optional visual-QC status, automatic or manual selection mode, and selections.
+visual-QC status, selection mode, and selections.
 The completed study adds `selected/pilot-calibration-report.json` and
 `selected/pilot-calibration-report.html`, both hash-bound by the terminal event.
 Cancellation never overwrites a run: completed candidates remain complete, and

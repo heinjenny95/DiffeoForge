@@ -497,7 +497,7 @@ def test_runner_executes_every_candidate_then_pauses_for_review(
     _approve_for_test(result.study_directory, selected)
     advanced, assessment = record_reference_calibration_stage_review(
         result.study_directory,
-        visual_approvals={candidate.candidate_id: True for candidate in result.candidates},
+        visual_approvals={selected: True},
         selected_candidate_id=selected,
     )
 
@@ -855,7 +855,7 @@ def test_all_four_stages_publish_selected_full_cohort_configuration(
         _approve_for_test(snapshot.study_directory, selected)
         snapshot, _assessment = record_reference_calibration_stage_review(
             snapshot.study_directory,
-            visual_approvals={candidate.candidate_id: True for candidate in snapshot.candidates},
+            visual_approvals={selected: True},
             selected_candidate_id=selected,
         )
 

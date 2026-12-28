@@ -763,10 +763,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     calibration_study_review = subparsers.add_parser(
         "reference-calibration-study-review",
-        help=(
-            "Select one eligible candidate, optionally record visual QC, and prepare "
-            "the next stage."
-        ),
+        help="Select an eligible candidate with recorded visual QC and prepare the next stage.",
     )
     calibration_study_review.add_argument("study_directory", type=Path)
     calibration_study_review.add_argument(
@@ -774,14 +771,14 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         default=[],
         metavar="CANDIDATE_ID",
-        help=("Candidate whose atlas and reconstructions passed optional visual QC; repeatable."),
+        help="Confirm an existing visual approval for every pilot specimen. Repeatable.",
     )
     calibration_study_review.add_argument(
         "--reject",
         action="append",
         default=[],
         metavar="CANDIDATE_ID",
-        help=("Candidate whose atlas and reconstructions failed optional visual QC; repeatable."),
+        help="Veto an alternative candidate without changing stored reviews. Repeatable.",
     )
     calibration_study_review.add_argument(
         "--select",
@@ -2742,9 +2739,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             overlap = approved & rejected
             if overlap:
                 raise ValueError(
-                    "The same candidate cannot pass and fail optional visual QC: "
+                    "The same candidate cannot pass and fail visual QC: "
                     + ", ".join(sorted(overlap))
                 )
+            if args.select in rejected:
+                raise ValueError(f"Cannot reject and select the same candidate: {args.select}")
             approvals = {candidate_id: True for candidate_id in approved} | {
                 candidate_id: False for candidate_id in rejected
             }
