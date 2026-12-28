@@ -1,4 +1,5 @@
 import json
+import shutil
 import zipfile
 from types import SimpleNamespace
 
@@ -138,6 +139,37 @@ def test_reviewed_pca_media_and_oriented_view_use_the_same_selected_cohort(tmp_p
     metadata = verify_media(oriented, source_run=run)
     assert metadata["specimen_labels"] == list(labels)
     assert media._media_source_directories(metadata) == (bundle, endpoints)
+
+    moved = tmp_path / "Moved project"
+    local_run = moved / "run"
+    shutil.copytree(run, local_run)
+    cached = moved / "visualizations" / target.name
+    shutil.copytree(target, cached)
+    manifest = (cached / "media.json").read_bytes()
+    options = dict(
+        bundle_directory=local_run / bundle.relative_to(run),
+        deformation_directory=local_run / endpoints.relative_to(run),
+    )
+    # A different atlas or a cancelled copy cannot replace the original cache.
+    (local_run / "result.json").write_bytes(b"other")
+    with pytest.raises(ValueError, match="verified bytes"):
+        media.prepare_reference_media(local_run, moved, **options)
+    shutil.copyfile(run / "result.json", local_run / "result.json")
+
+    def interrupt(text):
+        if text.startswith("Saving verified"):
+            raise media.MediaCancelled
+
+    with pytest.raises(media.MediaCancelled):
+        media.prepare_reference_media(local_run, moved, progress=interrupt, **options)
+    assert list(cached.parent.iterdir()) == [cached]
+    rebound = media.prepare_reference_media(local_run, moved, **options)
+    assert rebound != cached
+    assert media.prepare_reference_media(local_run, moved, **options) == rebound
+    assert (target / "media.json").read_bytes() == (cached / "media.json").read_bytes() == manifest
+    restored = verify_media(rebound, source_run=local_run)
+    assert media._media_source_directories(restored) == tuple(options.values())
+    assert restored["files"] == verify_media(target, source_run=run)["files"]
 
 
 def test_gallery_export_refuses_changed_archive_and_preserves_destination(tmp_path, monkeypatch):

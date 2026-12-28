@@ -1715,6 +1715,57 @@ def test_reference_shape_space_v03_rejects_coordinated_score_tampering(
         verify_reference_shape_space_comparison(artifact)
 
 
+def test_moved_reference_pca_design_stays_bound_to_the_local_cohort(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = _completed_reference_run(tmp_path)
+    bundle = write_reference_pca_bundle(run)
+    design = create_reference_pca_deformation_design(run, pca_bundle=bundle, components=2)
+    moved = tmp_path / "Second copy" / run.name
+    shutil.copytree(run, moved)
+    local = moved / bundle.relative_to(run)
+    saved = moved / design.relative_to(run)
+    original = (saved / DESIGN_NAME).read_bytes()
+    wrong = local.with_name("another-cohort")
+    shutil.copytree(local, wrong)
+    with pytest.raises(ReferencePCADeformationError, match="different PCA cohort bundle"):
+        verify_reference_pca_deformation_design(
+            saved, source_run=moved, source_pca_bundle=wrong,
+        )
+    with pytest.raises(ReferencePCADeformationError, match="different PCA cohort bundle"):
+        verify_reference_pca_deformation_design(
+            saved, source_run=run, source_pca_bundle=local,
+        )
+    verify_reference_pca_deformation_design(
+        saved, source_run=moved, source_pca_bundle=local,
+    )
+    assert (saved / DESIGN_NAME).read_bytes() == original
+    # Do not use the still accessible first copy when running a saved design.
+    load = deformation_module.load_reference_momenta
+    opened = []
+
+    def observe(path):
+        opened.append(path)
+        return load(path)
+
+    def no_launch(config):
+        raise RuntimeError("test stops before native shooting")
+
+    monkeypatch.setattr(deformation_module, "load_reference_momenta", observe)
+    monkeypatch.setattr(deformation_module, "ensure_launcher_available", no_launch)
+    with pytest.raises(RuntimeError, match="before native shooting"):
+        execute_reference_pca_deformation_design(
+            saved, source_run=moved, source_pca_bundle=local,
+        )
+    assert opened and set(opened) == {moved}
+    # The corresponding local path alone never establishes bundle identity.
+    (local / deformation_module.REFERENCE_PCA_MANIFEST).write_bytes(b"{}")
+    with pytest.raises(ReferencePCADeformationError):
+        verify_reference_pca_deformation_design(
+            saved, source_run=moved, source_pca_bundle=local,
+        )
+
+
 def test_reference_pca_deformation_design_binds_exact_shooting_endpoints(
     tmp_path: Path,
 ) -> None:
@@ -1966,6 +2017,14 @@ def test_reference_pca_deformation_execution_publishes_verified_endpoints(
     )
     assert result_path == run / DEFAULT_RESULT_DIRECTORY
     result = verify_reference_pca_deformation_result(result_path, source_run=run)
+
+    if launcher_type == "native":
+        moved = tmp_path / "Moved project" / run.name
+        shutil.copytree(run, moved)
+        assert verify_reference_pca_deformation_result(
+            moved / DEFAULT_RESULT_DIRECTORY, source_run=moved,
+            source_pca_bundle=moved / bundle.relative_to(run),
+        ) == result
 
     assert result["status"] == "completed"
     assert result["execution"]["return_code"] == 0

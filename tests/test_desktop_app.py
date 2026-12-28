@@ -3867,7 +3867,9 @@ def test_reference_pca_deformation_worker_reuses_a_verified_design(
         lambda path, **kwargs: calls.append(("design", path)),
     )
 
-    def execute(path, destination):
+    def execute(path, destination, *, source_run, source_pca_bundle):
+        assert source_run == run
+        assert source_pca_bundle == worker.bundle_directory
         calls.append(("execute", (path, destination)))
         destination.mkdir()
         return destination

@@ -24,6 +24,14 @@ folder. DiffeoForge also looks under the selected pilot model. If several
 runs have the same name, use the displayed relative paths to tell them apart.
 Choose the exact run folder if you have moved a run out of that layout.
 
+When moving a completed desktop atlas, keep the full project together,
+including the run's `analysis` directory and the project's `visualizations`
+directory. Preserve the folder names inside the run. The desktop checks
+the selected PCA cohort and deformation files against their recorded
+hashes. When the path changes, it can reuse the saved media by creating
+one verified copy at the new location. Allow space for this copy on first
+open. The original media and the atlas remain unchanged.
+
 [Checkpoint continuation](ATLAS_MORPHOSPACE_STOP.md#continue-a-saved-atlas-in-stages)
 and [resuming an interruption](RESUME_AND_RECOVERY.md) create new runs.
 New fits use Deformetrica 4.3. The desktop can still display supported

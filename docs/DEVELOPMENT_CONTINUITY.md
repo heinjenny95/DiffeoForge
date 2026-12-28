@@ -16,6 +16,12 @@ Narrow windows wrap navigation actions and long paths. See the
 [resume semantics](RESUME_AND_RECOVERY.md). Keep the independent review,
 platform qualification and scientific validation separate.
 
+The final dev299 build also corrects the absolute-path failure seen when
+reopening a moved desktop atlas with PCA shape endpoints. The desktop
+supplies the local run and cohort for verification and execution of a
+saved design. The recorded path within the run and all source hashes must
+match. A separate verified media cache preserves the original files.
+
 ## dev298 — live previews through the shared model and atlas
 
 The shared check can show the approved individual fit beside the running

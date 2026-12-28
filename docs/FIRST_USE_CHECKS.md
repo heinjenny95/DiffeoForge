@@ -32,6 +32,15 @@ interrupts the successor again before its first local step.
 
 See the [preview timing checks](PILOT_LIVE_RESOLUTION.md) for GPU results.
 
+A separate desktop walkthrough ran the five synthetic subjects from
+input validation through alignment, direct atlas fitting and visual QC.
+For Results and Visualization, a copy of the previously reviewed teaching
+project was opened at a different path. The checks covered all five
+visualization tabs in both themes and verified the original 416 file
+hashes. Additional tests rejected a different PCA directory, a changed
+manifest and a different atlas. Cancelling during media preparation left
+the original cache intact.
+
 ## What was exercised on dev297
 
 The development check used the Windows Qt application in an isolated

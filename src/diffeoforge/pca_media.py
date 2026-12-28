@@ -55,7 +55,7 @@ def _check(record):
         raise ValueError("PCA media source or output differs from verified bytes")
 
 
-def verify_media(directory: Path, *, source_run: Path | None = None) -> dict:
+def _read_manifest(directory: Path) -> dict:
     manifest = directory / "media.json"
     if (directory / "media.sha256").read_text().strip() != sha256_file(manifest):
         raise ValueError("PCA media manifest differs")
@@ -63,9 +63,19 @@ def verify_media(directory: Path, *, source_run: Path | None = None) -> dict:
     if (data.get("version") not in {"2", "3", "4", MEDIA_VERSION}
             or data.get("status") != "complete"):
         raise ValueError("Unsupported or incomplete PCA media")
+    return data
+
+
+def verify_media(directory: Path, *, source_run: Path | None = None) -> dict:
+    data = _read_manifest(directory)
     if source_run is not None and Path(data["source_run"]).resolve() != source_run.resolve():
         raise ValueError("PCA media belongs to another result")
     run_root = Path(data["source_run"]).resolve()
+    _verify_records(directory, data, run_root)
+    return data
+
+
+def _verify_records(directory, data, run_root):
     for record in data["sources"]:
         try:
             Path(record["path"]).resolve().relative_to(run_root)
@@ -75,7 +85,7 @@ def verify_media(directory: Path, *, source_run: Path | None = None) -> dict:
     expected = set()
     for record in data["files"]:
         relative = Path(record["path"])
-        if relative.is_absolute() or ".." in relative.parts:
+        if relative.anchor or ".." in relative.parts:
             raise ValueError("Unsafe PCA media path")
         try:
             (directory / relative).resolve().relative_to(directory.resolve())
@@ -90,7 +100,6 @@ def verify_media(directory: Path, *, source_run: Path | None = None) -> dict:
     }
     if actual != expected:
         raise ValueError("PCA media inventory differs")
-    return data
 
 
 def _media_source_directories(metadata: dict) -> tuple[Path, Path]:
@@ -106,6 +115,60 @@ def _media_source_directories(metadata: dict) -> tuple[Path, Path]:
             raise ValueError(f"PCA media must bind exactly one {manifest}")
         directories.append(matches[0])
     return directories[0], directories[1]
+
+
+def _local_media(directory, run, bundle, endpoints, phase):
+    """Keep the original immutable cache when a project changes location."""
+    data = _read_manifest(directory)
+    old = Path(data["source_run"])
+    if old == run:
+        return directory
+    key = hashlib.sha256(str(run).encode()).hexdigest()[:20]
+    target = directory.with_name(f"{directory.name}-{key}")
+    if target.exists():
+        return target
+
+    # Never dereference a path on the previous machine or fall back to its
+    # copy. Check every declared source against this run before publication.
+    if not old.is_absolute() or data.get("version") != MEDIA_VERSION:
+        raise ValueError("PCA media belongs to another result")
+    data["source_run"] = str(run)
+    paths = set()
+    for record in data["sources"]:
+        relative = Path(record["path"]).relative_to(old)
+        if ".." in relative.parts or relative in paths:
+            raise ValueError("Invalid source in moved PCA media")
+        paths.add(relative)
+        record["path"] = str(run / relative)
+    required = {Path(p) for p in ("manifest.json", "result.json", "output-inventory.json")}
+    if not required <= paths:
+        raise ValueError("Moved PCA media is missing its atlas binding")
+    phase("Checking saved visualizations in the moved project")
+    _verify_records(directory, data, run)
+    if _media_source_directories(data) != (bundle, endpoints):
+        raise ValueError("Saved visualization uses a different PCA cohort or endpoint result")
+
+    # The viewer and oriented exports also read these paths from disk.
+    # Publish a local copy with updated references and identical media bytes.
+    stage = target.with_name(f".{target.name}.tmp-{uuid.uuid4().hex}")
+    stage.mkdir()
+    try:
+        for index, record in enumerate(data["files"]):
+            if index % 20 == 0:
+                phase("Copying verified visualizations for this project")
+            dest = stage / record["path"]
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(directory / record["path"], dest)
+        manifest = stage / "media.json"
+        manifest.write_text(json.dumps(data, indent=2, allow_nan=False), encoding="utf-8")
+        (stage / "media.sha256").write_text(sha256_file(manifest), encoding="ascii")
+        verify_media(stage, source_run=run)
+        phase("Saving verified visualizations for this project")
+        publish_directory_exclusive(stage, target)
+    finally:
+        if stage.exists() and stage.parent == target.parent:
+            shutil.rmtree(stage)
+    return target
 
 
 def prepare_reference_media(
@@ -145,6 +208,7 @@ def prepare_reference_media(
     ).hexdigest()
     target = project / "visualizations" / f"pca-{identity[:20]}-v{MEDIA_VERSION}"
     if target.exists():
+        target = _local_media(target, run, bundle_path, endpoint_root, phase)
         data = verify_media(target, source_run=run)
         if _media_source_directories(data) != (bundle_path, endpoint_root):
             raise ValueError("Saved visualization uses a different PCA cohort or endpoint result")

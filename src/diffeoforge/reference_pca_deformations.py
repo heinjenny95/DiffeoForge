@@ -456,12 +456,22 @@ def verify_reference_pca_deformation_design(
         if source_run is not None
         else Path(str(source["run_directory"])).expanduser().resolve()
     )
-    bundle_path = Path(str(source["pca_bundle"])).expanduser().resolve()
-    if (
-        source_pca_bundle is not None
-        and bundle_path != Path(source_pca_bundle).expanduser().resolve()
-    ):
-        raise ReferencePCADeformationError("Design uses a different PCA cohort bundle")
+    recorded = Path(str(source["pca_bundle"]))
+    if source_pca_bundle is None:
+        bundle_path = recorded.expanduser().resolve()
+    else:
+        bundle_path = Path(source_pca_bundle).expanduser().resolve()
+        if recorded != bundle_path:
+            # A whole project can move. Only translate the original run prefix
+            # for a caller-supplied local cohort. Never look up the old drive.
+            former = Path(str(source["run_directory"]))
+            if (
+                source_run is None or not former.is_absolute() or former == run
+                or not recorded.is_relative_to(former / "analysis")
+                or not bundle_path.is_relative_to(run / "analysis")
+                or recorded.relative_to(former) != bundle_path.relative_to(run)
+            ):
+                raise ReferencePCADeformationError("Design uses a different PCA cohort bundle")
     try:
         bundle = verify_reference_pca_bundle(bundle_path, source_run=run)
         inputs = load_reference_momenta(run)
@@ -606,6 +616,8 @@ def execute_reference_pca_deformation_design(
     design_directory: Path | str,
     destination: Path | str | None = None,
     *,
+    source_run: Path | str | None = None,
+    source_pca_bundle: Path | str | None = None,
     timeout_seconds: int = 7_200,
     created_at: str | None = None,
     process_runner=subprocess.run,
@@ -617,14 +629,18 @@ def execute_reference_pca_deformation_design(
     if timeout_seconds < 1:
         raise ValueError("timeout_seconds must be positive")
     design_root = Path(design_directory).expanduser().resolve()
-    design = verify_reference_pca_deformation_design(design_root)
+    design = verify_reference_pca_deformation_design(
+        design_root, source_run=source_run, source_pca_bundle=source_pca_bundle
+    )
     if design["design_version"] != "0.2":
         raise ReferencePCADeformationExecutionError(
             "Legacy Shooting designs remain readable; create a v0.2 design for execution"
         )
     source = design["source"]
     assert isinstance(source, Mapping)
-    run = Path(str(source["run_directory"])).expanduser().resolve()
+    run = Path(
+        source_run if source_run is not None else str(source["run_directory"])
+    ).expanduser().resolve()
     inputs = load_reference_momenta(run)
     config = inputs.run_report.manifest["effective_config"]
     ensure_launcher_available(config)
@@ -779,9 +795,13 @@ def execute_reference_pca_deformation_design(
             encoding="ascii",
             newline="\n",
         )
-        verify_reference_pca_deformation_result(temporary, source_run=run)
+        verify_reference_pca_deformation_result(
+            temporary, source_run=run, source_pca_bundle=source_pca_bundle
+        )
         publish_directory_exclusive(temporary, target)
-        verify_reference_pca_deformation_result(target, source_run=run)
+        verify_reference_pca_deformation_result(
+            target, source_run=run, source_pca_bundle=source_pca_bundle
+        )
         return target
     except Exception:
         if temporary.exists() and temporary.parent == target.parent:

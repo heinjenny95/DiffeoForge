@@ -1380,7 +1380,10 @@ class _ReferencePCADeformationWorker(QRunnable):
                 )
             if not result.exists():
                 self.signals.progress.emit("Generating native mean and ±2 SD shapes")
-                result = execute_reference_pca_deformation_design(design, result)
+                result = execute_reference_pca_deformation_design(
+                    design, result, source_run=self.run_directory,
+                    source_pca_bundle=self.bundle_directory,
+                )
             verify_reference_pca_deformation_result(
                 result,
                 source_run=self.run_directory,
