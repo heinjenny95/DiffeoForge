@@ -6,8 +6,12 @@ import multiprocessing
 import sys
 import time
 from contextlib import contextmanager
+from pathlib import Path
+from threading import BrokenBarrierError
+from unittest.mock import Mock
 
 import pytest
+import run_execution_backend as backend
 from test_runs import write_run_config
 
 import diffeoforge.runs as runs
@@ -20,38 +24,76 @@ _TIMEOUT = 90
 
 # The subprocess records every launch outside the evidence directory. Bind the
 # checkpoint and shutdown receipt to the exact token seen at process startup.
-_BACKEND = """
-import hashlib, json, os, sys, time
-from pathlib import Path
+_BACKEND = str(Path(backend.__file__).resolve())
 
-run = Path.cwd()
-token = Path("logs/backend-control-token").read_bytes()
-(run.parent / f"{run.name}-launch-{os.getpid()}").write_bytes(token)
-Path("output/deformetrica-state.p").write_bytes(b"checkpoint-" + token)
-print("running", flush=True)
 
-def await_file(path):
-    deadline = time.monotonic() + 90
-    while not path.exists():
-        if path.name != "release" and (run.parent / "release").exists():
-            sys.exit("test aborted")
-        if time.monotonic() >= deadline:
-            raise TimeoutError(path)
-        time.sleep(0.02)
+def test_cancel_waits_for_readable_windows_command(tmp_path, monkeypatch):
+    monkeypatch.setattr(backend, "_WINDOWS", True)
+    command = Mock()
+    command.read_bytes.side_effect = [
+        FileNotFoundError(), PermissionError(), PermissionError(),
+        b'{"operation": "cancel", "token": "current"}',
+    ]
+    backend.wait_for_cancel(command, b"current", tmp_path / "release")
+    assert command.read_bytes.call_count == 4
 
-stop = sys.argv[2] == "cancel"
-if stop:
-    command = Path("logs/backend-cancel.json")
-    await_file(command)
-    assert json.loads(command.read_bytes()) == {"operation": "cancel", "token": token.decode()}
-    print("stopping", flush=True)
-    await_file(run.parent / "release")
-Path("logs/backend-control.json").write_text(json.dumps({
-    "state": "stopped" if stop else "completed", "session_empty": True,
-    "token_sha256": hashlib.sha256(token).hexdigest(), "boot_id": "synthetic",
-    "identity": {"start_ticks": 1}, "command_received": stop,
-}))
-"""
+
+def test_cancel_does_not_hide_persistent_windows_denial(tmp_path, monkeypatch):
+    monkeypatch.setattr(backend, "_WINDOWS", True)
+    command = Mock()
+    command.read_bytes.side_effect = PermissionError("locked")
+    with pytest.raises(PermissionError, match="locked"):
+        backend.wait_for_cancel(command, b"current", tmp_path / "release")
+    assert 1 < command.read_bytes.call_count <= 11
+
+
+def test_cancel_stops_waiting_on_release(tmp_path, monkeypatch):
+    monkeypatch.setattr(backend, "_WINDOWS", True)
+    release = tmp_path / "release"
+
+    def locked():
+        release.touch()
+        raise PermissionError
+
+    command = Mock()
+    command.read_bytes.side_effect = locked
+    with pytest.raises(SystemExit, match="test aborted"):
+        backend.wait_for_cancel(command, b"current", release)
+    command.read_bytes.assert_called_once()
+
+
+def test_missing_cancel_command_keeps_publication_deadline(tmp_path, monkeypatch):
+    clock = Mock()
+    clock.monotonic.side_effect = [0, 0, 90]
+    monkeypatch.setattr(backend, "time", clock)
+    command = tmp_path / "backend-cancel.json"
+    with pytest.raises(TimeoutError, match="backend-cancel"):
+        backend.wait_for_cancel(command, b"current", tmp_path / "release")
+    clock.sleep.assert_called_once()
+
+
+@pytest.mark.parametrize("windows, error", [(False, PermissionError), (True, OSError)])
+def test_cancel_propagates_other_read_errors(tmp_path, monkeypatch, windows, error):
+    monkeypatch.setattr(backend, "_WINDOWS", windows)
+    command = Mock()
+    command.read_bytes.side_effect = error("unreadable")
+    with pytest.raises(error, match="unreadable"):
+        backend.wait_for_cancel(command, b"current", tmp_path / "release")
+    command.read_bytes.assert_called_once()
+
+
+@pytest.mark.parametrize("data", [
+    b'{"operation":',
+    b'{"operation": "cancel", "token": "stale"}',
+    b'{"operation": "resume", "token": "current"}',
+], ids=["truncated", "stale", "wrong-operation"])
+def test_cancel_never_retries_invalid_command(tmp_path, monkeypatch, data):
+    monkeypatch.setattr(backend, "_WINDOWS", True)
+    command = Mock()
+    command.read_bytes.side_effect = [PermissionError(), data]
+    with pytest.raises(ValueError):
+        backend.wait_for_cancel(command, b"current", tmp_path / "release")
+    assert command.read_bytes.call_count == 2
 
 
 def _synthetic_backend(monkeypatch, *, on_probe=None, mode="complete"):
@@ -60,7 +102,7 @@ def _synthetic_backend(monkeypatch, *, on_probe=None, mode="complete"):
             on_probe()
         # Leave preparation's original CPU command preview and checks intact.
         monkeypatch.setattr(runs, "build_command", lambda config, path: CommandSpec(
-            (sys.executable, "-c", _BACKEND, "engine/backend_control.py", mode), str(path), {}
+            (sys.executable, _BACKEND, "engine/backend_control.py", mode), str(path), {}
         ))
         return {"probe_status": "synthetic"}
 
@@ -195,18 +237,43 @@ def test_simultaneous_starts_launch_one_backend(tmp_path, monkeypatch, count):
 
 
 def _cancel(run, gate):
+    expected = ["running\n", "stopping\n"]
     lines = []
 
     def pause(line):
         lines.append(line)
+        # stderr shares the output stream. Drain a traceback without treating
+        # its lines as extra synchronization points.
+        if lines != expected[:len(lines)]:
+            return
         gate.wait()
         gate.wait()
 
-    with pytest.MonkeyPatch.context() as patch:
-        _synthetic_backend(patch, mode="cancel")
-        code = runs.execute_run(run, line_callback=pause, cancel_requested=lambda: bool(lines))
-        assert code == 130
-        assert lines == ["running\n", "stopping\n"]
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            _synthetic_backend(patch, mode="cancel")
+            code = runs.execute_run(run, line_callback=pause, cancel_requested=lambda: bool(lines))
+            assert code == 130
+            assert lines == expected
+    except BaseException:
+        gate.abort()
+        raise
+
+
+def test_cancel_traceback_does_not_advance_the_barrier(tmp_path, monkeypatch):
+    def failed_backend(run, line_callback, cancel_requested):
+        line_callback("running\n")
+        assert cancel_requested()
+        line_callback("Traceback (most recent call last):\n")
+        line_callback("PermissionError: locked\n")
+        raise runs.BackendShutdownUnverified("missing receipt")
+
+    monkeypatch.setattr(runs, "execute_run", failed_backend)
+    gate = Mock()
+    with pytest.raises(runs.BackendShutdownUnverified, match="missing receipt"):
+        _cancel(tmp_path, gate)
+    assert gate.wait.call_count == 2  # Arrival and release of the running phase only.
+    gate.abort.assert_called_once()
 
 
 def test_active_and_cancelling_run_exclude_recovery_but_allow_other_runs(tmp_path, monkeypatch):
@@ -231,6 +298,10 @@ def test_active_and_cancelling_run_exclude_recovery_but_allow_other_runs(tmp_pat
                     _assert_winner(other)
                 assert _evidence(run) == before
                 gate.wait()
+        except BrokenBarrierError:
+            log = run / "logs/process-output.log"
+            output = log.read_text(encoding="utf-8") if log.is_file() else "No process output"
+            pytest.fail(f"Cancellation synchronization failed. Backend output:\n{output}")
         finally:
             (run.parent / "release").touch()
     assert owner.exitcode == 0
