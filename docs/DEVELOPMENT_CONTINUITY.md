@@ -1,6 +1,6 @@
 # Development continuity
 
-## After dev293 — shared pilot checks
+## dev294 — shared pilot checks
 
 The pilot checks missing approvals on the active grid before increasing
 the control count. New density trials use one 50% step rounded up, up to
