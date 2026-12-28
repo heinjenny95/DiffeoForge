@@ -232,7 +232,10 @@ class Method3DDialog(QDialog):
                 path = Path(name)
                 if not path.suffix:
                     path = path.with_suffix(".jpg" if selected.startswith("JPEG") else ".png")
-                self.export_task.start(path, image=image, protected=(self.review.run_directory,))
+                self.export_task.start(
+                    path, image=image, protected=(self.review.run_directory,),
+                    replace_existing=bool(Path(name).suffix),
+                )
         except (OSError, ValueError) as error:
             QMessageBox.warning(self, "Export unavailable", str(error))
 
@@ -513,7 +516,10 @@ class MethodResultsPanel(QWidget):
                 if not path.suffix:
                     path = path.with_suffix(".jpg" if selected.startswith("JPEG") else ".png")
                 self._export_review = self.review
-                self.export_task.start(path, image=image, protected=(self.review.run_directory,))
+                self.export_task.start(
+                    path, image=image, protected=(self.review.run_directory,),
+                    replace_existing=bool(Path(name).suffix),
+                )
             except (OSError, ValueError) as error:
                 QMessageBox.warning(self, "Export failed", str(error))
 

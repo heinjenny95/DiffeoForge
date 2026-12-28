@@ -73,6 +73,11 @@ def test_individual_exports_decode_and_cannot_overwrite_source(tmp_path):
         path = export_media(tmp_path / f"view.{suffix}", image=image)
         assert QImage(str(path)).size() == image.size()
     protected = tmp_path / "result"
+    existing = tmp_path / "edited.png"
+    existing.write_bytes(b"edited")
+    with pytest.raises(ValueError, match="already exists"):
+        export_media(existing, image=image, replace_existing=False)
+    assert existing.read_bytes() == b"edited"
     protected.mkdir()
     with pytest.raises(ValueError, match="outside"):
         export_media(protected / "overwrite.png", image=image, protected=(protected,))

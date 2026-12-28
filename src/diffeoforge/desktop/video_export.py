@@ -1,13 +1,13 @@
 """Verified side-by-side MP4 export on a shared frame clock."""
 
-import os
 import uuid
 from pathlib import Path
 
+from diffeoforge.desktop.export_destination import publish_export
 from diffeoforge.mesh import sha256_file
 
 
-def export_video_comparison(target, entries, *, protected=()):
+def export_video_comparison(target, entries, *, protected=(), replace_existing=True):
     import imageio.v2 as imageio
     import numpy as np
     from PIL import Image, ImageDraw
@@ -66,7 +66,7 @@ def export_video_comparison(target, entries, *, protected=()):
         with imageio.get_reader(stage) as reader:
             if reader.count_frames() != counts[0]:
                 raise ValueError("Combined video frame count differs")
-        os.replace(stage, target)
+        publish_export(stage, target, replace_existing=replace_existing)
         return target
     finally:
         for reader in readers:

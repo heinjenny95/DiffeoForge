@@ -18,6 +18,7 @@ from threading import Event
 from diffeoforge.atomic_io import write_text_safely
 from diffeoforge.desktop.completed_results import CompletedResultRun
 from diffeoforge.desktop.recent_projects import default_store_path
+from diffeoforge.desktop.run_layout import DESKTOP_ATLAS_PREFIXES
 
 MAX_DIRECTORIES = 6000
 MAX_DEPTH = 14
@@ -141,7 +142,8 @@ def _entry(directory: Path) -> ResultLibraryEntry | None:
         subjects=count,
         completed_at=stamp,
         timestamp=timestamp,
-        pilot=(
+        # An atlas in a project named e.g. "Pilot study" is still a full run.
+        pilot=not (reference and directory.name.startswith(DESKTOP_ATLAS_PREFIXES)) and (
             any(
                 word in f" {name.lower()} " for word in (" calibration ", " diagnostic ", " pilot ")
             )

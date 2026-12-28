@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import sys
 from collections.abc import Sequence
@@ -1465,6 +1466,15 @@ def _execution_outcome(run_directory: Path, return_code: int) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    if argv is None:
+        # Windows pipes can default to a code page that cannot represent a valid
+        # project path. Keep terminals and streams supplied by embedders untouched.
+        for stream, original in ((sys.stdout, sys.__stdout__), (sys.stderr, sys.__stderr__)):
+            if stream is not original or not isinstance(stream, io.TextIOWrapper):
+                continue
+            if not stream.isatty() and stream.encoding != "utf-8":
+                stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+
     args = build_parser().parse_args(argv)
 
     if args.command in {"mesh-resolution-study-create", "mesh-resolution-study-assess"}:

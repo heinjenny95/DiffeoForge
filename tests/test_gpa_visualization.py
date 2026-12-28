@@ -138,9 +138,16 @@ def test_gpa_review_dialog_can_inspect_and_complete_exact_visual(
     )
     visual = build_gpa_alignment_visual(preview)
     dialog = GpaAlignmentReviewDialog(preview, visual)
+    dialog.resize(1000, 720)
     dialog.show()
     application.processEvents()
 
+    assert dialog.sampling_label.wordWrap()
+    assert dialog.sampling_label.geometry().top() > dialog.cohort_overlay_check.geometry().bottom()
+    assert dialog.sampling_label.geometry().right() < dialog.width()
+    assert dialog.sampling_label.height() >= dialog.sampling_label.heightForWidth(
+        dialog.sampling_label.width()
+    )
     assert dialog.mesh_combo.count() == len(visual.meshes)
     assert dialog.canvas.show_cohort is True
     assert dialog.canvas.show_selected_surface is False

@@ -205,6 +205,9 @@ def test_named_gallery_export_keeps_scores_images_and_sealed_cache(qapp, tmp_pat
         assert not any(n.endswith((".vtk", ".npz", ".log")) for n in names)
     assert {p: sha256_file(p) for p in before} == before
     old = target.read_bytes()
+    with pytest.raises(ValueError, match="already exists"):
+        export_oriented_gallery(target, replace_existing=False, **kwargs)
+    assert target.read_bytes() == old
     source.write_bytes(b"changed")
     with pytest.raises(ValueError, match="changed"):
         export_oriented_gallery(target, **kwargs)

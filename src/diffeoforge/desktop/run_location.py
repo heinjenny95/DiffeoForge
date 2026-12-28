@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
+from diffeoforge.desktop.run_layout import run_candidates
 from diffeoforge.runs import RESUMABLE_STATES
 
 _REFERENCE_BACKEND = "deformetrica_reference"
@@ -206,7 +207,7 @@ def _run_children(root: Path) -> tuple[Path, ...]:
 
 
 def describe_run_location(directory: Path | str) -> RunLocationDescription:
-    """Classify the selected folder, its direct run roots, and its close surroundings."""
+    """Classify the selection, its project runs, and its close surroundings."""
 
     selected = Path(directory).expanduser()
     try:
@@ -216,12 +217,15 @@ def describe_run_location(directory: Path | str) -> RunLocationDescription:
     if not selected.is_dir():
         return RunLocationDescription(selected, (), (), None)
 
-    candidates = [selected]
-    for root in (selected / "runs", selected / "diffeoforge-project" / "runs"):
-        candidates.extend(_run_children(root))
+    candidates: list[Path] = []
+    try:
+        candidates.extend(run_candidates(selected))
+    except OSError:
+        # Diagnose what could be inspected. Discovery reports the actual I/O error.
+        pass
     findings = tuple(
         finding
-        for finding in (_classify(candidate) for candidate in dict.fromkeys(candidates))
+        for finding in (_classify(candidate) for candidate in candidates)
         if finding is not None
     )
 
@@ -252,6 +256,13 @@ def describe_run_location(directory: Path | str) -> RunLocationDescription:
     return RunLocationDescription(selected, findings, tuple(nearby), enclosing_run)
 
 
+def run_label(path: Path, selected: Path) -> str:
+    """Distinguish identical run IDs under different selected pilot models."""
+    if path == selected:
+        return path.name
+    return str(path.relative_to(selected)) if path.is_relative_to(selected) else str(path)
+
+
 def explain_missing_run(
     purpose: RunLookupPurpose,
     description: RunLocationDescription,
@@ -263,15 +274,15 @@ def explain_missing_run(
         f"“{_ACTION_LABELS[purpose]}” found nothing it can use in:",
         str(description.selected),
         "",
-        f"It looks for {_EXPECTED[purpose]}. You may select either the run folder "
-        "itself or the project folder that directly contains its “runs” folder.",
+        f"It looks for {_EXPECTED[purpose]}. Select the original project folder "
+        "or the individual run folder.",
     ]
     rejected_paths = {path for path, _reason in rejected}
     if rejected:
         lines += ["", "A matching run was found but failed full verification:"]
         summaries = {finding.run_directory: finding.summary for finding in description.findings}
         for path, reason in rejected[:_MAX_LISTED]:
-            lines.append(f"• {path.name}: {reason}")
+            lines.append(f"• {run_label(path, description.selected)}: {reason}")
             if path in summaries:
                 lines.append(f"  Its own records describe {summaries[path].rstrip('.')}.")
     others = [
@@ -287,7 +298,8 @@ def explain_missing_run(
                 else ""
             )
             summary = finding.summary.rstrip(".") + "."
-            lines.append(f"• {finding.run_directory.name}: {summary}{advice}")
+            label = run_label(finding.run_directory, description.selected)
+            lines.append(f"• {label}: {summary}{advice}")
         if len(others) > _MAX_LISTED:
             lines.append(f"• … and {len(others) - _MAX_LISTED} more run folder(s).")
     elif not rejected:

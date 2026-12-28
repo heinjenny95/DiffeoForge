@@ -842,6 +842,14 @@ def test_desktop_window_separates_data_parameters_review_run_and_results(
     window._input_preflight_signature = signature
     window._sync_ready_state()
     assert window.continue_parameter_button.isEnabled() is True
+    assert window.continue_parameter_button.text() == "Check alignment"
+    window.continue_parameter_button.click()
+    assert window.page_stack.currentIndex() == 0
+    assert not window.rail_steps[1].isEnabled()
+    assert not window.already_gpa_check.isChecked()
+    window.already_gpa_check.setChecked(True)
+    application.processEvents()
+    assert window.continue_parameter_button.text() == "Continue to parameter setting"
     window.continue_parameter_button.click()
     assert window.page_stack.currentIndex() == 1
     assert window.rail_steps[1].objectName() == "stepActive"
@@ -1148,6 +1156,50 @@ def test_desktop_txt_import_preserves_existing_csv_when_replacement_is_declined(
     application.processEvents()
 
 
+@pytest.mark.parametrize("stage", ["create", "review", "readiness"])
+@pytest.mark.parametrize("succeeded", [True, False])
+def test_setup_close_waits_for_current_worker_without_opening_pilot(
+    tmp_path, monkeypatch, stage, succeeded
+):
+    pytest.importorskip("PySide6")
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setenv("DIFFEOFORGE_STATE_HOME", str(tmp_path / "state"))
+    from PySide6.QtWidgets import QApplication
+
+    from diffeoforge.desktop import widgets
+
+    app = QApplication.instance() or QApplication(["closing-setup"])
+    window = widgets.DiffeoForgeWindow()
+    window.show()
+    app.processEvents()
+    worker_type, success, failure = {
+        "create": (widgets._ProjectWorker, window._project_succeeded, window._project_failed),
+        "review": (widgets._ReviewWorker, window._review_worker_succeeded, window._review_failed),
+        "readiness": (
+            widgets._ReferenceReadinessWorker,
+            window._reference_readiness_succeeded,
+            window._reference_readiness_failed,
+        ),
+    }[stage]
+    worker = worker_type(None)
+    window._worker = worker
+    window._guided_reference_calibration_requested = True
+    worker.signals.succeeded.connect(success)
+    worker.signals.failed.connect(failure)
+    assert not window.close()
+    assert window.isVisible()
+    assert not window._guided_reference_calibration_requested
+    assert "Closing" in window.status_label.text()
+    if succeeded:
+        worker.signals.succeeded.emit(None)
+    else:
+        worker.signals.failed.emit("failed")
+    app.processEvents()
+    assert window._worker is None
+    assert not window.isVisible()
+    assert window._reference_calibration_dialog is None
+
+
 def test_desktop_requires_exact_procrustes_preview_approval_and_rejects_drift(
     monkeypatch,
     tmp_path,
@@ -1203,6 +1255,7 @@ def test_desktop_requires_exact_procrustes_preview_approval_and_rejects_drift(
     window.mesh_edit.setText(str(mesh_directory))
     window.project_edit.setText(str(project_directory))
     window.units_combo.setCurrentIndex(window.units_combo.findData("unitless"))
+    window.landmark_count_spin.setValue(8)
     window.landmarks_edit.setText(str(landmarks))
     application.processEvents()
 
@@ -1215,7 +1268,9 @@ def test_desktop_requires_exact_procrustes_preview_approval_and_rejects_drift(
     assert len(queued) == 1
     queued.pop().run()
     application.processEvents()
-    window.preview_procrustes_button.click()
+    assert window.landmark_count_spin.value() == 3
+    assert window.continue_parameter_button.text() == "Preview alignment"
+    window.continue_parameter_button.click()
     assert len(queued) == 1
     assert isinstance(queued[0], _ProcrustesPreviewWorker)
     assert window.create_button.isEnabled() is False
@@ -1243,7 +1298,8 @@ def test_desktop_requires_exact_procrustes_preview_approval_and_rejects_drift(
     preview_report.resize(360, preview_report.height())
     application.processEvents()
     assert preview_report.verticalScrollBar().maximum() == 0
-    window.review_procrustes_visual_button.click()
+    assert window.continue_parameter_button.text() == "Open visual GPA review"
+    window.continue_parameter_button.click()
     assert len(queued) == 2
     assert isinstance(queued[1], _ProcrustesVisualWorker)
     queued[1].run()
@@ -1253,9 +1309,15 @@ def test_desktop_requires_exact_procrustes_preview_approval_and_rejects_drift(
     assert window.approve_procrustes_check.isEnabled() is True
     assert "Visual review complete" in preview_report.text()
     assert window.create_button.text() == "Approve reviewed alignment first"
+    assert window.continue_parameter_button.text() == "Show alignment approval"
+    window.continue_parameter_button.click()
+    assert not window.approve_procrustes_check.isChecked()
+    assert not window.rail_steps[1].isEnabled()
     window.approve_procrustes_check.setChecked(True)
     application.processEvents()
 
+    assert window.continue_parameter_button.text() == "Continue to parameter setting"
+    assert window.rail_steps[1].isEnabled()
     approved = window._request().approved_procrustes_fingerprint
     assert approved == window._procrustes_preview.fingerprint
     assert window.create_button.isEnabled() is True
@@ -1270,6 +1332,7 @@ def test_desktop_requires_exact_procrustes_preview_approval_and_rejects_drift(
     assert window._reference_recommendation is not None
     assert window.reference_parameter_profile_combo.currentData() == "data_assisted"
     assert "Analyzed 6 aligned meshes" in window.reference_guidance_status_label.text()
+    assert "Analyze the aligned meshes before" not in window.status_label.text()
     assert "not inferable from geometry" in window.reference_guidance_status_label.text()
     assert "Attachment KW" in window.reference_effective_widths_label.text()
     assert "PAMS-style surface scaling" in (window.reference_effective_widths_label.text())
@@ -1321,7 +1384,7 @@ def test_desktop_requires_exact_procrustes_preview_approval_and_rejects_drift(
     )
     assert window.reference_effective_widths_label.text() != original_effective_text
     assert window.create_button.isEnabled() is True
-    assert window.create_button.text() == "Validate data & create project"
+    assert window.create_button.text() == "Validate data and create project"
 
     rows = landmarks.read_text(encoding="utf-8").splitlines()
     changed = rows[-1].split(",")
@@ -1500,6 +1563,10 @@ def test_desktop_continues_existing_reference_project_instead_of_restarting_gpa(
     assert window.new_project_instead_button.isHidden() is False
     assert window.new_project_instead_button.isEnabled() is True
     window.new_project_instead_button.click()
+    assert window.page_stack.currentIndex() == 0
+    assert not window.already_gpa_check.isChecked()
+    window.already_gpa_check.setChecked(True)
+    window.new_project_instead_button.click()
     application.processEvents()
     assert window.page_stack.currentIndex() == 1
     assert loaded == []
@@ -1565,9 +1632,11 @@ def test_desktop_continues_existing_reference_project_instead_of_restarting_gpa(
     application.processEvents()
 
 
+@pytest.mark.parametrize("method", ["current", "varifold"])
 def test_desktop_can_use_current_reference_parameters_without_pilot(
     monkeypatch,
     tmp_path,
+    method,
 ) -> None:
     pytest.importorskip("PySide6")
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
@@ -1604,18 +1673,33 @@ def test_desktop_can_use_current_reference_parameters_without_pilot(
     assert window.reference_parameter_profile_combo.currentData() == "data_assisted"
     assert window.skip_reference_pilot_button.isHidden() is False
     assert window.skip_reference_pilot_button.isEnabled() is True
-    assert window.skip_reference_pilot_button.text() == ("Use current parameters & skip pilot")
+    assert window.skip_reference_pilot_button.text() == "Skip pilot with current settings"
 
-    create_calls: list[dict[str, bool]] = []
-    monkeypatch.setattr(
-        window,
-        "_create_project",
-        lambda **kwargs: create_calls.append(kwargs),
-    )
+    from PySide6.QtWidgets import QInputDialog
+
+    combo = window.reference_attachment_type_combo
+    assert combo.currentData() == "auto"
+    monkeypatch.setattr(QInputDialog, "getItem", lambda *_: ("", False))
+    window.skip_reference_pilot_button.click()
+    assert combo.currentData() == "auto"
+    assert window.reference_parameter_profile_combo.currentData() == "data_assisted"
+    assert window._worker is None
+    assert len(queued) == 1
+    assert not (tmp_path / "project" / "atlas.yaml").exists()
+
+    def choose(_parent, _title, _label, choices, _initial, editable):
+        assert not editable and len(choices) == 2
+        picked = combo.itemText(combo.findData(method))
+        assert picked in choices
+        return picked, True
+
+    monkeypatch.setattr(QInputDialog, "getItem", choose)
     window.skip_reference_pilot_button.click()
     application.processEvents()
 
-    assert create_calls == [{"overwrite_existing_configuration_confirmed": False}]
+    assert len(queued) == 2
+    assert queued[1].request.reference_attachment_type == method
+    assert not queued[1].request.overwrite_existing_configuration
     assert window.reference_parameter_profile_combo.currentData() == "advanced"
     assert window.skip_reference_pilot_button.isHidden() is True
     assert widths_before == (
@@ -1628,6 +1712,10 @@ def test_desktop_can_use_current_reference_parameters_without_pilot(
     assert request.reference_parameter_profile == "advanced"
     assert request.reference_parameter_recommendation is None
     assert "pilot calibration will be skipped" in (window.reference_parameter_section_label.text())
+    queued[1].run()
+    application.processEvents()
+    assert window._result is not None, window.status_label.text()
+    assert window._result.config_path.is_file()
     window.close()
     application.processEvents()
 
@@ -2387,6 +2475,13 @@ def test_desktop_reference_setup_check_starts_automatically_and_unlocks_executio
     assert "sha256:abc" in detail
     assert "nothing installed" in detail
     assert "is ready" in window.reference_readiness_status_label.text()
+    assert window.status_label.text() == "Parameter review ready."
+    assert window._atlas_start_method_text() == "Direct start"
+    from dataclasses import replace
+
+    window._review = replace(review, cold_individual_atlas=True)
+    assert window._atlas_start_method_text() == "Start from individual fits"
+    window._review = review
     assert window.refresh_reference_readiness_button.isEnabled() is True
     assert window.show_run_button.isEnabled() is True
     assert "supervised Deformetrica execution" in window.show_run_button.text()
@@ -3887,6 +3982,56 @@ def test_desktop_can_bind_interrupted_run_to_immutable_resume_successor(
     assert str(request.destination) in window.run_summary_label.text().replace("\u200b", "")
     window.close()
     application.processEvents()
+
+
+@pytest.mark.parametrize("crashed", [False, True])
+def test_recovery_chooser_distinguishes_matching_ids_across_pilots(
+    monkeypatch, tmp_path, crashed
+) -> None:
+    pytest.importorskip("PySide6")
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox
+
+    from diffeoforge.desktop import widgets
+
+    app = QApplication.instance() or QApplication(["desktop-run-choice"])
+    window = widgets.DiffeoForgeWindow()
+    pool = _InlineRunLookupPool()
+    window._thread_pool = pool  # type: ignore[assignment]
+    chosen = []
+    runs = tuple(
+        SimpleNamespace(
+            run_directory=tmp_path / f"calibration/guided-pilot-{name}/selected/runs/desktop-ref-1",
+            terminal_status="interrupted",
+            retained_terminal_status=None,
+            checkpoint_bytes=100,
+            started_at="2026-01-01T10:00:00Z",
+        )
+        for name in ("first", "second")
+    )
+    labels = []
+
+    def select_second(_window, _title, _question, items, *_args):
+        labels.extend(items)
+        return items[1], True
+
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(tmp_path))
+    monkeypatch.setattr(QInputDialog, "getItem", select_second)
+    monkeypatch.setattr(window, "_prepare_reference_resume", chosen.append)
+    monkeypatch.setattr(QMessageBox, "warning", _answer_yes_and_record([]))
+    method = "inspect_abandoned_reference_runs" if crashed else "inspect_resumable_reference_runs"
+    monkeypatch.setattr(widgets, method, lambda _path: SimpleNamespace(runs=runs))
+    button = (
+        window.recover_abandoned_run_button if crashed else window.resume_interrupted_run_button
+    )
+    button.click()
+    app.processEvents()
+    if crashed:
+        chosen.append(pool.queued[0].abandoned)
+        window._worker = None
+    window.close()
+    assert "guided-pilot-first" in labels[0] and "guided-pilot-second" in labels[1]
+    assert chosen == [runs[1]]
 
 
 def test_desktop_requires_explicit_confirmation_before_crash_recovery(

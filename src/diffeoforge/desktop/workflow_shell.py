@@ -92,7 +92,7 @@ _FIELDS = (
     ),
     (
         ("Engine", "engine_label"),
-        ("Start method", "pilot_atlas_start_combo"),
+        ("Start method", "_atlas_start_method_text"),
         ("Stop criterion", "atlas_stop_combo"),
     ),
 )
@@ -198,7 +198,10 @@ class WorkflowDetails(QFrame):
         layout.addSpacing(9)
 
         def refresh():
-            text = source.currentText() if isinstance(source, QComboBox) else source.text()
+            if callable(source):
+                text = source()
+            else:
+                text = source.currentText() if isinstance(source, QComboBox) else source.text()
             text = text.strip()
             visible = bool(text)
             caption.setVisible(visible)

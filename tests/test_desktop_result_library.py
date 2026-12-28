@@ -67,6 +67,27 @@ def test_finds_full_atlas_under_selected_calibration_and_multiple_versions(tmp_p
     assert _snapshot(tmp_path) == before
 
 
+@pytest.mark.parametrize("run_id", ["desktop-ref-abc", "export-only-abc"])
+def test_completed_desktop_atlas_is_visible_even_if_project_name_mentions_pilot(
+    application, tmp_path, run_id
+):
+    from diffeoforge.desktop.result_library_dialog import ResultLibraryDialog
+
+    root = tmp_path / "calibration/guided-pilot-a"
+    atlas = _run(root / "selected/runs" / run_id, name="Pilot study")
+    _run(root / "runs/pilot-attempt-01", name="Pilot study")
+    dialog = ResultLibraryDialog(tmp_path)
+    dialog.show()
+    try:
+        _wait(application, lambda: dialog._worker is None and dialog.status.text() != "")
+        assert not dialog.show_pilots.isChecked()
+        assert dialog.table.rowCount() == 1
+        dialog._open()
+        assert dialog.selected_result.run_directory == atlas
+    finally:
+        dialog.reject()
+
+
 def test_does_not_walk_geometry_output_or_completed_run_children(tmp_path):
     good = _run(tmp_path / "runs/done")
     _run(tmp_path / "output/nested/false-copy")
@@ -120,17 +141,20 @@ def test_does_not_follow_symbolic_root_or_child(tmp_path):
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows junction guard")
 def test_does_not_follow_windows_junction(tmp_path):
+    from diffeoforge.desktop.completed_results import discover_completed_results
+
     outside = tmp_path / "outside"
-    _run(outside / "done")
+    _run(outside / "runs/desktop-ref-abc")
     chosen = tmp_path / "chosen"
-    chosen.mkdir()
-    link = chosen / "junction"
+    link = chosen / "calibration/guided-pilot-a/selected"
+    link.parent.mkdir(parents=True)
     created = subprocess.run(
         ["cmd.exe", "/c", "mklink", "/J", str(link), str(outside)],
         capture_output=True,
     )
     assert created.returncode == 0
     assert not scan_result_library((chosen, link)).entries
+    assert not discover_completed_results(chosen)
 
 
 def test_preferences_are_separate_recoverable_and_names_do_not_rename_runs(tmp_path):
@@ -250,9 +274,14 @@ def test_add_folder_is_remembered_and_cancel_never_opens_result(application, tmp
 
     root = tmp_path / "new-project"
     _run(root / "version/selected/runs/done")
-    dialog = ResultLibraryDialog()
+    copies = root / "Results/Teaching example"
+    copies.mkdir(parents=True)
+    (copies / "Sources.txt").write_text("Original run: done")
+    dialog = ResultLibraryDialog(copies)
     dialog.show()
     _wait(application, lambda: dialog._worker is None and dialog.status.text() != "")
+    assert "original project folder" in dialog.status.text()
+    assert not dialog.open_button.isEnabled()
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **k: str(root))
     dialog._add_folder()
     _wait(application, lambda: dialog.table.rowCount() == 1 and dialog._worker is None)

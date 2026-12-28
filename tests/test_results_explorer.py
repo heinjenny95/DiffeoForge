@@ -51,6 +51,44 @@ def test_saved_axes_specimen_selection_and_review_reset(tmp_path, monkeypatch):
     app.processEvents()
 
 
+def test_score_export_adds_csv_without_overwriting_an_implicit_destination(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication, QFileDialog
+
+    from diffeoforge.desktop import results_explorer as module
+
+    app = QApplication.instance() or QApplication([])
+    run = tmp_path / "run"
+    run.mkdir()
+    scores = run / "scores.csv"
+    data = b"subject_label,PC1\nsample,-1\n"
+    scores.write_bytes(data)
+    artifact = SimpleNamespace(
+        path=scores, bytes=len(data), sha256=hashlib.sha256(data).hexdigest()
+    )
+    view = module.ResultsExplorer()
+    view.review = SimpleNamespace(
+        run_directory=run, artifacts=[artifact], artifact=lambda _key: artifact
+    )
+    view.export.setEnabled(True)
+    monkeypatch.setattr(module, "verify_result_artifact", lambda *_args: scores)
+    destination = tmp_path / "My scores"
+    monkeypatch.setattr(
+        QFileDialog, "getSaveFileName", lambda *_args: (str(destination), "CSV (*.csv)")
+    )
+    try:
+        view.export.click()
+        target = destination.with_suffix(".csv")
+        assert target.read_bytes() == data and not destination.exists()
+        target.write_bytes(b"edited")
+        view.export.click()
+        assert "already exists" in view.status.text()
+        assert target.read_bytes() == b"edited"
+        assert not list(tmp_path.glob(".*.tmp"))
+    finally:
+        view.close()
+        app.processEvents()
+
+
 def test_single_axis_and_inconsistent_score_table(tmp_path, monkeypatch):
     from PySide6.QtWidgets import QApplication
 

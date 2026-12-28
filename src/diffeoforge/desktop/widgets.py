@@ -175,6 +175,7 @@ from diffeoforge.desktop.run_location import (
     RunLookupPurpose,
     describe_run_location,
     explain_missing_run,
+    run_label,
 )
 from diffeoforge.desktop.setup_checkpoint import (
     RestoredSetup,
@@ -2263,6 +2264,11 @@ class DiffeoForgeWindow(QMainWindow):
         footer_outer.addWidget(
             self.review_saved_reference_pilot_button, 0, Qt.AlignmentFlag.AlignRight
         )
+        # The guidance and next action already track the current analysis. Reserve a
+        # full row for operation messages so long errors never squeeze between actions.
+        self.status_label = QLabel()
+        self.status_label.setWordWrap(True)
+        footer_outer.addWidget(self.status_label)
         footer_layout = QHBoxLayout()
         footer_outer.addLayout(footer_layout)
         footer_layout.setSpacing(12)
@@ -2270,11 +2276,8 @@ class DiffeoForgeWindow(QMainWindow):
         back.setObjectName("secondary")
         back.clicked.connect(self._show_setup_page)
         footer_layout.addWidget(back)
-        self.status_label = QLabel("Analyze the aligned meshes before creating the project.")
-        self.status_label.setObjectName("status")
-        self.status_label.setWordWrap(True)
-        footer_layout.addWidget(self.status_label, 1)
-        self.skip_reference_pilot_button = QPushButton("Use current parameters & skip pilot")
+        footer_layout.addStretch(1)
+        self.skip_reference_pilot_button = QPushButton("Skip pilot with current settings")
         self.skip_reference_pilot_button.setObjectName("secondary")
         self.skip_reference_pilot_button.setToolTip(
             "Create the project with the parameter values currently shown, record them "
@@ -2298,7 +2301,7 @@ class DiffeoForgeWindow(QMainWindow):
         )
         self.new_parameter_workflow_button.hide()
         footer_layout.addWidget(self.new_parameter_workflow_button)
-        self.create_button = QPushButton("Validate data & create project")
+        self.create_button = QPushButton("Validate data and create project")
         self.create_button.setObjectName("primary")
         self.create_button.clicked.connect(self._setup_primary_action)
         footer_layout.addWidget(self.create_button)
@@ -5038,6 +5041,8 @@ class DiffeoForgeWindow(QMainWindow):
         self._input_preflight = report
         self._input_preflight_signature = completed_signature
         self._input_preflight_failed_signature = None
+        if report.landmark_count is not None and not report.blockers:
+            self.landmark_count_spin.setValue(report.landmark_count)
         if (
             self._procrustes_preview is not None
             and report.landmark_sha256 != self._procrustes_preview.landmark_sha256
@@ -7425,6 +7430,43 @@ class DiffeoForgeWindow(QMainWindow):
         dialog = MeshResolutionDialog(self)
         dialog.exec()
 
+    def _pending_alignment_action(self) -> tuple[str, str, QWidget] | None:
+        """Guide new projects to the next alignment decision without granting approval."""
+        if not (self.landmarks_edit.text().strip() and self.procrustes_apply_check.isChecked()):
+            if self.already_gpa_check.isChecked():
+                return None
+            return (
+                "Check alignment",
+                "Supply landmarks or confirm that the meshes are already aligned.",
+                self.already_gpa_check,
+            )
+        if self._approved_procrustes_fingerprint() is not None:
+            return None
+        preview = self._procrustes_preview
+        if preview is None or not self._preview_matches_current_procrustes_inputs():
+            return (
+                "Preview alignment",
+                "Preview the landmark alignment before setting parameters.",
+                self.preview_procrustes_button,
+            )
+        if not preview.alignment.converged:
+            return (
+                "Check alignment settings",
+                "Alignment did not converge. Check the landmarks and settings.",
+                self.preview_procrustes_button,
+            )
+        if self._procrustes_visual_reviewed_fingerprint != preview.fingerprint:
+            return (
+                "Open visual GPA review",
+                "Inspect the aligned meshes before approving them.",
+                self.review_procrustes_visual_button,
+            )
+        return (
+            "Show alignment approval",
+            "Confirm the reviewed alignment if the meshes are aligned correctly.",
+            self.approve_procrustes_check,
+        )
+
     def _step_is_unlocked(self, step: int) -> bool:
         if step in (5, 6) and isinstance(self._worker, _ReferencePCADeformationWorker):
             return self._registration_results_released()
@@ -7434,7 +7476,7 @@ class DiffeoForgeWindow(QMainWindow):
             return True
         if step == 1:
             return bool(
-                self._data_inputs_ready()
+                (self._data_inputs_ready() and self._pending_alignment_action() is None)
                 or self._result is not None
                 or self._review is not None
                 or self._run_result is not None
@@ -7463,7 +7505,7 @@ class DiffeoForgeWindow(QMainWindow):
 
     def _sync_navigation_state(self) -> None:
         locked_reasons = (
-            "Select the required data and coordinate unit in Step 1 first.",
+            "Check the meshes and confirm alignment in Data & engine first.",
             "Create and verify the parameterized project in Step 2 first.",
             "Complete parameter review in Step 3 before atlas computation.",
             "Complete and verify an atlas run before visual quality review.",
@@ -7852,7 +7894,7 @@ class DiffeoForgeWindow(QMainWindow):
                     )
                 )
             else:
-                self.create_button.setText("Validate data & create project")
+                self.create_button.setText("Validate data and create project")
                 self.create_button.setEnabled(form_ready and self._worker is None)
 
     def _sync_run_primary_action(self) -> None:
@@ -7950,18 +7992,29 @@ class DiffeoForgeWindow(QMainWindow):
             if validation_running
             else ("Meshes checked" if validation_current else "Run deep mesh validation")
         )
+        can_recheck = validation_current or (
+            current_preflight_signature is not None
+            and self._input_preflight_failed_signature == current_preflight_signature
+        )
+        self.revalidate_meshes_button.setVisible(can_recheck)
         self.revalidate_meshes_button.setEnabled(
-            bool(self.mesh_edit.text().strip()) and not validation_running and self._worker is None)
+            can_recheck and not validation_running and self._worker is None
+        )
         self.load_last_project_button.setEnabled(
             bool(self._recent_projects) and self._worker is None and not validation_running
         )
         self.recent_projects_button.setEnabled(self._worker is None and not validation_running)
         existing_config = self._existing_configuration_path_from_form()
         resumable_reference_project = existing_config is not None and existing_config.is_file()
+        pending_alignment = (
+            self._pending_alignment_action()
+            if data_ready and not resumable_reference_project
+            else None
+        )
         self.continue_parameter_button.setText(
             "Resume existing project"
             if resumable_reference_project
-            else "Continue to parameter setting"
+            else pending_alignment[0] if pending_alignment else "Continue to parameter setting"
         )
         self.continue_parameter_button.setEnabled(
             (data_ready or resumable_reference_project)
@@ -8028,6 +8081,9 @@ class DiffeoForgeWindow(QMainWindow):
                 "Data preflight has advisory workload or size-policy findings. Review them; "
                 "continuing is allowed."
             )
+        elif pending_alignment:
+            self.data_status_label.setObjectName("status")
+            self.data_status_label.setText(pending_alignment[1])
         elif data_ready:
             self.data_status_label.setObjectName("statusSuccess")
             self.data_status_label.setText(
@@ -8152,7 +8208,7 @@ class DiffeoForgeWindow(QMainWindow):
         initial = self.project_edit.text().strip() or self.mesh_edit.text().strip()
         selected = QFileDialog.getExistingDirectory(
             self,
-            "Select an interrupted run folder, or the folder that contains its runs folder",
+            "Select the original project folder or an interrupted run folder",
             initial,
         )
         if not selected:
@@ -8176,7 +8232,8 @@ class DiffeoForgeWindow(QMainWindow):
         if len(results) > 1:
             labels = [
                 (
-                    f"{candidate.run_directory.name} — {candidate.terminal_status} — "
+                    f"{run_label(candidate.run_directory, worker.directory)} — "
+                    f"{candidate.terminal_status} — "
                     f"{candidate.checkpoint_bytes:,} checkpoint bytes"
                 )
                 for candidate in results
@@ -8201,7 +8258,7 @@ class DiffeoForgeWindow(QMainWindow):
         initial = self.project_edit.text().strip() or self.mesh_edit.text().strip()
         selected = QFileDialog.getExistingDirectory(
             self,
-            "Select a crashed run folder, or the folder that contains its runs folder",
+            "Select the original project folder or a crashed run folder",
             initial,
         )
         if not selected:
@@ -8225,7 +8282,8 @@ class DiffeoForgeWindow(QMainWindow):
         if len(results) > 1:
             labels = [
                 (
-                    f"{candidate.run_directory.name} — started {candidate.started_at} — "
+                    f"{run_label(candidate.run_directory, worker.directory)} — "
+                    f"started {candidate.started_at} — "
                     + (
                         f"retained {candidate.retained_terminal_status} result"
                         if candidate.retained_terminal_status is not None
@@ -9308,6 +9366,26 @@ class DiffeoForgeWindow(QMainWindow):
             else:
                 self._create_project()
 
+    def _manual_attachment_index(self) -> int | None:
+        """Resolve automatic matching explicitly before changing any project settings."""
+        combo = self.reference_attachment_type_combo
+        if combo.currentData() in {"current", "varifold"}:
+            return combo.currentIndex()
+        options = {
+            combo.itemText(i): i
+            for i in range(combo.count())
+            if combo.itemData(i) in {"current", "varifold"}
+        }
+        selected, accepted = QInputDialog.getItem(
+            self,
+            "Choose a matching method",
+            "Automatic comparison requires a pilot. Choose the method for this atlas.",
+            list(options),
+            0,
+            False,
+        )
+        return options.get(selected) if accepted else None
+
     @Slot()
     def _use_current_reference_parameters_without_pilot(self) -> None:
         """Turn the values on screen into an explicit manual atlas configuration."""
@@ -9318,6 +9396,9 @@ class DiffeoForgeWindow(QMainWindow):
             or not self._reference_recommendation_matches_current_inputs()
             or self._reference_calibration_completed()
         ):
+            return
+        method = self._manual_attachment_index()
+        if method is None:
             return
         config_path = self._configuration_path(self._request())
         overwrite_confirmed = False
@@ -9335,6 +9416,7 @@ class DiffeoForgeWindow(QMainWindow):
         if advanced_index < 0:
             return
         self._guided_reference_calibration_requested = False
+        self.reference_attachment_type_combo.setCurrentIndex(method)
         self.reference_parameter_profile_combo.setCurrentIndex(advanced_index)
         self.status_label.setObjectName("statusWarning")
         self.status_label.setStyleSheet("")
@@ -9503,6 +9585,15 @@ class DiffeoForgeWindow(QMainWindow):
             self._sync_ready_state()
             return
         request = self._request()
+        if (
+            self.reference_parameter_profile_combo.currentData() == "advanced"
+            and request.reference_attachment_type == "auto"
+        ):
+            method = self._manual_attachment_index()
+            if method is None:
+                return
+            self.reference_attachment_type_combo.setCurrentIndex(method)
+            request = self._request()
         config_path = self._configuration_path(request)
         if config_path.exists():
             if (
@@ -9556,9 +9647,20 @@ class DiffeoForgeWindow(QMainWindow):
         self._sync_ready_state()
         self._thread_pool.start(self._worker)
 
+    def _finish_pending_setup_close(self) -> bool:
+        """Stop the setup chain at the end of its active worker on window close."""
+        if not self._close_after_worker or not isinstance(
+            self._worker, (_ProjectWorker, _ReviewWorker, _ReferenceReadinessWorker)
+        ):
+            return False
+        self._worker = None
+        self._close_after_worker = False
+        self.close()
+        return True
+
     @Slot(object)
     def _project_progress(self, progress: tuple[int, int, str]) -> None:
-        if not isinstance(self._worker, _ProjectWorker):
+        if not isinstance(self._worker, _ProjectWorker) or self._close_after_worker:
             return
         completed, total, filename = progress
         self.status_label.setText(
@@ -9567,6 +9669,8 @@ class DiffeoForgeWindow(QMainWindow):
 
     @Slot(object)
     def _project_succeeded(self, result: ProjectSetupResult) -> None:
+        if self._finish_pending_setup_close():
+            return
         self._worker = None
         self._result = result
         if result.engine is DesktopEngine.DEFORMETRICA_REFERENCE:
@@ -9618,10 +9722,16 @@ class DiffeoForgeWindow(QMainWindow):
         self.result_card.show()
         self._sync_ready_state()
         if self._guided_reference_calibration_requested:
-            QTimer.singleShot(0, self._review_project)
+            QTimer.singleShot(0, self._continue_guided_project_review)
+
+    def _continue_guided_project_review(self) -> None:
+        if self._guided_reference_calibration_requested:
+            self._review_project()
 
     @Slot(str)
     def _project_failed(self, message: str) -> None:
+        if self._finish_pending_setup_close():
+            return
         self._worker = None
         self._guided_reference_calibration_requested = False
         if self._approved_procrustes_fingerprint() is not None:
@@ -9650,6 +9760,8 @@ class DiffeoForgeWindow(QMainWindow):
     def _review_worker_succeeded(self, review: ProjectReviewResult) -> None:
         """Publish a review and start the reference safety check automatically."""
 
+        if self._finish_pending_setup_close():
+            return
         worker = self._worker
         atlas_choices = isinstance(worker, _ReviewWorker) and worker.atlas_choices
         self._review_succeeded(review, atlas_choices=atlas_choices)
@@ -10453,6 +10565,19 @@ class DiffeoForgeWindow(QMainWindow):
             return self._review.config_path
         return None
 
+    def _atlas_start_method_text(self) -> str:
+        """Report the bound start when the pilot initialization selector is unavailable."""
+        review = self._review
+        if not isinstance(review, ProjectReviewResult):
+            return ""
+        if self._pilot_atlas_start_source() is not None:
+            return self.pilot_atlas_start_combo.currentText()
+        if review.cold_individual_atlas or (
+            review.preserved_pilot_atlas and not review.direct_pilot_atlas
+        ):
+            return "Start from individual fits"
+        return "Direct start"
+
     def _pilot_atlas_start_pending(self) -> bool:
         review = self._review
         if not isinstance(review, ProjectReviewResult):
@@ -10484,6 +10609,8 @@ class DiffeoForgeWindow(QMainWindow):
     @Slot()
     def _pilot_atlas_start_changed(self) -> None:
         self._sync_pilot_atlas_start_controls()
+        if hasattr(self, "workflow_details"):
+            self.workflow_details.refresh()
         self._sync_navigation_state()
 
     def _sync_pilot_atlas_start_controls(self) -> None:
@@ -10803,6 +10930,8 @@ class DiffeoForgeWindow(QMainWindow):
                 )
             return
         worker = _ReferenceReadinessWorker(self._review)
+        self.status_label.setObjectName("status")
+        self.status_label.setText("Checking the Deformetrica installation…")
         worker.signals.succeeded.connect(self._reference_readiness_succeeded)
         worker.signals.failed.connect(self._reference_readiness_failed)
         self._worker = worker
@@ -10826,6 +10955,8 @@ class DiffeoForgeWindow(QMainWindow):
 
     @Slot(object)
     def _reference_readiness_succeeded(self, readiness: DesktopReferenceReadiness) -> None:
+        if self._finish_pending_setup_close():
+            return
         self._worker = None
         self._reference_readiness = readiness
         details = [
@@ -10871,6 +11002,9 @@ class DiffeoForgeWindow(QMainWindow):
             self.show_run_button.setEnabled(False)
         self.reference_readiness_status_label.setStyleSheet("")
         self.reference_readiness_status_label.setText(message)
+        self.status_label.setObjectName(self.reference_readiness_status_label.objectName())
+        self.status_label.setStyleSheet("")
+        self.status_label.setText("Parameter review ready." if readiness.ready else message)
         self.refresh_reference_readiness_button.setEnabled(True)
         if readiness.ready:
             self.show_run_button.setText("Continue to supervised Deformetrica execution")
@@ -10879,13 +11013,19 @@ class DiffeoForgeWindow(QMainWindow):
         self._sync_ready_state()
         if self._guided_reference_calibration_requested:
             if readiness.ready:
-                self._guided_reference_calibration_requested = False
-                QTimer.singleShot(0, self._open_reference_calibration)
+                QTimer.singleShot(0, self._continue_guided_pilot_open)
             else:
                 self._guided_reference_calibration_requested = False
 
+    def _continue_guided_pilot_open(self) -> None:
+        if self._guided_reference_calibration_requested:
+            self._guided_reference_calibration_requested = False
+            self._open_reference_calibration()
+
     @Slot(str)
     def _reference_readiness_failed(self, message: str) -> None:
+        if self._finish_pending_setup_close():
+            return
         self._worker = None
         self._guided_reference_calibration_requested = False
         self._reference_readiness = None
@@ -10895,6 +11035,9 @@ class DiffeoForgeWindow(QMainWindow):
         self.reference_readiness_status_label.setText(
             f"Automatic Deformetrica setup check failed: {message}"
         )
+        self.status_label.setObjectName("statusError")
+        self.status_label.setStyleSheet("")
+        self.status_label.setText(self.reference_readiness_status_label.text())
         self.reference_readiness_detail_label.setText(
             "Diagnostic discarded. No reference run was prepared or started, and no "
             "environment setting was changed."
@@ -13527,6 +13670,8 @@ class DiffeoForgeWindow(QMainWindow):
 
     @Slot(str)
     def _review_failed(self, message: str) -> None:
+        if self._finish_pending_setup_close():
+            return
         self._worker = None
         self._guided_reference_calibration_requested = False
         self.status_label.setObjectName("statusError")
@@ -13572,6 +13717,8 @@ class DiffeoForgeWindow(QMainWindow):
         if config_path is None or not config_path.is_file():
             if not self._data_inputs_ready():
                 self._sync_ready_state()
+                return
+            if self._show_pending_alignment_action():
                 return
             self._navigate_to_step(1)
             return
@@ -13620,12 +13767,34 @@ class DiffeoForgeWindow(QMainWindow):
         )
         self._review_project()
 
+    def _show_pending_alignment_action(self, *, dispatch: bool = True) -> bool:
+        action = self._pending_alignment_action()
+        if action is None:
+            return False
+        _, message, target = action
+        self.data_status_label.setText(message)
+        self.setup_scroll.ensureWidgetVisible(target, 16, 60)
+        target.setFocus(Qt.FocusReason.OtherFocusReason)
+        if not dispatch:
+            return True
+        # A navigation click must never tick either confirmation box or repeat a failed GPA.
+        if target is self.review_procrustes_visual_button:
+            self.review_procrustes_visual_button.click()
+        elif target is self.preview_procrustes_button and (
+            self._procrustes_preview is None
+            or not self._preview_matches_current_procrustes_inputs()
+        ):
+            self.preview_procrustes_button.click()
+        return True
+
     @Slot()
     def _continue_new_project_to_parameter_setting(self) -> None:
         """Choose the new-project route without touching an existing configuration."""
 
         if self._worker is not None or not self._data_inputs_ready():
             self._sync_ready_state()
+            return
+        if self._show_pending_alignment_action(dispatch=False):
             return
         self.status_label.setObjectName("statusWarning")
         self.status_label.setStyleSheet("")
@@ -13754,6 +13923,14 @@ class DiffeoForgeWindow(QMainWindow):
                 "The window will remain open until safe worker termination is confirmed. "
                 "Cancellation was requested."
             )
+            event.ignore()
+            return
+        self._guided_reference_calibration_requested = False
+        if isinstance(self._worker, (_ProjectWorker, _ReviewWorker, _ReferenceReadinessWorker)):
+            self._close_after_worker = True
+            message = "Closing after the current project check. No new step will start."
+            self.status_label.setText(message)
+            self.reference_readiness_status_label.setText(message)
             event.ignore()
             return
         if isinstance(

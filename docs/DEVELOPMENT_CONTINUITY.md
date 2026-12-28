@@ -1,5 +1,19 @@
 # Development continuity
 
+## dev297 — first-use checks and desktop recovery
+
+The desktop guides new projects through alignment review, asks for a
+specific matching method when skipping an automatic pilot comparison,
+and shows the actual start method. Closing during preparation waits for
+the active worker. Recovery looks in the selected guided project and
+exports handle implied file extensions before checking existing files.
+Windows command pipes support Unicode project names.
+
+See the [illustrated workflow](PUBLIC_REFERENCE_WALKTHROUGH.md) and
+[first-use evidence and remaining release checks](FIRST_USE_CHECKS.md).
+The exercise used public synthetic surfaces and a CPU backend. Repeat
+the release checks after integrating the separate code review.
+
 ## dev296 — objective change at the first joint pilot limit
 
 Stage 4 resolves the selected fit through its retained evidence and verifies

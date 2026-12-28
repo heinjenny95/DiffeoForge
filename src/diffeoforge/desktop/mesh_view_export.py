@@ -5,7 +5,6 @@ from __future__ import annotations
 import html
 import io
 import json
-import os
 import re
 import tempfile
 import uuid
@@ -16,12 +15,14 @@ from types import SimpleNamespace
 import numpy as np
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice
 
+from diffeoforge.desktop.export_destination import publish_export
 from diffeoforge.desktop.mesh_view import checked_rotation
 from diffeoforge.mesh import sha256_file
 
 
 def export_oriented_gallery(
-    target, *, source, expected, items, images, rotation, name, ratios=None, protected=()
+    target, *, source, expected, items, images, rotation, name, ratios=None, protected=(),
+    replace_existing=True,
 ):
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
@@ -185,7 +186,7 @@ def export_oriented_gallery(
                     raise ValueError("Exported PCA positions differ")
             if sha256_file(source) != expected["sha256"]:
                 raise ValueError("Prepared gallery changed during export")
-            os.replace(stage, target)
+            publish_export(stage, target, replace_existing=replace_existing)
         return target
     finally:
         stage.unlink(missing_ok=True)

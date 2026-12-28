@@ -2,9 +2,14 @@
 
 Status: **pre-alpha usability workflow; not validated for scientific production**
 
-The first-run commands turn a mesh directory into an explicit configuration and
-a reviewable input report without requiring Python, XML, or notebook editing.
-They use the same public core that a future graphical interface will call.
+**Trying the desktop?** Follow the [seven-step example with five synthetic
+subjects](PUBLIC_REFERENCE_WALKTHROUGH.md). It includes a landmark file and
+the exact file pattern. To bring your own data, start below and use the
+[desktop guide](USER_GUIDE.md) for pilot decisions, atlas review and export.
+
+**Using the command line?** The [diagnostics and setup commands](#1-diagnose-the-computer)
+below assume the `diffeoforge` command is installed in your environment.
+Desktop users can skip those commands.
 
 ## Desktop intake before landmarks exist
 
@@ -12,11 +17,13 @@ They use the same public core that a future graphical interface will call.
    required, use separate documented working copies, record their hashes and
    operations, and rerun the structural gates. Do not silently simplify,
    smooth, rescale, mirror, or remove anatomical components.
-2. Confirm the coordinate unit with the data provider; do not infer it from
-   mesh size. Set the working mesh folder, matching file pattern, explicit
-   template, project folder, and unit on **Data & engine**.
-3. Choose the homologous landmark scheme and open **Place landmarks**. The
-   planned count is editable; reduced-view clicks snap to the original surface.
+2. Confirm the coordinate unit with the data provider. On **Data & engine**,
+   set the working mesh folder, file pattern, template, empty project folder
+   and unit. Choose **Run deep mesh validation** and check the subject count.
+   Resolve any blockers before proceeding.
+3. Choose at least three corresponding points that do not lie on one line.
+   Set **Planned landmarks** and open **Place landmarks**. Click the points
+   in the same order on every surface. Clicks snap to the original surface.
    The editor exports `landmarks.csv` in the selected project folder. A separate
    template copy is another annotation entry, not another independent specimen;
    its source specimen may remain in the target cohort.
@@ -24,9 +31,10 @@ They use the same public core that a future graphical interface will call.
    Passing structural gates does not establish anatomical completeness or
    justify excluding a specimen. Do not assert existing GPA alignment merely
    because the surfaces look similarly oriented.
-5. After annotation, review and approve the landmark-GPA preview before project
-   creation and pilot calibration. Preparing paths or opening the editor does
-   not start an atlas or validate its parameters.
+5. After annotation, choose the [size treatment](USER_GUIDE.md#prepare-and-align)
+   and select **Preview alignment**. Use **Open visual GPA review** to check
+   the overlay and individual surfaces. Complete the review, approve the
+   alignment if suitable and select **Continue to parameter setting**.
 
 Keep unpublished meshes, specimen identifiers, landmarks, and private intake
 reports out of public repository updates.
@@ -157,16 +165,17 @@ See [Data-assisted Deformetrica parameter guidance](DATA_ASSISTED_PARAMETERS.md)
 
 ## 3. Regenerate or relocate the report
 
-Validation can write a new report without running the atlas:
+Run validation on its own or save a separate report at a new path.
 
 ```powershell
-diffeoforge validate atlas.yaml --report
+diffeoforge validate atlas.yaml
 diffeoforge validate atlas.yaml --report reports/input-review.html
 ```
 
-Use `--force-report` only when deliberate replacement of a recognized
-DiffeoForge report is intended. The report
-contains:
+Without a path, `--report` targets `atlas.preflight.html`, which
+`init` normally creates. Choose a new name to preserve that file.
+Use `--force-report` only to replace a recognized DiffeoForge report
+deliberately. The report covers the following items.
 
 - resolved input and template paths;
 - subject count, total input size, units, and geometry ranges;
@@ -184,14 +193,10 @@ or equivalence between numerical engines.
 
 ## 4. Review before computation
 
-After reviewing `atlas.yaml` and the report:
+After reviewing `atlas.yaml` and the report, preview the proposed run.
 
 ```powershell
 diffeoforge reference-plan atlas.yaml --run-id pilot-001
-# Review the exact future run layout, generated XML, hashes, and command.
-diffeoforge prepare atlas.yaml --run-id pilot-001
-diffeoforge execute runs\pilot-001
-diffeoforge report runs\pilot-001
 ```
 
 `reference-plan` is a read-only JSON preview. It requires the same explicit run
@@ -201,11 +206,27 @@ and confirms that the destination does not exist. It does not create the output
 root or contact the configured launcher. See
 [read-only reference preparation plan](REFERENCE_PREPARATION_PLAN.md).
 
-Add an explicit new report path when a browser-readable review copy is useful:
+### Standard preparation
+
+If you need to record an approval before creating a run, skip to
+[approval-based preparation](#approval-based-preparation). Otherwise, after
+checking the planned layout, XML, hashes and command, write the run files.
+
+```powershell
+diffeoforge prepare atlas.yaml --run-id pilot-001
+```
+
+Once prepared, go to [Start a prepared run](#start-a-prepared-run).
+
+### Approval-based preparation
+
+Use new filenames for both files. Save the JSON as ASCII so that the
+verification command can read it across PowerShell versions.
 
 ```powershell
 diffeoforge reference-plan atlas.yaml --run-id pilot-001 `
-  --report pilot-001-preparation.html > pilot-001-preparation.json
+  --report pilot-001-preparation.html |
+  Out-File -Encoding ascii -NoClobber -FilePath pilot-001-preparation.json
 ```
 
 The HTML is offline and self-contained, and it refuses to replace any existing
@@ -292,6 +313,21 @@ before any engine execution. The generic `prepare` command does not enforce an
 approval. See
 [atomically prepare an approved reference plan](REFERENCE_APPROVED_PREPARATION.md).
 
+### Start a prepared run
+
+Only run the following command when ready to start Deformetrica. Use the
+actual run folder printed during preparation if it differs from this example.
+
+```powershell
+diffeoforge execute runs\pilot-001
+```
+
+Once execution ends, generate the report from that same directory.
+
+```powershell
+diffeoforge report runs\pilot-001
+```
+
 For a cohort of hundreds of specimens, start with a small representative pilot
 and inspect the objective curves, lifecycle, evidence checks, and output
 inventory before committing the full dataset. The result report deliberately
@@ -301,4 +337,6 @@ Before starting an atlas, review the [atlas stopping rule](ATLAS_MORPHOSPACE_STO
 and the iteration limit, if applicable. New projects use Deformetrica 4.3.
 For long runs, review the checkpoint save interval and the explicit
 [interruption and resume workflow](RESUME_AND_RECOVERY.md) before starting.
-Resource estimation and progress reporting remain separate roadmap items.
+The desktop shows a broad planning estimate before launch. During a run,
+the estimated time to the iteration limit depends on the observed pace.
+Convergence may occur earlier or remain unconfirmed at the limit.

@@ -34,6 +34,43 @@ def wait_for(qapp, predicate, timeout=10):
     assert predicate()
 
 
+def test_export_gallery_does_not_replace_a_file_with_an_inferred_name(
+    qapp, tmp_path, monkeypatch
+):
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+
+    import diffeoforge.desktop.visualization_panel as ui
+
+    gallery = tmp_path / "source"
+    gallery.mkdir()
+    source = gallery / "PCA-Gallery.zip"
+    source.write_bytes(b"prepared")
+    target = tmp_path / "My gallery.zip"
+    target.write_bytes(b"existing")
+    panel = VisualizationPanel()
+    panel.directory = gallery
+    panel._zip_record = {"bytes": source.stat().st_size, "sha256": sha256_file(source)}
+    messages = []
+    monkeypatch.setattr(ui, "notify", lambda *args, **kwargs: None)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: messages.append(args[-1]))
+    monkeypatch.setattr(
+        QFileDialog, "getSaveFileName", lambda *args: (str(target.with_suffix("")), "ZIP")
+    )
+    try:
+        panel._export()
+        wait_for(qapp, lambda: panel._export_future is None)
+        assert target.read_bytes() == b"existing"
+        assert "already exists" in messages[0]
+        assert not list(tmp_path.glob(".*.tmp"))
+        monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: (str(target), "ZIP"))
+        panel._export()
+        wait_for(qapp, lambda: panel._export_future is None)
+        assert target.read_bytes() == source.read_bytes()
+    finally:
+        panel.clear()
+        panel.close()
+
+
 def test_warm_preview_shows_intermediate_input_without_waiting_for_drag_to_end(qapp, monkeypatch):
     from diffeoforge.analysis import pca_media_rendering as rendering
 
@@ -389,6 +426,9 @@ def test_combined_video_export_has_shared_frames_and_preserves_verified_sources(
         assert frame[50, 300, 0] > frame[50, 300, 2]
         assert frame[50, 940, 2] > frame[50, 940, 0]
     before = target.read_bytes()
+    with pytest.raises(ValueError, match="already exists"):
+        export_video_comparison(target, entries, replace_existing=False)
+    assert target.read_bytes() == before
     entries[0][0].write_bytes(b"tampered")
     with pytest.raises(ValueError, match="changed"):
         export_video_comparison(target, entries)

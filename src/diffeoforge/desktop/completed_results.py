@@ -6,6 +6,8 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from diffeoforge.desktop.run_layout import run_candidates
+
 _REFERENCE_MANIFEST = "manifest.json"
 _REFERENCE_RESULT = "result.json"
 _REFERENCE_BACKEND = "deformetrica_reference"
@@ -59,20 +61,12 @@ def _modern_candidate(directory: Path) -> bool:
 
 
 def _candidate_directories(selected: Path) -> tuple[Path, ...]:
-    candidates = [selected]
-    run_roots = (selected / "runs", selected / "diffeoforge-project" / "runs")
-    for root in run_roots:
-        if root.is_symlink() or not root.is_dir():
-            continue
-        try:
-            candidates.extend(
-                child for child in root.iterdir() if child.is_dir() and not child.is_symlink()
-            )
-        except OSError as error:
-            raise CompletedResultDiscoveryError(
-                f"The run directory could not be inspected: {root}"
-            ) from error
-    return tuple(dict.fromkeys(candidates))
+    try:
+        return tuple(run_candidates(selected))
+    except OSError as error:
+        raise CompletedResultDiscoveryError(
+            f"The run directory could not be inspected: {error.filename or selected}"
+        ) from error
 
 
 def discover_completed_results(directory: Path | str) -> tuple[CompletedResultRun, ...]:

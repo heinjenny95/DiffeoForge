@@ -26,6 +26,7 @@ from diffeoforge.desktop.results_gallery import (
     default_gallery_directory,
     gallery_files,
 )
+from diffeoforge.desktop.run_layout import DESKTOP_ATLAS_PREFIXES
 from diffeoforge.desktop.worker_protocol import sha256_file
 from diffeoforge.reference_atlas_handoff import (
     REFINEMENT_METHOD,
@@ -55,7 +56,7 @@ def project_for_atlas(run: Path) -> Path | None:
     """Only recognize actual project layouts. Never walk up to an unrelated project."""
     # Calibration candidates and validation attempts also carry an atlas.yaml.
     # Their run IDs are not issued by the desktop atlas or export-recovery route.
-    if run.parent.name != "runs" or not run.name.startswith(("desktop-ref-", "export-only-")):
+    if run.parent.name != "runs" or not run.name.startswith(DESKTOP_ATLAS_PREFIXES):
         return None
     root = run.parent.parent
     if (root.name == "selected" and root.parent.parent.name == "calibration"

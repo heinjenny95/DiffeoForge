@@ -220,7 +220,10 @@ class ResultLibraryDialog(QDialog):
             count = len(self._visible)
             text = f"{count} result{'s' if count != 1 else ''}"
             if not self._scan.entries:
-                text = "No completed results found. Add a project folder to search its subfolders."
+                text = (
+                    "No completed results found. Add the original project folder. "
+                    "The Results folder contains copies for export."
+                )
             elif not count and not self.show_pilots.isChecked() and not terms:
                 text = "Only trial fits found. Enable ‘Include trial fits’ to see them."
             if self._scan.incomplete:

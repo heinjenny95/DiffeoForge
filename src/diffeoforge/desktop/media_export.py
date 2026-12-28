@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import shutil
 import uuid
 import weakref
@@ -14,6 +13,7 @@ from PySide6.QtGui import QImage
 from shiboken6 import isValid
 
 from diffeoforge.desktop.activity import ActivityIndicator
+from diffeoforge.desktop.export_destination import publish_export
 from diffeoforge.desktop.notifications import notify
 from diffeoforge.mesh import sha256_file
 
@@ -79,7 +79,9 @@ class MediaExportController(QObject):
             self.failed.emit(str(error))
 
 
-def export_media(target: Path, *, source=None, image=None, expected=None, protected=()):
+def export_media(
+    target: Path, *, source=None, image=None, expected=None, protected=(), replace_existing=True
+):
     target = target.expanduser()
     if target.is_symlink():
         raise ValueError("Export destination must be a regular file")
@@ -122,7 +124,7 @@ def export_media(target: Path, *, source=None, image=None, expected=None, protec
             decoded = QImage(str(stage))
             if decoded.isNull() or decoded.size() != image.size():
                 raise ValueError("Exported image failed its decode/dimension check")
-        os.replace(stage, target)
+        publish_export(stage, target, replace_existing=replace_existing)
         return target
     finally:
         stage.unlink(missing_ok=True)

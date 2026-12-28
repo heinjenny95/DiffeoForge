@@ -1,25 +1,49 @@
 # DiffeoForge desktop guide
 
-This guide describes the source interface. Check [source status](DEVELOPMENT_CONTINUITY.md)
-and your installed application version separately.
+For a first session, [try the seven steps with five synthetic subjects](PUBLIC_REFERENCE_WALKTHROUGH.md).
+This guide covers the current [source interface](DEVELOPMENT_CONTINUITY.md).
+An older desktop build can have different controls.
 
 ## Existing results
 
-From v256, all new fits and atlases use Deformetrica 4.3. Use **Open results**
-for a completed atlas. DiffeoForge can still verify supported results from the
-retired Modern engine and display their saved meshes and PCA. Keep the full
-run folder together, including its manifests, inputs and result bundle.
-A Modern checkpoint cannot initialize a Deformetrica run. To refit such a
-dataset, start a separate Deformetrica project from the original surfaces.
+Start on **Data & engine**. Keep the original project, including its inputs,
+manifests and run folders. The readable copies in `Results` lack the
+checkpoints and verification records needed for recovery.
+
+| What you want to do | Where to start |
+| --- | --- |
+| Return to a pilot | Select the project from **Recent projects** or set **Project folder** to the existing project. Use **Resume existing project**, then **Open saved pilot**. |
+| Inspect a completed atlas | **Open results**. If the atlas is missing, add the original project folder. |
+| Continue a completed atlas | Open the result and choose **Continue from this checkpoint** when available. Choose the next stopping rule and enter the new **total** iteration limit if applicable. |
+| Resume after a recorded interruption | **Resume interrupted run**. Select the original project or exact run folder. A verified checkpoint is required. |
+| Recover after an unrecorded stop | First confirm that the app and backend have stopped writing to the run. Use **Recover after crash** on the project or exact run folder. If already recorded as interrupted, use **Resume interrupted run**. |
+| Export a supported stopped state without more fitting | **Recover final export**. |
+
+For an atlas created after a guided pilot, start with the original project
+folder. DiffeoForge also looks under the selected pilot model. If several
+runs have the same name, use the displayed relative paths to tell them apart.
+Choose the exact run folder if you have moved a run out of that layout.
+
+[Checkpoint continuation](ATLAS_MORPHOSPACE_STOP.md#continue-a-saved-atlas-in-stages)
+and [resuming an interruption](RESUME_AND_RECOVERY.md) create new runs.
+New fits use Deformetrica 4.3. The desktop can still display supported
+saved meshes and PCA from the retired Modern engine. To refit those data,
+start a separate Deformetrica project from the original surfaces.
 
 ## Prepare and align
 
-Choose a mesh folder, initial template, project folder and known units. Preserve
-received originals. Mesh validation checks structure, not anatomical completeness.
+Choose a **Mesh folder**, **Template**, empty **Project folder** and known
+**Coordinate unit**. **File pattern** selects the subjects within that folder.
+For example, `subject-*.vtk` matches `subject-01.vtk`. The template file is
+excluded from the subjects. Check the count with **Run deep mesh validation**.
+After the first check, **Revalidate meshes** repeats the inspection without
+reusing a cached result. A new selection requires its own check.
+Resolve blockers on documented working copies and revalidate. Inspect
+warnings for missing or damaged structures even when the files pass.
 
 **Initial template:** choose a complete, clean, broadly representative surface.
 Avoid an extreme specialization or damaged specimen merely because it has more
-vertices. **Analyze meshes & suggest template** compares geometric descriptors
+vertices. **Suggest template** compares geometric descriptors
 and quality warnings in the background without fitting. Preview the suggestion
 and alternatives, then explicitly choose **Use selected template**. Before
 applying a choice, the ranking's complete source cohort is checked in the
@@ -34,7 +58,14 @@ on every mesh, including the template. Use at least three well-spread points
 which do not lie on one line. Suitable junctions, attachment boundaries or tips
 depend on the organ and question. Do not guess missing features or substitute a
 nearby projection. The editor's **Where should I place landmarks?** panel provides
-more guidance. These points guide alignment, not atlas attachment constraints.
+more guidance. Landmarks guide alignment only. They do not constrain the
+atlas fit.
+
+- **Select file** loads a single landmark CSV covering the entire cohort.
+- **Import folder** converts a tagged TXT, Slicer FCSV or Markups JSON file
+  for each mesh. Match filenames exactly before the extension.
+- **Place landmarks** opens the editor for [new points](FIRST_RUN.md#desktop-intake-before-landmarks-exist).
+  **Edit landmarks** saves corrections in a separate CSV.
 
 **Alignment:** the description below the selector follows the current choice:
 
@@ -46,13 +77,38 @@ more guidance. These points guide alignment, not atlas attachment constraints.
 | Legacy, landmark centroid size | Landmark configuration determines scale as well as orientation. |
 
 Enable reflections only when mirrored forms are biologically interchangeable.
-Inspect the aligned cohort before approval. Changed settings invalidate the
-previous preview. See [alignment contracts](PROCRUSTES_ALIGNMENT.md).
+Select **Preview alignment**, then **Open visual GPA review**. Inspect the
+overlay and individual meshes, complete the review and approve the alignment
+in the main window if appropriate. **Show alignment approval** takes you to
+that checkbox and leaves the decision to you. Changed settings require a fresh preview.
+Use **I confirm that these meshes are already aligned** only for coordinates
+whose alignment you have independently checked. See [alignment contracts](PROCRUSTES_ALIGNMENT.md).
 
 ## Test the pilot
 
-Look for the right overall shape and the projections that matter for your
-study. Small surface differences can remain.
+On **Parameter setting**, specify the detail, expected differences and
+deformation scale. **Analyze aligned meshes** proposes starting values.
+Review the suggested pilot subjects and include contrasting forms. Build
+the plan and prepare the pilot. Check backend readiness before starting it.
+
+In the first comparison, rotate the views to check the overall outline and
+important projections. Choose **Use Current** or **Use Varifold** once both
+previews settle. This selects the method. Judge each reconstruction against
+the original. Small surface differences can remain. Matching settled previews
+are sufficient for visual decisions. Full detail is optional.
+
+After method selection or **Needs improvement**, eligible fits offer two
+ways to choose areas. **Automatic** finds surface differences. Use **Show
+detected areas** to check their locations. **Interactive** opens the
+marking editor. From **Inspect fit**, **show where this needs improvement**
+also opens the editor.
+
+For a local correction, use red surface brushes. Each brush must reach
+both the original and the reconstruction. Enlarge or reposition any brush
+that misses one surface. Save the areas, choose **Prepare interactive
+correction** and check the starting fit and **Interactive · local fit**
+label before launching. Green constraints, boxes and positional guides
+require a different correction that also fits the whole surface.
 
 When an adaptive correction pauses after the first trial, open **Inspect fit**.
 If the same areas still need work, choose **Continue with the same areas**.
@@ -65,6 +121,11 @@ the fit under review. Closing the window starts no work. See
 [correction areas and review](BOUNDED_ADAPTIVE_CORRECTION.md) for the
 distinction between the original search and a new correction.
 
+Saved marks stay active until cleared. For an unmarked follow-up, use
+**Clear marked areas** in the fit inspector and save the feedback before
+preparing a new trial. An already prepared trial keeps its recorded inputs
+and objective.
+
 **Shared model** counts approvals for the active settings. Local corrections
 can reuse control points, so the pilot checks the current grid first. If all
 specimens pass on the same settings, proceed to the joint check. When you
@@ -76,17 +137,15 @@ specimen. Review the result and compare the two approval counts before
 switching. A new model can require fresh checks on the other specimens.
 All approved individual fits stay saved.
 
-Compare methods and contrasting forms before using settings for the cohort.
-Matching settled previews suffice for approving, rejecting and comparing pilot
-fits; full detail is optional. Mark problem areas and explain the error, while
-retaining useful earlier fits. A numerical stop and a suitable anatomical fit
-are different decisions. Source-interface changes do not require restarting an
-existing owner test.
+In **Joint pilot**, inspect the reconstructions produced by fitting the
+pilot subjects together. A suitable individual fit can lose detail in a
+shared model. Numerical convergence alone cannot establish anatomical fit.
 
-Saved problem-area marks remain active until explicitly cleared. To request an
-unmarked follow-up, use **Clear marked areas** in the fit inspector and save the
-feedback before preparing the next trial. An already prepared trial keeps its
-recorded inputs and objective.
+**Live fit preview** shows occasional snapshots during supported individual
+registrations. The shared transfer, joint pilot and atlas can be working
+without a live mesh. Follow the stage and iteration indicators there. The
+time-resolution check evaluates the same saved deformation at finer time
+steps. It does not optimise a new fit.
 
 At the joint pilot's iteration limit, a reviewed fit that passes the time
 resolution check can offer two choices. **Continue saved fit** adds up to
@@ -106,10 +165,53 @@ After a continuation, **Median surface P95** compares the two saved
 reconstructions across specimens. These distances can change very little
 while the objective continues to improve.
 
+## Review and compute the atlas
+
+If you deliberately omit calibration, choose **Skip pilot with current
+settings** after the mesh analysis. If matching is still set to **Automatic**,
+choose **Current** or **Varifold** explicitly. Cancel to keep the analyzed
+settings and return to pilot preparation. Skipping the pilot records manual
+parameters. It gives you no pilot evidence of fit quality.
+
+On **Review parameters**, check the initialization, stopping rule and
+iteration budget. With a completed pilot, both initializations reuse the
+approved pilot fits. **Direct start** begins the remaining subjects at the
+undeformed pilot template. **Start from individual fits** fits each of those
+subjects to the fixed pilot template before joint optimization.
+
+| Rule | When fitting stops |
+| --- | --- |
+| Optimizer convergence | The latest objective change falls below the selected fraction of the total change since joint fitting began. The DiffeoForge default is `1e-6` and the Deformetrica default is `1e-4`. The iteration limit also applies. |
+| Morphospace stability | Every 25 accepted joint iterations, the software checks changes in distances between specimens. The cohort must change by less than 1% and every specimen by less than 2% over 200 iterations and also over 400 once available. The limit applies unless explicitly disabled. |
+| Iteration limit | Fitting targets the reviewed joint iteration count even if the other criteria are met earlier. |
+
+For comparisons of distances between specimens, use
+[Morphospace stability](ATLAS_MORPHOSPACE_STOP.md). Check the changes with
+**Review atlas choices** if prompted. On **Compute atlas**, choose **Start
+reviewed Deformetrica atlas**. A time estimate to the iteration limit depends
+on the observed pace. It cannot predict convergence. To interrupt, choose
+**Cancel safely** and wait for the recorded stop. Any run can also stop for
+technical reasons.
+
+## Review the reconstructions
+
+In **Visual quality review**, inspect the flagged reconstructions and any
+additional specimens relevant to your question. A case without a flag can
+still have a local mismatch. Rotate the overlay and record the actual
+decision.
+
+- **Plausible** retains the specimen in PCA.
+- **Uncertain** retains it with a warning.
+- **Implausible** excludes it from PCA. The fitted atlas still contains it.
+
+Choose **Finish review & compute PCA** when all required cases have been
+reviewed. At least two included subjects are needed. To investigate a
+problem in a separate pilot, use **Recalibrate QC concerns** when offered.
+
 ## Understand shape-space methods
 
-Short descriptions appear beside method choices and saved-method views. Method
-IDs, presets and numerical calculations are unchanged.
+In **Results & PCA**, review the included subjects before comparing methods.
+Short descriptions appear beside method choices and saved-method views.
 
 | Method | Meaning |
 | --- | --- |
@@ -145,6 +247,10 @@ and the stopping reason. Only confirmed iteration counts appear in the name.
 | Visual decisions, fit distances and inclusion in PCA | `Quality control.csv` |
 | Scores, loadings, explained variance and plots | `PCA` |
 | Figures and movies from the default gallery, once ready | `Visualizations` |
+
+For a separate export such as **Export scores (CSV)**, you can type a name
+without its extension. If adding the extension would replace an existing file,
+choose a new name or explicitly select the existing file in the save dialog.
 
 Use the **Reconstruction** column in `Quality control.csv` to match filenames
 to specimen IDs. The full atlas includes specimens excluded from PCA.

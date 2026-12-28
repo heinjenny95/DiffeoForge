@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -55,6 +56,39 @@ def test_package_module_entrypoint_exposes_the_same_cli(tmp_path: Path) -> None:
     assert "reference-pca-stability" in help_result.stdout
     assert "modern-" not in help_result.stdout
     assert help_result.stderr == ""
+
+
+def test_redirected_cli_preserves_unicode_project_paths(tmp_path: Path) -> None:
+    project = tmp_path / "Trial 演示"
+    project.mkdir()
+    meshes = Path(__file__).parents[1] / "examples" / "synthetic" / "meshes"
+
+    def run(*args: str) -> subprocess.CompletedProcess[str]:
+        # Reproduce Windows pipes with a legacy code page, without probing a real Docker.
+        return subprocess.run(
+            [sys.executable, "-m", "diffeoforge", *args],
+            cwd=project,
+            env={**os.environ, "PYTHONIOENCODING": "cp1252", "PATH": ""},
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            encoding="utf-8",
+            timeout=60,
+            check=False,
+        )
+
+    created = run("init", str(meshes), "--units", "unitless")
+    assert created.returncode == 0, created.stderr
+    assert project.name in created.stdout
+    assert (project / "atlas.yaml").is_file()
+    assert (project / "atlas.preflight.html").is_file()
+
+    doctor = run("doctor", "--json")
+    assert doctor.returncode == 1
+    assert Path(json.loads(doctor.stdout)["workspace"]) == project.resolve()
+
+    missing = run("validate", "欠落.yaml")
+    assert missing.returncode == 2
+    assert "欠落.yaml" in missing.stderr
 
 
 def test_package_module_entrypoint_preserves_parser_errors(tmp_path: Path) -> None:

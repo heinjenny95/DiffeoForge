@@ -2,6 +2,11 @@
 
 Status: **pre-alpha evidence gate**
 
+Use the same 1.0.0 source and versioned artifacts for the preprint and
+journal submission. Record the commit and artifact hashes at the freeze.
+Repeat the [first-use checks](FIRST_USE_CHECKS.md) on the integrated
+candidate and document any later fixes and affected re-tests.
+
 For the scoped manuscript priorities, see [Preprint readiness](PREPRINT_READINESS.md).
 A preprint and a public binary release are different decisions; a manuscript does
 not waive the applicable distribution gates below.
@@ -90,6 +95,11 @@ decision and reviewer:
 - [ ] New dependencies and bundled components have compatible licenses and pinned provenance.
 - [ ] The deterministic CycloneDX SBOM verifies against externally recorded
   freeze, dependency-evidence, and SBOM SHA-256 values.
+- [ ] Reconcile the SBOM with each packaged application, worker and installer.
+  Record the source, version, hash and notice location for additional components.
+  Inspect frozen Python modules, the Python runtime, native libraries and plugins,
+  fonts, codecs and bundled executables such as FFmpeg. Record separately supplied
+  backend components and any unresolved attribution.
 - [ ] A named human reviewer has completed the separate license inventory,
   compatibility analysis, and redistribution decision; schema validity alone
   is not accepted as legal review.
@@ -99,6 +109,9 @@ decision and reviewer:
 ## 6. Documentation and usability
 
 - [ ] README status, installation, first-run workflow, and limitations match the release.
+- [ ] The candidate's `CITATION.cff` identifies the approved authors and exact
+  release version. Verify it in the source archive and check any publication
+  dates and persistent identifiers against the release record.
 - [ ] CLI help and the versioned configuration schema agree.
 - [ ] Parameter units, defaults, generated values, and safe-use boundaries are explicit.
 - [ ] Result and preflight reports have current interpretation documentation.

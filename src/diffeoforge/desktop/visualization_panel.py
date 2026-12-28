@@ -1149,13 +1149,15 @@ class VisualizationPanel(QWidget):
         if not destination:
             return
         target = Path(destination)
-        if not target.suffix:
+        explicit_suffix = bool(target.suffix)
+        if not explicit_suffix:
             target = target.with_suffix(".zip")
         if self.mesh_views.selected is not None and not self.mesh_views.all_media:
             self._start_export(
                 target,
                 source=source,
                 expected=self._zip_record,
+                replace_existing=explicit_suffix,
                 mesh_view={
                     "items": self._items,
                     "images": list(self.mesh_views.images),
@@ -1164,7 +1166,9 @@ class VisualizationPanel(QWidget):
                 },
             )
         else:
-            self._start_export(target, source=source, expected=self._zip_record)
+            self._start_export(
+                target, source=source, expected=self._zip_record, replace_existing=explicit_suffix
+            )
 
     def _export_current(self):
         if self.directory is None or self._export_future is not None or self._view_preparing:
@@ -1231,7 +1235,10 @@ class VisualizationPanel(QWidget):
             )
             if source is not None and expected is None:
                 raise ValueError("The selected saved medium is not in the verified inventory")
-            self._start_export(target, source=source, image=image, expected=expected)
+            self._start_export(
+                target, source=source, image=image, expected=expected,
+                replace_existing=bool(Path(destination).suffix),
+            )
         except (OSError, ValueError) as error:
             QMessageBox.warning(self, "Export failed", str(error))
 
@@ -1255,6 +1262,7 @@ class VisualizationPanel(QWidget):
                 target,
                 comparison,
                 protected=protected,
+                **kwargs,
             )
         elif selected_view is not None:
             from diffeoforge.desktop.mesh_view_export import export_oriented_gallery
@@ -1284,7 +1292,9 @@ class VisualizationPanel(QWidget):
             for i in range(self.video_combo.count() - 1):
                 path = self.video_combo.itemData(i)
                 entries.append((path, self._records[path.relative_to(self.directory).as_posix()]))
-            self._start_export(target, comparison=entries)
+            self._start_export(
+                target, comparison=entries, replace_existing=bool(Path(destination).suffix)
+            )
 
     def _export_finished(self):
         if self._export_future is None or not self._export_future.done():

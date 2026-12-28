@@ -6,6 +6,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from diffeoforge.desktop.run_layout import run_candidates
 from diffeoforge.reference_morphospace_history import MorphospaceHistory
 from diffeoforge.runs import (
     RESUMABLE_STATES,
@@ -90,19 +91,12 @@ def _json_object(path: Path) -> dict:
 
 
 def _candidate_directories(selected: Path) -> tuple[Path, ...]:
-    candidates = [selected]
-    for root in (selected / "runs", selected / "diffeoforge-project" / "runs"):
-        if root.is_symlink() or not root.is_dir():
-            continue
-        try:
-            candidates.extend(
-                child for child in root.iterdir() if child.is_dir() and not child.is_symlink()
-            )
-        except OSError as error:
-            raise ResumableResultDiscoveryError(
-                f"The run directory could not be inspected: {root}"
-            ) from error
-    return tuple(dict.fromkeys(candidates))
+    try:
+        return tuple(run_candidates(selected))
+    except OSError as error:
+        raise ResumableResultDiscoveryError(
+            f"The run directory could not be inspected: {error.filename or selected}"
+        ) from error
 
 
 def _looks_resumable(candidate: Path) -> bool:

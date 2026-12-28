@@ -274,6 +274,9 @@ class ResultsExplorer(QWidget):
         try:
             source = verify_result_artifact(self.review, "pca-scores")
             target = Path(destination)
+            explicit_suffix = bool(target.suffix)
+            if not explicit_suffix:
+                target = target.with_suffix(".csv")
             artifact = self.review.artifact("pca-scores")
             protected = (self.review.run_directory, *(a.path for a in self.review.artifacts))
             export_media(
@@ -281,6 +284,7 @@ class ResultsExplorer(QWidget):
                 source=source,
                 expected={"bytes": artifact.bytes, "sha256": artifact.sha256},
                 protected=protected,
+                replace_existing=explicit_suffix,
             )
             self.status.setText(f"Exported {target.name}")
         except (OSError, ValueError, ModernResultReviewError) as error:

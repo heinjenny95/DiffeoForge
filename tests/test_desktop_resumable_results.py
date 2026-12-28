@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 import diffeoforge.desktop.resumable_results as resumable_results
 from diffeoforge.desktop.resumable_results import (
     AbandonedReferenceRun,
@@ -13,12 +15,14 @@ from diffeoforge.desktop.resumable_results import (
 )
 
 
+@pytest.mark.parametrize("layout", ["runs", "calibration/guided-pilot-abc/selected/runs"])
 def test_resumable_discovery_returns_only_fully_verified_reference_source(
     tmp_path: Path,
     monkeypatch,
+    layout: str,
 ) -> None:
     project = tmp_path / "project"
-    source = project / "runs" / "interrupted-001"
+    source = project / layout / "desktop-ref-interrupted-001"
     source.mkdir(parents=True)
     (source / "manifest.json").write_text(
         json.dumps({"backend": {"id": "deformetrica_reference"}}),
@@ -119,12 +123,14 @@ def test_abandoned_inspection_reports_why_a_started_run_was_rejected(
     ]
 
 
+@pytest.mark.parametrize("layout", ["runs", "calibration/guided-pilot-abc/selected/runs"])
 def test_abandoned_discovery_returns_only_verified_started_reference_run(
     tmp_path: Path,
     monkeypatch,
+    layout: str,
 ) -> None:
     project = tmp_path / "project"
-    source = project / "runs" / "unclean-001"
+    source = project / layout / "desktop-ref-unclean-001"
     source.mkdir(parents=True)
     (source / "manifest.json").write_text(
         json.dumps({"backend": {"id": "deformetrica_reference"}}),

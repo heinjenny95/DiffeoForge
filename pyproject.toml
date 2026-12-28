@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "diffeoforge"
-version = "0.0.0.dev296"
+version = "0.0.0.dev297"
 description = "Reproducible diffeomorphic atlas workflows for 3D surface meshes"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -86,6 +86,7 @@ include = [
   "/container",
   "/.dockerignore",
   "/README.md",
+  "/CITATION.cff",
   "/LICENSE",
   "/AI_USAGE.md",
   "/CONTRIBUTING.md",

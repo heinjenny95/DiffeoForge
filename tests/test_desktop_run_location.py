@@ -80,6 +80,16 @@ def test_each_lifecycle_state_is_classified_without_changing_the_run(
     assert _snapshot(tmp_path) == before
 
 
+def test_project_diagnosis_finds_guided_run_and_skips_trials(tmp_path: Path) -> None:
+    guided = tmp_path / "calibration/guided-pilot-a"
+    run = _reference_run(guided / "selected/runs/desktop-ref-001", latest_event="started")
+    _reference_run(guided / "runs/pilot-trial", latest_event="started")
+    before = _snapshot(tmp_path)
+    description = describe_run_location(tmp_path)
+    assert [finding.run_directory for finding in description.findings] == [run.resolve()]
+    assert _snapshot(tmp_path) == before
+
+
 def test_modern_result_is_reported_as_completed(tmp_path: Path) -> None:
     run = tmp_path / "diffeoforge-project" / "runs" / "modern-001"
     run.mkdir(parents=True)

@@ -55,6 +55,17 @@ def test_discovers_only_completed_runs_from_project_folder(tmp_path: Path) -> No
     assert tuple(result.run_directory for result in results) == (completed.resolve(),)
 
 
+def test_guided_project_discovery_only_includes_selected_atlas_runs(tmp_path: Path) -> None:
+    project = tmp_path / "diffeoforge-project"
+    guided = project / "calibration/guided-pilot-abc"
+    atlas = _write_reference_run(guided / "selected/runs/desktop-ref-abc")
+    _write_reference_run(guided / "runs/pilot-candidate")
+    _write_reference_run(project / "calibration/other/selected/runs/desktop-ref-abc")
+    _write_reference_run(project / "Results/runs/desktop-ref-copy")
+    for selected in (project, tmp_path):
+        assert [r.run_directory for r in discover_completed_results(selected)] == [atlas.resolve()]
+
+
 def test_completed_runs_are_sorted_newest_first(tmp_path: Path) -> None:
     project = tmp_path / "project"
     older = _write_reference_run(project / "runs" / "older")
