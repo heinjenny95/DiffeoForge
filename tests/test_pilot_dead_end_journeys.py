@@ -121,8 +121,9 @@ def test_unreviewed_and_rejected_result_offer_review_not_false_advance(
         app.processEvents()
 
 
+@pytest.mark.parametrize("revise_shared", [False, True])
 def test_new_individual_ledger_reaches_joint_and_final_completion_without_new_fit(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, revise_shared
 ):
     import shutil
     from copy import deepcopy
@@ -131,46 +132,48 @@ def test_new_individual_ledger_reaches_joint_and_final_completion_without_new_fi
 
     from diffeoforge import reference_pilot_completion as completion
     from diffeoforge.mesh import sha256_file
+    from diffeoforge.pilot_form_progress import is_common_check, marker
 
     _, local = local_fit(tmp_path, monkeypatch)
     current = guided.next_action(local.study_directory, "adaptive_next_form", "guided-varifold")
     revised = False
-    individual_reviews = None
+    shared = None
     for _ in range(12):
-        if not current.visual_reviews:
-            current = approve(run_batch(current, monkeypatch), "guided-varifold")
-        proposed = strategy.state(current)["next_forms"]["guided-varifold"]
-        if (not proposed["available"] or
-                (proposed.get("common_reuse") or {}).get("mode") == "broad_detail"):
-            # This fixture retains a rejected original common fit. Repeating its
-            # disabled Next action cannot make it suitable. Follow the explicit
-            # different-setting/review/adoption route instead.
-            # Exercise the still available explicit weight/review/adoption path.
-            # The new broad/detail route has separate field and stage journeys;
-            # this receipt-only controller cannot supply its native checkpoints.
-            assert proposed["common_reuse"]["mode"] in {"stalled", "broad_detail"} and not revised
-            individual_reviews = deepcopy(proposed["marker"]["reviews"])
+        # Rejecting an individual fit before its local repair does not reject
+        # the shared settings. Exercise a revision only after an actual check.
+        if shared is None and is_common_check(guided.record(current)):
+            shared = deepcopy(marker(current))
+            assert not current.visual_reviews
+        if shared is not None and revise_shared and not revised:
+            current = reject(run_batch(current, monkeypatch), "guided-varifold")
             changed = guided.next_action(current.study_directory, "adaptive_recover",
                                          "guided-varifold", goal="goal:weight")
             changed = approve(run_batch(changed, monkeypatch), "guided-varifold")
             assert strategy.state(changed)["common_revision"]["guided-varifold"]
             current = guided.next_action(changed.study_directory, "adaptive_adopt_common_model",
                                          "guided-varifold")
-            from diffeoforge.pilot_form_progress import marker
-
-            assert marker(current)["reviews"] == individual_reviews
+            assert marker(current)["reviews"] == shared["reviews"]
+            assert marker(current)["protocol"] != shared["protocol"]
             revised = True
             continue
+        if not current.visual_reviews:
+            current = approve(run_batch(current, monkeypatch), "guided-varifold")
+        proposed = strategy.state(current)["next_forms"]["guided-varifold"]
+        assert proposed["available"], proposed.get("reason")
         current = guided.next_action(
             current.study_directory, "adaptive_" + proposed["action"], "guided-varifold"
         )
-        if revised:
-            assert marker(current)["reviews"] == individual_reviews
+        if shared is not None:
+            assert marker(current)["reviews"] == shared["reviews"]
+            if not revised:
+                assert marker(current)["protocol"] == shared["protocol"]
         if guided.record(current)["phase"] == "joint":
             break
     else:
         pytest.fail("Individual/common checks did not reach joint within the finite fixture path")
-    assert revised
+    assert shared is not None and revised is revise_shared
+    info = guided.record(current)
+    assert {row["filename"] for row in info["approved"]} == set(info["pilot_order"])
     joint = approve(run_batch(current, monkeypatch), "guided-varifold")
     fourth = guided.next_action(joint.study_directory, "finish_joint", "guided-varifold")
     assert fourth.current_stage.order == 4
