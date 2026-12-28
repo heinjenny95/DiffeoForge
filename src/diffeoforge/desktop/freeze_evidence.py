@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.metadata
 import json
+import os
 import platform
 import re
 from collections.abc import Mapping
@@ -336,6 +337,48 @@ def verify_desktop_freeze_evidence_document(
     return manifest
 
 
+def _discard_created_file(path: Path, created: os.stat_result) -> None:
+    """Roll back an exclusive create only while the file identity still matches."""
+    if not created.st_ino:
+        return
+    if os.name != "nt":
+        if os.path.samestat(created, path.lstat()):
+            path.unlink()
+        return
+
+    # On Windows, bind the identity check and the deletion to the same handle.
+    # A separate path.unlink() could delete a replacement after a successful check.
+    import _winapi
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    delete_access = 0x00010000
+    read_attributes = 0x00000080
+    open_reparse_point = 0x00200000
+    handle = _winapi.CreateFile(
+        str(path), delete_access | read_attributes, 0, 0,
+        _winapi.OPEN_EXISTING, open_reparse_point, 0,
+    )
+    try:
+        descriptor = msvcrt.open_osfhandle(handle, os.O_RDONLY)
+    except Exception:
+        _winapi.CloseHandle(handle)
+        raise
+    try:
+        if not os.path.samestat(created, os.fstat(descriptor)):
+            return
+        set_info = ctypes.WinDLL("kernel32", use_last_error=True).SetFileInformationByHandle
+        set_info.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+        set_info.restype = wintypes.BOOL
+        file_disposition_info = 4
+        delete = ctypes.c_ubyte(1)
+        if not set_info(handle, file_disposition_info, ctypes.byref(delete), ctypes.sizeof(delete)):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        os.close(descriptor)  # open_osfhandle transferred ownership to the descriptor.
+
+
 def create_desktop_freeze_evidence(
     directory: Path | str,
     *,
@@ -411,14 +454,22 @@ def create_desktop_freeze_evidence(
         manifest["mesh_filter_probe"] = probe
     _validate_schema(manifest)
     manifest_bytes = _json_bytes(manifest)
+    created: list[tuple[Path, os.stat_result]] = []
     try:
         with manifest_path.open("xb") as handle:
+            created.append((manifest_path, os.fstat(handle.fileno())))
             handle.write(manifest_bytes)
         with sidecar_path.open("x", encoding="ascii", newline="\n") as handle:
+            created.append((sidecar_path, os.fstat(handle.fileno())))
             handle.write(f"{hashlib.sha256(manifest_bytes).hexdigest()}  {MANIFEST_NAME}\n")
-    except Exception:
-        manifest_path.unlink(missing_ok=True)
-        sidecar_path.unlink(missing_ok=True)
+    except Exception as error:
+        for path, identity in reversed(created):
+            try:
+                _discard_created_file(path, identity)
+            except FileNotFoundError:
+                pass
+            except OSError as cleanup_error:
+                error.add_note(f"Could not remove incomplete {path.name}: {cleanup_error}")
         raise
     verify_desktop_freeze_evidence(root)
     return manifest_path
