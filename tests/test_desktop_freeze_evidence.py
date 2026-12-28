@@ -4,6 +4,7 @@ import hashlib
 import json
 import subprocess
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -116,8 +117,167 @@ def test_desktop_freeze_evidence_is_exact_non_overwriting_and_self_verifying(
     )
     assert "clean_windows_vm" in manifest["missing_release_gates"]
     assert "not an installer" in manifest["scientific_boundary"]
+    digest = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+    assert (root / SIDECAR_NAME).read_bytes() == f"{digest}  {MANIFEST_NAME}\n".encode("ascii")
     with pytest.raises(FileExistsError, match="will not be replaced"):
         _create(root)
+
+
+@pytest.mark.parametrize("name", [MANIFEST_NAME, SIDECAR_NAME])
+def test_freeze_creation_preserves_existing_file(tmp_path: Path, name: str) -> None:
+    root = _bundle(tmp_path)
+    original = b"\xffexisting evidence\r\n"
+    (root / name).write_bytes(original)
+
+    with pytest.raises(FileExistsError, match="will not be replaced"):
+        _create(root)
+
+    assert (root / name).read_bytes() == original
+    other = SIDECAR_NAME if name == MANIFEST_NAME else MANIFEST_NAME
+    assert not (root / other).exists()
+
+
+def test_freeze_creation_losing_race_preserves_verified_pair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = _bundle(tmp_path)
+    original_open = Path.open
+    winner = {}
+
+    def open_after_winner(path, mode="r", *args, **kwargs):
+        if path == root / MANIFEST_NAME and mode.startswith("x"):
+            # Finish another creation after preflight but before this exclusive open.
+            monkeypatch.setattr(Path, "open", original_open)
+            _create(root)
+            for name in (MANIFEST_NAME, SIDECAR_NAME):
+                winner[name] = (root / name).read_bytes()
+        return original_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_after_winner)
+    with pytest.raises(FileExistsError):
+        _create(root)
+
+    for name in (MANIFEST_NAME, SIDECAR_NAME):
+        assert (root / name).read_bytes() == winner[name]
+    assert verify_desktop_freeze_evidence(root)["source"]["commit_sha"] == SOURCE_COMMIT
+
+
+@pytest.mark.parametrize("replace_manifest", [False, True])
+def test_freeze_creation_preserves_late_sidecar_and_any_replaced_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replace_manifest: bool,
+) -> None:
+    root = _bundle(tmp_path)
+    manifest = root / MANIFEST_NAME
+    sidecar = root / SIDECAR_NAME
+    original_open = Path.open
+    replacement = tmp_path / "replacement"
+    replacement.write_bytes(b"other manifest\r\n")
+
+    def open_after_race(path, mode="r", *args, **kwargs):
+        if path == sidecar and mode.startswith("x"):
+            assert manifest.is_file()
+            if replace_manifest:
+                replacement.replace(manifest)
+            sidecar.write_bytes(b"\xffother sidecar\r\n")
+        return original_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_after_race)
+    with pytest.raises(FileExistsError):
+        _create(root)
+
+    assert sidecar.read_bytes() == b"\xffother sidecar\r\n"
+    if replace_manifest:
+        assert manifest.read_bytes() == b"other manifest\r\n"
+    else:
+        assert not manifest.exists()
+
+
+@pytest.mark.parametrize("cleanup_denied", [False, True])
+def test_freeze_creation_rolls_back_after_sidecar_access_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cleanup_denied: bool,
+) -> None:
+    root = _bundle(tmp_path)
+    original_open = Path.open
+
+    def deny_sidecar(path, mode="r", *args, **kwargs):
+        if path == root / SIDECAR_NAME and mode.startswith("x"):
+            assert (root / MANIFEST_NAME).read_bytes()
+            raise PermissionError("sidecar access denied")
+        return original_open(path, mode, *args, **kwargs)
+
+    def deny_cleanup(path, identity):
+        assert path == root / MANIFEST_NAME
+        raise PermissionError("cleanup access denied")
+
+    monkeypatch.setattr(Path, "open", deny_sidecar)
+    if cleanup_denied:
+        monkeypatch.setattr(
+            "diffeoforge.desktop.freeze_evidence._discard_created_file", deny_cleanup
+        )
+    with pytest.raises(PermissionError, match="sidecar access denied") as failure:
+        _create(root)
+
+    if cleanup_denied:
+        assert "cleanup access denied" in failure.value.__notes__[0]
+    assert (root / MANIFEST_NAME).exists() is cleanup_denied
+    assert not (root / SIDECAR_NAME).exists()
+
+
+def test_freeze_creation_preserves_replaced_sidecar_after_close_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = _bundle(tmp_path)
+    sidecar = root / SIDECAR_NAME
+    replacement = tmp_path / "replacement"
+    replacement.write_bytes(b"other sidecar\r\n")
+    original_open = Path.open
+
+    @contextmanager
+    def fail_on_close(stream):
+        with stream:
+            yield stream
+        replacement.replace(sidecar)
+        raise OSError("sidecar close failed")
+
+    def open_sidecar(path, mode="r", *args, **kwargs):
+        stream = original_open(path, mode, *args, **kwargs)
+        if path == sidecar and mode.startswith("x"):
+            return fail_on_close(stream)
+        return stream
+
+    monkeypatch.setattr(Path, "open", open_sidecar)
+    with pytest.raises(OSError, match="sidecar close failed"):
+        _create(root)
+
+    assert sidecar.read_bytes() == b"other sidecar\r\n"
+    assert not (root / MANIFEST_NAME).exists()
+
+
+@pytest.mark.parametrize("name", [MANIFEST_NAME, SIDECAR_NAME])
+def test_freeze_creation_removes_own_partial_writes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str,
+) -> None:
+    root = _bundle(tmp_path)
+    original_open = Path.open
+
+    def fail_write(path, mode="r", *args, **kwargs):
+        stream = original_open(path, mode, *args, **kwargs)
+        if path == root / name and mode.startswith("x"):
+            write = stream.write
+
+            def partial_write(data):
+                write(data[:3])
+                raise OSError("disk full")
+
+            stream.write = partial_write
+        return stream
+
+    monkeypatch.setattr(Path, "open", fail_write)
+    with pytest.raises(OSError, match="disk full"):
+        _create(root)
+
+    assert not (root / MANIFEST_NAME).exists()
+    assert not (root / SIDECAR_NAME).exists()
 
 
 def test_desktop_freeze_verifier_rejects_tampered_missing_and_extra_files(

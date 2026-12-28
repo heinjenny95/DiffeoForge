@@ -61,7 +61,8 @@ MESH_DIRECTORY = ROOT / "examples" / "synthetic" / "meshes"
 
 
 def _calibrated_project(
-    tmp_path: Path, *, smallest_feature: float | None = 0.1, learned_seed: bool = False
+    tmp_path: Path, *, smallest_feature: float | None = 0.1, learned_seed: bool = False,
+    subject_names: tuple[str, ...] | None = None,
 ) -> Path:
     mesh_directory = tmp_path / "meshes"
     mesh_directory.mkdir()
@@ -71,11 +72,14 @@ def _calibrated_project(
         mesh = read_vtk_polydata(sources[index % len(sources)])
         scale = 1.0 + index * 0.01
         write_vtk_polydata(
-            mesh_directory / f"subject-{index:02d}.vtk",
+            mesh_directory / (
+                subject_names[index] if subject_names else f"subject-{index:02d}.vtk"
+            ),
             [(scale * x, y, z) for x, y, z in mesh.vertices],
             mesh.triangles,
         )
-    cohort = (mesh_directory / "template.vtk", *sorted(mesh_directory.glob("subject-*.vtk")))
+    template = mesh_directory / "template.vtk"
+    cohort = (template, *sorted(path for path in mesh_directory.glob("*.vtk") if path != template))
     recommendation = recommend_reference_parameters(
         cohort,
         alignment_basis="declared_gpa",
@@ -762,9 +766,11 @@ def test_width_refinement_extension_reuses_parent_and_runs_only_new_finalist(
 def _completed_parent_validation(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    *,
+    subject_names: tuple[str, ...] | None = None,
 ):
     snapshot = create_reference_validation_study(
-        _calibrated_project(tmp_path),
+        _calibrated_project(tmp_path, subject_names=subject_names),
         tmp_path / "validation-study",
         resample_count=1,
     )
@@ -812,6 +818,39 @@ def _completed_parent_validation(
             "0 0 0\n1 1 1\n", encoding="ascii"
         )
     return completed
+
+
+@pytest.mark.parametrize("order", ["native", "posix", "windows"])
+def test_holdout_freeze_compares_exact_names_independently_of_discovery_order(
+    tmp_path, monkeypatch, order
+):
+    # Give the two reserved geometries names whose path sort differs by OS.
+    names = [f"subject-{i:02d}.vtk" for i in range(10)]
+    names[4], names[8] = "Z.vtk", "a.vtk"
+    parent = _completed_parent_validation(tmp_path, monkeypatch, subject_names=tuple(names))
+    assert set(parent.plan.heldout_subjects) == {"Z.vtk", "a.vtk"}
+
+    def trained(run_directory):
+        directory = run_directory / "trained-model"
+        mesh = directory / "estimated-template.vtk"
+        points = directory / "estimated-control-points.txt"
+        return mesh, sha256_file(mesh), points, sha256_file(points), mesh.name, points.name
+
+    def discover(config, path):
+        summary = validate_input_paths(config, path)
+        if order == "native":
+            return summary
+        key = str.casefold if order == "windows" else str
+        return replace(summary, subjects=tuple(sorted(summary.subjects, key=lambda p: key(p.name))))
+
+    monkeypatch.setattr(holdout_study_module, "_trained_model_artifacts", trained)
+    monkeypatch.setattr(holdout_study_module, "validate_input_paths", discover)
+    snapshot = create_reference_holdout_study(parent.study_directory)
+    assert snapshot.heldout_subjects == parent.plan.heldout_subjects
+    prepared = prepare_run(snapshot.runs[0].config_path, run_id="mixed-order")
+    manifest = verify_prepared_run(prepared)
+    labels = [Path(i["source_path"]).name for i in manifest["inputs"] if i["role"] == "subject"]
+    assert labels == [p.name for p in sorted(map(Path, parent.plan.heldout_subjects))]
 
 
 def test_holdout_study_freezes_trained_models_and_exact_reserved_subjects(

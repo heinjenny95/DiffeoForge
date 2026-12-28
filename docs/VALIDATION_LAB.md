@@ -196,6 +196,12 @@ to verify and adopt the original attempt.
 
 ## Reproducible command-line workflow
 
+Before starting or resuming template robustness, DiffeoForge checks that
+the selected starting meshes have the same vertex count and the same ordered
+triangle indices, including winding. Coordinates may differ. You still need
+to establish anatomical correspondence. Holdout checks match exact filenames
+independently of directory order and preserve existing momentum row assignments.
+
 ```powershell
 diffeoforge reference-validation-study-init `
   "C:\project\atlas-calibrated.yaml" `
@@ -228,6 +234,23 @@ The holdout extension has its own immutable manifest, digest, event ledger, run
 specifications, and JSON/HTML report. It binds the parent study manifest, parent
 training report, training-run result inventories, estimated templates, estimated
 control points, and exact heldout mesh bytes by SHA-256.
+
+### Exit codes for study execution
+
+The validation, holdout, template robustness and calibration run commands
+report technical completion separately from the scientific assessment.
+
+| Code | Meaning |
+|---:|---|
+| 0 | All required runs and reports finished, or calibration reached its planned manual review without a technical failure. |
+| 1 | Execution failed or results are incomplete, including `ready_to_retry` or a missing report. |
+| 2 | Invalid configuration or input. |
+| 130 | The user interrupted this invocation. |
+
+Only start dependent commands on exit code 0. Check the report before using
+the results. An inconclusive or negative scientific verdict can still return
+0. Calibration pauses for visual review even with `--complete`. A successful
+status query only indicates that the study state could be read.
 
 ## Independent synthetic ground truth
 

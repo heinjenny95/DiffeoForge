@@ -874,6 +874,7 @@ def create_reference_calibration_study(
     fit_search: Mapping[str, Any] | None = None,
     plan_override: ReferenceCalibrationPlan | None = None,
     attachment_comparison: Mapping[str, Any] | None = None,
+    portable_inputs: Mapping[str, str] | None = None,
 ) -> ReferenceCalibrationStudySnapshot:
     """Create an immutable-input staged study without launching Deformetrica."""
 
@@ -972,6 +973,14 @@ def create_reference_calibration_study(
                 "automatic anatomical approval or final scientific validation."
             ),
         }
+        if portable_inputs is not None:
+            # Width refinements publish the seed and pilot together. Do not
+            # seal temporary absolute paths in the immutable study manifest.
+            manifest["portable_inputs"] = dict(portable_inputs)
+            manifest["source_config"]["original_path"] = _relative_path(root.parent, source)
+            cohort = manifest["inputs"]["full_cohort"]
+            cohort["directory"] = _relative_path(root.parent, inputs.input_directory)
+            cohort["template"] = _relative_path(root.parent, inputs.template)
         if fit_search is not None:
             from diffeoforge.reference_fit_search import prepare_working_targets
 
@@ -1441,6 +1450,29 @@ def create_reference_calibration_search_extension_study(
     return load_reference_calibration_study(root)
 
 
+def _resolve_portable_inputs(root: Path, manifest: dict[str, Any]) -> dict[str, Any]:
+    """Expose the usual absolute paths without changing the saved bundle."""
+    if "portable_inputs" in manifest:
+        source = manifest["source_config"]
+        source["original_path"] = str(_safe_study_path(root.parent, source["original_path"]))
+        cohort = manifest["inputs"]["full_cohort"]
+        directory = Path(cohort["directory"])
+        expected = {
+            path for path in manifest["portable_inputs"]
+            if Path(path).is_relative_to(directory)
+        }
+        for key in ("directory", "template"):
+            cohort[key] = str(_safe_study_path(root.parent, cohort[key]))
+        observed = {
+            path.relative_to(root.parent).as_posix()
+            for path in Path(cohort["directory"]).glob(cohort["subject_pattern"])
+            if path.is_file() and path.suffix.casefold() == ".vtk"
+        }
+        if observed != expected:
+            raise ReferenceCalibrationStudyError("Portable full-cohort inventory changed")
+    return manifest
+
+
 def _verify_manifest(root: Path) -> dict[str, Any]:
     """Verify each immutable ancestor once per read action, with live bindings.
 
@@ -1464,7 +1496,7 @@ def _verify_manifest(root: Path) -> dict[str, Any]:
                            for p, identity in _LOAD_CONTEXT.manifest_witnesses.items())):
                 raise ReferenceCalibrationStudyError(
                     "Calibration evidence changed during this action")
-            return json.loads(raw.decode("utf-8"))
+            return _resolve_portable_inputs(root, json.loads(raw.decode("utf-8")))
         cache[root] = None
         try:
             manifest, digest = _verify_manifest_uncached(root)
@@ -1482,7 +1514,7 @@ def _verify_manifest(root: Path) -> dict[str, Any]:
                     "Calibration evidence changed during this action")
             witnesses.update(identities)
             cache[root] = digest
-            return manifest
+            return _resolve_portable_inputs(root, manifest)
         except BaseException:
             cache.pop(root, None)
             raise
@@ -1495,7 +1527,7 @@ def _manifest_file_identity(path):
 
 def _manifest_bound_identities(root, manifest):
     """Track all local dependencies once, rejecting cycles in linked metadata."""
-    files = set()
+    files = {_safe_study_path(root.parent, path) for path in manifest.get("portable_inputs", {})}
 
     def links(document, base):
         containers = (dict, list, tuple)
@@ -1700,6 +1732,12 @@ def _verify_manifest_uncached(root: Path) -> tuple[dict[str, Any], str]:
             )
         if 1 <= index <= mesh_count:
             mesh_check(phase, index, mesh_count, path, checking=False)
+    for relative, digest in manifest.get("portable_inputs", {}).items():
+        path = _safe_study_path(root.parent, relative)
+        if path != root.parent / relative or not path.is_file() or sha256_file(path) != digest:
+            raise ReferenceCalibrationStudyError(
+                f"Portable pilot input changed or is absent: {path}"
+            )
     if manifest.get("fit_search"):
         from diffeoforge.reference_fit_search import verify_search
 
@@ -3397,8 +3435,11 @@ def _final_configuration(
     from diffeoforge.reference_finite_accepted_guard import clear_runtime_markers
 
     clear_runtime_markers(config)
-    config["input"]["directory"] = str(manifest["inputs"]["full_cohort"]["directory"])
-    config["input"]["template"] = str(manifest["inputs"]["full_cohort"]["template"])
+    for key in ("directory", "template"):
+        path = str(manifest["inputs"]["full_cohort"][key])
+        if "portable_inputs" in manifest:
+            path = os.path.relpath(path, root / "selected").replace("\\", "/")
+        config["input"][key] = path
     config["input"]["subject_pattern"] = str(manifest["inputs"]["full_cohort"]["subject_pattern"])
     targets = {
         "attachment_kernel_width": ("attachment", "kernel_width"),

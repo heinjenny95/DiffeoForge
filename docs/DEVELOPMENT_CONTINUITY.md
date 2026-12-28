@@ -1,5 +1,22 @@
 # Development continuity
 
+## dev300 — five review corrections through 7eee4a8
+
+This integrates the review after f170dbd through 7eee4a8. The desktop
+still reports each pilot mesh once. For a moved width refinement study
+it also verifies the separately saved inputs. A completed mesh count
+does not imply that these additional checks passed. See the
+[width study notes](DATA_ASSISTED_PARAMETERS.md).
+
+Template robustness checks require matching topology. Holdout checks
+preserve the existing row order when comparing membership. Study
+commands distinguish technical failure, interruption and a planned
+review pause in their [exit codes](VALIDATION_LAB.md#exit-codes-for-study-execution).
+On Windows a failed packaging operation cleans up only its own evidence.
+
+Existing atlas and pilot evidence stays unchanged. No new optimizer
+tolerance, iteration budget or automatic approval is introduced.
+
 ## dev299 — interrupted checks, tolerance origin and result identity
 
 An interrupted second shared fit can resume checks against its saved native

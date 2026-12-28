@@ -16,6 +16,7 @@ from diffeoforge import reference_validation_study as study
 from diffeoforge.config import ConfigurationError
 from diffeoforge.mesh import sha256_file
 from diffeoforge.reference_validation import ValidationRunEvidence
+from diffeoforge.scientific_csv import ordered_labels
 
 
 @pytest.fixture(scope="module")
@@ -30,6 +31,14 @@ def snapshot(source, tmp_path):
 
 def _holdout_mesh(snapshot):
     return snapshot.study_directory / "inputs" / "subjects" / snapshot.plan.heldout_subjects[0]
+
+
+def test_cohort_name_comparison_is_reproducible_without_losing_spelling_or_count():
+    names = ["Z.vtk", "a.vtk", "x2.vtk", "x10.vtk", "Straße.vtk", "STRASSE.vtk", "Ä.vtk"]
+    expected = ["a.vtk", "STRASSE.vtk", "Straße.vtk", "x10.vtk", "x2.vtk", "Z.vtk", "Ä.vtk"]
+    assert ordered_labels(names) == ordered_labels(reversed(names)) == expected
+    assert ordered_labels([*names, "a.vtk"]) != expected
+    assert ordered_labels(["z.vtk", *names[1:]]) != expected
 
 
 @pytest.mark.parametrize("change", ["extra", "heldout", "missing", "changed"])

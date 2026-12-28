@@ -27,7 +27,7 @@ from diffeoforge.config import (
     validate_schema,
 )
 from diffeoforge.desktop.reference_prelaunch import DesktopReferenceLaunchRequest
-from diffeoforge.mesh import sha256_file
+from diffeoforge.mesh import read_vtk_topology, sha256_file
 from diffeoforge.reference_pca import load_reference_momenta
 from diffeoforge.reference_recommendation import recommend_reference_parameters
 from diffeoforge.reference_runtime import launcher_identity
@@ -268,6 +268,38 @@ def _diverse_subject_starts(config: Mapping[str, Any], inputs, count: int) -> tu
     return tuple(paths[observations[index].filename] for index in selected)
 
 
+def _validate_starting_topologies(paths: tuple[Path, ...]) -> tuple[str, ...]:
+    """Bind each start to the bytes checked for compare_ordered_atlas_templates."""
+
+    digests = []
+    for index, path in enumerate(paths):
+        try:
+            metadata, faces = read_vtk_topology(path)
+        except ConfigurationError as error:
+            raise ReferenceTemplateRobustnessError(
+                f"Cannot verify starting template {path.name}: {error}"
+            ) from error
+        digests.append(metadata.sha256)
+        if index == 0:
+            baseline, ordered_faces = metadata, faces
+            continue
+        if metadata.points != baseline.points:
+            difference = f"{metadata.points} vertices instead of {baseline.points}"
+        elif metadata.cells != baseline.cells:
+            difference = f"{metadata.cells} triangles instead of {baseline.cells}"
+        elif faces != ordered_faces:
+            difference = "triangle connectivity, order or winding differs"
+        else:
+            del faces
+            continue
+        raise ReferenceTemplateRobustnessError(
+            f"Starting template {path.name} does not share ordered topology with "
+            f"{paths[0].name}: {difference}. For direct vertex displacement, prepare "
+            "a study with corresponding vertex indices and identical ordered triangles."
+        )
+    return tuple(digests)
+
+
 def _arm_configuration(
     source: Mapping[str, Any],
     *,
@@ -352,6 +384,7 @@ def create_reference_template_robustness_study(
         raise ReferenceTemplateRobustnessError(
             f"Template-robustness destination already exists: {root}"
         )
+    template_digests = _validate_starting_topologies(selected)
     root.mkdir(parents=True)
     try:
         source_copy = root / "source" / "atlas.yaml"
@@ -375,7 +408,7 @@ def create_reference_template_robustness_study(
         for index, template in enumerate(selected):
             arm_id = "baseline" if index == 0 else f"diverse-start-{index:02d}"
             template_copy = root / "starting-templates" / f"{arm_id}.vtk"
-            digest = sha256_file(template)
+            digest = template_digests[index]
             _link_or_copy(template, template_copy, digest)
             config_directory = root / "run-specs" / arm_id
             config_directory.mkdir(parents=True)
@@ -904,6 +937,18 @@ class ReferenceTemplateRobustnessRunner(_ReferenceStudyRunner):
         if snapshot.status == "completed":
             return snapshot
         manifest = _verify_manifest(self.study_directory)
+        # Older studies could freeze incompatible starts. Check every arm before
+        # recording the first attempt, including arms already completed on resume.
+        if not self._cancel_requested and any(run.status != "completed" for run in snapshot.runs):
+            templates = tuple(
+                _safe_path(self.study_directory, arm["template_copy"]) for arm in manifest["arms"]
+            )
+            if _validate_starting_topologies(templates) != tuple(
+                arm["template_sha256"] for arm in manifest["arms"]
+            ):
+                raise ReferenceTemplateRobustnessError(
+                    "Starting-template copy changed during topology verification"
+                )
         for state in snapshot.runs:
             if state.status == "completed" or self._cancel_requested:
                 continue

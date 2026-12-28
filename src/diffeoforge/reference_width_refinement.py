@@ -5,15 +5,16 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-import shutil
+import tempfile
 from pathlib import Path
 from typing import Any
 
 import yaml
 
 from diffeoforge.atomic_io import write_text_safely
-from diffeoforge.config import load_config, validate_schema
+from diffeoforge.config import InputSummary, load_config, validate_input_paths, validate_schema
 from diffeoforge.mesh import sha256_file
+from diffeoforge.reference_atlas_handoff import learned_seed
 from diffeoforge.reference_calibration import (
     bind_axis_separated_width_refinement_plan,
     propose_axis_separated_width_refinement,
@@ -22,7 +23,9 @@ from diffeoforge.reference_calibration import (
 from diffeoforge.reference_calibration_study import (
     ReferenceCalibrationStudySnapshot,
     create_reference_calibration_study,
+    load_reference_calibration_study,
 )
+from diffeoforge.reference_pca import read_deformetrica_control_points
 from diffeoforge.reference_sensitivity_assessment import (
     SENSITIVITY_ASSESSMENT_JSON,
     verify_reference_sensitivity_assessment,
@@ -30,8 +33,13 @@ from diffeoforge.reference_sensitivity_assessment import (
 from diffeoforge.reference_validation_study import (
     VALIDATION_EVENTS,
     VALIDATION_MANIFEST,
+    ReferenceValidationStudySnapshot,
+    _copy_bound,
+    _safe_path,
+    _verify_manifest,
     load_reference_validation_study,
 )
+from diffeoforge.runs import publish_directory_exclusive
 
 WIDTH_REFINEMENT_VERSION = "0.1"
 WIDTH_REFINEMENT_MANIFEST = "width-refinement.json"
@@ -114,6 +122,119 @@ def default_reference_width_refinement_directory(
     return source.parent / f"{source.name}-width-refinement-01"
 
 
+def _validated_source(
+    validation: ReferenceValidationStudySnapshot,
+) -> tuple[dict[str, Any], InputSummary, Path]:
+    """Resolve the frozen YAML from its original directory, including extensions."""
+    directory = validation.study_directory
+    manifest = _verify_manifest(directory)
+    template = _safe_path(directory, manifest["inputs"]["template"]["copy"])
+    # An extension's original_path identifies its parent's archival copy.
+    while "extension_source" in manifest:
+        directory = Path(manifest["extension_source"]["study_directory"]).resolve()
+        manifest = _verify_manifest(directory)
+    record = manifest["source_config"]
+    source = Path(record["original_path"])
+    saved = _safe_path(directory, record["copy"])
+    if (
+        not source.is_absolute()
+        or not source.is_file()
+        or sha256_file(source) != validation.plan.source_config_sha256
+        or record["sha256"] != validation.plan.source_config_sha256
+    ):
+        raise ReferenceWidthRefinementError(
+            "Original calibration configuration changed or is absent"
+        )
+    config = dict(load_config(saved))
+    inputs = validate_input_paths(config, source)
+    expected = {subject.filename: subject.sha256 for subject in validation.plan.subjects}
+    if {path.name: sha256_file(path) for path in inputs.subjects} != expected:
+        raise ReferenceWidthRefinementError("Source cohort differs from the validation study")
+    handoff = learned_seed(config)
+    if handoff and handoff.get("subject_sha256", expected) != expected:
+        raise ReferenceWidthRefinementError("Seed cohort differs from the validation study")
+    if not handoff and sha256_file(inputs.template) != validation.plan.template_sha256:
+        raise ReferenceWidthRefinementError("Source template differs from the validation study")
+    # validate_input_paths parses the control rows only when momenta are supplied.
+    if inputs.initial_control_points is not None and inputs.initial_momenta is None:
+        with inputs.initial_control_points.open(encoding="utf-8") as handle:
+            count = sum(bool(line.strip()) for line in handle)
+        read_deformetrica_control_points(inputs.initial_control_points, expected_count=count)
+    return config, inputs, template
+
+
+def _write_checked_config(path: Path, config: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    validate_schema(config)
+    write_text_safely(
+        path, yaml.safe_dump(config, sort_keys=False, allow_unicode=True), overwrite=False,
+    )
+    validate_input_paths(load_config(path), path)
+
+
+def _freeze_seed(
+    root: Path,
+    seed: dict[str, Any],
+    inputs: InputSummary,
+    template: Path,
+    validation: ReferenceValidationStudySnapshot,
+) -> tuple[Path, Path, dict[str, str]]:
+    """Preserve the full seed separately from the original-grid pilot."""
+    directory = root / "seed"
+    files = {}
+
+    def stage(path: Path, relative: str, digest: str) -> str:
+        destination = directory / relative
+        _copy_bound(path, destination, digest)
+        files[destination.relative_to(root).as_posix()] = digest
+        return relative
+
+    # Keep nested cohorts in their original discovery order for momentum rows.
+    expected = {subject.filename: subject.sha256 for subject in validation.plan.subjects}
+    for path in inputs.subjects:
+        relative = path.relative_to(inputs.input_directory).as_posix()
+        stage(path, f"subjects/{relative}", expected[path.name])
+    original_template = stage(
+        template, f"template/{template.name}", validation.plan.template_sha256,
+    )
+    seed["input"].update(directory="subjects", template=original_template)
+    seed["output"]["directory"] = "./runs"
+    handoff = learned_seed(seed)
+    if handoff:
+        seed["input"]["template"] = stage(
+            inputs.template, "initial/template.vtk", handoff["template_sha256"],
+        )
+    deformation = seed["model"]["deformation"]
+    for key, digest_key in (
+        ("initial_control_points", "control_points_sha256"),
+        ("initial_momenta", "initial_momenta_sha256"),
+    ):
+        path = getattr(inputs, key)
+        if path is not None:
+            digest = handoff[digest_key] if handoff else sha256_file(path)
+            deformation[key] = stage(path, f"initial/{key}.txt", digest)
+    seed_path = directory / "atlas-width-refinement.yaml"
+    _write_checked_config(seed_path, seed)
+    files[seed_path.relative_to(root).as_posix()] = sha256_file(seed_path)
+
+    # Validation Lab used the original cohort template. A fixed learned grid
+    # would override the spacing sweep and full-cohort rows cannot initialize
+    # a subset. Keep those bytes in the verified seed, outside the pilot.
+    pilot = copy.deepcopy(seed)
+    result = pilot["project"]["parameter_provenance"]["recommendation"]["calibration_result"]
+    result.pop("full_cohort_initialization", None)
+    for key in ("initial_control_points", "initial_momenta", "initial_momenta_subjects"):
+        pilot["model"]["deformation"].pop(key, None)
+    # The source copy in study/source/ has the same depth as seed/pilot/.
+    pilot["input"].update(
+        directory="../../seed/subjects", template=f"../../seed/{original_template}",
+    )
+    pilot_path = directory / "pilot" / "atlas.yaml"
+    _write_checked_config(pilot_path, pilot)
+    files[pilot_path.relative_to(root).as_posix()] = sha256_file(pilot_path)
+    return seed_path, pilot_path, files
+
+
 def create_reference_width_refinement_study(
     validation_study_directory: Path | str,
     sensitivity_assessment_directory: Path | str,
@@ -177,8 +298,7 @@ def create_reference_width_refinement_study(
         raise ReferenceWidthRefinementError("Preferred Validation Lab finalist is absent")
     center = {name: float(finalist.values[name]) for name in WIDTH_PARAMETERS}
 
-    source_config_path = validation.study_directory / "source" / "atlas-calibrated.yaml"
-    config = load_config(source_config_path)
+    config, inputs, template = _validated_source(validation)
     plan = _calibration_plan(config)
     sensitivity_fingerprint = sha256_file(
         sensitivity.artifact_directory / SENSITIVITY_ASSESSMENT_JSON
@@ -200,11 +320,9 @@ def create_reference_width_refinement_study(
     seed["project"]["parameter_provenance"]["recommendation"][
         "calibration_plan"
     ] = refinement_plan.provenance
-    validate_schema(seed)
-
-    root = Path(destination).expanduser().resolve()
-    if root.exists():
-        raise FileExistsError(f"Width-refinement destination exists: {root}")
+    target = Path(destination).expanduser().resolve()
+    if target.exists():
+        raise FileExistsError(f"Width-refinement destination exists: {target}")
     if (
         isinstance(pilot_max_iterations, bool)
         or not isinstance(pilot_max_iterations, int)
@@ -213,20 +331,18 @@ def create_reference_width_refinement_study(
         raise ReferenceWidthRefinementError(
             "pilot_max_iterations must be a positive integer"
         )
-    root.mkdir(parents=True)
-    try:
-        seed_path = root / "seed" / "atlas-width-refinement.yaml"
-        seed_path.parent.mkdir()
-        write_text_safely(
-            seed_path,
-            yaml.safe_dump(seed, sort_keys=False, allow_unicode=True),
-            overwrite=False,
-        )
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".width-") as work:
+        root = Path(work)
+        seed_path, pilot_path, files = _freeze_seed(root, seed, inputs, template, validation)
         snapshot = create_reference_calibration_study(
-            seed_path,
+            pilot_path,
             root / "study",
             pilot_max_iterations=pilot_max_iterations,
+            portable_inputs=files,
         )
+        for candidate in snapshot.candidates:
+            validate_input_paths(load_config(candidate.config_path), candidate.config_path)
         manifest = {
             "version": WIDTH_REFINEMENT_VERSION,
             "status": "planned_not_executed",
@@ -235,6 +351,7 @@ def create_reference_width_refinement_study(
                 "validation_study_directory": str(validation.study_directory),
                 "validation_study_id": validation.study_id,
                 "validation_plan_fingerprint": validation.plan.fingerprint,
+                "config_sha256": validation.plan.source_config_sha256,
                 "validation_manifest_sha256": sha256_file(
                     validation.study_directory / VALIDATION_MANIFEST
                 ),
@@ -255,6 +372,13 @@ def create_reference_width_refinement_study(
                 "pilot_max_iterations": pilot_max_iterations,
                 "seed_config": "seed/atlas-width-refinement.yaml",
                 "seed_config_sha256": sha256_file(seed_path),
+                "pilot_config": pilot_path.relative_to(root).as_posix(),
+                "pilot_config_sha256": sha256_file(pilot_path),
+                "files": files,
+                "initialization": (
+                    "Original validation template, a fresh grid for each spacing and zero "
+                    "initial momenta. The full-cohort seed is retained separately."
+                ),
             },
             "decision_scope": (
                 "Axis-separated numerical screening on the immutable calibration pilot. "
@@ -269,8 +393,9 @@ def create_reference_width_refinement_study(
             sha256_file(manifest_path) + "\n",
             overwrite=False,
         )
-        return snapshot
-    except BaseException:
-        shutil.rmtree(root)
-        raise
+        # A long preparation may outlive a change to an earlier staged file.
+        # Recheck the sealed seed and candidate hashes before exposing either.
+        load_reference_calibration_study(root / "study")
+        publish_directory_exclusive(root, target)
+    return load_reference_calibration_study(target / "study")
 
