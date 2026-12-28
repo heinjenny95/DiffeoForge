@@ -10,6 +10,7 @@ import math
 import re
 import shutil
 import uuid
+import xml.etree.ElementTree as ET
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -31,7 +32,10 @@ from diffeoforge.runs import publish_directory_exclusive
 from diffeoforge.scientific_csv import (
     CSVValue,
     csv_number_cell,
+    csv_table_text,
     csv_text_cell,
+    decode_csv_text_cell,
+    legacy_csv_text_cell,
     ordered_labels,
     verify_numeric_cells,
 )
@@ -39,7 +43,8 @@ from diffeoforge.strict_json import load_strict_json_object
 
 LEGACY_PCA_METADATA_VERSION = "0.1"
 ARCHIVED_METADATA_VERSIONS = (LEGACY_PCA_METADATA_VERSION, "0.2")
-PCA_METADATA_VERSION = "0.3"
+_LEGACY_CSV_VERSIONS = (*ARCHIVED_METADATA_VERSIONS, "0.3")
+PCA_METADATA_VERSION = "0.4"
 PCA_METADATA_MANIFEST = "pca-metadata-manifest.json"
 PCA_METADATA_SIDECAR = "pca-metadata-manifest.sha256"
 PCA_METADATA_ANALYSIS = "metadata-analysis.json"
@@ -78,26 +83,55 @@ def _canonical_json(value: object) -> str:
     )
 
 
+def _joined_csv_headers(id_column: str, columns: Sequence[str]) -> dict[str, str]:
+    """Map original metadata headings to their literal CSV fields, including the ID."""
+    score = re.compile(r"PC[1-9][0-9]*", re.IGNORECASE)
+    subject = "subject_id" if score.fullmatch(id_column) else id_column
+    names = {id_column: csv_text_cell(subject)}
+    # Keep unrelated names intact, even if an input already uses our prefix.
+    occupied = {subject, *columns}
+    for column in columns:
+        name = column
+        if score.fullmatch(name) or name in {"subject_id", "subject_label", subject}:
+            name = f"metadata:{name}"
+            while name in occupied:
+                name = f"metadata:{name}"
+        occupied.add(name)
+        names[column] = csv_text_cell(name)
+    return names
+
+
 def _csv_text(
-    headers: Sequence[str], rows: Sequence[Sequence[CSVValue]], *, legacy: bool
+    headers: Sequence[str], rows: Sequence[Sequence[CSVValue]], *, version: str
 ) -> str:
+    archived = version in _LEGACY_CSV_VERSIONS
+    legacy = version == LEGACY_PCA_METADATA_VERSION
+    encode = legacy_csv_text_cell if archived else csv_text_cell
+
     def cell(value: CSVValue) -> str:
         if isinstance(value, str):
-            return csv_text_cell(value)
+            return encode(value)
         number = csv_number_cell(value)
         # Version 0.1 escaped even formatted numbers. Recreate it only for verification.
-        return csv_text_cell(number) if legacy else number
+        return encode(number) if legacy else number
 
-    buffer = StringIO(newline="")
-    writer = csv.writer(buffer, lineterminator="\n")
-    writer.writerow([csv_text_cell(value) for value in headers])
-    writer.writerows([cell(value) for value in row] for row in rows)
-    content = buffer.getvalue()
+    names = [encode(value) for value in headers]
+    formatted = ([cell(value) for value in row] for row in rows)
+    if archived:
+        buffer = StringIO(newline="")
+        writer = csv.writer(buffer, lineterminator="\n")
+        writer.writerow(names)
+        writer.writerows(formatted)
+        content = buffer.getvalue()
+    else:
+        content = csv_table_text(names, formatted)
     if not legacy:
         try:
-            verify_numeric_cells(content, rows)
+            verify_numeric_cells(content, rows, headers=headers, legacy=archived)
         except (ValueError, csv.Error) as error:
-            raise PCAMetadataError("PCA metadata CSV numeric round-trip failed") from error
+            raise PCAMetadataError(
+                f"PCA metadata CSV numeric round-trip or identity check failed: {error}"
+            ) from error
     return content
 
 
@@ -141,6 +175,7 @@ def _metadata_rows(
     *,
     id_column: str,
     sample_labels: tuple[str, ...],
+    version: str = PCA_METADATA_VERSION,
 ) -> tuple[tuple[str, ...], dict[str, dict[str, str]]]:
     try:
         with path.open("r", encoding="utf-8-sig", errors="strict", newline="") as handle:
@@ -149,7 +184,14 @@ def _metadata_rows(
         raise PCAMetadataError(f"Could not read metadata CSV: {error}") from error
     if len(rows) < 2:
         raise PCAMetadataError("Metadata CSV requires a header and at least one data row")
-    headers = tuple(value.strip() for value in rows[0])
+
+    def field(value: str) -> str:
+        # Trimming can merge two different specimens or metadata headings.
+        # Whitespace-only cells still represent missing values.
+        stripped = value.strip()
+        return stripped if version in _LEGACY_CSV_VERSIONS or not stripped else value
+
+    headers = tuple(field(value) for value in rows[0])
     if any(not value for value in headers) or len(set(headers)) != len(headers):
         raise PCAMetadataError("Metadata CSV headers must be nonempty and unique")
     if id_column not in headers:
@@ -164,7 +206,7 @@ def _metadata_rows(
             raise PCAMetadataError(
                 f"Metadata row {row_number} has {len(row)} cells; expected {len(headers)}"
             )
-        record = {header: value.strip() for header, value in zip(headers, row, strict=True)}
+        record = {header: field(value) for header, value in zip(headers, row, strict=True)}
         subject = record[id_column]
         if not subject:
             raise PCAMetadataError(f"Metadata row {row_number} has an empty subject ID")
@@ -279,6 +321,7 @@ def _analysis(
         metadata_path,
         id_column=id_column,
         sample_labels=pca.sample_labels,
+        version=version,
     )
     kinds, numeric = _classify_columns(columns, rows, pca.sample_labels)
     component_count = min(component_limit, pca.number_of_components)
@@ -339,6 +382,9 @@ def _analysis(
                 }
             )
     threshold, outliers = _inspection_priorities(pca)
+    csv_mapping = {}
+    if version not in _LEGACY_CSV_VERSIONS:
+        csv_mapping["joined_csv_headers"] = _joined_csv_headers(id_column, columns)
     return {
         "analysis_version": version,
         "source_pca": dict(source),
@@ -347,6 +393,7 @@ def _analysis(
             "sha256": sha256_file(metadata_path),
             "id_column": id_column,
             "subject_count": len(pca.sample_labels),
+            **csv_mapping,
             "columns": [
                 {
                     "name": column,
@@ -392,7 +439,7 @@ def _scatter_svg(
     categories: Sequence[str],
 ) -> str:
     if pca.number_of_components < 2:
-        return ""
+        raise PCAMetadataError("A PC1–PC2 scatter plot requires two principal components")
     x = pca.scores[:, 0]
     y = pca.scores[:, 1]
     x_min, x_max = float(np.min(x)), float(np.max(x))
@@ -458,6 +505,24 @@ Post-PCA metadata only</text>
 </svg>"""
 
 
+def _validate_scatter_svg(content: str, column: str, subject_count: int) -> None:
+    """Check the generated SVG before linking it, excluding legend markers."""
+    namespace = "{http://www.w3.org/2000/svg}"
+    try:
+        root = ET.fromstring(content)
+        if root.tag != f"{namespace}svg":
+            raise ValueError("expected an SVG root")
+        points = root.findall(f"{namespace}circle[{namespace}title]")
+        if len(points) != subject_count:
+            raise ValueError("expected one point per PCA subject")
+        for point in points:
+            x, y, radius = (float(point.attrib[key]) for key in ("cx", "cy", "r"))
+            if not all(map(math.isfinite, (x, y, radius))) or radius <= 0:
+                raise ValueError("invalid point coordinates or radius")
+    except (ET.ParseError, KeyError, ValueError) as error:
+        raise PCAMetadataError(f"Invalid PCA metadata SVG for {column!r}: {error}") from error
+
+
 def _render_files(
     pca: PCAResult,
     analysis: Mapping[str, Any],
@@ -465,14 +530,21 @@ def _render_files(
     *,
     id_column: str,
 ) -> dict[str, str]:
+    version = analysis["analysis_version"]
     columns, rows = _metadata_rows(
         metadata_path,
         id_column=id_column,
         sample_labels=pca.sample_labels,
+        version=version,
     )
     kinds = {item["name"]: item["kind"] for item in analysis["metadata"]["columns"]}
     score_headers = tuple(f"PC{index + 1}" for index in range(pca.number_of_components))
-    legacy = analysis["analysis_version"] == LEGACY_PCA_METADATA_VERSION
+    legacy = version == LEGACY_PCA_METADATA_VERSION
+    joined_id, joined_columns = id_column, columns
+    if version not in _LEGACY_CSV_VERSIONS:
+        names = analysis["metadata"]["joined_csv_headers"]
+        joined_id = decode_csv_text_cell(names[id_column])
+        joined_columns = tuple(decode_csv_text_cell(names[column]) for column in columns)
 
     def metadata_value(label: str, column: str) -> CSVValue:
         raw = rows[label][column]
@@ -483,7 +555,7 @@ def _render_files(
     files = {
         PCA_METADATA_ANALYSIS: _canonical_json(analysis),
         PCA_METADATA_JOINED: _csv_text(
-            (id_column, *score_headers, *columns),
+            (joined_id, *score_headers, *joined_columns),
             [
                 (
                     label,
@@ -492,7 +564,7 @@ def _render_files(
                 )
                 for index, label in enumerate(pca.sample_labels)
             ],
-            legacy=legacy,
+            version=version,
         ),
         PCA_METADATA_GROUPS: _csv_text(
             ("variable", "group", "count", "component", "mean", "standard_deviation"),
@@ -508,7 +580,7 @@ def _render_files(
                 for item in analysis["categorical_group_summaries"]
                 for component in range(len(item["pc_means"]))
             ],
-            legacy=legacy,
+            version=version,
         ),
         PCA_METADATA_CONTINUOUS: _csv_text(
             (
@@ -528,7 +600,7 @@ def _render_files(
                 )
                 for item in analysis["continuous_pc_associations"]
             ],
-            legacy=legacy,
+            version=version,
         ),
         PCA_METADATA_OUTLIERS: _csv_text(
             ("subject", "standardized_score_radius", "inspection_priority", "threshold"),
@@ -541,18 +613,33 @@ def _render_files(
                 )
                 for item in analysis["pca_inspection_priorities"]["subjects"]
             ],
-            legacy=legacy,
+            version=version,
         ),
     }
     categories: dict[str, list[str]] = {}
     for group in analysis["categorical_group_summaries"]:
         categories.setdefault(group["variable"], []).append(group["group"])
     plot_links = []
-    for column in columns:
-        if kinds[column] not in {"categorical", "continuous"}:
-            continue
+    plot_columns = [column for column in columns if kinds[column] in {"categorical", "continuous"}]
+    if pca.number_of_components < 2:
+        if analysis["analysis_version"] in ARCHIVED_METADATA_VERSIONS:
+            if plot_columns:
+                raise PCAMetadataError(
+                    "This historical one-component report has empty SVG plots. "
+                    "Export the metadata report again in a separate directory."
+                )
+        else:
+            plot_links.append(
+                "<p>This PCA contains only one principal component. "
+                "A PC1–PC2 scatter plot requires two. "
+                "The PC1 scores and descriptive statistics are available in the CSV files.</p>"
+            )
+        plot_columns = []
+    for column in plot_columns:
         relative = f"plots/{_slug(column)}.svg"
-        files[relative] = _scatter_svg(pca, rows, column, kinds[column], categories.get(column, ()))
+        svg = _scatter_svg(pca, rows, column, kinds[column], categories.get(column, ()))
+        _validate_scatter_svg(svg, column, len(pca.sample_labels))
+        files[relative] = svg
         plot_links.append(
             f'<figure><img src="{relative}" alt="PC scatter colored by {html.escape(column)}">'
             f"<figcaption>{html.escape(column)} ({kinds[column]})</figcaption></figure>"
@@ -704,7 +791,7 @@ def verify_pca_metadata_analysis(directory: Path | str) -> PCAMetadataArtifact:
     if expected_digest != sha256_file(manifest_path):
         raise PCAMetadataError("PCA metadata manifest SHA-256 differs")
     version = manifest.get("artifact_version")
-    if version not in (*ARCHIVED_METADATA_VERSIONS, PCA_METADATA_VERSION):
+    if version not in (*_LEGACY_CSV_VERSIONS, PCA_METADATA_VERSION):
         raise PCAMetadataError("PCA metadata artifact version is unsupported")
     if manifest.get("scientific_boundary") != SCIENTIFIC_BOUNDARY:
         raise PCAMetadataError("PCA metadata scientific boundary differs")

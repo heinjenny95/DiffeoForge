@@ -9,7 +9,8 @@ from test_preprocessing import MESH_DIRECTORY, _write_landmarks
 from diffeoforge import input_preflight as inputs
 from diffeoforge import mesh_inspection_cache as cache
 from diffeoforge import preprocessing
-from diffeoforge.config import load_config, validate_input_paths
+from diffeoforge.config import InputSummary, load_config, validate_input_paths
+from diffeoforge.desktop.alignment_evidence import verified_procrustes_evidence
 from diffeoforge.desktop.project_setup import ProjectSetupRequest, create_project
 from diffeoforge.mesh import sha256_file
 from diffeoforge.project_checkpoint import CheckpointUnavailable, checkpoint_directory
@@ -167,6 +168,45 @@ def test_rule_change_and_corrupt_entry_cannot_pass_cache_only(tmp_path, monkeypa
     monkeypatch.setattr("diffeoforge.mesh_quality.QUALITY_DEFINITIONS_VERSION", "changed")
     with pytest.raises(CheckpointUnavailable):
         inputs.inspect_mesh_input_cohort(paths, shared_cache=shared, cache_only=True)
+
+
+def test_new_alignment_does_not_reuse_old_scale_policy(tmp_path, monkeypatch):
+    meshes = cohort(tmp_path)[0].parent
+    landmarks = _write_landmarks(tmp_path / "landmarks.csv")
+    project = tmp_path / "project"
+
+    def prepare(**options):
+        return preprocessing.prepare_landmark_aligned_inputs(
+            meshes, project_directory=project, landmarks_file=landmarks, **options
+        )
+
+    with monkeypatch.context() as legacy:
+        legacy.setattr(preprocessing, "MESH_SCALE_VERSION", "previous")
+        preview = preprocessing.preview_landmark_alignment(meshes, landmarks_file=landmarks)
+        old = prepare(approved_preview=preview)
+    before = {p: sha256_file(p) for p in old.directory.rglob("*") if p.is_file()}
+    assert not preview.has_current_fingerprint()
+    with pytest.raises(preprocessing.ConfigurationError, match="approved preview"):
+        prepare(approved_preview=preview)
+    fresh = prepare()
+    assert fresh.fingerprint != old.fingerprint
+    assert fresh.directory != old.directory
+    # Existing projects still use their original verified alignment.
+    config = {
+        "input": {"directory": str(old.aligned_directory)},
+        "preprocessing": {"procrustes": {
+            **json.loads(old.evidence.read_bytes())["settings"],
+            "evidence_file": old.evidence.relative_to(project).as_posix(),
+            "evidence_sha256": before[old.evidence],
+            "fingerprint": old.fingerprint,
+        }},
+    }
+    inputs = InputSummary(old.aligned_directory, old.template, len(old.subjects), old.subjects)
+    verified = verified_procrustes_evidence(project / "atlas.yaml", config, inputs)
+    assert verified is not None and verified.data["fingerprint"] == old.fingerprint
+    assert all(sha256_file(p) == digest for p, digest in before.items())
+    monkeypatch.setattr(preprocessing, "load_surface_mesh", forbidden)
+    assert prepare() == fresh
 
 
 def test_new_project_reuses_verified_alignment_without_mesh_parsing(tmp_path, monkeypatch):

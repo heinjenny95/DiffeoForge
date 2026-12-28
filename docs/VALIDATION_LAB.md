@@ -22,13 +22,34 @@ Validation Lab therefore:
 5. repeats the comparison on predeclared deterministic training resamples; and
 6. produces one scoped uncertainty report only after every frozen run finishes.
 
-If the completed pilot added candidates during calibration, Validation Lab
-verifies the original plan, the effective plan reconstructed from the pilot
-journal, and the saved selection. Keep the completed pilot study with the atlas
-configuration so these records can be checked. For a pilot-initialized atlas,
+Before starting any new validation, Validation Lab verifies the original plan,
+the effective plan reconstructed from the pilot journal, and the saved selection.
+This also applies when the plan stayed unchanged and no learned field was saved.
+Keep the completed pilot study with the atlas configuration so the selected
+model values can be checked. If the records are missing, restore the study
+before starting a new validation. For a pilot-initialized atlas,
 each validation cohort starts from the verified original template. Each finalist
 builds a control grid at its declared spacing. The learned full-cohort field
 stays bound to the source atlas.
+
+Validation Lab rejects byte-identical subject meshes before splitting the
+cohort. Check the reported filenames against the specimen inventory, resolve
+any duplicates explicitly and prepare a new study. File hashes alone cannot
+identify the same geometry encoded in two different ways. Previous studies
+remain available for inspection. Duplicated cohorts cannot be resumed or
+extended to produce new evidence.
+
+Every resample must omit at least one training subject. The lab rounds the
+requested fraction to a count between three and the training size minus one.
+For example, 95% of eight training subjects gives seven per resample. The
+seed determines the order of selection. If a draw repeats a previous group,
+the lab takes the next unused combination in that order. All finalists share
+the same groups. An impossible request fails before any runs are staged.
+Reduce the number of resamples or choose another fraction in that case.
+
+The exact VTK filenames and content hashes are fixed for every training,
+resampling and holdout cohort. Added, missing or changed meshes block the
+study. Distance measurements use the verified inputs staged for each run.
 
 After the training/resampling comparison completes, DiffeoForge creates a
 separate SHA-bound holdout study. For each finalist it copies the estimated
@@ -51,7 +72,10 @@ parameter set:
 
 Deformetrica's internal attachment and regularity magnitudes are not used as a
 universal cross-kernel score. Runtime is reported, but it is not an anatomical
-quality metric.
+quality metric. Within the surface-error margin, the lab compares distortion,
+then prefers the smoother deformation model. If the smoothest models still
+tie, no finalist wins that comparison. It stays in the denominator. Filenames,
+finalist identifiers, runtime and input order never break a scientific tie.
 
 The practical surface-error equivalence margin is 5% of a researcher-measured
 smallest relevant feature when available. Without that measurement, the lab
@@ -84,6 +108,15 @@ The separate fixed-template holdout reports:
 Even the strongest holdout state still requires an independent anatomy-specific
 criterion and a final locked full-cohort atlas before strong manuscript language
 is justified.
+
+Only a robust training result supplies a recommendation for confirmation.
+The reported support is the largest share of wins, including when several
+finalists share that value. An ambiguous or sensitive result has no named
+preference. A robust holdout result can identify a preference in this case,
+but cannot confirm it. Invalid or incomplete training cannot support a
+confirmation. Version 0.2 reports apply these rules. Loading an older study
+reassesses the stored measurements and warns if the decision has changed.
+The original JSON and HTML files remain unchanged.
 
 ## PCA stability evidence
 
@@ -134,6 +167,32 @@ states the exact run and registration count, iteration cap, broad time and disk
 planning ranges, and safe-cancellation behavior. During execution it shows the
 active run, first-iteration activity, logged optimizer iteration, elapsed time,
 and a live ETA. Cancellation retains completed immutable runs.
+
+Each training, resampling, holdout and starting-template run uses its frozen
+iteration cap and optimizer convergence tolerance. A joint atlas stop rule,
+including an unlimited one, stays with the source atlas. Reaching the cap
+alone does not demonstrate convergence. After an interrupted optimization,
+the lab checks the saved checkpoint against the same absolute cap. It refuses
+to restart from zero if the checkpoint cannot be verified or the budget is
+exhausted. A cancellation before the optimizer started consumes no iterations.
+
+## Cancellation and recovery
+
+After you request cancellation, leave the dialog open until the current
+operation stops. A cancellation at the start notification prevents launch.
+Cancellation during a run asks its controller to stop and blocks the next run.
+
+Training, holdout and template robustness each allow one writer per study.
+If another writer owns the journal, wait for it to finish. A process exit
+releases its journal lock. Keep older desktop versions closed while resuming.
+
+If report publication stops after the runs have been recorded, run the same
+study command again. It checks JSON and HTML against the recorded evidence,
+reuses matching files and restores missing files before recording completion.
+A conflicting file is preserved. Investigate the discrepancy before retrying.
+If a training or holdout backend finished but its study entry is missing,
+follow the [evidence recovery procedure](reference-validation-evidence-recovery.md)
+to verify and adopt the original attempt.
 
 ## Reproducible command-line workflow
 

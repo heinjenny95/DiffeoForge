@@ -10,6 +10,7 @@ import pytest
 
 from diffeoforge.analysis.landmarks import LANDMARK_COLUMNS
 from diffeoforge.desktop.setup_checkpoint import (
+    load_setup_form,
     restore_setup_checkpoint,
     save_setup_checkpoint,
 )
@@ -130,6 +131,68 @@ def test_corrupt_cache_is_not_accepted_and_explicit_check_repairs_owned_record(c
         inspect_mesh_input_cohort(paths, cache_project=project, cache_only=True)
     inspect_mesh_input_cohort(paths, cache_project=project)
     inspect_mesh_input_cohort(paths, cache_project=project, cache_only=True)
+
+
+def test_prior_surface_moments_cannot_restore_checks_or_approval(cohort, monkeypatch):
+    project, paths, landmarks = cohort
+    monkeypatch.setattr("diffeoforge.mesh_inspection_cache.desktop_locations", lambda: (None, ()))
+    with monkeypatch.context() as old:
+        old.setattr("diffeoforge.mesh_inspection_cache.INSPECTION_VERSION", "surface-1")
+        report, preview, form = _prepared(cohort)
+        save_setup_checkpoint(project, form, report, preview, preview.fingerprint, True)
+    saved = load_checkpoint(project, "setup")
+    saved.pop("mesh_scale_version", None)
+    save_checkpoint(project, "setup", saved)
+
+    assert load_setup_form(project) == form
+    with monkeypatch.context() as check:
+        check.setattr("diffeoforge.input_preflight.load_surface_mesh", forbid)
+        with pytest.raises(CheckpointUnavailable):
+            inspect_mesh_input_cohort(paths, cache_project=project, cache_only=True)
+        restored = restore_setup_checkpoint(project, form, paths, landmarks)
+        assert restored.preflight is None and restored.preview is None and not restored.approved
+
+    # A fresh inspection alone does not renew approval of an old alignment.
+    inspect_mesh_input_cohort(paths, cache_project=project)
+    restored = restore_setup_checkpoint(project, form, paths, landmarks)
+    assert restored.preflight is not None
+    assert restored.preview is None and not restored.approved
+    assert restored.reviewed_fingerprint is None
+
+
+def test_stl_reader_change_expires_only_stl_inspection_and_approval(tmp_path, monkeypatch):
+    from test_surface_io import _write_mixed_landmarks, _write_ply, _write_stl
+
+    from diffeoforge import mesh_inspection_cache as cache
+
+    monkeypatch.setattr(cache, "desktop_locations", lambda: (None, ()))
+    project = tmp_path / "project"
+    template = _write_ply(tmp_path / "template.ply")
+    subjects = (_write_stl(tmp_path / "subject-01.STL"), _write_ply(tmp_path / "subject-02.ply"))
+    paths = (template, *subjects)
+    landmarks = _write_mixed_landmarks(tmp_path / "landmarks.csv", template, subjects)
+    with monkeypatch.context() as legacy:
+        legacy.setattr(cache, "STL_READER_VERSION", "old")
+        report = inspect_mesh_input_cohort(paths, landmark_csv=landmarks, cache_project=project)
+        preview = preview_landmark_alignment(
+            tmp_path, landmarks_file=landmarks, subject_pattern="subject-*"
+        )
+        form = _form(project, paths, landmarks, preview)
+        form["pattern"] = "subject-*"
+        save_setup_checkpoint(project, form, report, preview, preview.fingerprint, True)
+    saved = load_checkpoint(project, "setup")
+    saved.pop("stl_reader_version", None)
+    save_checkpoint(project, "setup", saved)
+
+    assert cache.read(template, sha256_file(template), (project,)) is not None
+    assert cache.read(subjects[0], sha256_file(subjects[0]), (project,)) is None
+    restored = restore_setup_checkpoint(project, form, paths, landmarks)
+    assert restored.preflight is None and restored.preview is None and not restored.approved
+    inspect_mesh_input_cohort(paths, landmark_csv=landmarks, cache_project=project)
+    restored = restore_setup_checkpoint(project, form, paths, landmarks)
+    assert restored.preflight is not None and restored.preview is None and not restored.approved
+    save_setup_checkpoint(project, form, report, preview, preview.fingerprint, True)
+    assert restore_setup_checkpoint(project, form, paths, landmarks).approved
 
 
 def test_approved_gpa_survives_restart_and_app_version_change(cohort, monkeypatch):

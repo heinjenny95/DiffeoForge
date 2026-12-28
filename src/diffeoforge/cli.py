@@ -985,14 +985,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     validation_recovery_export = subparsers.add_parser(
         "reference-validation-evidence-export",
-        help="Re-evaluate one completed backend in a new sidecar without editing the study.",
+        help=(
+            "Re-evaluate one completed validation or holdout backend after an evaluation "
+            "failure or an unclosed study start. Writes a separate evidence bundle."
+        ),
     )
     validation_recovery_export.add_argument("study_directory", type=Path)
     validation_recovery_export.add_argument("--run-id", required=True)
     validation_recovery_export.add_argument("--output", required=True, type=Path)
     validation_recovery_adopt = subparsers.add_parser(
         "reference-validation-evidence-adopt",
-        help="Adopt recovered evidence only after all planned runs have terminal events.",
+        help="Adopt verified validation or holdout evidence after planned execution has ended.",
     )
     validation_recovery_adopt.add_argument("study_directory", type=Path)
     validation_recovery_adopt.add_argument("recovery", type=Path)
@@ -1261,7 +1264,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     recover_parser = subparsers.add_parser(
         "recover",
-        help="Finalize an abandoned started run as interrupted without executing it.",
+        help="Reconcile a saved terminal result or record an abandoned run as interrupted.",
     )
     recover_parser.add_argument("run_directory", type=Path)
     recover_parser.add_argument(

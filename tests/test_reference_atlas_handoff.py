@@ -62,9 +62,8 @@ from diffeoforge.runs import (
 )
 
 
-@pytest.fixture
-def preserved(handoff, tmp_path):  # noqa: F811
-    path, inputs, template, controls = handoff
+def _unbound_pilot(cohort, tmp_path):
+    path, inputs, template, controls = cohort
     config = load_config(path)
     root = tmp_path / "bound-seed"
     root.mkdir()
@@ -73,8 +72,9 @@ def preserved(handoff, tmp_path):  # noqa: F811
         target = root / source.name
         target.write_bytes(source.read_bytes())
         files[role] = {"copy": target.name, "sha256": sha256_file(target)}
-    names = [inputs.subjects[-1].name, inputs.subjects[1].name]
-    fields = np.arange(12, dtype=float).reshape(2, 2, 3) / 128
+    plan = config["project"]["parameter_provenance"]["recommendation"]["calibration_plan"]
+    names = [record["filename"] for record in plan["selected_pilot_subjects"]]
+    fields = np.arange(len(names) * 6, dtype=float).reshape(len(names), 2, 3) / 128
     _write_momenta(root / "momenta.txt", fields)
     files["momenta"] = {"copy": "momenta.txt", "sha256": sha256_file(root / "momenta.txt")}
     seed = {
@@ -83,8 +83,78 @@ def preserved(handoff, tmp_path):  # noqa: F811
         "source_run_directory": "synthetic-source",
         "source_manifest_sha256": "c" * 64,
     }
+    return config, path, root, seed, inputs
+
+
+@pytest.fixture
+def preserved(handoff, tmp_path):  # noqa: F811
+    config, path, root, seed, inputs = _unbound_pilot(handoff, tmp_path)
     configure_preserved_pilot(config, root=root, seed=seed, config_directory=path.parent)
     return config, path, root, seed, inputs
+
+
+@pytest.mark.parametrize("change", ["replace", "swap", "coordinate", "row"])
+def test_handoff_verifies_original_pilot_before_writing_momenta(handoff, tmp_path, change):  # noqa: F811
+    config, path, root, seed, inputs = _unbound_pilot(handoff, tmp_path)
+    labels = seed["subject_labels"]
+    a, b = [inputs.input_directory / name for name in labels[:2]]
+    other = next(p for p in inputs.subjects if p.name not in labels)
+    if change == "replace":
+        a.write_bytes(other.read_bytes())
+    elif change == "swap":
+        original = a.read_bytes()
+        a.write_bytes(b.read_bytes())
+        b.write_bytes(original)
+    elif change == "coordinate":
+        lines = a.read_text(encoding="utf-8").splitlines()
+        point = lines[5].split()
+        point[0] = str(float(point[0]) + 1e-8)
+        lines[5] = " ".join(point)
+        a.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    else:
+        labels[0] = other.name
+    before = {p: sha256_file(p) for p in (*inputs.subjects, path, *root.iterdir())}
+    with pytest.raises(ConfigurationError, match="pilot subject"):
+        configure_preserved_pilot(config, root=root, seed=seed, config_directory=path.parent)
+    assert not (root / "full-cohort-momenta.txt").exists()
+    assert all(sha256_file(p) == digest for p, digest in before.items())
+
+
+def test_existing_handoff_with_rebound_pilot_hash_cannot_start(preserved, tmp_path, monkeypatch):
+    config, path, _, _, inputs = preserved
+    plan = initialization(config)
+    subject = inputs.subjects[plan["pilot_indices"][0]]
+    subject.write_bytes(subject.read_bytes() + b"\n")
+    # Older handoffs could record the replacement hash, leaving only the
+    # frozen calibration plan as evidence of the original specimen.
+    plan["subject_sha256"][subject.name] = sha256_file(subject)
+    target = path.with_name("rebound.yaml")
+    target.write_text(yaml.safe_dump(config), encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="pilot subject"):
+        prepare_run(target, run_id="rebound", output_directory=tmp_path / "runs")
+    assert not (tmp_path / "runs/rebound").exists()
+
+    # Simulate the old preparation, which bound all copies to the replacement.
+    # The independent check at execution still has the protected original plan.
+    with monkeypatch.context() as legacy:
+        legacy.setattr(
+            "diffeoforge.reference_atlas_handoff._verify_pilot_geometry", lambda *_: None
+        )
+        run = prepare_run(target, run_id="legacy", output_directory=tmp_path / "runs")
+    target.unlink()
+    with pytest.raises(ConfigurationError, match="pilot subject"):
+        verify_prepared_run(run)
+
+
+def test_pilot_mesh_change_after_preparation_is_rejected(preserved, tmp_path):
+    config, path, _, _, _ = preserved
+    target = path.with_name("approved.yaml")
+    target.write_text(yaml.safe_dump(config), encoding="utf-8")
+    run = prepare_run(target, run_id="approved", output_directory=tmp_path / "runs")
+    subject = run / "input/subjects" / initialization(config)["pilot_subject_labels"][0]
+    subject.write_bytes(subject.read_bytes() + b"\n")
+    with pytest.raises(ConfigurationError, match="hash|checksum"):
+        verify_prepared_run(run)
 
 
 def test_exact_pilot_identity_order_preserved_other_rows_zero_and_no_old_bytes_changed(preserved):

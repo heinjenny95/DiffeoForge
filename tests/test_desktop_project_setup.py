@@ -12,6 +12,7 @@ import pytest
 import yaml
 
 from diffeoforge.analysis.landmarks import LANDMARK_COLUMNS
+from diffeoforge.analysis.mesh_scaling import MESH_SCALE_VERSION
 from diffeoforge.backends.deformetrica_reference import render_engine_file_bytes
 from diffeoforge.config import ConfigurationError, load_config
 from diffeoforge.desktop.project_setup import (
@@ -590,6 +591,7 @@ def test_reference_project_applies_landmarks_before_deformetrica_without_editing
     assert evidence["settings"] == {
         "allow_reflection": True,
         "max_iterations": 250,
+        "mesh_scale_version": MESH_SCALE_VERSION,
         "scale_to_unit_centroid_size": False,
         "scaling_label": "legacy size-preserving landmark GPA",
         "scaling_mode": "landmark_rigid_gpa_legacy",

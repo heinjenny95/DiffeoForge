@@ -37,7 +37,9 @@ from diffeoforge.reference_sensitivity_assessment import (
 from diffeoforge.runs import publish_directory_exclusive
 from diffeoforge.scientific_csv import (
     csv_number_cell,
+    csv_table_text,
     csv_text_cell,
+    legacy_csv_text_cell,
     ordered_labels,
     verify_numeric_cells,
 )
@@ -45,8 +47,9 @@ from diffeoforge.strict_json import load_strict_json_object
 
 LEGACY_ATLAS_COMPARISON_VERSION = "0.1"
 SURFACE_ATLAS_COMPARISON_VERSION = "0.2"
-_ARCHIVED_VERSIONS = (LEGACY_ATLAS_COMPARISON_VERSION, SURFACE_ATLAS_COMPARISON_VERSION)
-ATLAS_COMPARISON_VERSION = "0.3"
+_PRE_UNIT_VERSIONS = (LEGACY_ATLAS_COMPARISON_VERSION, SURFACE_ATLAS_COMPARISON_VERSION)
+_ARCHIVED_VERSIONS = (*_PRE_UNIT_VERSIONS, "0.3")
+ATLAS_COMPARISON_VERSION = "0.4"
 ATLAS_COMPARISON_MANIFEST = "atlas-comparison-manifest.json"
 ATLAS_COMPARISON_SIDECAR = "atlas-comparison-manifest.sha256"
 ATLAS_COMPARISON_JSON = "atlas-comparison.json"
@@ -235,7 +238,7 @@ def _comparison_payload(
     shared_subjects = tuple(sorted(set(first_residuals) & set(second_residuals), key=str.casefold))
     matching = bool(first_residuals) and first_residuals.keys() == second_residuals.keys()
     legacy = version == LEGACY_ATLAS_COMPARISON_VERSION
-    historical = version in _ARCHIVED_VERSIONS
+    historical = version in _PRE_UNIT_VERSIONS
     comparable = legacy or _same_metric(first, second)
     pairing_error = None
     if historical:
@@ -411,7 +414,7 @@ def _comparison_payload(
 def _archived_subject_order(path: Path, subjects: list[str]) -> list[str]:
     # Match escaped cells only within their expected casefold group. A literal
     # leading apostrophe can otherwise look like an escaped formula prefix.
-    by_cell = {(name.casefold(), csv_text_cell(name)): name for name in subjects}
+    by_cell = {(name.casefold(), legacy_csv_text_cell(name)): name for name in subjects}
     try:
         with path.open(encoding="utf-8", newline="") as stream:
             reader = csv.reader(stream, strict=True)
@@ -433,20 +436,20 @@ def _subject_csv(
 ) -> str:
     left = _residuals(first)
     right = _residuals(second)
+    version = payload["comparison_version"]
+    legacy = version == LEGACY_ATLAS_COMPARISON_VERSION
+    historical = version in _PRE_UNIT_VERSIONS
+    archived = version in _ARCHIVED_VERSIONS
+    encode = legacy_csv_text_cell if archived else csv_text_cell
     subjects = ordered_labels(left.keys() | right.keys())
     if (
         archived_csv is not None
-        and payload["comparison_version"] in _ARCHIVED_VERSIONS
+        and historical
         and len({name.casefold() for name in subjects}) < len(subjects)
     ):
         # Old sets broke ties by hash seed. Recover only the order and regenerate every cell.
         order = _archived_subject_order(archived_csv, subjects)
         subjects = ordered_labels(subjects, archived_order=order)
-    buffer = StringIO(newline="")
-    writer = csv.writer(buffer, lineterminator="\n")
-    version = payload["comparison_version"]
-    legacy = version == LEGACY_ATLAS_COMPARISON_VERSION
-    historical = version in _ARCHIVED_VERSIONS
     labels = payload["labels"]
     columns = ["subject", labels["first"], labels["second"], "first_minus_second"]
     residuals = payload["registration_residuals"]
@@ -465,8 +468,15 @@ def _subject_csv(
             ))
     if not historical:
         columns.extend(("first_unit", "second_unit", "difference_unit", "unavailable_reason"))
-    writer.writerow(columns if historical else map(csv_text_cell, columns))
+    if not archived and len(set(columns)) != len(columns):
+        # A run label can also name a fixed column such as "subject" or "first_metric".
+        columns[1:3] = [
+            f"first_residual[{labels['first']}]",
+            f"second_residual[{labels['second']}]",
+        ]
+    headers = columns if historical else list(map(encode, columns))
     rows = []
+    encoded_rows = []
     for subject in subjects:
         first_value = left.get(subject)
         second_value = right.get(subject)
@@ -490,17 +500,26 @@ def _subject_csv(
             ))
             rows.append(row)
         values = [
-            csv_text_cell(value) if isinstance(value, str) else csv_number_cell(value)
+            encode(value) if isinstance(value, str) else csv_number_cell(value)
             for value in row
         ]
         # v0.1 escaped negative numeric differences together with text cells.
-        writer.writerow(map(csv_text_cell, values) if legacy else values)
-    if not historical:
-        try:
-            verify_numeric_cells(buffer.getvalue(), rows)
-        except (ValueError, csv.Error) as error:
-            raise AtlasComparisonError("Atlas comparison CSV numeric round-trip failed") from error
-    return buffer.getvalue()
+        encoded_rows.append(list(map(encode, values)) if legacy else values)
+    try:
+        if archived:
+            buffer = StringIO(newline="")
+            writer = csv.writer(buffer, lineterminator="\n")
+            writer.writerow(headers)
+            writer.writerows(encoded_rows)
+            content = buffer.getvalue()
+            if not historical:
+                verify_numeric_cells(content, rows, legacy=True)
+        else:
+            content = csv_table_text(headers, encoded_rows)
+            verify_numeric_cells(content, rows, headers=columns)
+    except (ValueError, csv.Error) as error:
+        raise AtlasComparisonError("Atlas comparison CSV round-trip failed") from error
+    return content
 
 
 def _html_report(payload: dict[str, Any]) -> str:

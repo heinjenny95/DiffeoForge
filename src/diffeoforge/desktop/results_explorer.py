@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from diffeoforge.analysis.pca_artifacts import pca_csv_label
+from diffeoforge.analysis.pca_artifacts import legacy_pca_csv, pca_csv_label
 from diffeoforge.desktop.appearance import canvas_palette, readable_accent
 from diffeoforge.desktop.media_export import export_media
 from diffeoforge.desktop.result_review import ModernResultReviewError, verify_result_artifact
@@ -326,8 +326,9 @@ class ResultsExplorer(QWidget):
             ):
                 raise ValueError("Score columns and explained variance do not agree.")
             labels = summary.get("sample_labels") or [record[0] for record in records]
+            legacy = legacy_pca_csv(summary)
             if len(labels) != len(records) or any(
-                row[0] not in (name, pca_csv_label(name))
+                row[0] != pca_csv_label(name, legacy=legacy) and not (legacy and row[0] == name)
                 for row, name in zip(records, labels, strict=True)
             ):
                 raise ValueError("Specimen labels do not match the saved scores.")

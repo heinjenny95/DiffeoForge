@@ -49,6 +49,18 @@ The final scale applied to the complete surface is a separate scientific choice:
 All size-removing modes expose an arbitrary common working-size constant. Changing it
 changes absolute atlas widths and noise values, so pilot calibration must be repeated.
 
+Surface scale is measured in local coordinates. Each triangle contributes the sum of
+its squared edge lengths divided by 36 plus the squared distance from its centroid
+to the surface centroid. The RMS radius is the square root of the area-weighted
+mean of these contributions. The reported centroid stays in the input frame.
+This avoids cancellation far from the origin. Precision already lost in the input
+coordinates cannot be recovered.
+
+New measurements and alignments record the scale algorithm version. Existing
+alignment evidence remains verifiable with its original settings. For older
+projects with large coordinate offsets, repeat the input checks and review a
+fresh preview before realigning. Saved results are never rescaled in place.
+
 Each returned `SimilarityTransform` stores the original centroid, applied scale
 factor, and 3 × 3 rotation. With row-vector coordinates, its forward mapping is
 

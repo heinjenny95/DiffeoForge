@@ -147,7 +147,7 @@ def test_atlas_comparison_reports_templates_residuals_outliers_and_pca(
     )
     report = verify_atlas_comparison(destination)
 
-    assert report["comparison_version"] == "0.3"
+    assert report["comparison_version"] == "0.4"
     assert report["sources"]["first"]["registration_metric"] == definition()["version"]
     assert report["estimated_template_distance"]["available"] is True
     assert report["estimated_template_distance"]["ordered_vertex_p95"] == pytest.approx(
@@ -347,12 +347,13 @@ def _csv_rows(target):
 def _set_fixture_csv(target, rows, *, rehash=True):
     """Optionally update the synthetic inventory so verification must recompute the rows."""
     path = target / comparison_module.ATLAS_COMPARISON_SUBJECTS
-    with path.open("w", encoding="utf-8", newline="") as stream:
-        csv.writer(stream, lineterminator="\n").writerows(rows)
-    if not rehash:
-        return
     manifest_path = target / comparison_module.ATLAS_COMPARISON_MANIFEST
     manifest = json.loads(manifest_path.read_bytes())
+    ending = "\r\n" if manifest["artifact_version"] == "0.4" else "\n"
+    with path.open("w", encoding="utf-8", newline="") as stream:
+        csv.writer(stream, lineterminator=ending).writerows(rows)
+    if not rehash:
+        return
     record = next(item for item in manifest["artifacts"] if item["path"] == path.name)
     record.update(bytes=path.stat().st_size, sha256=sha256_file(path))
     manifest_path.write_bytes(comparison_module._canonical_json(manifest).encode("utf-8"))
@@ -360,13 +361,13 @@ def _set_fixture_csv(target, rows, *, rehash=True):
     sidecar.write_bytes((sha256_file(manifest_path) + "\n").encode("ascii"))
 
 
-@pytest.mark.parametrize("version", ["0.1", "0.2", "0.3"])
+@pytest.mark.parametrize("version", ["0.1", "0.2", "0.3", "0.4"])
 def test_unpaired_subject_casefold_ties_preserve_exact_csv(tmp_path, monkeypatch, version):
     first, second = _sources(tmp_path, monkeypatch).values()
     first.registration_qc[0].subject_name = "=A,one.vtk"
     second.registration_qc[0].subject_name = "=a,one.vtk"
     with monkeypatch.context() as fixture:
-        if version != "0.3":
+        if version != "0.4":
             fixture.setattr(comparison_module, "ATLAS_COMPARISON_VERSION", version)
         target = write_atlas_comparison(
             first.run_directory, second.run_directory, tmp_path / "pair"
@@ -384,7 +385,7 @@ def test_unpaired_subject_casefold_ties_preserve_exact_csv(tmp_path, monkeypatch
     with pytest.raises(AtlasComparisonError, match="inventory|artifact changed"):
         verify_atlas_comparison(target)
     _set_fixture_csv(target, rows)
-    if version == "0.3":
+    if version in ("0.3", "0.4"):
         with pytest.raises(AtlasComparisonError, match="inventory"):
             verify_atlas_comparison(target)
         return
@@ -535,6 +536,117 @@ def test_atlas_csv_keeps_signed_differences_numeric_and_text_safe(tmp_path, monk
         assert float(row[2]) == right.residual_p95
     assert rows[0][0] == "'-001"
     assert header[1:3] == ["'=first", "'+second"]
+
+
+def test_atlas_csv_preserves_apostrophe_in_subjects_and_run_labels(tmp_path, monkeypatch):
+    a, b = _sources(tmp_path, monkeypatch).values()
+    for review in (a, b):
+        review.registration_qc[0].subject_name = "-A.vtk"
+        review.registration_qc[1].subject_name = "'-A.vtk"
+    target = write_atlas_comparison(
+        a.run_directory, b.run_directory, tmp_path / "pair", first_label="-A", second_label="'-A"
+    )
+    header, *rows = _csv_rows(target)
+    assert header[1:3] == ["'-A", "''-A"]
+    assert [row[0] for row in rows[:2]] == ["''-A.vtk", "'-A.vtk"]
+    assert float(rows[0][1]) == a.registration_qc[1].residual_p95
+    assert float(rows[1][1]) == a.registration_qc[0].residual_p95
+    report = verify_atlas_comparison(target)
+    assert report["comparison_version"] == "0.4"
+    assert report["labels"] == {"first": "-A", "second": "'-A"}
+    rows[0][0] = rows[1][0]
+    _set_fixture_csv(target, [header, *rows])
+    with pytest.raises(AtlasComparisonError, match="inventory"):
+        verify_atlas_comparison(target)
+
+
+def test_atlas_csv_quotes_embedded_carriage_returns(tmp_path, monkeypatch):
+    a, b = _sources(tmp_path, monkeypatch).values()
+    for review in (a, b):
+        review.registration_qc[0].subject_name = "A\rB.vtk"
+    target = write_atlas_comparison(
+        a.run_directory, b.run_directory, tmp_path / "pair", first_label="first\rfit"
+    )
+    header, *rows = _csv_rows(target)
+    assert header[1] == "first\rfit"
+    assert rows[0][0] == "A\rB.vtk"
+    assert len(rows) == 6
+
+
+@pytest.mark.parametrize("heading", ["difference_unit", "first_metric", "second_p95_percent"])
+def test_atlas_csv_distinguishes_run_labels_from_fixed_headings(tmp_path, monkeypatch, heading):
+    a, b = _sources(tmp_path, monkeypatch).values()
+    target = write_atlas_comparison(
+        a.run_directory, b.run_directory, tmp_path / "pair",
+        first_label="subject", second_label=heading,
+    )
+    header, *rows = _csv_rows(target)
+    assert len(set(header)) == len(header)
+    assert header[1:3] == ["first_residual[subject]", f"second_residual[{heading}]"]
+    record = dict(zip(header, rows[0], strict=True))
+    assert record["subject"] == a.registration_qc[0].subject_name
+    assert float(record["first_residual[subject]"]) == a.registration_qc[0].residual_p95
+    assert float(record[f"second_residual[{heading}]"]) == b.registration_qc[0].residual_p95
+    assert record["difference_unit"] == "millimeter"
+    assert verify_atlas_comparison(target)["labels"] == {
+        "first": "subject", "second": heading,
+    }
+
+
+@pytest.mark.parametrize("version", ["0.1", "0.2", "0.3"])
+def test_archived_csv_preserves_original_ambiguous_escaping(tmp_path, monkeypatch, version):
+    a, b = _sources(tmp_path, monkeypatch).values()
+    for review in (a, b):
+        review.registration_qc[0].subject_name = "-A.vtk"
+        review.registration_qc[1].subject_name = "'-A.vtk"
+        # A casefold tie also exercises the original cell lookup in v0.1 and v0.2.
+        review.registration_qc[2].subject_name = "-a.vtk"
+    with monkeypatch.context() as fixture:
+        fixture.setattr(comparison_module, "ATLAS_COMPARISON_VERSION", version)
+        target = write_atlas_comparison(
+            a.run_directory, b.run_directory, tmp_path / "old", first_label="-A", second_label="'-A"
+        )
+    original = {p: p.read_bytes() for p in target.iterdir()}
+    header, *rows = _csv_rows(target)
+    assert header[1:3] == (["'-A", "'-A"] if version == "0.3" else ["-A", "'-A"])
+    assert [row[0] for row in rows[:3]] == ["'-A.vtk", "'-A.vtk", "'-a.vtk"]
+    assert b"\r" not in original[target / comparison_module.ATLAS_COMPARISON_SUBJECTS]
+    assert verify_atlas_comparison(target)["comparison_version"] == version
+    assert original == {p: p.read_bytes() for p in target.iterdir()}
+
+
+@pytest.mark.parametrize("vertex", [False, True])
+def test_v03_keeps_units_and_surface_protocol_with_legacy_text(tmp_path, monkeypatch, vertex):
+    a, b = _sources(tmp_path, monkeypatch, units=("millimeter", "centimeter")).values()
+    for review in (a, b):
+        review.registration_qc[0].subject_name = "'-A.vtk"
+    if vertex:
+        a.registration_qc_metric_label = VERTEX_LABEL
+        a.registration_qc_definition = None
+        for item in a.registration_qc:
+            item.surface_qc = None
+    with monkeypatch.context() as legacy:
+        legacy.setattr(comparison_module, "ATLAS_COMPARISON_VERSION", "0.3")
+        target = write_atlas_comparison(
+            a.run_directory, b.run_directory, tmp_path / "old", first_label="'-old"
+        )
+    original = {p: p.read_bytes() for p in target.iterdir()}
+    report = verify_atlas_comparison(target)
+    header, *rows = _csv_rows(target)
+    record = dict(zip(header, rows[0], strict=True))
+    assert header[1] == "'-old" and record["subject"] == "'-A.vtk"
+    assert record["first_unit"] == "millimeter" and record["second_unit"] == "centimeter"
+    assert record["second_metric_version"] == definition()["version"]
+    assert float(record["second_p95_percent"]) == pytest.approx(1.02)
+    if vertex:
+        assert report["registration_residuals"]["paired"] is None
+        assert record["first_metric"] == VERTEX_LABEL
+        assert record["first_minus_second"] == record["first_p95_percent"] == ""
+        assert record["unavailable_reason"] == "Residual definitions differ."
+    else:
+        assert report["registration_residuals"]["paired"]["second_to_first_factor"] == 10
+        assert float(record["first_minus_second"]) == pytest.approx(0.1 - 0.102 * 10)
+    assert original == {p: p.read_bytes() for p in target.iterdir()}
 
 
 def test_legacy_comparison_is_reverified_in_place_with_warning(tmp_path, monkeypatch, capsys):

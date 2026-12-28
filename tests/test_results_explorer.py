@@ -74,6 +74,36 @@ def test_single_axis_and_inconsistent_score_table(tmp_path, monkeypatch):
     app.processEvents()
 
 
+def test_saved_scores_preserve_apostrophe_labels_and_reject_ambiguous_rows(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+
+    from diffeoforge.desktop import results_explorer as module
+
+    app = QApplication.instance() or QApplication([])
+    scores, summary = tmp_path / "scores.csv", tmp_path / "pca.json"
+    labels = ["-A.vtk", "'-A.vtk"]
+    summary.write_text(json.dumps({
+        "sample_labels": labels, "explained_variance_ratio": [1],
+        "csv_text_encoding": "apostrophe-v2",
+    }))
+    monkeypatch.setattr(
+        module, "verify_result_artifact", lambda _, key: scores if key == "pca-scores" else summary
+    )
+    review = SimpleNamespace(pca_pending=False, registration_qc=[])
+    view = module.ResultsExplorer()
+    try:
+        scores.write_text("subject_label,PC1\n'-A.vtk,-1\n''-A.vtk,1\n")
+        view.set_review(review)
+        assert view.plot.labels == labels
+        assert [view.table.item(i, 0).text() for i in range(2)] == labels
+        scores.write_text("subject_label,PC1\n'-A.vtk,-1\n'-A.vtk,1\n")
+        view.set_review(review)
+        assert not view.plot.rows and not view.export.isEnabled()
+    finally:
+        view.close()
+        app.processEvents()
+
+
 def test_changed_endpoint_is_refused_before_rendering(tmp_path):
     from diffeoforge.desktop.axis_shape_view import checked_file
 

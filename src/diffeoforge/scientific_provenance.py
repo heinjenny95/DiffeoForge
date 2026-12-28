@@ -217,9 +217,17 @@ def bind_holdout_study(
             or _subject_hashes(study["subjects"]) != subjects
             or set(subjects) != set(plan.heldout_subjects)
             or study["finalists"] != [f.as_manifest() for f in plan.finalists]
+            or study["parent"]["training_status"] != parent.assessment.status
             or study["parent"]["training_preferred_finalist_id"]
             != parent.assessment.recommended_finalist_id):
         raise ScientificReportError("Holdout differs from its parent study or reserved cohort")
+    if snapshot.assessment.status == "confirmed_on_holdout" and (
+        parent.assessment.status != "robust_within_search_space"
+        or parent.assessment.recommended_finalist_id is None
+        or snapshot.assessment.preferred_finalist_id != parent.assessment.recommended_finalist_id
+        or snapshot.assessment.agrees_with_training_preference is not True
+    ):
+        raise ScientificReportError("Holdout confirmation lacks a matching robust preference")
     training = {r.finalist_id: r for r in parent.runs if r.cohort_id == "training-confirmation"}
     models = {m["finalist_id"]: m for m in study["trained_models"]}
     if (set(models) != set(training) or {r.finalist_id for r in snapshot.runs} != set(training)

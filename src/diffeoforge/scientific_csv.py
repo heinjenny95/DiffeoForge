@@ -8,6 +8,8 @@ from collections.abc import Iterable, Sequence
 from io import StringIO
 
 CSVValue = str | int | float | None
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_ESCAPED_PREFIXES = (*_FORMULA_PREFIXES, "\n", "'")
 
 
 def ordered_labels(values: Iterable[str], *, archived_order: Sequence[str] = ()) -> list[str]:
@@ -16,11 +18,33 @@ def ordered_labels(values: Iterable[str], *, archived_order: Sequence[str] = ())
     return sorted(values, key=lambda value: (value.casefold(), positions.get(value, 0), value))
 
 
+def legacy_csv_text_cell(value: str) -> str:
+    """Reproduce archived files only. Their apostrophe prefix was ambiguous."""
+    return f"'{value}" if value.startswith(_FORMULA_PREFIXES) else value
+
+
 def csv_text_cell(value: str) -> str:
-    """Keep identifiers, labels and headings safe for spreadsheet import."""
+    """Escape formula prefixes and literal leading apostrophes exactly once."""
     if not isinstance(value, str):
         raise TypeError("CSV text cells require a string")
-    return f"'{value}" if value.startswith(("=", "+", "-", "@", "\t", "\r")) else value
+    return f"'{value}" if value.lstrip(" ").startswith(_ESCAPED_PREFIXES) else value
+
+
+def decode_csv_text_cell(field: str) -> str:
+    """Recover a current-format text field and reject noncanonical escaping."""
+    value = field.removeprefix("'")
+    if field.startswith("'") != value.lstrip(" ").startswith(_ESCAPED_PREFIXES):
+        raise ValueError("Invalid CSV text escape")
+    return value
+
+
+def csv_table_text(headers: Sequence[str], rows: Iterable[Sequence[str]]) -> str:
+    """Serialize preformatted cells, quoting embedded CR and LF separately."""
+    buffer = StringIO(newline="")
+    writer = csv.writer(buffer, lineterminator="\r\n")
+    writer.writerow(headers)
+    writer.writerows(rows)
+    return buffer.getvalue()
 
 
 def csv_number_cell(value: float | int | None) -> str:
@@ -36,14 +60,31 @@ def csv_number_cell(value: float | int | None) -> str:
     return format(value, ".17g")
 
 
-def verify_numeric_cells(content: str, rows: Sequence[Sequence[CSVValue]]) -> None:
-    """Read back numeric CSV columns independently from their formatting."""
+def verify_numeric_cells(
+    content: str,
+    rows: Sequence[Sequence[CSVValue]],
+    *,
+    headers: Sequence[str] | None = None,
+    legacy: bool = False,
+) -> None:
+    """Verify typed values and their column identities before publishing a CSV."""
     reader = csv.reader(StringIO(content, newline=""), strict=True)
-    if not next(reader, None):
+    observed = next(reader, None)
+    if not observed:
         raise ValueError("CSV header missing")
+    if not legacy:
+        decoded = [decode_csv_text_cell(field) for field in observed]
+        if not all(decoded) or len(set(decoded)) != len(decoded):
+            raise ValueError("CSV headers must be nonempty and unique")
+        if headers is not None and decoded != list(headers):
+            raise ValueError("CSV header identity or order changed")
     for fields, expected in zip(reader, rows, strict=True):
+        if len(fields) != len(observed):
+            raise ValueError("CSV row width differs from header")
         for field, value in zip(fields, expected, strict=True):
             if isinstance(value, str):
+                if not legacy and decode_csv_text_cell(field) != value:
+                    raise ValueError("CSV text value differs after serialization")
                 continue
             if value is None:
                 matches = field == ""

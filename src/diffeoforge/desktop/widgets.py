@@ -160,6 +160,7 @@ from diffeoforge.desktop.result_review import (
     review_modern_result,
     verify_result_artifact,
 )
+from diffeoforge.desktop.results_folder import ResultsFolder, prepare_results_folder
 from diffeoforge.desktop.resumable_results import (
     AbandonedReferenceRun,
     AbandonedRunDiscovery,
@@ -1193,6 +1194,7 @@ class _ResultReviewWorker(QRunnable):
         self.directory = directory
         self.reference = reference
         self.announce_result = announce_result
+        self.results_folder = ResultsFolder()
         self.signals = _WorkerSignals()
 
     @property
@@ -1225,6 +1227,9 @@ class _ResultReviewWorker(QRunnable):
             # must also release the UI instead of silently abandoning a busy state.
             self.signals.failed.emit(f"{type(error).__name__}: {error}")
             return
+        if self.reference and not review.pca_pending and review.pca_review_sha256:
+            self.signals.progress.emit((0, 0, "Saving readable copies in Results"))
+            self.results_folder = prepare_results_folder(review)
         self.signals.succeeded.emit(review)
 
 
@@ -3025,7 +3030,20 @@ class DiffeoForgeWindow(QMainWindow):
 
         self.results_page_title = QLabel("Results & PCA")
         self.results_page_title.setObjectName("title")
-        layout.addWidget(self.results_page_title)
+        heading = QHBoxLayout()
+        heading.addWidget(self.results_page_title, 1)
+        self._results_folder = ResultsFolder()
+        self.open_results_folder_button = QPushButton("Open results folder")
+        self.open_results_folder_button.clicked.connect(self._open_results_folder)
+        self.open_results_folder_button.hide()
+        heading.addWidget(self.open_results_folder_button)
+        layout.addLayout(heading)
+        self.results_copy_warning = QLabel()
+        self.results_copy_warning.setTextFormat(Qt.TextFormat.PlainText)
+        self.results_copy_warning.setObjectName("statusWarning")
+        self.results_copy_warning.setWordWrap(True)
+        self.results_copy_warning.hide()
+        layout.addWidget(self.results_copy_warning)
 
         boundary = QFrame()
         boundary.setObjectName("boundary")
@@ -8676,6 +8694,9 @@ class DiffeoForgeWindow(QMainWindow):
             self._retired_comparison_signals.add(worker.signals)
             self._shape_space_comparison_worker = None
         self._result_review = review
+        self._results_folder = ResultsFolder()
+        self.open_results_folder_button.hide()
+        self.results_copy_warning.hide()
         self._shape_space_comparison_result = None
         self.cancel_shape_space_comparison_button.hide()
         self.open_shape_space_pdf_button.hide()
@@ -11790,6 +11811,7 @@ class DiffeoForgeWindow(QMainWindow):
     def _result_review_succeeded(self, review: ModernResultReview) -> None:
         # The user may have switched away during automatic import. Manual opens stay quiet.
         announce = getattr(self._worker, "announce_result", False)
+        folder = getattr(self._worker, "results_folder", ResultsFolder())
         self._worker = None
         save_library_preference(opened=review.run_directory)
         identity = review.run_directory, review.bundle_manifest_sha256
@@ -11800,6 +11822,20 @@ class DiffeoForgeWindow(QMainWindow):
                 previews.takeAt(0).widget().deleteLater()
             self.reference_pca_sd_previews.setProperty("media", None)
         self._replace_result_review(review)
+        if self._run_result is not None:
+            previous = self._run_result.terminal_event.payload.get("destination")
+            if not previous or Path(previous) != review.run_directory:
+                self._run_result = None
+                self.run_result_card.hide()
+        self._results_folder = folder
+        if folder.directory is not None:
+            self.open_results_folder_button.setToolTip(str(folder.directory))
+            self.open_results_folder_button.show()
+        if folder.warning:
+            self.results_copy_warning.setText(
+                f"{folder.warning} The original results are safe. Reopen the atlas to retry."
+            )
+            self.results_copy_warning.show()
         if (review.engine_route == "deformetrica_reference"
                 and not review.pca_pending and not review.pca_excluded_subjects):
             self.method_results_panel.load_saved(review)
@@ -13667,6 +13703,24 @@ class DiffeoForgeWindow(QMainWindow):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._result.config_path.parent)))
 
     @Slot()
+    def _open_results_folder(self) -> None:
+        if not self._ensure_results_released():
+            return
+        directory = self._results_folder.directory
+        if directory is None:
+            return
+        try:
+            if (directory.resolve(strict=True) == directory and directory.is_dir()
+                    and QDesktopServices.openUrl(QUrl.fromLocalFile(str(directory)))):
+                return
+        except (OSError, RuntimeError):
+            pass
+        QMessageBox.warning(
+            self, "Results folder unavailable",
+            "Reopen the atlas to check the saved copies and recreate missing files.",
+        )
+
+    @Slot()
     def _open_run_result(self) -> None:
         if not self._ensure_results_released():
             return
@@ -13676,6 +13730,11 @@ class DiffeoForgeWindow(QMainWindow):
         if not bool(payload.get("destination_exists", True)):
             return
         destination = Path(payload["destination"])
+        if self._result_review is None or destination != self._result_review.run_directory:
+            return
+        if self._results_folder.directory is not None:
+            self._open_results_folder()
+            return
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(destination)))
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt API name

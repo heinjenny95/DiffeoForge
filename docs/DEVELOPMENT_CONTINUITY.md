@@ -1,5 +1,23 @@
 # Development continuity
 
+## dev295 — readable desktop results and scientific review
+
+After a desktop atlas passes the existing release checks and its PCA is
+available, the review worker publishes independent [result copies](USER_GUIDE.md#find-your-results)
+in the project's Results folder. It checks hashes before publishing and
+keeps different snapshots separate. The default gallery can arrive later.
+Calibration trials, validation attempts, legacy solver results and incomplete
+reviews stay outside this path. These folders are disposable. All verification,
+continuation and recovery still use the original evidence.
+
+This source includes the review through f170dbd. It checks pilot identities
+and geometry, versions the surface scale calculation and STL reader, protects
+validation cohorts, budgets and recovery, and preserves specimen identity in
+PCA and CSV comparisons. Atlas comparison 0.4 retains surface QC and reads
+archived versions 0.1–0.3. See [comparison formats](ATLAS_COMPARISON.md).
+Existing studies keep their original evidence. Platform qualification,
+independent scientific review and release approval remain separate.
+
 ## dev294 — shared pilot checks
 
 The pilot checks missing approvals on the active grid before increasing

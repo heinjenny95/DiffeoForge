@@ -30,15 +30,17 @@ python -m diffeoforge reference-validation-evidence-export "PATH_TO_STUDY" `
   --run-id "EXACT_FROZEN_RUN_ID" --output "PATH_OUTSIDE_STUDY/recovered.json"
 ```
 
-The exact selected run must have a terminal study failure and a successfully
-completed backend. Recovery verifies the frozen design, source configuration,
+The exact selected run must have a failed evaluation or an unclosed study start
+and a successfully completed backend. The same commands accept the holdout
+study directory and its exact registration ID. Recovery verifies the frozen
+design, source configuration, trained model for holdout registrations,
 cohort, protected inputs, all inventoried output hashes, terminal status and
 logs. It computes evidence again and rechecks bindings before publishing a new
 JSON plus SHA-256 sidecar. Progress is printed per subject. Existing destinations
 are refused; source study events, meshes, checkpoints and run artifacts are never
 written. Export may take minutes for large cohorts, but runs no optimizer.
 
-The bundle records the original failure event, original attempt, source hashes,
+The bundle records the original failure or unclosed start, attempt, source hashes,
 metric version and exact metric-source hash. It is not an automatic QC release
 or a completed study report. Record the printed SHA-256 independently for adoption.
 
@@ -54,15 +56,17 @@ python -m diffeoforge reference-validation-evidence-adopt "PATH_TO_STUDY" `
   "PATH_OUTSIDE_STUDY/recovered.json" --expect-sha256 "RECORDED_SHA256"
 ```
 
-Adoption rejects any pending or unclosed started run, modified evidence, changed
-source binding or metric implementation. This intentionally prevents adoption
-alongside a legacy desktop writer; a partially attempted/cancelled study requires
-operator review before adoption. New runners and adopters also share an exclusive
-writer lock. A crash-left lock is not automatically removed: verify that no writer
-is active before explicitly recovering it.
+Adoption rejects pending work, modified evidence, changed source bindings and
+changes to the metric implementation. Each unclosed start must have its own
+verified successful backend result. The adopter holds exclusive leases on the
+study journal and the affected attempt journals until publication finishes.
+The operating system releases these leases on exit. A leftover legacy
+`.validation-writer.lock` still blocks adoption. Verify that every original
+writer has stopped before explicitly recovering such a lock. Keep older desktop
+versions closed throughout recovery because they may predate these leases.
 
 Adoption appends an audited completion for the **same attempt**, preserving the
-original failure in history. Re-adopting the identical bundle is a no-op. Only
+original events in history. Re-adopting the identical bundle is a no-op. Only
 when all predeclared runs have evidence is the ordinary validation report
 finalized. Fixed-template holdout, scientific validity gates and researcher QC
 remain separate requirements. Never mix unreviewed outputs into an accepted study.
@@ -74,19 +78,37 @@ stopped. Do not infer this merely from a closed window. Check the study ledger,
 each attempt's terminal backend result, output inventory and input bindings;
 preserve an external audit snapshot of those identities and the original ledger.
 
-If completed backends are marked failed only because evaluation failed, and a
-remaining run has an unclosed start but no successful backend result, use the
-corrected source runner:
+Inspect the attempt's own `events.jsonl` separately from the study ledger.
+If the backend recorded `completed` and the study ends at `run_started`,
+export the evidence directly using step 1. No backend repair is needed.
+
+An earlier interruption can leave `result.json` on disk while the backend
+journal still ends at `started`. Export will refuse this state. After
+independently confirming shutdown, reconcile the exact attempt first.
+
+```powershell
+python -m diffeoforge recover "PATH_TO_ATTEMPT" `
+  --reason "Interrupted after saving the backend result" --confirm-process-stopped
+```
+
+This operation verifies the saved result and appends the missing backend event.
+It preserves the original result. Export only after the reconciled status is
+`completed`. If a started backend left no result, stopped-process recovery
+records an interruption instead. Use the actual reason for that interruption.
+
+To finish other pending runs or continue interrupted work, use the source runner.
 
 ```powershell
 python -m diffeoforge reference-validation-study-run "PATH_TO_STUDY"
 ```
 
-It skips the numerically completed failed-evaluation attempts and assigns a new
-attempt directory to unfinished work. An abandoned attempt is retained; this
-route does not resume its optimizer checkpoint. Without a valid checkpoint, the
-unfinished atlas starts again from its unchanged frozen configuration. Verify
-the new `run_started` event and destination before treating restart as successful.
+It skips numerically completed attempts. For interrupted numerical work the
+runner requires a verified checkpoint with remaining iterations under the
+original absolute cap. It preserves the abandoned attempt and prepares a
+separate successor. Missing or exhausted checkpoints block further execution.
+A start that never reached numerical execution can be retried subject to the
+same checks on any earlier execution. Verify the new `run_started` event and
+destination before treating restart as successful.
 
 Keep the supervising source process alive; never start a second runner or reopen
 the legacy Validation Lab to run the same study concurrently. At the end, an

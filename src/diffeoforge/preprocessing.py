@@ -23,6 +23,7 @@ from diffeoforge.analysis.landmarks import LANDMARK_COLUMNS, read_landmark_csv
 from diffeoforge.analysis.mesh_scaling import (
     DEFAULT_MESH_SCALING_MODE,
     DEFAULT_TARGET_SIZE,
+    MESH_SCALE_VERSION,
     MeshScaleMetrics,
     MeshScalingMode,
     normalize_mesh_scaling_mode,
@@ -43,6 +44,7 @@ from diffeoforge.config import ConfigurationError
 from diffeoforge.initialization import detect_template, verify_alignment_sources
 from diffeoforge.mesh import sha256_file, write_vtk_polydata
 from diffeoforge.surface_io import (
+    STL_READER_VERSION,
     SurfaceMeshMetadata,
     canonical_vtk_filename,
     is_supported_surface_path,
@@ -144,6 +146,8 @@ class LandmarkAlignmentPreview:
     @property
     def settings(self) -> dict[str, object]:
         return {
+            **_reader_settings(self.source_paths),
+            "mesh_scale_version": MESH_SCALE_VERSION,
             "scaling_mode": self.scaling_mode.value,
             "scaling_label": self.scaling_label,
             "target_size": self.target_size,
@@ -350,6 +354,13 @@ def _canonical_hash(value: object) -> str:
     return hashlib.sha256(rendered).hexdigest()
 
 
+def _reader_settings(paths: Sequence[Path]) -> dict[str, str]:
+    """Keep prior non-STL fingerprints while excluding unchecked STL conversions."""
+    if any(path.suffix.casefold() == ".stl" for path in paths):
+        return {"stl_reader_version": STL_READER_VERSION}
+    return {}
+
+
 def _conversion_binding(source_names, source_hashes):
     return {
         "conversion_version": CONVERSION_VERSION,
@@ -393,6 +404,9 @@ def verify_existing_aligned_conversion(
         ):
             raise ValueError("invalid conversion source records")
         binding = _conversion_binding(source_names, source_hashes)
+        # Verify historical receipts against their original conversion policy.
+        if "stl_reader_version" in receipt:
+            binding["stl_reader_version"] = receipt["stl_reader_version"]
         fingerprint = _canonical_hash(binding)
         if (
             receipt["conversion_version"] != CONVERSION_VERSION
@@ -457,7 +471,10 @@ def prepare_existing_aligned_inputs(
     source_names = tuple(path.name for path in source_paths)
     verify_alignment_sources(expected_sources, zip(source_names, source_hashes, strict=True))
     vtk_names = tuple(canonical_vtk_filename(path) for path in source_paths)
-    fingerprint = _canonical_hash(_conversion_binding(source_names, source_hashes))
+    reader_settings = _reader_settings(source_paths)
+    fingerprint = _canonical_hash({
+        **_conversion_binding(source_names, source_hashes), **reader_settings,
+    })
     root = Path(project_directory).expanduser().resolve() / "preprocessing"
     if _linked_path(root):
         raise ConfigurationError(
@@ -536,6 +553,7 @@ def prepare_existing_aligned_inputs(
             if progress_callback is not None:
                 progress_callback(index, len(source_paths), path)
         receipt = {
+            **reader_settings,
             "conversion_version": CONVERSION_VERSION,
             "method": "format_only",
             "fingerprint": fingerprint,
@@ -719,6 +737,8 @@ def preview_landmark_alignment(
             "A mesh or landmark file changed while the Procrustes preview was computed"
         )
     settings = {
+        **_reader_settings(source_paths),
+        "mesh_scale_version": MESH_SCALE_VERSION,
         "scaling_mode": selected_scaling_mode.value,
         "target_size": normalized_target_size,
         "scale_to_unit_centroid_size": alignment.scale_to_unit_centroid_size,
@@ -781,6 +801,8 @@ def _load_existing(
     settings = evidence.get("settings")
     if not isinstance(settings, dict) or not isinstance(settings.get("allow_reflection"), bool):
         raise ConfigurationError("Existing aligned-input evidence has invalid reflection settings")
+    if settings.get("mesh_scale_version") != MESH_SCALE_VERSION:
+        raise ConfigurationError("Existing aligned inputs use outdated mesh scale measurements")
     winding = REFLECTION_WINDING if settings["allow_reflection"] else None
     if evidence.get("reflection_winding") != winding:
         raise ConfigurationError("Existing aligned inputs use an outdated reflection policy")
@@ -865,6 +887,7 @@ def _reuse_aligned_inputs(project, directory, landmarks, template, pattern, sett
         raise ConfigurationError("Refusing symbolic-link preprocessing directory")
     template_path, subjects = _select_inputs(directory, template, pattern)
     paths = (template_path, *subjects)
+    settings = {**settings, **_reader_settings(paths)}
     hashes = []
     for index, path in enumerate(paths):
         if progress_callback:
@@ -956,6 +979,7 @@ def prepare_landmark_aligned_inputs(
     if approved_preview is None:
         selected_mode = _resolve_scaling_mode(scaling_mode, scale_to_unit_centroid_size)
         settings = {
+            "mesh_scale_version": MESH_SCALE_VERSION,
             "scaling_mode": selected_mode.value,
             "scaling_label": scaling_mode_label(selected_mode),
             "target_size": validate_target_size(target_size),

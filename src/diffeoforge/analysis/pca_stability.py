@@ -53,7 +53,26 @@ def _selected_component_count(
     return selected
 
 
+def _scaled_variation(values: np.ndarray, name: str) -> np.ndarray:
+    peak = float(np.max(np.abs(values), initial=0.0))
+    if not math.isfinite(peak):
+        raise ValueError(f"{name} must be finite")
+    # Check before subtracting the mean, which can round away from a constant.
+    if peak == 0.0 or np.all(values == values[0]):
+        raise ValueError(f"{name} contain no comparable variation")
+    # A single power of two preserves relative axis weights and avoids adding
+    # rounding error when replaying comparisons at ordinary float64 scales.
+    return np.ldexp(values, -math.frexp(peak)[1])
+
+
 def _rankdata(values: np.ndarray) -> np.ndarray:
+    # Apply the absolute part of the tie tolerance in units of the largest
+    # distance, independent of the scale of either set of scores.
+    scale = float(np.max(np.abs(values), initial=0.0))
+    if not math.isfinite(scale):
+        raise ValueError("paired PCA score distances must be finite")
+    if scale > 0.0 and scale != 1.0:
+        values = values / scale
     order = np.argsort(values, kind="mergesort")
     ranks = np.empty(values.size, dtype=np.float64)
     position = 0
@@ -72,31 +91,41 @@ def _rankdata(values: np.ndarray) -> np.ndarray:
 
 
 def _pairwise_distances(values: np.ndarray) -> np.ndarray:
+    values = _scaled_variation(values, "paired PCA scores")
     rows, columns = np.triu_indices(values.shape[0], k=1)
     return np.linalg.norm(values[rows] - values[columns], axis=1)
 
 
 def _correlation(left: np.ndarray, right: np.ndarray) -> float:
+    left = _scaled_variation(left, "paired PCA score distances")
+    right = _scaled_variation(right, "paired PCA score distances")
     centered_left = left - np.mean(left)
     centered_right = right - np.mean(right)
     denominator = float(
         np.linalg.norm(centered_left) * np.linalg.norm(centered_right)
     )
-    if denominator <= np.finfo(np.float64).eps:
+    if denominator <= 0.0 or not math.isfinite(denominator):
         raise ValueError("paired PCA score distances contain no comparable variation")
-    return float(np.dot(centered_left, centered_right) / denominator)
+    value = float(np.dot(centered_left, centered_right) / denominator)
+    if not math.isfinite(value):
+        raise ValueError("paired PCA score distance correlation must be finite")
+    return value
 
 
 def _linear_cka(left: np.ndarray, right: np.ndarray) -> float:
+    left = _scaled_variation(left, "paired PCA scores")
+    right = _scaled_variation(right, "paired PCA scores")
     centered_left = left - np.mean(left, axis=0, keepdims=True)
     centered_right = right - np.mean(right, axis=0, keepdims=True)
     cross = centered_left.T @ centered_right
     left_gram = centered_left.T @ centered_left
     right_gram = centered_right.T @ centered_right
     denominator = float(np.linalg.norm(left_gram) * np.linalg.norm(right_gram))
-    if denominator <= np.finfo(np.float64).eps:
+    if denominator <= 0.0 or not math.isfinite(denominator):
         raise ValueError("paired PCA scores contain no comparable variation")
     value = float(np.linalg.norm(cross) ** 2 / denominator)
+    if not math.isfinite(value):
+        raise ValueError("paired PCA score linear CKA must be finite")
     return min(1.0, max(0.0, value))
 
 

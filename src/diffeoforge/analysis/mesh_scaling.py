@@ -27,6 +27,9 @@ from diffeoforge.mesh_scaling_contract import (
     validate_target_size as validate_target_size,
 )
 
+# The first implementation used raw moments and had no marker in alignment settings.
+MESH_SCALE_VERSION = "2"
+
 
 @dataclass(frozen=True)
 class MeshScaleMetrics:
@@ -84,46 +87,59 @@ def mesh_scale_metrics(
     if int(faces.min()) < 0 or int(faces.max()) >= points.shape[0]:
         raise ValueError("triangles contain an out-of-range vertex index")
 
-    vertex_centroid = np.mean(points, axis=0)
-    centered = points - vertex_centroid
-    vertex_size = float(np.sqrt(np.sum(centered * centered)))
+    # Work in a local frame. Scaling by a power of two keeps products in
+    # range without rounding the coordinates of a collinear triangle.
+    def local_unit(*coordinates: np.ndarray) -> float:
+        extent = max(float(np.max(np.abs(values))) for values in coordinates)
+        if not math.isfinite(extent) or extent == 0:
+            raise ValueError("triangular surface has no positive finite extent")
+        return math.ldexp(0.5, math.frexp(extent)[1])
 
-    a = points[faces[:, 0]]
-    b = points[faces[:, 1]]
-    c = points[faces[:, 2]]
+    origin = points[faces[0, 0]]
+    with np.errstate(over="ignore"):
+        local = points - origin
+    # Unreferenced vertices contribute to vertex size, but must not set
+    # the numerical scale of the triangle integration.
+    a = local[faces[:, 0]]
+    b = local[faces[:, 1]]
+    c = local[faces[:, 2]]
+    vertex_unit = local_unit(local)
+    local /= vertex_unit
+    local -= np.mean(local, axis=0)
+    np.square(local, out=local)
+    vertex_size = math.sqrt(float(np.sum(local))) * vertex_unit
+    del local
+
+    unit = local_unit(a, b, c)
+    a /= unit
+    b /= unit
+    c /= unit
     areas = 0.5 * np.linalg.norm(np.cross(b - a, c - a), axis=1)
     total_area = float(np.sum(areas))
-    if not math.isfinite(total_area) or total_area <= 0:
+    surface_area = total_area * unit * unit
+    if not math.isfinite(surface_area) or surface_area <= 0:
         raise ValueError("triangular surface has no positive finite area")
 
     triangle_centroids = (a + b + c) / 3.0
-    surface_centroid = np.sum(areas[:, None] * triangle_centroids, axis=0) / total_area
-    squared_norm_integral = np.sum(
-        areas
-        * (
-            np.sum(a * a, axis=1)
-            + np.sum(b * b, axis=1)
-            + np.sum(c * c, axis=1)
-            + np.sum(a * b, axis=1)
-            + np.sum(a * c, axis=1)
-            + np.sum(b * c, axis=1)
-        )
-        / 6.0
-    )
-    mean_squared_radius = float(
-        squared_norm_integral / total_area - np.dot(surface_centroid, surface_centroid)
-    )
-    numerical_scale = max(1.0, float(np.max(np.abs(points))))
-    if mean_squared_radius < 0 and abs(mean_squared_radius) <= 1e-12 * numerical_scale**2:
-        mean_squared_radius = 0.0
+    centroid = np.sum(areas[:, None] * triangle_centroids, axis=0) / total_area
+
+    def squared_lengths(vectors: np.ndarray) -> np.ndarray:
+        return np.einsum("ij,ij->i", vectors, vectors)
+
+    # The mean squared distance to a triangle's own centroid is the sum
+    # of its squared edge lengths divided by 36. Add the centroid offset
+    # before averaging so no nearly equal raw moments are subtracted.
+    within = (squared_lengths(b - a) + squared_lengths(c - b) + squared_lengths(a - c)) / 36.0
+    between = squared_lengths(triangle_centroids - centroid)
+    mean_squared_radius = float(np.sum(areas * (within + between)) / total_area)
     if not math.isfinite(mean_squared_radius) or mean_squared_radius <= 0:
         raise ValueError("triangular surface has no positive finite RMS radius")
 
     return MeshScaleMetrics(
         vertex_centroid_size=vertex_size,
-        area_weighted_rms_radius=math.sqrt(mean_squared_radius),
-        surface_area=total_area,
-        area_weighted_centroid=tuple(float(value) for value in surface_centroid),
+        area_weighted_rms_radius=math.sqrt(mean_squared_radius) * unit,
+        surface_area=surface_area,
+        area_weighted_centroid=tuple(float(value) for value in origin + unit * centroid),
     )
 
 

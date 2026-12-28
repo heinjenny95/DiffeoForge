@@ -45,9 +45,11 @@ class _SyntheticController:
         return SimpleNamespace(completed=True)
 
 
-def _metrics(directory, *, run_id, finalist_id, cohort_id):
+def _metrics(directory, *, run_id, finalist_id, cohort_id, expected_subjects=None):
     inputs = json.loads((directory / "manifest.json").read_text("utf-8"))["inputs"]
     names = [Path(i["staged_path"]).name for i in inputs if i["role"] == "subject"]
+    if expected_subjects is not None:
+        assert set(names) == set(expected_subjects)
     value = 0.01 if finalist_id == "pilot-selected" else 0.25
     return ValidationRunEvidence(
         run_id, finalist_id, cohort_id, True, True, 0, value, value, 2.0,

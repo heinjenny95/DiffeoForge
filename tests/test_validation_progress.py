@@ -101,15 +101,24 @@ def test_completed_holdout_backend_is_not_relaunched(
 ) -> None:
     import diffeoforge.reference_holdout_study as module
 
+    # Keep the real writer lease even though the snapshot and manifest are synthetic.
+    module._append_event(tmp_path, "study_created", {"study_id": "finished-engine"})
     run = state("finished-engine", "failed", "completed")
     snapshot = NS(status="ready_to_retry", runs=(run,))
+
+    def verified_manifest(directory, *, for_execution):
+        assert directory == tmp_path.resolve()
+        assert for_execution is True
+        return {"subjects": [{"filename": "subject.vtk", "sha256": "a" * 64}]}
+
     monkeypatch.setattr(module, "load_reference_holdout_study", lambda directory: snapshot)
-    monkeypatch.setattr(module, "_verify_manifest", lambda directory: {})
+    monkeypatch.setattr(module, "_verify_manifest", verified_manifest)
     runner = module.ReferenceHoldoutStudyRunner(
         tmp_path, controller_factory=lambda request: pytest.fail("Must not rerun completed backend")
     )
     with pytest.raises(module.ReferenceHoldoutStudyError, match="evidence requires"):
         runner.run_all()
+    assert [event["event"] for event in module._load_events(tmp_path)] == ["study_created"]
 
 
 def pump(app: object, until: object) -> None:

@@ -313,7 +313,7 @@ def validate_input_paths(
 
     cold = cold_individual_start_enabled(handoff)
     if handoff and not cold:
-        verify_preserved_subjects(handoff, [p.name for p in subjects])
+        verify_preserved_subjects(config, handoff, [p.name for p in subjects])
 
     result = InputSummary(
         input_directory=input_directory,

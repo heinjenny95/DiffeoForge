@@ -22,7 +22,13 @@ Both complete sources are independently verified. The immutable comparison conta
 - paired sign/rotation-invariant PCA CKA and score-distance rank correlation;
 - a tidy subject-residual CSV plus machine-readable and human HTML reports.
 
-## Reading version 0.3 comparisons
+## Reading version 0.4 comparisons
+
+Version 0.4 uses [reversible CSV text escaping](REFERENCE_PCA.md#reading-pca-table-labels).
+If a run label duplicates a fixed heading such as `subject`, both residual
+columns use `first_residual[<label>]` and `second_residual[<label>]`.
+The original run labels remain in the comparison JSON. Versions 0.1–0.3
+retain their original CSV format during verification.
 
 The subject CSV sorts names case-insensitively and uses the exact spelling
 to break ties. If one atlas lists `A.vtk` and the other lists `a.vtk`, the

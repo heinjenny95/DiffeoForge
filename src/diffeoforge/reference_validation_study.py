@@ -8,10 +8,12 @@ import html
 import json
 import os
 import shutil
+import threading
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
-from dataclasses import dataclass
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 from uuid import uuid4
@@ -19,7 +21,12 @@ from uuid import uuid4
 import yaml
 
 from diffeoforge.atomic_io import write_text_safely
-from diffeoforge.config import load_config, validate_input_paths, validate_schema
+from diffeoforge.config import (
+    ConfigurationError,
+    load_config,
+    validate_input_paths,
+    validate_schema,
+)
 from diffeoforge.desktop.reference_execution_controller import (
     ReferenceExecutionController,
     ReferenceExecutionControllerResult,
@@ -38,20 +45,26 @@ from diffeoforge.reference_calibration_study import (
     load_reference_calibration_study,
 )
 from diffeoforge.reference_runtime import launcher_identity
+from diffeoforge.reference_study_budget import set_study_iteration_budget, study_launch_request
+from diffeoforge.reference_study_report import publish_study_reports
 from diffeoforge.reference_validation import (
+    VALIDATION_ASSESSMENT_VERSION,
     ReferenceValidationAssessment,
     ReferenceValidationError,
     ReferenceValidationPlan,
     ValidationFinalist,
     ValidationRunEvidence,
+    _extended_validation_plan,
     _plan_and_inputs,
     assess_reference_validation,
     extend_reference_validation_plan,
     reference_validation_plan_from_manifest,
+    require_valid_validation_design,
 )
 from diffeoforge.reference_validation_metrics import (
     collect_reference_validation_run_evidence,
 )
+from diffeoforge.run_ownership import claim_run
 from diffeoforge.validation_progress import backend_status, ledger_start
 
 VALIDATION_STUDY_VERSION = "0.1"
@@ -87,26 +100,26 @@ ControllerFactory = Callable[[DesktopReferenceLaunchRequest], _Controller]
 
 
 @contextmanager
-def validation_study_writer_lock(root: Path) -> Iterator[None]:
-    """Exclude current-version runners/adopters; stale locks fail closed."""
-    path = root / ".validation-writer.lock"
-    token = f"{os.getpid()} {uuid4().hex}\n"
-    try:
-        handle = path.open("x", encoding="utf-8")
-    except FileExistsError as error:
-        raise ReferenceValidationStudyError(
-            "Another validation writer owns this study. Never remove its lock while active; "
-            "a crash-left lock requires an explicit idle-process check."
-        ) from error
-    try:
-        with handle:
-            handle.write(token)
-            handle.flush()
-            os.fsync(handle.fileno())
+def validation_study_writer_lock(
+    root: Path, *, error_type: type[ConfigurationError] = ReferenceValidationStudyError,
+) -> Iterator[None]:
+    """Lease the append-only study journal from state load through finalization."""
+    with ExitStack() as stack:
+        try:
+            # The journal has a stable file identity. The OS releases ownership
+            # on process death, even when Python cannot run a finally block.
+            stack.enter_context(claim_run(root))
+        except ConfigurationError as error:
+            raise error_type(
+                f"Another validation writer may own this study. {error}"
+            ) from error
+        # A previous release may still hold its marker without a journal lease.
+        if os.path.lexists(root / ".validation-writer.lock"):
+            raise error_type(
+                "Another validation writer left a legacy lock. Verify that the original "
+                "process has stopped before clearing its lock."
+            )
         yield
-    finally:
-        if path.is_file() and path.read_text(encoding="utf-8") == token:
-            path.unlink()
 
 
 def _canonical_json(value: object, *, indent: int | None = None) -> str:
@@ -269,7 +282,7 @@ def _validation_configuration(
     ).replace("\\", "/")
     config["input"]["subject_pattern"] = "*.vtk"
     config["output"]["directory"] = "./runs"
-    config["optimization"]["max_iterations"] = maximum_iterations
+    set_study_iteration_budget(config, maximum_iterations)
     result = config["project"]["parameter_provenance"]["recommendation"]["calibration_result"]
     if result.pop("full_cohort_initialization", None):
         deformation = config["model"]["deformation"]
@@ -335,6 +348,23 @@ class ReferenceValidationStudySnapshot:
     @property
     def completed_run_count(self) -> int:
         return sum(run.status == "completed" for run in self.runs)
+
+
+def _archived_parent_for_verification(
+    snapshot: ReferenceValidationStudySnapshot,
+) -> ReferenceValidationStudySnapshot:
+    """Reconstruct only the decision used by a pre-0.2 derived artifact."""
+    if snapshot.report_json_path is None or snapshot.assessment is None:
+        return snapshot
+    report = json.loads(snapshot.report_json_path.read_bytes())
+    if report.get("report_version") != "0.1":
+        return snapshot
+    recorded = report["assessment"]
+    return replace(snapshot, assessment=replace(
+        snapshot.assessment,
+        status=recorded["status"],
+        recommended_finalist_id=recorded["recommended_finalist_id"],
+    ))
 
 
 def create_reference_validation_study(
@@ -765,6 +795,55 @@ def create_reference_validation_width_refinement_extension_study(
     return load_reference_validation_study(root)
 
 
+def _cohort_hashes(plan: ReferenceValidationPlan) -> dict[str, dict[str, str]]:
+    training = set(plan.training_subjects)
+    hashes = {subject.filename: subject.sha256 for subject in plan.subjects}
+    cohorts = {}
+    for cohort in plan.cohorts:
+        names = set(cohort.subject_filenames)
+        if (
+            not names
+            or not names <= training
+            or not names <= hashes.keys()
+            or len(names) != len(cohort.subject_filenames)
+            or cohort.cohort_id in cohorts
+            or not cohort.cohort_id
+            or Path(cohort.cohort_id).name != cohort.cohort_id
+            or cohort.cohort_id == ".."
+        ):
+            raise ReferenceValidationStudyError(f"Invalid training cohort: {cohort.cohort_id}")
+        cohorts[cohort.cohort_id] = {name: hashes[name] for name in cohort.subject_filenames}
+    return cohorts
+
+
+def _verify_frozen_cohort(
+    directory: Path,
+    expected: Mapping[str, str],
+    *,
+    error: type[ReferenceValidationError] = ReferenceValidationStudyError,
+) -> None:
+    """Require the exact mesh inventory. The worker expands *.vtk at launch."""
+    try:
+        if directory.resolve() != directory:
+            raise error(f"Frozen cohort directory is redirected: {directory}")
+        names = {
+            entry.name for entry in directory.iterdir()
+            if entry.name.casefold().endswith(".vtk") and entry.is_file()
+        }
+        if names != expected.keys():
+            raise error(
+                f"Frozen cohort {directory.name} differs: "
+                f"missing={sorted(expected.keys() - names)}, "
+                f"unexpected={sorted(names - expected.keys())}"
+            )
+        for name, digest in expected.items():
+            path = directory / name
+            if path.is_symlink() or sha256_file(path) != digest:
+                raise error(f"Frozen cohort input changed: {path}")
+    except OSError as exc:
+        raise error(f"Could not verify frozen cohort {directory}: {exc}") from exc
+
+
 def _verify_manifest(root: Path) -> dict[str, Any]:
     try:
         manifest = json.loads((root / VALIDATION_MANIFEST).read_text(encoding="utf-8"))
@@ -800,17 +879,10 @@ def _verify_manifest(root: Path) -> dict[str, Any]:
         str(record["filename"]): str(record["sha256"])
         for record in manifest["inputs"]["subjects"]
     }
-    for cohort in plan.cohorts:
-        for filename in cohort.subject_filenames:
-            path = root / "cohorts" / cohort.cohort_id / filename
-            if (
-                filename not in subject_hashes
-                or not path.is_file()
-                or sha256_file(path) != subject_hashes[filename]
-            ):
-                raise ReferenceValidationStudyError(
-                    f"Validation cohort input changed or is absent: {path}"
-                )
+    if subject_hashes != {subject.filename: subject.sha256 for subject in plan.subjects}:
+        raise ReferenceValidationStudyError("Validation cohort input hashes differ from the plan")
+    for cohort_id, hashes in _cohort_hashes(plan).items():
+        _verify_frozen_cohort(root / "cohorts" / cohort_id, hashes)
     extension_source = manifest.get("extension_source")
     refinement_source = manifest.get("pilot_refinement_source")
     inherited = manifest.get("inherited_runs")
@@ -844,13 +916,14 @@ def _verify_manifest(root: Path) -> dict[str, Any]:
                 "Parent Validation Lab provenance differs from the frozen extension"
             )
         expected_finalist, expected_refinement_source = _refinement_finalist(
-            parent, str(refinement_source.get("study_directory", ""))
+            _archived_parent_for_verification(parent),
+            str(refinement_source.get("study_directory", "")),
         )
         if dict(refinement_source) != expected_refinement_source:
             raise ReferenceValidationStudyError(
                 "Width-refinement pilot provenance differs from the frozen extension"
             )
-        if plan != extend_reference_validation_plan(parent.plan, expected_finalist):
+        if plan != _extended_validation_plan(parent.plan, expected_finalist):
             raise ReferenceValidationStudyError(
                 "Validation extension plan differs from its verified parent and pilot"
             )
@@ -968,6 +1041,7 @@ def load_reference_validation_study(
             raise ReferenceValidationStudyError(
                 "Inherited validation event ledger differs from its manifest"
             )
+    cohorts = _cohort_hashes(plan)
     run_states: list[ValidationStudyRunState] = []
     for record in manifest["runs"]:
         run_id = str(record["run_id"])
@@ -1024,6 +1098,14 @@ def load_reference_validation_study(
             evidence = None
             error = None
             run_directory = None
+        expected = cohorts.get(record["cohort_id"])
+        if expected is None or list(expected) != record["subject_filenames"]:
+            raise ReferenceValidationStudyError(f"Run differs from frozen cohort: {run_id}")
+        if evidence is not None and (
+            evidence.cohort_id != record["cohort_id"]
+            or dict(evidence.subject_residual_p95).keys() != expected.keys()
+        ):
+            raise ReferenceValidationStudyError(f"Evidence differs from frozen cohort: {run_id}")
         run_states.append(
             ValidationStudyRunState(
                 run_id=run_id,
@@ -1060,6 +1142,22 @@ def load_reference_validation_study(
                 run.evidence for run in run_states if run.evidence is not None
             ),
         )
+        report = json.loads(report_json.read_bytes())
+        if report.get("report_version") == "0.1":
+            recorded = report["assessment"]
+            if (
+                recorded["status"] != assessment.status
+                or recorded["recommended_finalist_id"] != assessment.recommended_finalist_id
+            ):
+                assessment = replace(assessment, warnings=(*assessment.warnings, (
+                    "The archived 0.1 report used earlier decision rules. Its preference "
+                    "differs from the current assessment. The archive is unchanged."
+                )))
+        elif (
+            report.get("report_version") != VALIDATION_ASSESSMENT_VERSION
+            or report.get("assessment") != assessment.as_manifest()
+        ):
+            raise ReferenceValidationStudyError("Validation report differs from the run evidence")
         status = "completed"
     elif any(run.status == "orphaned" for run in run_states):
         status = "interrupted"
@@ -1088,7 +1186,7 @@ def _report_payload(
 ) -> dict[str, object]:
     finalists = {item.finalist_id: item for item in snapshot.plan.finalists}
     return {
-        "report_version": "0.1",
+        "report_version": VALIDATION_ASSESSMENT_VERSION,
         "study_id": snapshot.study_id,
         "plan_fingerprint": snapshot.plan.fingerprint,
         "status": assessment.status,
@@ -1107,6 +1205,10 @@ def _report_payload(
             "training_subject_count": len(snapshot.plan.training_subjects),
             "reserved_holdout_subject_count": len(snapshot.plan.heldout_subjects),
             "resample_count": snapshot.plan.resample_count,
+            "distinct_resample_count": len({
+                frozenset(c.subject_filenames) for c in snapshot.plan.cohorts
+                if c.phase == "resampling_stability"
+            }),
             "run_count": len(snapshot.plan.run_specs),
             "external_metric": (
                 "Symmetric deterministic vertex-to-triangle surface-distance p95"
@@ -1160,7 +1262,8 @@ code{{background:#eef5f4;padding:2px 5px}}</style></head><body>
 <p><strong>Claim boundary:</strong> {html.escape(str(report['claim_scope']))}</p>
 <h2>Frozen design</h2><p>{report['design']['training_subject_count']} training subjects;
 {report['design']['reserved_holdout_subject_count']} untouched heldout subjects;
-{report['design']['resample_count']} resamples; {report['design']['run_count']} atlas runs.</p>
+{report['design']['distinct_resample_count']} distinct training subsets and
+{report['design']['run_count']} atlas runs.</p>
 <p>Practical error margin: {assessment['practical_error_margin']}
 ({html.escape(str(assessment['practical_error_margin_basis']))}).</p>
 <h2>Finalist comparison</h2><table><thead><tr><th>Finalist</th><th>Cohort wins</th>
@@ -1176,6 +1279,7 @@ def _finalize_study(root: Path) -> ReferenceValidationStudySnapshot:
     snapshot = load_reference_validation_study(root)
     if snapshot.status == "completed":
         return snapshot
+    require_valid_validation_design(snapshot.plan)
     if any(run.evidence is None for run in snapshot.runs):
         raise ReferenceValidationStudyError(
             "Validation report requires every predeclared run to complete"
@@ -1184,21 +1288,21 @@ def _finalize_study(root: Path) -> ReferenceValidationStudySnapshot:
         snapshot.plan, tuple(run.evidence for run in snapshot.runs if run.evidence is not None)
     )
     report = _report_payload(snapshot, assessment)
-    json_path = root / VALIDATION_REPORT_JSON
-    html_path = root / VALIDATION_REPORT_HTML
-    json_path.parent.mkdir(parents=True, exist_ok=True)
-    _write_json(json_path, report, overwrite=False)
-    write_text_safely(html_path, _report_html(report), overwrite=False)
+    reports = publish_study_reports(
+        root,
+        json_name=VALIDATION_REPORT_JSON,
+        json_text=_canonical_json(report, indent=2),
+        html_name=VALIDATION_REPORT_HTML,
+        html_text=_report_html(report),
+        error_type=ReferenceValidationStudyError,
+    )
     _append_event(
         root,
         "study_completed",
         {
             "assessment_status": assessment.status,
             "recommended_finalist_id": assessment.recommended_finalist_id,
-            "report_json": _relative(root, json_path),
-            "report_json_sha256": sha256_file(json_path),
-            "report_html": _relative(root, html_path),
-            "report_html_sha256": sha256_file(html_path),
+            **reports,
         },
     )
     return load_reference_validation_study(root)
@@ -1209,26 +1313,22 @@ def _launch_request(
     manifest: Mapping[str, Any],
     state: ValidationStudyRunState,
 ) -> DesktopReferenceLaunchRequest:
-    attempt = state.attempts + 1
-    attempt_id = f"attempt-{attempt:02d}"
-    destination = (state.config_path.parent / "runs" / attempt_id).resolve()
-    launcher = manifest["launcher"]
-    return DesktopReferenceLaunchRequest(
+    return study_launch_request(
         request_id=f"validation-{uuid4().hex}",
         config_path=state.config_path,
-        destination=destination,
-        run_id=attempt_id,
-        expected_config_sha256=sha256_file(state.config_path),
-        launcher_engine=launcher.get("engine"),
-        launcher_image=launcher.get("image"),
-        launcher_type=str(launcher["type"]),
-        launcher_distribution=launcher.get("distribution"),
-        launcher_executable=launcher.get("executable"),
+        manifest=manifest,
+        attempts=state.attempts,
+        previous_run=state.run_directory,
+        orphaned=state.status == "orphaned",
+        error_type=ReferenceValidationStudyError,
+        expected_config_sha256=next(
+            item["config_sha256"] for item in manifest["runs"] if item["run_id"] == state.run_id
+        ),
     )
 
 
-class ReferenceValidationStudyRunner:
-    """Execute every missing frozen run sequentially and resume safely."""
+class _ReferenceStudyRunner:
+    """Keep a cancellation request across launch, execution and candidate changes."""
 
     def __init__(
         self,
@@ -1239,15 +1339,68 @@ class ReferenceValidationStudyRunner:
         self.study_directory = Path(study_directory).expanduser().resolve()
         self._controller_factory = controller_factory
         self._active_controller: _Controller | None = None
-        self._cancel_requested = False
+        self._cancel_lock = threading.Lock()
+        self._cancelled = False
+
+    @property
+    def _cancel_requested(self) -> bool:
+        with self._cancel_lock:
+            return self._cancelled
 
     def request_cancel(self) -> bool:
-        if self._cancel_requested:
-            return False
-        self._cancel_requested = True
-        if self._active_controller is not None:
-            self._active_controller.request_cancel()
+        with self._cancel_lock:
+            if self._cancelled:
+                return False
+            self._cancelled = True
+            controller = self._active_controller
+        if controller is not None:
+            controller.request_cancel()
         return True
+
+    def _run_controller(
+        self,
+        request: DesktopReferenceLaunchRequest,
+        started: Mapping[str, object],
+        event_callback: ValidationEventCallback | None,
+        *,
+        verify_inputs: Callable[[], None] | None = None,
+    ) -> ReferenceExecutionControllerResult | None:
+        """Return None if the recorded attempt was stopped before dispatch."""
+        key = "arm_id" if "arm_id" in started else "run_id"
+        identity = started[key]
+
+        def forward(event: DesktopReferenceWorkerEvent) -> None:
+            if event_callback is not None:
+                event_callback({
+                    "event": "worker_event", key: identity, "worker_event": event.as_dict(),
+                })
+
+        controller = self._controller_factory(request)
+        with self._cancel_lock:
+            self._active_controller = controller
+        try:
+            # Callbacks can cancel synchronously. Never hold the lock over a
+            # callback, input checks, or a potentially long controller call.
+            if event_callback is not None:
+                event_callback(started)
+            if verify_inputs is not None and not self._cancel_requested:
+                verify_inputs()
+            if self._cancel_requested:
+                return None
+            # A request racing this call reaches the registered controller,
+            # which queues cancellation even while idle or starting its worker.
+            result = controller.run(event_callback=forward)
+            if not result.completed:
+                with self._cancel_lock:
+                    self._cancelled = True
+            return result
+        finally:
+            with self._cancel_lock:
+                self._active_controller = None
+
+
+class ReferenceValidationStudyRunner(_ReferenceStudyRunner):
+    """Execute every missing frozen run sequentially and resume safely."""
 
     def run_all(
         self,
@@ -1265,6 +1418,8 @@ class ReferenceValidationStudyRunner:
         snapshot = load_reference_validation_study(self.study_directory)
         if snapshot.status == "completed":
             return snapshot
+        require_valid_validation_design(snapshot.plan)
+        cohorts = _cohort_hashes(snapshot.plan)
         manifest = _verify_manifest(self.study_directory)
         recovery_required: list[str] = []
         for state in snapshot.runs:
@@ -1282,6 +1437,8 @@ class ReferenceValidationStudyRunner:
                             })
                         continue
             request = _launch_request(self.study_directory, manifest, state)
+            if self._cancel_requested:
+                break
             started = _append_event(
                 self.study_directory,
                 "run_started",
@@ -1294,34 +1451,23 @@ class ReferenceValidationStudyRunner:
                     "run_directory": _relative(self.study_directory, request.destination),
                 },
             )
-            if event_callback is not None:
-                event_callback(started)
-            controller = self._controller_factory(request)
-            self._active_controller = controller
-
-            def forward(
-                event: DesktopReferenceWorkerEvent,
-                validation_run_id: str = state.run_id,
-            ) -> None:
-                if event_callback is not None:
-                    event_callback(
-                        {
-                            "event": "worker_event",
-                            "run_id": validation_run_id,
-                            "worker_event": event.as_dict(),
-                        }
-                    )
-
             try:
-                result = controller.run(event_callback=forward)
-                if result.completed:
+                directory = self.study_directory / "cohorts" / state.cohort_id
+                expected = cohorts[state.cohort_id]
+                result = self._run_controller(
+                    request, started, event_callback,
+                    verify_inputs=partial(_verify_frozen_cohort, directory, expected),
+                )
+                if result is not None and result.completed:
                     if event_callback is not None:
                         event_callback({"event": "backend_completed", "run_id": state.run_id})
+                    _verify_frozen_cohort(directory, expected)
                     evidence = collect_reference_validation_run_evidence(
                         request.destination,
                         run_id=state.run_id,
                         finalist_id=state.finalist_id,
                         cohort_id=state.cohort_id,
+                        expected_subjects=expected,
                     )
                     terminal = _append_event(
                         self.study_directory,
@@ -1344,13 +1490,14 @@ class ReferenceValidationStudyRunner:
                         {
                             "run_id": state.run_id,
                             "attempt": state.attempts + 1,
-                            "run_directory": _relative(
-                                self.study_directory, request.destination
+                            "run_directory": (
+                                None if result is None
+                                or getattr(result, "outcome", None) == "stopped_before_prepare"
+                                else _relative(self.study_directory, request.destination)
                             ),
                             "error": "Validation execution was cancelled safely.",
                         },
                     )
-                    self._cancel_requested = True
             except Exception as error:
                 terminal = _append_event(
                     self.study_directory,
@@ -1366,8 +1513,10 @@ class ReferenceValidationStudyRunner:
                         "error": str(error),
                     },
                 )
-            finally:
-                self._active_controller = None
+                if isinstance(error, ReferenceValidationStudyError):
+                    if event_callback is not None:
+                        event_callback(terminal)
+                    raise
             if event_callback is not None:
                 event_callback(terminal)
         updated = load_reference_validation_study(self.study_directory)

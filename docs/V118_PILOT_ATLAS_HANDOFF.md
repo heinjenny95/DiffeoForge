@@ -6,6 +6,12 @@ did not carry its deformation field into the atlas initialization. This can be
 a contributor to different fits; it is not proof that zero initialization is
 invalid or the sole cause of any registration failure.
 
+Before transferring saved momentum rows, DiffeoForge matches the pilot specimen
+names and full-resolution mesh hashes against the original calibration plan.
+Reusing a filename after changing a mesh invalidates that transfer. Prepared
+runs verify the corresponding protected copies before execution, so moving the
+original project does not prevent verification of an intact staged run.
+
 New completed pilots bind their exact ordered momentum rows to the full aligned
 cohort on the same learned template/control basis. The other rows initially start
 at zero and are fitted individually against that fixed common basis, using the

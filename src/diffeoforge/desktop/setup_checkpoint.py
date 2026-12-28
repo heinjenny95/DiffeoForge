@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from diffeoforge.analysis.landmarks import read_landmark_csv
+from diffeoforge.analysis.mesh_scaling import MESH_SCALE_VERSION
 from diffeoforge.input_preflight import (
     MeshInputPreflight,
     assess_mesh_input_metadata,
@@ -21,6 +22,7 @@ from diffeoforge.project_checkpoint import (
     load_checkpoint,
     save_checkpoint,
 )
+from diffeoforge.surface_io import STL_READER_VERSION
 
 
 @dataclass(frozen=True)
@@ -46,6 +48,8 @@ def save_setup_checkpoint(
         "approved": approved is True and preview is not None
         and reviewed_fingerprint == preview.fingerprint and preview.alignment.converged,
         "quality_definitions_version": QUALITY_DEFINITIONS_VERSION,
+        "mesh_scale_version": MESH_SCALE_VERSION,
+        "stl_reader_version": STL_READER_VERSION,
         "preprocessing_version": PREPROCESSING_VERSION,
     })
 
@@ -73,9 +77,13 @@ def restore_setup_checkpoint(
     if not isinstance(saved, dict):
         saved = {}
     exact_form = saved.get("form") == form
+    current_scale = saved.get("mesh_scale_version") == MESH_SCALE_VERSION
+    current_reader = saved.get("stl_reader_version") == STL_READER_VERSION or not any(
+        path.suffix.casefold() == ".stl" for path in mesh_paths
+    )
     report = saved.get("preflight")
     current_report = False
-    if (exact_form and isinstance(report, MeshInputPreflight)
+    if (exact_form and current_scale and current_reader and isinstance(report, MeshInputPreflight)
             and saved.get("quality_definitions_version") == QUALITY_DEFINITIONS_VERSION
             and tuple(Path(item.path).resolve() for item in report.metadata) == mesh_paths
             and tuple(Path(item.path).resolve() for item in report.mesh_quality) == mesh_paths
@@ -121,7 +129,8 @@ def restore_setup_checkpoint(
         )
     preview = saved.get("preview")
     if not (
-        exact_form and isinstance(preview, LandmarkAlignmentPreview)
+        exact_form and current_scale and current_reader
+        and isinstance(preview, LandmarkAlignmentPreview)
         and saved.get("preprocessing_version") == PREPROCESSING_VERSION
         and preview.source_paths == mesh_paths
         and preview.mesh_sha256 == tuple(item.sha256 for item in report.metadata)

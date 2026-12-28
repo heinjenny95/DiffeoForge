@@ -123,6 +123,31 @@ Completed method caches remain available in the original run. The new view
 only accepts progress, results and report links for its own comparison.
 Closing the application waits for pending comparisons to stop.
 
+## Find your results
+
+In **Results & PCA**, choose **Open results folder**. Once visual QC permits
+the PCA and the desktop has verified it, DiffeoForge puts independent copies
+in **Results** at the top of the project. Each atlas has its own folder.
+Its name gives the run date and time in UTC, the start method when recorded,
+and the stopping reason. Only confirmed iteration counts appear in the name.
+
+| What you need | Where to look |
+| --- | --- |
+| Atlas template, control points, momenta and convergence | `Atlas` |
+| Final surface of an individual specimen | `Reconstructions` |
+| Visual decisions, fit distances and inclusion in PCA | `Quality control.csv` |
+| Scores, loadings, explained variance and plots | `PCA` |
+| Figures and movies from the default gallery, once ready | `Visualizations` |
+
+Use the **Reconstruction** column in `Quality control.csv` to match filenames
+to specimen IDs. The full atlas includes specimens excluded from PCA.
+`Read me.txt` summarizes the run and `Sources.txt` records file checksums.
+
+You can edit these copies. Reopening the atlas reuses matching copies and
+adds a numbered folder if the review or the copies have changed. Keep the
+original project to reopen, verify or continue a run. If a copy fails, free
+up space or check write access and reopen the result. The atlas stays available.
+
 ## Explore and export
 
 Visualization separates five views of the saved PCA: **2D scores**, **PC shapes**

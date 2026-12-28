@@ -18,8 +18,10 @@ from diffeoforge.desktop.project_setup import (
 )
 from diffeoforge.mesh import inspect_vtk, read_vtk_polydata, sha256_file, write_vtk_polydata
 from diffeoforge.preprocessing import (
+    prepare_existing_aligned_inputs,
     prepare_landmark_aligned_inputs,
     preview_landmark_alignment,
+    verify_existing_aligned_conversion,
 )
 from diffeoforge.surface_io import load_surface_mesh
 
@@ -217,6 +219,76 @@ def test_supported_surface_readers_preserve_triangle_geometry(
     assert preview.triangle_count == 4
 
 
+def test_ascii_stl_never_assembles_triangles_across_facets(tmp_path: Path) -> None:
+    source = _write_stl(tmp_path / "misplaced.stl")
+    # Move the first triangle's last vertex into the second facet. The flat
+    # stream of 12 vertices still describes a closed tetrahedron.
+    lines = source.read_text(encoding="ascii").splitlines()
+    vertex = lines.pop(5)
+    lines.insert(lines.index("    outer loop", 5) + 1, vertex)
+    source.write_text("\n".join(lines), encoding="ascii")
+    before = source.read_bytes()
+    with pytest.raises(ConfigurationError, match="ASCII STL.*line 6"):
+        load_surface_mesh(source)
+    assert source.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("original", "replacement"),
+    (
+        ("solid diffeoforge", "broken"),
+        ("facet normal 0 0 0", "facet normal 0 0"),
+        ("facet normal 0 0 0", "facet normal nan 0 0"),
+        ("outer loop", ""),
+        ("outer loop", "outer loop\nfacet normal 0 0 1"),
+        ("vertex 0.0 0.0 0.0", ""),
+        ("endloop", "vertex 0 0 1\nendloop"),
+        ("endloop", "vertex 0 0\nendloop"),
+        ("endloop", ""),
+        ("endfacet", ""),
+        ("endfacet", "endfacet\nvertex 0 0 1"),
+        ("vertex 0.0 0.0 0.0", "vertex inf 0 0"),
+        ("vertex 0.0 0.0 0.0", "vertex 0 1e999 0"),
+        ("vertex 0.0 0.0 0.0", "vertex 0 1_2 0"),
+        ("vertex 0.0 0.0 0.0", "vertex 0 x 0"),
+        ("endsolid diffeoforge", ""),
+        ("endsolid diffeoforge", "facet normal 0 0 1"),
+    ),
+)
+def test_ascii_stl_rejects_malformed_records(tmp_path: Path, original: str, replacement: str):
+    source = _write_stl(tmp_path / "broken.stl", triangles=TRIANGLES[:1])
+    raw = source.read_text(encoding="ascii")
+    assert original in raw
+    source.write_text(raw.replace(original, replacement, 1), encoding="ascii")
+    with pytest.raises(ConfigurationError, match="ASCII STL"):
+        load_surface_mesh(source)
+
+
+def test_ascii_stl_preserves_facet_order_and_accepts_multiple_solids(tmp_path: Path) -> None:
+    source = tmp_path / "two.STL"
+    source.write_text(
+        "SOLID first part\n  FaCeT   normal 0 0 -1\nOuTeR\tLoop\n"
+        "\tvertex  -0.0 0 0\nVeRtEx 0 1e0 +0\n vertex +1.0E+00 0 0\n"
+        "endloop\nENDFACET\nendsolid first part\n\n"
+        "solid\nfacet normal 0 -1 0\nouter loop\n"
+        "vertex 0 0 0\nvertex 1 0 0\nvertex 0 0 1\nendloop\nendfacet\nendsolid",
+        encoding="ascii",
+        newline="\r\n",
+    )
+    mesh = load_surface_mesh(source)
+    assert mesh.metadata.encoding == "ascii"
+    assert mesh.geometry.vertices == (VERTICES[0], VERTICES[2], VERTICES[1], VERTICES[3])
+    assert mesh.geometry.triangles == ((0, 1, 2), (0, 2, 3))
+
+
+def test_binary_stl_with_solid_header_stays_binary(tmp_path: Path) -> None:
+    source = _write_stl(tmp_path / "solid.stl", binary=True)
+    source.write_bytes(b"solid" + source.read_bytes()[5:])
+    mesh = load_surface_mesh(source)
+    assert mesh.metadata.encoding == "binary_little_endian"
+    assert mesh.metadata.triangles == len(TRIANGLES)
+
+
 @pytest.mark.parametrize("surface_loader", (False, True))
 def test_vtk_loader_binds_geometry_to_one_snapshot(tmp_path, monkeypatch, surface_loader):
     source = write_vtk_polydata(tmp_path / "mesh.vtk", VERTICES, TRIANGLES)
@@ -409,6 +481,43 @@ def test_mixed_source_formats_publish_raw_and_aligned_vtk_separately(
         geometry = read_vtk_polydata(aligned)
         assert len(geometry.vertices) == 4
         assert len(geometry.triangles) == 4
+
+
+def test_stl_reuse_requires_verified_facet_structure(tmp_path: Path, monkeypatch) -> None:
+    directory = tmp_path / "source"
+    template, subjects = _write_mixed_cohort(directory)
+    _write_stl(subjects[1])
+    landmarks = _write_mixed_landmarks(tmp_path / "landmarks.csv", template, subjects)
+    options = dict(template=template, subject_pattern="*.*")
+    project = tmp_path / "project"
+
+    def convert():
+        return prepare_existing_aligned_inputs(directory, project_directory=project, **options)
+
+    def align(**kwargs):
+        return prepare_landmark_aligned_inputs(
+            directory, project_directory=project, landmarks_file=landmarks, **options, **kwargs
+        )
+
+    # Older publications did not bind the structural STL check.
+    with monkeypatch.context() as legacy:
+        legacy.setattr("diffeoforge.preprocessing._reader_settings", lambda _: {})
+        preview = preview_landmark_alignment(directory, landmarks_file=landmarks, **options)
+        old_alignment = align(approved_preview=preview)
+        old_conversion = convert()
+    before = {item.evidence: sha256_file(item.evidence) for item in (old_alignment, old_conversion)}
+    with pytest.raises(ConfigurationError, match="approved preview"):
+        align(approved_preview=preview)
+    fresh_alignment = align()
+    fresh_conversion = convert()
+    assert fresh_alignment.directory != old_alignment.directory
+    assert fresh_conversion.vtk_directory != old_conversion.vtk_directory
+    assert align() == fresh_alignment
+    assert convert() == fresh_conversion
+    assert verify_existing_aligned_conversion(
+        old_conversion.evidence, template=old_conversion.template, subjects=old_conversion.subjects
+    ) == old_conversion.fingerprint
+    assert all(sha256_file(path) == digest for path, digest in before.items())
 
 
 def test_existing_preprocessing_rejects_changed_raw_copy(tmp_path: Path) -> None:

@@ -122,12 +122,13 @@ class _ValidationWorker(QRunnable):
         try:
             snapshot = self.runner.run_all(event_callback=forward)
         except (OSError, RuntimeError, TypeError, ValueError) as error:
-            self.signals.failed.emit(str(error))
-        else:
-            self.signals.succeeded.emit(snapshot)
-        finally:
             with self._lock:
                 self._finished = True
+            self.signals.failed.emit(str(error))
+        else:
+            with self._lock:
+                self._finished = True
+            self.signals.succeeded.emit(snapshot)
 
 
 class ReferenceValidationDialog(QDialog):
@@ -323,10 +324,10 @@ class ReferenceValidationDialog(QDialog):
         if running:
             self.status_label.setObjectName("status")
             self.status_label.setText(
-                self._live_status
-                or (
-                    "Validation is running. Completed results are kept if you cancel."
-                )
+                "Cancellation requested. Waiting for the current operation to finish safely."
+                if self._cancel_requested
+                else self._live_status
+                or "Validation is running. Completed results are kept if you cancel."
             )
         elif self._snapshot.status == "completed" and self._holdout_snapshot is None:
             assessment = self._snapshot.assessment
@@ -621,6 +622,7 @@ class ReferenceValidationDialog(QDialog):
     @Slot(object)
     def _succeeded(self, snapshot: object) -> None:
         self._worker = None
+        self._cancel_requested = False
         if isinstance(snapshot, ReferenceHoldoutStudySnapshot):
             self._holdout_snapshot = snapshot
         elif isinstance(snapshot, ReferenceValidationStudySnapshot):
@@ -638,6 +640,7 @@ class ReferenceValidationDialog(QDialog):
     @Slot(str)
     def _failed(self, message: str) -> None:
         self._worker = None
+        self._cancel_requested = False
         self._active_mode = None
         self._active_run_id = None
         self._evidence_run_id = None
@@ -650,15 +653,13 @@ class ReferenceValidationDialog(QDialog):
 
     @Slot()
     def _cancel(self) -> None:
-        if self._worker is not None:
+        if self._worker is None or self._cancel_requested:
+            return
+        if self._worker.request_cancel():
             self._cancel_requested = True
-            self._worker.request_cancel()
-            self.cancel_button.setEnabled(False)
-            self.status_label.setText(
-                "Cancelling preparation at the next safe boundary; no engine will start."
-                if self._preparing
-                else "Cancellation requested. DiffeoForge is stopping the active run safely."
-            )
+            if self._preparing:
+                self._live_status = "Cancelling preparation. No engine will start."
+            self._render()
 
     @Slot()
     def _open_report(self) -> None:
@@ -850,8 +851,15 @@ class ReferenceValidationDialog(QDialog):
             QMessageBox.information(
                 self,
                 "Validation is still running",
-                "Cancel the active validation safely before closing this window.",
+                "Wait for cancellation to finish before closing this window."
+                if self._cancel_requested
+                else "Cancel the active validation safely before closing this window.",
             )
             event.ignore()
             return
         event.accept()
+
+    def reject(self) -> None:
+        """Escape must not hide a study that is still stopping."""
+        if self._worker is None:
+            super().reject()

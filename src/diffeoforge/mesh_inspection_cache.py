@@ -5,12 +5,12 @@ import logging
 import math
 from dataclasses import replace
 
-from diffeoforge.analysis.mesh_scaling import MeshScaleMetrics
+from diffeoforge.analysis.mesh_scaling import MESH_SCALE_VERSION, MeshScaleMetrics
 from diffeoforge.mesh_quality import MeshQualityResult
 from diffeoforge.project_checkpoint import CheckpointUnavailable, load_checkpoint, save_checkpoint
-from diffeoforge.surface_io import SurfaceMeshMetadata
+from diffeoforge.surface_io import STL_READER_VERSION, SurfaceMeshMetadata
 
-INSPECTION_VERSION = "surface-1"
+INSPECTION_VERSION = f"surface-{MESH_SCALE_VERSION}"
 _VTK_RULES = "ordered-triangles-v1"
 LOG = logging.getLogger(__name__)
 
@@ -20,6 +20,8 @@ def key(path, digest):
 
     suffix = path.suffix.lower()
     rules = f":{_VTK_RULES}" if suffix == ".vtk" else ""
+    if suffix == ".stl":
+        rules = f":{STL_READER_VERSION}"
     return (
         INSPECTION_VERSION
         + "-"
