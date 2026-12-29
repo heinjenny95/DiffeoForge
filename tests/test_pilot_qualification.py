@@ -264,6 +264,7 @@ def _complete_check(tmp_path, monkeypatch, *, legacy=False, stop=None, cancel_at
 @pytest.mark.parametrize("stop,phrase", [
     ("maximum_iterations", "Iteration limit reached"),
     ("line_search_exhausted", "Line search exhausted"),
+    ("numerical_stagnation", "Numerical stagnation"),
     ("unknown", "stop reason unknown"),
     ("pilot_review_request", "stopped for pilot review"),
 ])

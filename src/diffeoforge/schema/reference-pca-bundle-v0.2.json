@@ -156,6 +156,7 @@
             "lbfgs_tolerance",
             "maximum_iterations",
             "line_search_exhausted",
+            "numerical_stagnation",
             "unknown"
           ]
         },

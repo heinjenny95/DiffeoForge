@@ -13,6 +13,18 @@ from diffeoforge.reference_calibration import CalibrationCandidate, CalibrationS
 from diffeoforge.reference_calibration_study import CalibrationStudyCandidateState
 
 
+def test_stagnation_is_an_explicit_pilot_warning():
+    from diffeoforge.desktop.atlas_stop_text import TERMINAL_REASONS
+
+    passed, summary = automatic_check_summary({
+        "converged": False, "optimizer_stop_signal": "numerical_stagnation",
+        "invalid_face_count": 0,
+    })
+    assert not passed
+    assert "could not resolve further progress" in summary
+    assert "stagnation" in TERMINAL_REASONS["numerical_stagnation"]
+
+
 def test_afk_summary_exposes_recorded_uncertainty_without_approving_anatomy() -> None:
     report = {
         "stage_decisions": [

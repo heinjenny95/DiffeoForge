@@ -277,7 +277,14 @@ def _finish_two_joint_steps(
         for row in prefix:
             field = row["checkpoint"]["path"]
             files["output/" + field] = (run / "resume" / field).read_bytes()
-    checkpoint = pickle.dumps({"current_iteration": origin + 2})
+    state = {"current_iteration": origin + 2}
+    if reason == "numerical_stagnation":
+        from diffeoforge.reference_optimizer_state import OPTIMIZER_KEY
+
+        # The host verifies the marker and checksum without deserializing
+        # gradient arrays. Native restoration is tested in the search suite.
+        state[OPTIMIZER_KEY] = b"opaque optimizer payload"
+    checkpoint = pickle.dumps(state)
     report["terminal"].update(
         iteration=origin + 2,
         checkpoint_sha256=hashlib.sha256(checkpoint).hexdigest(),
@@ -289,6 +296,8 @@ def _finish_two_joint_steps(
     log = LIVE_PREFIX + json.dumps(observed)
     if reason == "line_search_exhausted":
         log = "Number of line search loops exceeded. Stopping.\n" + log
+    elif reason == "numerical_stagnation":
+        log = "DiffeoForge safeguarded-ascent-v1 numerical stagnation\n" + log
     _execute_cap_fixture(
         run,
         monkeypatch,
@@ -303,6 +312,8 @@ def _finish_two_joint_steps(
     "reason,export,stale",
     [
         ("line_search_exhausted", "complete", False),
+        ("numerical_stagnation", "complete", False),
+        ("numerical_stagnation", "complete", True),
         ("optimizer_callback", "complete", False),
         ("line_search_exhausted", "complete", True),
         ("optimizer_callback", "failed", False),
@@ -317,6 +328,10 @@ def test_continue_only_from_verified_accepted_terminal_export(
     setup = tmp_path / "atlas.yaml"
     config = yaml.safe_load(setup.read_text())
     config["optimization"]["max_iterations"] = 30
+    if reason == "numerical_stagnation":
+        from diffeoforge.reference_production import PROFILE
+
+        config["runtime"].update(production_profile=PROFILE, precision="float64")
     setup.write_text(yaml.safe_dump(config))
     source = prepare_run(setup, run_id="joint-stop")
     _finish_two_joint_steps(

@@ -505,6 +505,20 @@ def test_ordinary_run_without_objective_history_remains_blocked(tmp_path):
         write_reference_pca_bundle(run)
 
 
+def test_stagnation_survives_pca_export_and_reopen(tmp_path):
+    run = _completed_reference_run(tmp_path)
+    log = run / "logs/deformetrica.log"
+    text = log.read_text(encoding="utf-8").replace(
+        "Tolerance threshold met. Stopping the optimization process.",
+        "DiffeoForge safeguarded-ascent-v1 numerical stagnation",
+    )
+    log.write_text(text, encoding="utf-8")
+    bundle = verify_reference_pca_bundle(write_reference_pca_bundle(run), source_run=run)
+    optimization = bundle.manifest["optimization"]
+    assert optimization["reported_stop_signal"] == "numerical_stagnation"
+    assert "unconfirmed" in optimization["stop_interpretation"]
+
+
 def test_unbounded_atlas_pca_history_and_review_have_no_joint_iteration_limit(tmp_path):
     run = _completed_reference_run(
         tmp_path, atlas_stop=stop_policy(MORPHOSPACE_STABILITY, unlimited_iterations=True),

@@ -181,6 +181,7 @@
             "iteration_limit",
             "morphospace_stable",
             "line_search_exhausted",
+            "numerical_stagnation",
             "optimizer_callback"
           ]
         },
