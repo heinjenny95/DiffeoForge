@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 from test_reference_pca import _completed_reference_run
-from test_reference_validation import _calibrated_project
+from test_reference_validation import _calibrated_project, _CompletedController
 
 from diffeoforge import reference_holdout_study as holdout
 from diffeoforge import reference_template_robustness as robustness
@@ -167,18 +167,15 @@ def validation_series(tmp_path_factory):
     own, _ = _atlas(root / "own", config)
     study = root / "study"
     validation.create_reference_validation_study(config, study, resample_count=1)
-    with pytest.MonkeyPatch.context() as patch:
-        for module in (validation, holdout):
-            patch.setattr(module, "collect_reference_validation_run_evidence", _metrics)
-        parent = validation.ReferenceValidationStudyRunner(
-            study, controller_factory=_SyntheticController
-        ).run_all()
-        assert parent.status == "completed"
-        heldout = holdout.create_reference_holdout_study(study).study_directory
-        child = holdout.ReferenceHoldoutStudyRunner(
-            heldout, controller_factory=_SyntheticController
-        ).run_all()
-        assert child.assessment.status == "confirmed_on_holdout"
+    parent = validation.ReferenceValidationStudyRunner(
+        study, controller_factory=_CompletedController
+    ).run_all()
+    assert parent.status == "completed"
+    heldout = holdout.create_reference_holdout_study(study).study_directory
+    child = holdout.ReferenceHoldoutStudyRunner(
+        heldout, controller_factory=_CompletedController
+    ).run_all()
+    assert child.assessment.status == "confirmed_on_holdout"
     details = write_reference_sensitivity_assessment(study, root / "details")
     training = next(r for r in parent.runs if r.cohort_id == "training-confirmation")
     write_reference_pca_bundle(training.run_directory)

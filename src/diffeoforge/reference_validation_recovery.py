@@ -31,6 +31,7 @@ from diffeoforge.reference_validation_study import (
     ValidationStudyRunState,
     _append_event,
     _canonical_json,
+    _check_measurements,
     _cohort_hashes,
     _evidence_from_manifest,
     _finalize_study,
@@ -440,16 +441,18 @@ def _adopt_recovery(
             if item is state and binding != source:
                 raise ReferenceValidationStudyError("Recovery no longer matches its frozen source")
     _validate_evidence(value["evidence"], source)
+    measured = collect_reference_validation_run_evidence(
+        state.run_directory, run_id=state.run_id, finalist_id=state.finalist_id,
+        cohort_id=state.cohort_id,
+    )
+    _check_measurements(value["evidence"], measured)
+    if _binding(snapshot, state) != source:
+        raise ReferenceValidationStudyError("Recovery source changed during measurement")
     if _load_events(root) != events:
         raise ReferenceValidationStudyError(
             "Study ledger changed during adoption; nothing was appended"
         )
     event_key = "started_event_hash" if state.status == "orphaned" else "failed_event_hash"
-    holdout_binding = {}
-    if isinstance(snapshot, holdout.ReferenceHoldoutStudySnapshot):
-        holdout_binding["core_artifact_sha256"] = {
-            name: source["core_artifact_sha256"][name] for name in _INHERITED_RUN_CORE_ARTIFACTS
-        }
     _append_event(
         root,
         "run_completed",
@@ -460,7 +463,9 @@ def _adopt_recovery(
             "attempt": state.attempts,
             "run_directory": source["run_directory"],
             "evidence": value["evidence"],
-            **holdout_binding,
+            "core_artifact_sha256": {
+                name: source["core_artifact_sha256"][name] for name in _INHERITED_RUN_CORE_ARTIFACTS
+            },
             "metric_version": VALIDATION_METRIC_VERSION,
             "recovery_sha256": expected_sha256,
             f"recovered_from_{event_key}": source[event_key],

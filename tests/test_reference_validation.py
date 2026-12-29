@@ -6,7 +6,6 @@ import threading
 import time
 from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -535,11 +534,9 @@ class _CompletedController:
         return True
 
     def run(self, *, event_callback=None):
-        self.request.destination.mkdir(parents=True)
-        (self.request.destination / "result.json").write_text(
-            '{"status":"completed","return_code":0}', encoding="utf-8",
-        )
-        return SimpleNamespace(completed=True)
+        from test_width_manual_handoff import _SyntheticFit
+
+        return _SyntheticFit(self.request, exact_finalist="pilot-selected").run()
 
 
 def test_validation_study_freezes_every_run_without_starting_execution(
@@ -621,10 +618,7 @@ def test_validation_study_rejects_changed_frozen_configuration(tmp_path: Path) -
         load_reference_validation_study(snapshot.study_directory)
 
 
-def test_validation_runner_resumes_runs_and_publishes_scoped_report(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_validation_runner_resumes_runs_and_publishes_scoped_report(tmp_path: Path) -> None:
     snapshot = create_reference_validation_study(
         _calibrated_project(tmp_path),
         tmp_path / "validation-study",
@@ -632,29 +626,6 @@ def test_validation_runner_resumes_runs_and_publishes_scoped_report(
     )
     winner = snapshot.plan.finalists[0].finalist_id
 
-    def collect(
-        run_directory: Path, *, run_id: str, finalist_id: str, cohort_id: str, expected_subjects
-    ):
-        winning = finalist_id == winner
-        return ValidationRunEvidence(
-            run_id=run_id,
-            finalist_id=finalist_id,
-            cohort_id=cohort_id,
-            completed=True,
-            converged=True,
-            invalid_face_count=0,
-            external_residual_p95=0.05 if winning else 0.25,
-            distortion_p95=0.04 if winning else 0.15,
-            runtime_seconds=10.0,
-            atlas_path=str(run_directory / "atlas.vtk"),
-            subject_residual_p95=tuple((name, 0.1) for name in expected_subjects),
-        )
-
-    monkeypatch.setattr(
-        validation_study_module,
-        "collect_reference_validation_run_evidence",
-        collect,
-    )
     events: list[dict[str, object]] = []
 
     completed = ReferenceValidationStudyRunner(
@@ -686,43 +657,18 @@ def test_width_refinement_extension_reuses_parent_and_runs_only_new_finalist(
         tmp_path / "parent-validation",
         resample_count=1,
     )
-    parent_winner = parent_snapshot.plan.finalists[0].finalist_id
-    collected_run_ids: list[str] = []
+    launched: list[str] = []
 
-    def collect(
-        run_directory: Path, *, run_id: str, finalist_id: str, cohort_id: str, expected_subjects
-    ):
-        collected_run_ids.append(run_id)
-        winning = finalist_id in {parent_winner, "width-refined"}
-        return ValidationRunEvidence(
-            run_id=run_id,
-            finalist_id=finalist_id,
-            cohort_id=cohort_id,
-            completed=True,
-            converged=True,
-            invalid_face_count=0,
-            external_residual_p95=0.05 if winning else 0.25,
-            distortion_p95=0.04 if winning else 0.15,
-            runtime_seconds=10.0,
-            atlas_path=str(run_directory / "atlas.vtk"),
-            subject_residual_p95=tuple((name, 0.1) for name in expected_subjects),
-        )
+    def controller(request):
+        launched.append(request.config_path.parent.name)
+        return _CompletedController(request)
 
-    monkeypatch.setattr(
-        validation_study_module,
-        "collect_reference_validation_run_evidence",
-        collect,
-    )
     parent = ReferenceValidationStudyRunner(
         parent_snapshot.study_directory,
-        controller_factory=_CompletedController,
+        controller_factory=controller,
     ).run_all()
-    for run in parent.runs:
-        assert run.run_directory is not None
-        for name in ("manifest.json", "output-inventory.json"):
-            (run.run_directory / name).write_text("{}\n", encoding="utf-8")
     parent_run_count = len(parent.runs)
-    collected_run_ids.clear()
+    launched.clear()
 
     def refinement(parent_study, refinement_directory):
         values = parent_study.plan.finalists[0].values
@@ -752,18 +698,18 @@ def test_width_refinement_extension_reuses_parent_and_runs_only_new_finalist(
     assert {run.status for run in extension.runs if run.finalist_id == "width-refined"} == {
         "pending"
     }
-    assert not collected_run_ids
+    assert not launched
 
     completed = ReferenceValidationStudyRunner(
         extension.study_directory,
-        controller_factory=_CompletedController,
+        controller_factory=controller,
     ).run_all()
 
     assert completed.status == "completed"
     assert completed.completed_run_count == len(completed.runs)
-    assert set(collected_run_ids) == {
+    assert launched == [
         run.run_id for run in completed.runs if run.finalist_id == "width-refined"
-    }
+    ]
 
 
 def _completed_parent_validation(
@@ -777,31 +723,6 @@ def _completed_parent_validation(
         tmp_path / "validation-study",
         resample_count=1,
     )
-    winner = snapshot.plan.finalists[0].finalist_id
-
-    def collect(
-        run_directory: Path, *, run_id: str, finalist_id: str, cohort_id: str, expected_subjects
-    ):
-        winning = finalist_id == winner
-        return ValidationRunEvidence(
-            run_id=run_id,
-            finalist_id=finalist_id,
-            cohort_id=cohort_id,
-            completed=True,
-            converged=True,
-            invalid_face_count=0,
-            external_residual_p95=0.05 if winning else 0.25,
-            distortion_p95=0.04 if winning else 0.15,
-            runtime_seconds=10.0,
-            atlas_path=str(run_directory / "atlas.vtk"),
-            subject_residual_p95=tuple((name, 0.1) for name in expected_subjects),
-        )
-
-    monkeypatch.setattr(
-        validation_study_module,
-        "collect_reference_validation_run_evidence",
-        collect,
-    )
     completed = ReferenceValidationStudyRunner(
         snapshot.study_directory,
         controller_factory=_CompletedController,
@@ -809,7 +730,6 @@ def _completed_parent_validation(
     for run in completed.runs:
         if run.cohort_id != "training-confirmation" or run.run_directory is None:
             continue
-        (run.run_directory / "output-inventory.json").write_text("{}\n", encoding="utf-8")
         model_directory = run.run_directory / "trained-model"
         model_directory.mkdir()
         shutil.copy2(

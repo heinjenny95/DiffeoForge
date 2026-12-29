@@ -26,8 +26,9 @@ CHOICE = "width-attachment-upper"
 
 
 class _SyntheticFit:
-    def __init__(self, request):
+    def __init__(self, request, *, exact_finalist="more-local"):
         self.request = request
+        self.exact_finalist = exact_finalist
 
     def run(self, *, event_callback=None):
         request = self.request
@@ -35,7 +36,7 @@ class _SyntheticFit:
             request.destination.parent, config_path=request.config_path, run_id=request.run_id,
         )
         assert run == request.destination
-        if request.config_path.parent.name.endswith("--more-local"):
+        if request.config_path.parent.name.endswith(f"--{self.exact_finalist}"):
             # Give this parent finalist exact reconstructions in both cohorts.
             # Seal the synthetic outputs before the runner measures any evidence.
             for path in (run / "output").glob("*__Reconstruction__*.vtk"):

@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from functools import partial
+from functools import lru_cache, partial
 from pathlib import Path
 from typing import Any, Protocol
 from uuid import uuid4
@@ -37,6 +37,7 @@ from diffeoforge.desktop.reference_prelaunch import DesktopReferenceLaunchReques
 from diffeoforge.desktop.reference_worker_protocol import DesktopReferenceWorkerEvent
 from diffeoforge.mesh import sha256_file
 from diffeoforge.reference_atlas_handoff import learned_seed
+from diffeoforge.reference_calibration_metrics import _safe_staged_input_path
 from diffeoforge.reference_calibration_study import (
     STUDY_MANIFEST as CALIBRATION_MANIFEST,
 )
@@ -46,7 +47,11 @@ from diffeoforge.reference_calibration_study import (
     reviewed_width_stage,
 )
 from diffeoforge.reference_runtime import launcher_identity
-from diffeoforge.reference_study_budget import set_study_iteration_budget, study_launch_request
+from diffeoforge.reference_study_budget import (
+    set_study_iteration_budget,
+    study_launch_request,
+    verify_study_iteration_budget,
+)
 from diffeoforge.reference_study_report import (
     StudyEvidenceError,
     publish_study_reports,
@@ -69,9 +74,11 @@ from diffeoforge.reference_validation import (
 )
 from diffeoforge.reference_validation_metrics import (
     collect_reference_validation_run_evidence,
+    verify_staged_subjects,
 )
+from diffeoforge.result_report import collect_run_report
 from diffeoforge.run_ownership import claim_run
-from diffeoforge.runs import _read_manifest
+from diffeoforge.runs import _read_manifest, _verify_protected_artifacts, effective_reference_config
 from diffeoforge.validation_progress import backend_status, ledger_start
 
 VALIDATION_STUDY_VERSION = "0.1"
@@ -228,12 +235,20 @@ def _load_events(root: Path) -> tuple[dict[str, Any], ...]:
             raise ReferenceValidationStudyError(
                 f"Invalid validation event JSON at line {index + 1}"
             ) from error
+        if not isinstance(record, dict) or not isinstance(record.get("event"), str):
+            raise ReferenceValidationStudyError(f"Invalid event at line {index + 1}")
         recorded_hash = record.pop("event_hash", None)
-        if record.get("sequence") != index or record.get("previous_hash") != previous_hash:
+        if (
+            type(record.get("sequence")) is not int or record["sequence"] != index
+            or record.get("previous_hash") != previous_hash
+        ):
             raise ReferenceValidationStudyError(
                 f"Validation event chain is broken at line {index + 1}"
             )
-        expected = _canonical_hash(record)
+        try:
+            expected = _canonical_hash(record)
+        except ValueError as exc:
+            raise ReferenceValidationStudyError(f"Invalid event at line {index + 1}") from exc
         record["event_hash"] = recorded_hash
         if recorded_hash != expected:
             raise ReferenceValidationStudyError(
@@ -584,9 +599,9 @@ def _run_core_artifact_hashes(run_directory: Path) -> dict[str, str]:
     hashes: dict[str, str] = {}
     for relative in _INHERITED_RUN_CORE_ARTIFACTS:
         path = run_directory / relative
-        if not path.is_file():
+        if path.resolve() != path or not path.is_file():
             raise _ValidationEvidenceError(
-                f"Inherited validation run lacks {relative}: {run_directory}"
+                f"Validation run lacks a local {relative}: {run_directory}"
             )
         hashes[relative] = sha256_file(path)
     return hashes
@@ -943,6 +958,12 @@ def _verify_manifest(root: Path) -> dict[str, Any]:
     plan = reference_validation_plan_from_manifest(manifest["plan"])
     if manifest.get("plan_fingerprint") != plan.fingerprint:
         raise ReferenceValidationStudyError("Validation study plan binding differs")
+    specs = [spec.as_manifest() for spec in plan.run_specs]
+    if len(manifest["runs"]) != len(specs) or any(
+        any(record.get(key) != value for key, value in spec.items())
+        for record, spec in zip(manifest["runs"], specs, strict=True)
+    ):
+        raise ReferenceValidationStudyError("Training runs differ from the frozen validation plan")
     bound = [
         manifest["source_config"],
         *manifest["inputs"].get("initialization", {}).values(),
@@ -1036,7 +1057,8 @@ def _verify_manifest(root: Path) -> dict[str, Any]:
                 or parent_state.run_directory is None
                 or parent_event is None
                 or record.get("source_event_hash") != parent_event["event_hash"]
-                or record.get("evidence") != parent_state.evidence.as_manifest()
+                or _canonical_json(record.get("evidence"))
+                != _canonical_json(parent_state.evidence.as_manifest())
                 or Path(str(record.get("source_run_directory", ""))).resolve()
                 != parent_state.run_directory.resolve()
             ):
@@ -1053,6 +1075,188 @@ def _verify_manifest(root: Path) -> dict[str, Any]:
                     f"Inherited validation run artifacts changed for {run_id}"
                 )
     return manifest
+
+
+def _verify_attempts(
+    events: tuple[dict[str, Any], ...],
+    manifest: Mapping[str, Any],
+    *,
+    error: type[ReferenceValidationError],
+) -> None:
+    """Bind each transition to one planned attempt, including postprocessing recovery."""
+    records = {record["run_id"]: record for record in manifest["runs"]}
+    inherited = {record["run_id"]: record for record in manifest.get("inherited_runs", [])}
+    last: dict[str, dict[str, Any]] = {}
+    finished: set[str] = set()
+    for event in events[1:]:
+        kind = event["event"]
+        if kind == "study_completed":
+            if event is not events[-1] or finished != records.keys():
+                raise error("Study ledger has an invalid completion")
+            continue
+        run_id = event.get("run_id")
+        if not isinstance(run_id, str) or run_id not in records or run_id in finished:
+            raise error("Study ledger contains an unknown or finished run")
+        if run_id in inherited:
+            if (
+                kind != "run_inherited"
+                or event.get("source_event_hash") != inherited[run_id]["source_event_hash"]
+            ):
+                raise error(f"Inherited validation ledger differs for {run_id}")
+            finished.add(run_id)
+            continue
+
+        record = records[run_id]
+        previous = last.get(run_id)
+        attempt = previous["attempt"] if previous else 0
+        if kind == "run_started":
+            # A writer may have died before it recorded a terminal event.
+            attempt += 1
+        elif kind not in {"run_completed", "run_interrupted", "run_failed"} or not previous:
+            raise error(f"Invalid study ledger transition for frozen cohort run {run_id}")
+        elif kind == "run_completed" and "recovery_sha256" in event:
+            origin = {"run_failed": "failed", "run_started": "started"}.get(previous["event"])
+            if not origin or (
+                event.get(f"recovered_from_{origin}_event_hash") != previous["event_hash"]
+            ):
+                raise error(f"Recovery differs from the original attempt for {run_id}")
+        elif previous["event"] != "run_started":
+            raise error(f"Study ledger repeats a terminal event for {run_id}")
+
+        directory = Path(record["config"]).parent / "runs" / f"attempt-{attempt:02d}"
+        required = kind in {"run_started", "run_completed"}
+        recorded = event.get("run_directory")
+        if (
+            type(event.get("attempt")) is not int or event["attempt"] != attempt
+            or ((required or recorded is not None) and recorded != directory.as_posix())
+            or any(
+                event.get(key) != record[key]
+                for key in ("finalist_id", "cohort_id") if required or key in event
+            )
+        ):
+            raise error(f"Study ledger differs from frozen cohort or attempt for {run_id}")
+        if kind == "run_completed":
+            finished.add(run_id)
+        last[run_id] = event
+    if not inherited.keys() <= finished:
+        raise error("Inherited validation event ledger differs from its manifest")
+
+
+@lru_cache(maxsize=128)
+def _expected_run_config(path: Path, digest: str) -> Mapping[str, Any]:
+    """Resolve the same frozen paths as preparation, without re-reading every YAML on refresh."""
+    config = load_config(path)
+    if sha256_file(path) != digest:
+        raise ValueError("Frozen run configuration changed during verification")
+    inputs = validate_input_paths(config, path)
+    return effective_reference_config(
+        config, inputs.input_directory, inputs.template, path.parent / "runs",
+        inputs.initial_control_points, inputs.initial_momenta,
+    )
+
+
+def _measurement_digests(run: Path, hashes: Mapping[str, str]) -> tuple[str, ...]:
+    # The backend report rechecks outputs against the inventory, but older
+    # receipts need not contain the digests of the log and CSV.
+    logs = ("events.jsonl", "logs/convergence.csv", "logs/deformetrica.log")
+    return (*hashes.values(), *(sha256_file(run / name) for name in logs))
+
+
+@lru_cache(maxsize=256)
+def _measure_attempt(
+    run: Path,
+    run_id: str,
+    finalist_id: str,
+    cohort_id: str,
+    subjects: tuple[tuple[str, str], ...],
+    collect: Callable[..., ValidationRunEvidence],
+    digests: tuple[str, ...],
+) -> ValidationRunEvidence:
+    """Reuse only measurements of reverified bytes, never values from the ledger."""
+    measured = collect(
+        run, run_id=run_id, finalist_id=finalist_id, cohort_id=cohort_id,
+        expected_subjects=dict(subjects),
+    )
+    if digests != _measurement_digests(run, _run_core_artifact_hashes(run)):
+        raise ValueError("Local artifacts changed during measurement")
+    return measured
+
+
+def _verified_run_evidence(
+    root: Path,
+    manifest: Mapping[str, Any],
+    record: Mapping[str, Any],
+    run: Path,
+    expected: Mapping[str, str],
+    *,
+    collect: Callable[..., ValidationRunEvidence],
+    error: type[ReferenceValidationError],
+    completion: Mapping[str, Any] | None = None,
+) -> tuple[ValidationRunEvidence, dict[str, str]]:
+    """Measure the local attempt before publishing or trusting a completion."""
+    try:
+        if run.resolve() != run or not run.is_dir():
+            raise ValueError(f"Missing or redirected attempt: {run}")
+        backend_status(run, verified=True, error_type=error)
+        hashes = _run_core_artifact_hashes(run)
+        if completion is not None and completion.get("core_artifact_sha256", hashes) != hashes:
+            raise ValueError("Core artifacts differ from the frozen run")
+        report = collect_run_report(run)
+        source = report.manifest["source_config"]
+        effective = report.manifest["effective_config"]
+        config_path = root / record["config"]
+        frozen = _expected_run_config(config_path, record["config_sha256"])
+        maximum = verify_study_iteration_budget(effective, manifest["maximum_iterations"])
+        if (
+            report.manifest["run_id"] != run.name
+            or report.result.get("run_id") != run.name
+            or report.result["outputs"].get("inventory_path") != "output-inventory.json"
+            or any(check.status != "pass" for check in report.checks)
+            or source["sha256"] != record["config_sha256"]
+            or Path(source["path"]) != config_path
+            or any(effective[k] != frozen[k] for k in ("input", "model", "optimization", "runtime"))
+            or report.max_iterations != maximum
+            or any(row.iteration > maximum for row in report.convergence)
+        ):
+            raise ValueError("Backend result differs from the frozen configuration or inventory")
+        _verify_protected_artifacts(run, report.manifest)
+        verify_staged_subjects(run, report.manifest, expected)
+        (template,) = (item for item in report.manifest["inputs"] if item["role"] == "template")
+        if "trained_models" in manifest:
+            (model,) = (
+                m for m in manifest["trained_models"] if m["finalist_id"] == record["finalist_id"]
+            )
+            frozen_template = model["template"]
+            points = run / "input/control-points" / Path(model["control_points"]["copy"]).name
+            optimization = effective["optimization"]
+            if (
+                not optimization["freeze_template"] or not optimization["freeze_control_points"]
+                or sha256_file(points) != model["control_points"]["sha256"]
+            ):
+                raise ValueError("Backend inputs differ from the frozen trained model")
+        else:
+            frozen_template = manifest["inputs"]["template"]
+        if (
+            _safe_staged_input_path(run, template).name != Path(frozen_template["copy"]).name
+            or template["geometry"]["sha256"] != frozen_template["sha256"]
+        ):
+            raise ValueError("Backend template differs from the frozen study")
+
+        measured = _measure_attempt(
+            run, record["run_id"], record["finalist_id"], record["cohort_id"],
+            tuple(expected.items()), collect, _measurement_digests(run, hashes),
+        )
+        if completion is not None:
+            _check_measurements(completion.get("evidence"), measured)
+        return measured, hashes
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
+        raise error(f"Cannot verify completed run {record['run_id']}: {exc}") from exc
+
+
+def _check_measurements(recorded: object, measured: ValidationRunEvidence) -> None:
+    # Plain Python equality also equates True with 1 and False with 0.
+    if _canonical_json(recorded) != _canonical_json(measured.as_manifest()):
+        raise _ValidationEvidenceError("Stored measurements differ from the local run")
 
 
 def _evidence_from_manifest(value: Mapping[str, object]) -> ValidationRunEvidence:
@@ -1097,6 +1301,7 @@ def load_reference_validation_study(
     events = _load_events(root)
     if (
         events[0].get("study_id") != manifest["study_id"]
+        or events[0].get("plan_fingerprint") != plan.fingerprint
         or events[0].get("manifest_sha256")
         != sha256_file(root / VALIDATION_MANIFEST)
     ):
@@ -1107,27 +1312,14 @@ def load_reference_validation_study(
         str(record["run_id"]): record
         for record in manifest.get("inherited_runs", [])
     }
-    inherited_events = [event for event in events if event["event"] == "run_inherited"]
-    if inherited_by_id:
-        inherited_event_by_id = {
-            str(event.get("run_id")): event for event in inherited_events
-        }
-        if (
-            len(inherited_event_by_id) != len(inherited_events)
-            or set(inherited_event_by_id) != set(inherited_by_id)
-            or any(
-                inherited_event_by_id[run_id].get("source_event_hash")
-                != record["source_event_hash"]
-                for run_id, record in inherited_by_id.items()
-            )
-        ):
-            raise ReferenceValidationStudyError(
-                "Inherited validation event ledger differs from its manifest"
-            )
+    _verify_attempts(events, manifest, error=ReferenceValidationStudyError)
     cohorts = _cohort_hashes(plan)
     run_states: list[ValidationStudyRunState] = []
     for record in manifest["runs"]:
         run_id = str(record["run_id"])
+        expected = cohorts.get(record["cohort_id"])
+        if expected is None or list(expected) != record["subject_filenames"]:
+            raise ReferenceValidationStudyError(f"Run differs from frozen cohort: {run_id}")
         starts = [
             event
             for event in events
@@ -1150,10 +1342,6 @@ def load_reference_validation_study(
         )
         inherited_record = inherited_by_id.get(run_id)
         if inherited_record is not None:
-            if starts or terminals:
-                raise ReferenceValidationStudyError(
-                    f"Inherited validation run has local execution events: {run_id}"
-                )
             status = "completed"
             evidence = _evidence_from_manifest(inherited_record["evidence"])
             error = None
@@ -1162,9 +1350,13 @@ def load_reference_validation_study(
             ).resolve()
         elif completed:
             status = "completed"
-            evidence = _evidence_from_manifest(completed[-1]["evidence"])
             error = None
-            run_directory = _safe_path(root, completed[-1]["run_directory"])
+            run_directory = root / completed[-1]["run_directory"]
+            evidence, _ = _verified_run_evidence(
+                root, manifest, record, run_directory, expected,
+                collect=collect_reference_validation_run_evidence,
+                error=_ValidationEvidenceError, completion=completed[-1],
+            )
         elif orphaned:
             status = "orphaned"
             evidence = None
@@ -1181,9 +1373,6 @@ def load_reference_validation_study(
             evidence = None
             error = None
             run_directory = None
-        expected = cohorts.get(record["cohort_id"])
-        if expected is None or list(expected) != record["subject_filenames"]:
-            raise ReferenceValidationStudyError(f"Run differs from frozen cohort: {run_id}")
         if evidence is not None and (
             evidence.cohort_id != record["cohort_id"]
             or dict(evidence.subject_residual_p95).keys() != expected.keys()
@@ -1200,8 +1389,8 @@ def load_reference_validation_study(
                 attempts=len(starts),
                 evidence=evidence,
                 error=error,
-                backend_status=backend_status(
-                    run_directory, verified=evidence is not None,
+                backend_status="completed" if evidence is not None else backend_status(
+                    run_directory, verified=False,
                     error_type=_ValidationEvidenceError,
                 ),
                 terminal_event=latest_terminal["event"] if latest_terminal else None,
@@ -1219,6 +1408,10 @@ def load_reference_validation_study(
             root, completion, resolve=_safe_path, label="Validation",
             error_type=_ValidationEvidenceError,
         )
+        if report.get("study_id") != manifest["study_id"] or (
+            report.get("plan_fingerprint") != plan.fingerprint
+        ):
+            raise _ValidationEvidenceError("Validation report differs from the frozen study")
         assessment = assess_reference_validation(
             plan,
             tuple(
@@ -1542,12 +1735,11 @@ class ReferenceValidationStudyRunner(_ReferenceStudyRunner):
                     if event_callback is not None:
                         event_callback({"event": "backend_completed", "run_id": state.run_id})
                     _verify_frozen_cohort(directory, expected)
-                    evidence = collect_reference_validation_run_evidence(
-                        request.destination,
-                        run_id=state.run_id,
-                        finalist_id=state.finalist_id,
-                        cohort_id=state.cohort_id,
-                        expected_subjects=expected,
+                    record = next(r for r in manifest["runs"] if r["run_id"] == state.run_id)
+                    evidence, hashes = _verified_run_evidence(
+                        self.study_directory, manifest, record, request.destination, expected,
+                        collect=collect_reference_validation_run_evidence,
+                        error=_ValidationEvidenceError,
                     )
                     terminal = _append_event(
                         self.study_directory,
@@ -1561,6 +1753,7 @@ class ReferenceValidationStudyRunner(_ReferenceStudyRunner):
                                 self.study_directory, request.destination
                             ),
                             "evidence": evidence.as_manifest(),
+                            "core_artifact_sha256": hashes,
                         },
                     )
                 else:

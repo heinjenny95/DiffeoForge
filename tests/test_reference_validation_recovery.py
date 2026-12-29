@@ -84,14 +84,16 @@ def failed_evaluation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             + "\n"
         )
     for item in snapshot.runs:
-        relative = str(
+        relative = (
             item.config_path.parent.relative_to(snapshot.study_directory) / "runs/attempt-01"
-        )
+        ).as_posix()
         _append_event(
             snapshot.study_directory,
             "run_started",
             {
                 "run_id": item.run_id,
+                "finalist_id": item.finalist_id,
+                "cohort_id": item.cohort_id,
                 "run_directory": relative,
                 "attempt": 1,
             },
@@ -107,7 +109,7 @@ def failed_evaluation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             },
         )
 
-    def collect(run_directory, *, run_id, finalist_id, cohort_id, progress_callback=None):
+    def collect(run_directory, *, run_id, finalist_id, cohort_id, **kwargs):
         cohort = next(c for c in snapshot.plan.cohorts if c.cohort_id == cohort_id)
         return ValidationRunEvidence(
             run_id=run_id,
@@ -123,7 +125,10 @@ def failed_evaluation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             subject_residual_p95=tuple((name, 0.01) for name in cohort.subject_filenames),
         )
 
-    monkeypatch.setattr(recovery, "collect_reference_validation_run_evidence", collect)
+    from diffeoforge import reference_validation_study as validation
+
+    for module in (recovery, validation):
+        monkeypatch.setattr(module, "collect_reference_validation_run_evidence", collect)
     return snapshot.study_directory, state.run_id, run, tmp_path / "recovered.json"
 
 
@@ -172,7 +177,11 @@ def test_export_during_other_active_run_but_adoption_blocked(failed_evaluation) 
         "run_started",
         {
             "run_id": other.run_id,
-            "run_directory": "other-attempt",
+            "finalist_id": other.finalist_id,
+            "cohort_id": other.cohort_id,
+            "run_directory": (
+                other.config_path.parent.relative_to(root) / "runs/attempt-02"
+            ).as_posix(),
             "attempt": 2,
         },
     )

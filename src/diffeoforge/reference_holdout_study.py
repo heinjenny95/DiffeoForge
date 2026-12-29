@@ -22,11 +22,6 @@ from diffeoforge.atomic_io import write_text_safely
 from diffeoforge.config import validate_input_paths, validate_schema
 from diffeoforge.desktop.reference_prelaunch import DesktopReferenceLaunchRequest
 from diffeoforge.mesh import sha256_file
-from diffeoforge.reference_calibration_metrics import (
-    _ESTIMATED_TEMPLATE_MARKER,
-    _inventory_vtk,
-    _safe_staged_input_path,
-)
 from diffeoforge.reference_study_budget import set_study_iteration_budget, study_launch_request
 from diffeoforge.reference_study_report import (
     StudyEvidenceError,
@@ -41,20 +36,19 @@ from diffeoforge.reference_validation import (
 )
 from diffeoforge.reference_validation_metrics import (
     collect_reference_validation_run_evidence,
-    verify_staged_subjects,
 )
 from diffeoforge.reference_validation_study import (
     ValidationStudyRunState,
     _append_event,
     _archived_parent_for_verification,
     _copy_bound,
-    _evidence_from_manifest,
     _link_or_copy_bound,
     _load_events,
     _ReferenceStudyRunner,
     _relative,
-    _run_core_artifact_hashes,
     _safe_path,
+    _verified_run_evidence,
+    _verify_attempts,
     _verify_frozen_cohort,
     load_reference_validation_study,
     validation_study_writer_lock,
@@ -744,90 +738,8 @@ def _holdout_events(root: Path, manifest: Mapping[str, Any]) -> tuple[dict[str, 
     ):
         raise ReferenceHoldoutStudyError("Holdout ledger is bound to another study or manifest")
 
-    records = {record["run_id"]: record for record in manifest["runs"]}
-    attempts: Counter[str] = Counter()
-    completed = set()
-    for event in events[1:]:
-        kind = event["event"]
-        if kind == "study_completed":
-            if event is not events[-1] or completed != records.keys():
-                raise ReferenceHoldoutStudyError("Holdout ledger has an invalid completion")
-            continue
-        run_id = event.get("run_id")
-        if not isinstance(run_id, str) or run_id not in records or run_id in completed:
-            raise ReferenceHoldoutStudyError("Holdout ledger contains an unknown or finished run")
-        record = records[run_id]
-        if kind == "run_started":
-            attempts[run_id] += 1
-        attempt = attempts[run_id]
-        directory = Path(record["config"]).parent / "runs" / f"attempt-{attempt:02d}"
-        required = kind in {"run_started", "run_completed"}
-        recorded = event.get("run_directory")
-        if (
-            not attempt or type(event.get("attempt")) is not int or event["attempt"] != attempt
-            or ((required or recorded is not None) and recorded != directory.as_posix())
-            or (required and any(event.get(k) != record[k] for k in ("finalist_id", "cohort_id")))
-        ):
-            raise ReferenceHoldoutStudyError(f"Holdout ledger differs from attempt for {run_id}")
-        if kind == "run_completed":
-            completed.add(run_id)
+    _verify_attempts(events, manifest, error=ReferenceHoldoutStudyError)
     return events
-
-
-def _verify_completed_run(
-    root: Path, manifest: Mapping[str, Any], record: Mapping[str, Any], run: Path,
-    evidence: Mapping[str, Any], hashes: Mapping[str, str] | None,
-) -> None:
-    """Check local backend evidence, including for archives predating completion digests."""
-    try:
-        expected = _holdout_hashes(manifest)
-        if (
-            not isinstance(evidence, Mapping)
-            or any(evidence.get(k) != record[k] for k in ("run_id", "finalist_id", "cohort_id"))
-            or evidence.get("completed") is not True
-            or set(evidence["subject_residual_p95"]) != expected.keys()
-            or run.resolve() != run
-            or not run.is_dir()
-        ):
-            raise ValueError("Completion differs from the frozen run")
-        backend_status(run, verified=True, error_type=ReferenceHoldoutStudyError)
-        if hashes is not None and _run_core_artifact_hashes(run) != hashes:
-            raise ValueError("Core artifacts differ from the frozen run")
-        report = collect_run_report(run)
-        source = report.manifest["source_config"]
-        (_, atlas), = _inventory_vtk(report, _ESTIMATED_TEMPLATE_MARKER)
-        optimization = report.manifest["effective_config"]["optimization"]
-        if (
-            report.manifest["run_id"] != run.name
-            or report.result.get("run_id") != run.name
-            or report.result["status"] != "completed"
-            or report.result.get("return_code") != 0
-            or report.result.get("execution_error") is not None
-            or report.result["outputs"].get("inventory_path") != "output-inventory.json"
-            or any(check.status != "pass" for check in report.checks)
-            or Path(evidence["atlas_path"]) != atlas
-            or source["sha256"] != record["config_sha256"]
-            or Path(source["path"]) != root / record["config"]
-            or report.max_iterations != manifest["maximum_iterations"]
-            or not optimization["freeze_template"] or not optimization["freeze_control_points"]
-        ):
-            raise ValueError("Backend result differs from the frozen configuration or inventory")
-        verify_staged_subjects(run, report.manifest, expected)
-        (model,) = (
-            m for m in manifest["trained_models"] if m["finalist_id"] == record["finalist_id"]
-        )
-        (template,) = (item for item in report.manifest["inputs"] if item["role"] == "template")
-        points = run / "input/control-points" / Path(model["control_points"]["copy"]).name
-        if (
-            _safe_staged_input_path(run, template).name != Path(model["template"]["copy"]).name
-            or template["geometry"]["sha256"] != model["template"]["sha256"]
-            or sha256_file(points) != model["control_points"]["sha256"]
-        ):
-            raise ValueError("Backend inputs differ from the frozen trained model")
-    except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
-        raise _HoldoutEvidenceError(
-            f"Cannot verify completed holdout {record['run_id']}: {error}"
-        ) from error
 
 
 def load_reference_holdout_study(
@@ -858,14 +770,12 @@ def load_reference_holdout_study(
         if completed:
             status = "completed"
             event = completed[-1]
-            # The journal validator requires the exact attempt path. Resolve
-            # only inside _verify_completed_run so redirected attempts fail.
             run_directory = root / event["run_directory"]
-            _verify_completed_run(
-                root, manifest, record, run_directory, event["evidence"],
-                event.get("core_artifact_sha256"),
+            evidence, _ = _verified_run_evidence(
+                root, manifest, record, run_directory, _holdout_hashes(manifest),
+                collect=collect_reference_validation_run_evidence,
+                error=_HoldoutEvidenceError, completion=event,
             )
-            evidence = _evidence_from_manifest(event["evidence"])
             error = None
         elif orphaned:
             status = "orphaned"
@@ -1147,18 +1057,11 @@ class ReferenceHoldoutStudyRunner(_ReferenceStudyRunner):
                     if event_callback is not None:
                         event_callback({"event": "backend_completed", "run_id": state.run_id})
                     _verify_frozen_cohort(directory, expected, error=ReferenceHoldoutStudyError)
-                    hashes = _run_core_artifact_hashes(request.destination)
-                    evidence = collect_reference_validation_run_evidence(
-                        request.destination,
-                        run_id=state.run_id,
-                        finalist_id=state.finalist_id,
-                        cohort_id=state.cohort_id,
-                        expected_subjects=expected,
-                    )
                     record = next(r for r in manifest["runs"] if r["run_id"] == state.run_id)
-                    _verify_completed_run(
-                        self.study_directory, manifest, record, request.destination,
-                        evidence.as_manifest(), hashes,
+                    evidence, hashes = _verified_run_evidence(
+                        self.study_directory, manifest, record, request.destination, expected,
+                        collect=collect_reference_validation_run_evidence,
+                        error=_HoldoutEvidenceError,
                     )
                     terminal = _append_event(
                         self.study_directory,
