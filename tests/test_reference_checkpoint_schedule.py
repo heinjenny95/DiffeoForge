@@ -13,13 +13,6 @@ import pytest
 from diffeoforge.reference_checkpoint_schedule import SITECUSTOMIZE, new_run_config, render_adapter
 
 
-@pytest.fixture(autouse=True)
-def native_log_level(caplog):
-    # setLevel invalidates isEnabledFor decisions cached by earlier adapters.
-    # caplog also restores the original level and cache on teardown.
-    caplog.set_level(logging.INFO, logger="deformetrica.core.estimators.gradient_ascent")
-
-
 def _adapter(monkeypatch, tmp_path, *, convergence_only=False, stop=None, atlas_source=""):
     class Exponential:
         def write_flow(self):
@@ -48,7 +41,15 @@ def _adapter(monkeypatch, tmp_path, *, convergence_only=False, stop=None, atlas_
                 self.current_iteration = iteration
                 self.write()
             if stop:
-                logging.getLogger("deformetrica.core.estimators.gradient_ascent").info(stop)
+                # This fake is shared with the pilot handoff tests. Use setLevel
+                # to invalidate prior isEnabledFor decisions in both modules.
+                logger = logging.getLogger("deformetrica.core.estimators.gradient_ascent")
+                previous = logger.level
+                try:
+                    logger.setLevel(logging.INFO)
+                    logger.info(stop)
+                finally:
+                    logger.setLevel(previous)
 
         def write(self):
             for _ in self.dataset.subject_ids:
