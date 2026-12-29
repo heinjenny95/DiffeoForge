@@ -200,6 +200,126 @@ def _staged_optimizer(monkeypatch, folder, mode, maximum, *, checkpoint=None, hi
     return estimator
 
 
+def _production_quadratic(monkeypatch, folder, *, checkpoint=None, seed=None):
+    """Run the actual generated search and observer on a slow, exact quadratic."""
+    from diffeoforge import reference_gradient_search as search
+    from diffeoforge.reference_atlas_stop import stop_policy
+    from diffeoforge.reference_checkpoint_schedule import render_adapter
+    from diffeoforge.reference_production import PROFILE
+
+    mode = "morphospace_stability"
+    gradient, _ = _adapt(monkeypatch, mode)
+    monkeypatch.setattr(search, "UPDATE_SHA256", native.UPDATE_SHA256)
+    module = ModuleType("deformetrica.core.models.deterministic_atlas")
+    module.DeterministicAtlas = SimpleNamespace(_compute_gradients=None)
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    config = {
+        "runtime": {"production_profile": PROFILE},
+        "project": {"atlas_stop": stop_policy(mode)},
+        "output": {"checkpoint_mode": "compact_final_export"},
+        "optimization": {"method": "gradient_ascent", "convergence_tolerance": 1e-4},
+        "model": {"deformation": {"kernel_width": 1.0}},
+    }
+    labels = ("specimen-0", "specimen-1")
+    source = render_adapter(
+        search.adapter_source(config, labels), morphospace_source=native.adapter_source(
+            config, labels, optimizer_state=checkpoint is not None, history_sha256=seed,
+        ),
+    )
+    scope = {}
+    exec(source.replace("os._exit(1)", "raise"), scope)
+    assert scope["distance_matrix"] is not scope["distance_matrix_legacy"]
+    folder.mkdir()
+    state = pickle.loads(checkpoint) if checkpoint else None
+    estimator = gradient(folder, origin=state["current_iteration"] if state else 0,
+                         maximum=1200, subjects=2)
+    estimator.convergence_tolerance = 1e-4
+    estimator.max_line_search_iterations = 32
+    estimator.line_search_expand = 1.5
+    estimator.print_every_n_iters = 25
+    estimator.save_every_n_iters = 40
+    weight = 2.0 ** -10
+    offset = np.zeros((2, 1, 3))
+    offset[1, 0, 0] = 50.
+    initial = offset.copy()
+    initial[1, 0, :2] += [2. - weight, weight]
+    estimator.current_parameters = state["current_parameters"] if state else {"momenta": initial}
+    if checkpoint:
+        Path(estimator.state_file).write_bytes(checkpoint)
+    estimator._initialize_step_size = lambda gradient: {"momenta": 1.}
+    estimator._set_parameters = lambda p: setattr(estimator, "momenta", p["momenta"])
+    estimator._set_parameters(estimator.current_parameters)
+
+    def likelihood(parameters, with_grad):
+        assert with_grad
+        if estimator.current_iteration == estimator.cancel_at:
+            raise KeyboardInterrupt
+        estimator._set_parameters(parameters)
+        delta = parameters["momenta"] - offset
+        derivative = -delta * np.array([weight, 2. - weight, 1.])
+        return 0.5 * np.sum(delta * derivative), 0., {"momenta": derivative}
+
+    estimator._evaluate_model_fit = likelihood
+    return estimator
+
+
+def test_production_search_preserves_dual_window_decision_after_interrupt(monkeypatch, tmp_path):
+    from diffeoforge.mesh import sha256_file
+    from diffeoforge.reference_morphospace_history import MorphospaceHistory, stage_history
+
+    direct = _production_quadratic(monkeypatch, tmp_path / "direct")
+    direct.update()
+    direct.write()
+    result = _report(tmp_path / "direct")
+    assert result["version"] == 2 and result["terminal"]["reason"] == "morphospace_stable"
+    assert result["terminal"]["iteration"] > 400
+    distances, passes = {}, []
+    for row in result["observations"]:
+        i = row["iteration"]
+        with np.load(tmp_path / "direct" / row["checkpoint"]["path"]) as data:
+            # With one control, the Gaussian is exactly 1 for both subjects.
+            distances[i] = math.dist(*data["momenta"][:, 0, :])
+        for span, window in ((200, row), (400, row["long_window"])):
+            if i >= span:
+                change = 100 * abs(distances[i] / distances[i - span] - 1)
+                assert window["cohort_percent"] == pytest.approx(change, abs=1e-12)
+                assert window["max_subject_percent"] == pytest.approx(change, abs=1e-12)
+        if i >= 400 and all(abs(distances[i] / distances[i - w] - 1) < .01 for w in (200, 400)):
+            passes.append(i)
+    assert any(r["stable"] for r in result["observations"] if r["iteration"] < 400)
+    assert not result["observations"][16]["long_window"]["stable"]
+    assert passes == [direct.current_iteration]
+
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    (second / "resume").mkdir(parents=True)
+    stopped = _production_quadratic(monkeypatch, first / "output")
+    stopped.cancel_at = 237
+    with pytest.raises(KeyboardInterrupt):
+        stopped.update()
+    checkpoint = Path(stopped.state_file)
+    report = _report(first / "output")
+    assert report["terminal"]["iteration"] == 237
+    digest = stage_history(MorphospaceHistory(0, 237, report), first, second,
+                           report["policy"], sha256_file(checkpoint), [])
+    replay = _production_quadratic(monkeypatch, second / "output",
+                                   checkpoint=checkpoint.read_bytes(), seed=digest)
+    replay.update()
+    replay.write()
+    resumed = _report(second / "output")
+    assert resumed["observations"][:len(report["observations"])] == report["observations"]
+    assert [r for r in resumed["observations"] if r["iteration"] != 237] == result["observations"]
+    # Pickle memoization can differ after a reload. Verify each file against
+    # its own digest, then compare every saved value and optimizer block.
+    for estimator, evidence in ((direct, result), (replay, resumed)):
+        assert evidence["terminal"]["checkpoint_sha256"] == sha256_file(Path(estimator.state_file))
+    for key in ("reason", "iteration", "export"):
+        assert resumed["terminal"][key] == result["terminal"][key]
+    np.testing.assert_equal(pickle.loads(Path(replay.state_file).read_bytes()),
+                            pickle.loads(Path(direct.state_file).read_bytes()))
+    np.testing.assert_array_equal(replay.momenta, direct.momenta)
+
+
 @pytest.mark.parametrize("recorded_boundary", [True, False])
 def test_off_grid_stage_uses_original_quality_windows(monkeypatch, tmp_path, recorded_boundary):
     from diffeoforge.mesh import sha256_file
@@ -254,7 +374,7 @@ def test_stopping_rule_switches_preserve_cadence_across_off_grid_interrupt(monke
         ("morphospace_stability", 402, 402, "iteration_limit"),
         ("morphospace_stability", 500, 425, "morphospace_stable"),
     ]
-    history = None
+    history = source = checkpoint = None
     for mode, budget, expected, reason in stages:
         folder = tmp_path / str(expected)
         (folder / "resume").mkdir(parents=True)
