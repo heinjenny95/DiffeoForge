@@ -12,6 +12,7 @@ import os
 import pathlib
 import pickle
 import shutil
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -20,13 +21,19 @@ from types import ModuleType, SimpleNamespace
 
 import numpy as np
 import pytest
+import yaml
+from test_runs import write_run_config
 
 from diffeoforge import reference_gradient_search as solver
 from diffeoforge import reference_morphospace_native as atlas
 from diffeoforge import reference_stopping_native as observer
+from diffeoforge.config import load_config
 from diffeoforge.reference_atlas_stop import independent_policy, stop_policy
 from diffeoforge.reference_checkpoint_schedule import render_adapter
+from diffeoforge.reference_convergence_context import UPDATE_SHA256
 from diffeoforge.reference_optimizer_state import OPTIMIZER_KEY, optimizer_model_signature
+from diffeoforge.reference_stopping import read_stopping_report, verified_snapshot
+from diffeoforge.runs import execute_run, prepare_run
 
 
 @pytest.fixture
@@ -386,3 +393,107 @@ def test_failed_snapshot_is_visible_and_reference_survives(monkeypatch, tmp_path
     original = path / observer.STATE_DIRECTORY / "iteration-0" / "deformetrica-state.p"
     assert hashlib.sha256(original.read_bytes()).hexdigest() == (
         result["states"]["0"]["checkpoint_sha256"])
+
+
+@pytest.fixture
+def pinned_python():
+    executable = os.environ.get("DIFFEOFORGE_NUMERICAL_REFERENCE_PYTHON")
+    if not executable:
+        pytest.skip("Set DIFFEOFORGE_NUMERICAL_REFERENCE_PYTHON for the pinned CPU backend")
+    return Path(executable)
+
+
+def test_installed_deformetrica_comparator_across_binary64_exponents(pinned_python, native):
+    code = (
+        "import inspect, textwrap\n"
+        "from importlib.metadata import version\n"
+        "from deformetrica.core.estimators.gradient_ascent import GradientAscent\n"
+        "assert version('deformetrica') == '4.3.0'\n"
+        "print(textwrap.dedent(inspect.getsource(GradientAscent.update)), end='')"
+    )
+    original = subprocess.check_output([pinned_python, "-I", "-B", "-c", code], text=True)
+    assert hashlib.sha256(original.encode()).hexdigest() == UPDATE_SHA256
+    loop, = [node for node in ast.walk(ast.parse(original)) if isinstance(node, ast.While)]
+    first, = [i for i, stmt in enumerate(loop.body)
+              if isinstance(stmt, ast.Assign) and isinstance(stmt.targets[0], ast.Name)
+              and stmt.targets[0].id == "delta_f_current"]
+    change, reference, branch = loop.body[first:first+3]
+    assert isinstance(branch, ast.If)
+    extract = ast.Module(body=[
+        change, reference, ast.Assign(targets=[ast.Name(id="hit", ctx=ast.Store())],
+                                     value=branch.test),
+    ], type_ignores=[])
+    test = compile(ast.fix_missing_locations(extract), "<deformetrica-4.3.0>", "exec")
+    for tolerance in (1e-4, 1e-6):
+        rule = {"mode": "deformetrica_convergence", "tolerance": tolerance}
+        scope = {"self": SimpleNamespace(convergence_tolerance=tolerance), "math": math}
+        for exponent in range(-1074, 1024):
+            scale = math.ldexp(1., exponent)
+            tie = tolerance*scale
+            for change in (math.nextafter(tie, 0.), tie, math.nextafter(tie, math.inf)):
+                scope.update(initial_log_likelihood=-scale, last_log_likelihood=-change,
+                             current_log_likelihood=0.)
+                exec(test, scope)
+                row = native.metrics({}, {}, 0., -change, -scale, False)
+                assert native.test(rule, row) is scope["hit"]
+
+
+# Axis-aligned faces have exactly representable normals and areas. At width
+# .005, interactions between different face centroids underflow to zero.
+_CUBE = """# vtk DataFile Version 3.0
+unit cube
+ASCII
+DATASET POLYDATA
+POINTS 8 double
+0 0 0
+1 0 0
+1 1 0
+0 1 0
+0 0 1
+1 0 1
+1 1 1
+0 1 1
+POLYGONS 12 48
+3 0 2 1
+3 0 3 2
+3 4 5 6
+3 4 6 7
+3 0 1 5
+3 0 5 4
+3 1 2 6
+3 1 6 5
+3 2 3 7
+3 2 7 6
+3 3 0 4
+3 3 4 7
+"""
+
+
+@pytest.mark.parametrize("kind", ["current", "varifold"])
+def test_real_joint_atlas_exact_stationarity_without_an_artificial_step(
+    tmp_path, pinned_python, kind,
+):
+    path = write_run_config(tmp_path)
+    for mesh in (tmp_path / "meshes").glob("*.vtk"):
+        mesh.write_text(_CUBE, encoding="ascii")
+    cfg = load_config(path)
+    cfg["runtime"].update(production_profile="surface-f64-v1", precision="float64",
+                          threads=1, kernel_backend="torch")
+    cfg["runtime"]["launcher"]["executable"] = str(pinned_python.with_name("deformetrica"))
+    cfg["output"]["checkpoint_mode"] = "compact_final_export"
+    cfg["model"]["noise_std"] = .125
+    cfg["model"]["attachment"].update(type=kind, kernel_width=.005)
+    cfg["model"]["deformation"].update(kernel_width=.5, initial_control_point_spacing=.5,
+                                        use_rk2=True)
+    cfg["project"]["atlas_stop"] = independent_policy("deformetrica_convergence")
+    path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    run = prepare_run(path, run_id="identical-surfaces")
+    assert execute_run(run) == 0
+    report = read_stopping_report(run)
+    assert report["terminal"]["reason"] == "exact_stationarity"
+    assert report["terminal"]["iteration"] == 0
+    assert report["hits"] == {"gradient_1e-6": 0}
+    assert report["latest"]["relative_change"] is None
+    state = verified_snapshot(run, 0)
+    assert state["attachment"] == state["regularity"] == 0.
+    assert all(not np.any(raw) for raw in state["gradient"].values())
