@@ -13,15 +13,22 @@ matrix must change by less than 1% and each specimen's distance profile by
 less than 2% over the required windows. Inspect the reconstructed surfaces
 separately to assess anatomical fit.
 
-**Optimizer convergence** offers two presets for the joint atlas. Both use
-the GradientAscent test in Deformetrica 4.3. For objective values `F`, the
-test is `abs(F[k] - F[k-1]) < tolerance * abs(F[k] - F[0])`.
+**Optimizer convergence** offers two presets for the joint atlas. The
+DiffeoForge preset (1e-6) is 100 times stricter than the Deformetrica
+preset (1e-4). The numbers are unchanged. Their interpretation depends
+on the stored numerical profile.
 
-- **DiffeoForge default (1e-6)** requires a 100-fold smaller relative step
-  before stopping. We use this stricter threshold because a single small
-  update can occur while the atlas is still changing. It can increase runtime.
-- **Deformetrica 4.3 default (1e-4)** reproduces the original optimizer
-  threshold. It can stop earlier on the same sequence of updates.
+Production GradientAscent uses [safeguarded ascent v1](SAFEGUARDED_ASCENT.md).
+With free coordinates `x`, raw derivative `g` and objective `F`, it requires
+`max_i abs(g_i) max(1, abs(x_i)) <= tolerance max(1, abs(F - F_origin))`.
+This first-order test can take longer and can already hold at the initial
+state. The objective origin persists through compatible continuations.
+Insufficient numerical resolution and an exhausted line search have their
+own terminal reasons. Neither establishes convergence.
+
+Historical GradientAscent runs retain the Deformetrica 4.3 test
+`abs(F[k] - F[k-1]) < tolerance * abs(F[k] - F[0])`. Applying the same
+numerical preset under a different profile changes the stopping rule.
 
 Neither tolerance measures the error at a particular anatomical feature or
 the stability of the distances between specimens. Review shows the actual
