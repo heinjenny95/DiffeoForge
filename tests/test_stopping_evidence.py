@@ -1,0 +1,203 @@
+"""Cross the boundary between the pinned optimizer and the host without trusting pickle."""
+
+import os
+import pickle
+from pathlib import Path
+
+import numpy as np
+import pytest
+import yaml
+from test_runs import write_run_config
+
+from diffeoforge.config import ConfigurationError, load_config
+from diffeoforge.reference_atlas_stop import (
+    DEFORMETRICA_CONVERGENCE,
+    GRADIENT_CONVERGENCE,
+    INDEPENDENT_MODES,
+    ITERATION_TARGET,
+    MORPHOSPACE_STABILITY,
+    independent_policy,
+    stop_policy,
+)
+from diffeoforge.reference_optimizer_state import OPTIMIZER_KEY, optimizer_model_signature
+from diffeoforge.reference_production import PROFILE, default_stop, fingerprint, implementation
+from diffeoforge.reference_quality_continuation import QualityContinuation
+from diffeoforge.reference_snapshot_checkpoint import _signature, read_blocks
+from diffeoforge.reference_stopping import (
+    CHECKPOINT,
+    STATES,
+    read_stopping_report,
+    verified_snapshot,
+    verify_terminal,
+)
+from diffeoforge.runs import execute_run, prepare_resume_run, prepare_run, verify_prepared_run
+
+
+def _config(path):
+    cfg = load_config(path)
+    cfg["runtime"].update(production_profile=PROFILE, precision="float64", threads=1,
+                          kernel_backend="torch")
+    cfg["output"]["checkpoint_mode"] = "compact_final_export"
+    return cfg
+
+
+def test_new_joint_default_and_fixed_phase11_arithmetic(tmp_path):
+    cfg = _config(write_run_config(tmp_path))
+    default_stop(cfg, 2)
+    assert cfg["project"]["atlas_stop"] == independent_policy(GRADIENT_CONVERGENCE)
+    assert cfg["optimization"]["convergence_tolerance"] == 1e-4
+    for device, expected in {
+        "cpu": "222c2ddc16ade1eba2bc8f1e5f6ed2b78f2b26e89cb2265c204a32295c17e3ec",
+        "cuda": "c4ce4dacd3c6efa6b8ad617366580facb7d9227e075b3f55af3c1f5bc688dcf0",
+    }.items():
+        cfg["runtime"]["device"] = device
+        signatures, executions = set(), set()
+        for rule in INDEPENDENT_MODES:
+            cfg["project"]["atlas_stop"] = independent_policy(rule)
+            assert implementation(cfg) == expected
+            signatures.add(optimizer_model_signature(cfg, ("a", "b")))
+            executions.add(fingerprint(cfg))
+        assert len(signatures) == 1
+        assert len(executions) == 4
+
+
+def test_preserve_old_policies_and_exclude_nonjoint_stages(tmp_path):
+    cfg = _config(write_run_config(tmp_path))
+    default_stop(cfg, 1)
+    assert "atlas_stop" not in cfg["project"]
+    cfg["project"]["parameter_provenance"] = {"recommendation": {}}
+    default_stop(cfg, 2)
+    assert "atlas_stop" not in cfg["project"]
+    del cfg["project"]["parameter_provenance"]
+    cfg["project"]["atlas_stop"] = old = stop_policy("optimizer_convergence")
+    default_stop(cfg, 2)
+    assert cfg["project"]["atlas_stop"] == old
+
+
+@pytest.mark.parametrize("source", INDEPENDENT_MODES)
+@pytest.mark.parametrize("target", INDEPENDENT_MODES)
+def test_distinct_continuation_preserves_policy_even_with_same_scalar(source, target):
+    policy = independent_policy(target)
+    plan = QualityContinuation(target, 1600, 100, "iteration_limit", source, 1600,
+                               1e-6, "a" * 64, "b" * 64, policy)
+    assert plan.resume_options() == {"iteration_limit": 1700, "joint_policy": policy}
+    assert QualityContinuation(**plan.record()) == plan
+    with pytest.raises(ConfigurationError):
+        QualityContinuation(**dict(plan.record(), mode="optimizer_convergence"))
+
+
+def test_missing_terminal_ledger_is_not_a_success(tmp_path):
+    path = write_run_config(tmp_path)
+    path.write_text(yaml.safe_dump(_config(path)))
+    run = prepare_run(path, run_id="joint")
+    manifest = verify_prepared_run(run)
+    assert "stopping-criteria.json" in (run / "engine/sitecustomize.py").read_text()
+    with pytest.raises(ConfigurationError, match="stopping-criteria.json"):
+        verify_terminal(run, manifest)
+
+
+def test_cli_resume_requires_explicit_rule_and_matching_threshold(tmp_path, monkeypatch):
+    from diffeoforge import cli
+
+    calls = []
+
+    def observe(source, **options):
+        calls.append(options)
+        raise ConfigurationError("No backend needed for this parsing test")
+
+    monkeypatch.setattr(cli, "prepare_resume_run", observe)
+    args = ["resume", str(tmp_path), "--iteration-limit", "300", "--joint-tolerance", "1e-6"]
+    assert cli.main(args) == 2
+    assert not calls
+    for rule in (DEFORMETRICA_CONVERGENCE, GRADIENT_CONVERGENCE):
+        assert cli.main([*args, "--joint-stop", rule]) == 2
+        assert calls[-1]["joint_policy"] == independent_policy(rule, tolerance=1e-6)
+        assert calls[-1]["iteration_limit"] == 300
+    assert len(calls) == 2
+
+
+def _checkpoint():
+    free = {"momenta": np.arange(12.).reshape(2, 2, 3)}
+    return {
+        "current_iteration": 3, "current_parameters": free,
+        "diffeoforge_fixed_parameters_v1": {
+            "control_points": np.ones((2, 3)), "landmark_points": np.zeros((4, 3)),
+        },
+        OPTIMIZER_KEY: {
+            "signature": "model", "iteration": 3, "parameters_sha256": _signature(free),
+            "gradient": {"momenta": -free["momenta"]}, "step": {"momenta": .1},
+            "attachment": np.asarray(-3.), "regularity": np.asarray(-.4),
+            "initial_log_likelihood": np.float64(-5.),
+        },
+    }
+
+
+@pytest.mark.parametrize("protocol", [4, 5])
+def test_verified_blocks_preserve_precision_and_reject_invalid_evidence(tmp_path, protocol):
+    import hashlib
+
+    path = tmp_path / CHECKPOINT
+
+    def read(payload):
+        raw = pickle.dumps(payload, protocol=protocol)
+        path.write_bytes(raw)
+        return read_blocks(path, hashlib.sha256(raw).hexdigest(), 3, "model", 2)
+
+    original = _checkpoint()
+    blocks = read(original)
+    assert blocks["parameters"]["momenta"].tobytes() == np.arange(12.).tobytes()
+    assert blocks["parameters"]["landmark_points"].shape == (4, 3)
+    assert blocks["attachment"] == -3.
+    with pytest.raises(ConfigurationError, match="checksum"):
+        read_blocks(path, "a" * 64, 3, "model", 2)
+    for key, invalid in [
+        ("gradient", {"momenta": np.zeros((2, 2, 3), dtype="f4")}),
+        ("signature", "other"), ("step", {"momenta": 0.}), ("regularity", np.nan),
+        ("parameters_sha256", "0" * 64), ("attachment", Path),
+    ]:
+        broken = _checkpoint()
+        broken[OPTIMIZER_KEY][key] = invalid
+        with pytest.raises(ConfigurationError):
+            read(broken)
+
+
+@pytest.mark.parametrize("metric", ["current", "varifold"])
+def test_real_joint_atlas_restore_and_first_hit_identity(tmp_path, metric):
+    python = os.environ.get("DIFFEOFORGE_NUMERICAL_REFERENCE_PYTHON")
+    if not python:
+        pytest.skip("Set DIFFEOFORGE_NUMERICAL_REFERENCE_PYTHON for the pinned CPU backend")
+    path = write_run_config(tmp_path)
+    cfg = _config(path)
+    subject = tmp_path / "meshes/subject-b.vtk"
+    subject.write_text(subject.read_text().replace("1 0 0", "1.01 0 0"))
+    cfg["runtime"]["launcher"]["executable"] = str(Path(python).with_name("deformetrica"))
+    cfg["model"]["attachment"].update(type=metric, kernel_width=.5)
+    cfg["model"]["deformation"].update(kernel_width=.8, initial_control_point_spacing=.8,
+                                         use_rk2=True)
+    cfg["project"]["atlas_stop"] = independent_policy(GRADIENT_CONVERGENCE, tolerance=1e6)
+    path.write_text(yaml.safe_dump(cfg))
+    first = prepare_run(path, run_id="origin")
+    assert execute_run(first) == 0
+    before = read_stopping_report(first)
+    assert before["terminal"]["iteration"] == before["hits"][before["primary"]] == 0
+    original = verified_snapshot(first, 0)
+    second = prepare_resume_run(first, run_id="fixed", iteration_limit=2,
+                                joint_policy=independent_policy(ITERATION_TARGET))
+    assert execute_run(second) == 0
+    after = read_stopping_report(second)
+    assert after["terminal"]["iteration"] == 2
+    assert after["states"]["0"] == before["states"]["0"]
+    assert verified_snapshot(second, 2)["initial_objective"] == original["initial_objective"]
+    assert verified_snapshot(second, 0)["state"] == original["state"]
+    assert verified_snapshot(second, 2)["state"]["measurement"]["morphospace"] is None
+    with pytest.raises(ConfigurationError):
+        verified_snapshot(second, 1)
+    checkpoint = second / "output" / STATES / "iteration-0" / CHECKPOINT
+    checkpoint.write_bytes(checkpoint.read_bytes()[:-1])
+    with pytest.raises(ConfigurationError):
+        verified_snapshot(second, 0)
+    with pytest.raises(ConfigurationError):
+        prepare_resume_run(second, run_id="bad", iteration_limit=5,
+                           joint_policy=independent_policy(MORPHOSPACE_STABILITY))
+    assert not (second.parent / "bad").exists()
+    assert verified_snapshot(first, 0)["state"] == original["state"]

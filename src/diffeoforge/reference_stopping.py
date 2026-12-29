@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -28,10 +29,17 @@ def _revision():
     # Keep packaged applications independent of Git. The exact deployed code
     # remains bound by the protected adapter and implementation hashes.
     root = Path(__file__).resolve().parents[2]
-    if (root / ".git").exists():
+    if not (root / ".git").exists():
+        return "unavailable"
+    # A linked Windows worktree has an absolute drive-letter gitdir that
+    # Linux Git cannot resolve. Use the owning Git client when run in WSL.
+    clients = ["git"]
+    if os.name == "posix" and re.match(r"^/mnt/[a-z]/", str(root)):
+        clients.append("git.exe")
+    for client in clients:
         try:
             revision = subprocess.check_output(
-                ["git", "rev-parse", "--verify", "HEAD"], cwd=root, text=True,
+                [client, "rev-parse", "--verify", "HEAD"], cwd=root, text=True,
                 stderr=subprocess.DEVNULL, timeout=5,
                 **hidden_windows_process_kwargs(),
             ).strip()

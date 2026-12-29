@@ -55,8 +55,8 @@ class QualityContinuation:
         unlimited = self.mode == MORPHOSPACE_STABILITY_UNLIMITED
         if joint is not None:
             validate_independent_policy(joint)
-            expected = MORPHOSPACE_STABILITY_UNLIMITED if joint.get("unlimited_iterations") \
-                else joint["mode"]
+            expected = (MORPHOSPACE_STABILITY_UNLIMITED if joint.get("unlimited_iterations")
+                        else joint["mode"])
             if self.mode != expected:
                 raise ConfigurationError("Continuation mode differs from the joint policy.")
         if (
