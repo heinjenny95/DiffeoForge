@@ -128,6 +128,22 @@ remains unchanged. Runtime cannot justify accepting a less accurate answer.
 
 ## Results of the synthetic controls
 
+### Prespecified check for cancellation at near coincidence
+
+The four attenuated pairs in the gradient search study have identical
+triangle indexing and small centroid offsets. The first-order guard rejects
+sub-resolution gains, yet even the initial Current export still contains
+a negative squared residual of −4.44e-16 at 2⁻²². For those aligned inputs
+re-evaluate the *same* Gaussian sum using the mixed difference of two
+source offsets and expm1. Compare the 32 individual values at the original
+initial and final states with the independently archived direct binary128
+pair sums. Require positivity and relative agreement within 1e-5, including
+at 2⁻²². This allowance covers subtraction in binary64 input features at
+unit scale for displacements around 1e-9. Require exact identity to remain
+zero, retain the analytic derivatives, bound temporary working space by
+tiling and repeat the original derivative checks. Do not clip negative
+values to manufacture a zero or relax the line-search margin.
+
 ### Reproduction
 
 The generator [synthetic_truth_v1.py](../tests/synthetic_truth_v1.py) contains

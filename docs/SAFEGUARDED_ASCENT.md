@@ -24,7 +24,8 @@ analytic quadratic optimum. Use only synthetic inputs.
    Treat a candidate as unresolved below 64 machine epsilons times the
    maximum of one and the absolute old and new objective terms and totals.
    This conservative floor addresses last-bit cancellation in two objective
-   terms. It is not a bound on integration or kernel quadrature error.
+   terms. The additional surface control below also protects the differences
+   within each attachment. Neither guard bounds the integration error.
    Corrupt initial states and invalid arithmetic must not masquerade as
    convergence. Test nonfinite candidates, invalid gradients, a flat
    rounded objective, bounded exhaustion and stationarity separately.
@@ -67,6 +68,17 @@ is found. Recheck the larger crossing, ordinary recovery decisions, and
 the unattenuated trajectories. An unchanged budget may now end earlier.
 Keep the raw gradient and the first-order threshold unchanged.
 
+At 2⁻²², independent 128-bit face sums gave a final Current objective
+of −8.63e-14 for the former positive result. The revised search stopped
+before accepting any step for either metric. At 2⁻¹⁶, both methods stopped
+after four reliable steps. The fifth gains of 5.17e-11 and 4.15e-11 had
+passed the old guard. The new, deliberately conservative threshold prevents
+claiming resolution even when a small improvement may be real. All four
+controls reported numerical stagnation. A negative raw squared discrepancy
+inside its allowed rounding interval is never silently set to zero.
+
+### Direction and acceptance
+
 The protected production adapter verifies the pinned native GradientAscent
 entry point before installing its update. The objective remains the native
 attachment plus regularity with the production arithmetic and time grid.
@@ -91,8 +103,8 @@ abs(phi'(a))    <= 0.5 s
 
 Sum the two new and two negated original terms with `math.fsum` to avoid
 an extra loss of significance when the two changes nearly cancel. Require
-the gain to exceed the stated roundoff floor and the recorded total to
-increase. Reject inadmissible proposals and nonfinite gradients before
+the gain to exceed the extended floor and the recorded total to
+increase while remaining nonpositive. Reject inadmissible proposals and nonfinite gradients before
 installing any state. A backend failure such as a device error propagates.
 
 The first inequality is Armijo sufficient increase. On a concave quadratic
@@ -138,6 +150,8 @@ new interpretation. See [the two presets](ATLAS_MORPHOSPACE_STOP.md).
 
 A zero directional slope without an enabled tolerance stop, or no
 resolvable change in the finite trials, produces `numerical_stagnation`.
+This also applies if a curvature-qualified trial has both absolute gain and
+required Armijo gain within the floor and no reliable step can be found.
 Resolved trials that fail acceptance produce `line_search_exhausted`.
 An invalid starting derivative, a downhill direction or no finite trial
 causes numerical failure. The accepted-iteration cap remains distinct.

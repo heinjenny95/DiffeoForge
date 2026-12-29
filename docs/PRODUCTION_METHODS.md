@@ -30,7 +30,7 @@ F(x+\alpha d)-F(x)\ge0.1\alpha s,\qquad
 |\nabla F(x+\alpha d)^\top d|\le0.5s.
 $$
 
-We sum changes in attachment and regularization using high-accuracy summation of the four signed terms. A step also requires finite parameters, terms and derivatives, a strictly increased recorded objective, and a gain exceeding 64 binary64 machine epsilons multiplied by the largest of one and the magnitudes of the old and new terms and totals. This guard limits cancellation in the decision. It does not bound the discretization error. Pilot branches using L-BFGS retain their own update and stopping procedure.
+We sum changes in attachment and regularization using high-accuracy summation of the four signed terms. A step requires finite parameters, terms and derivatives and a strictly increased, nonpositive recorded objective. The gain must exceed 64 binary64 machine epsilons multiplied by the largest of one, the magnitudes of the old and new terms and totals, and the surface scale $(2\sqrt{T}+\sqrt{D})^2$. Here $T$ is the sum of target squared norms weighted by inverse variance and $D$ is the larger absolute attachment. The triangle inequality and Cauchy–Schwarz bound the magnitude of the product terms before subtraction on this scale. This conservative guard cannot bound discretization error. Pilot branches using L-BFGS retain their own update and stopping procedure.
 
 In optimizer-tolerance mode, the versioned first-order criterion is
 
