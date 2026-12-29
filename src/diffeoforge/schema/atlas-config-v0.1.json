@@ -14,6 +14,23 @@
     "output"
   ],
   "allOf": [{
+    "if": {"properties": {"runtime": {"required": ["numerical_profile"]}}},
+    "then": {"properties": {
+      "runtime": {"properties": {
+        "device": {"const": "cpu"}, "precision": {"const": "float32"},
+        "kernel_backend": {"const": "torch"}, "threads": {"const": 1}
+      }},
+      "model": {"properties": {
+        "attachment": {"properties": {"type": {"const": "current"}}}
+      }},
+      "optimization": {"properties": {
+        "method": {"const": "gradient_ascent"}, "freeze_template": {"const": false},
+        "freeze_control_points": {"const": false}, "max_iterations": {"const": 100},
+        "max_line_search_iterations": {"const": 10}, "convergence_tolerance": {"const": 0.0001}
+      }},
+      "output": {"properties": {"checkpoint_mode": {"const": "compact_final_export"}}}
+    }}
+  }, {
     "if": {"anyOf": [{"properties": {"project": {
       "required": ["parameter_provenance"], "properties": {"parameter_provenance": {
         "required": ["recommendation"], "properties": {"recommendation": {
@@ -1467,6 +1484,15 @@
         },
         "precision": {
           "enum": ["float32", "float64"]
+        },
+        "numerical_profile": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["version", "initial_log_likelihood"],
+          "properties": {
+            "version": {"const": "current-cpu-baseline-v1"},
+            "initial_log_likelihood": {"type": "number", "maximum": 0}
+          }
         },
         "random_seed": {
           "type": "integer",

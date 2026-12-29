@@ -1,5 +1,13 @@
 # Development continuity
 
+## dev300 — opt-in numerical baseline
+
+The [CPU Current baseline](NUMERICAL_BASELINE.md) binds a synthetic replay
+to a fresh start and the unchanged historical solver. Existing studies
+retain their original profiles. The analytical controls reproduce the
+precision loss and the last RK2 interval discrepancy. Both corrections
+and their scientific qualification remain open.
+
 ## dev300 — five review corrections through 7eee4a8
 
 This integrates the review after f170dbd through 7eee4a8. The desktop

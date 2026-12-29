@@ -1,0 +1,276 @@
+"""Opt-in, fresh CPU experiments. This profile observes the historical solver."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from textwrap import indent
+
+from diffeoforge.config import ConfigurationError, load_config
+from diffeoforge.mesh import sha256_file
+
+VERSION = "current-cpu-baseline-v1"
+CONTRACT = "engine/numerical-profile.json"
+START = "output/numerical-start.json"
+# SHA-256 of sorted JSON mapping relative *.py names to their file SHA-256.
+# All 91 sources of the tested distribution, including SurfaceMesh and RK2.
+BACKEND = {
+    "sources_sha256": "6a1ba4a861148cdad3f7a3ca0b7817dc7c5a64a2a307fcc0973cc7e015637be5",
+    "packages": {
+        "deformetrica": "4.3.0",
+        "numpy": "1.24.4",
+        "scipy": "1.10.1",
+        "torch": "1.6.0+cpu",
+        "pykeops": "1.4.1",
+    },
+}
+
+
+def validate(config):
+    """Also used for programmatic configurations which bypass the outer schema."""
+    runtime = config["runtime"]
+    if "numerical_profile" not in runtime:
+        return
+    profile = runtime["numerical_profile"]
+    if (
+        not isinstance(profile, dict)
+        or set(profile) != {"version", "initial_log_likelihood"}
+        or profile["version"] != VERSION
+    ):
+        raise ConfigurationError("Invalid numerical experiment profile")
+    initial = profile["initial_log_likelihood"]
+    if type(initial) not in (int, float) or not -3.4028234663852886e38 <= initial <= 0:
+        raise ConfigurationError("Invalid numerical experiment starting objective")
+    optim = config["optimization"]
+    provenance = config["project"].get("parameter_provenance", {})
+    if (
+        runtime["device"] != "cpu"
+        or runtime["kernel_backend"] != "torch"
+        or runtime["precision"] != "float32"
+        or any(type(runtime[k]) is not int or runtime[k] != 1 for k in ("threads", "processes"))
+        or config["model"]["attachment"]["type"] != "current"
+        or optim["method"] != "gradient_ascent"
+        or optim["freeze_template"] is not False
+        or optim["freeze_control_points"] is not False
+        or optim["max_iterations"] != 100
+        or optim["max_line_search_iterations"] != 10
+        or optim["convergence_tolerance"] != 0.0001
+        or config["output"].get("checkpoint_mode", "compact_final_export") != "compact_final_export"
+        or any(
+            k in provenance
+            for k in (
+                "execution_profile",
+                "finite_accepted_guard",
+                "regional_fit",
+                "surface_gather",
+                "pilot_live_preview",
+                "pilot_review",
+                "regional_conditioning",
+            )
+        )
+        or "atlas_stop" in config["project"]
+    ):
+        raise ConfigurationError("Numerical experiment requires the unchanged joint CPU baseline")
+
+
+def contract(config, artifacts):
+    """Same ordered inputs and engine bytes in the dry run and actual preparation."""
+    validate(config)
+    model = config["model"]
+    deformation = model["deformation"]
+    runtime = config["runtime"]
+    record = {
+        "profile": runtime["numerical_profile"],
+        "backend": BACKEND,
+        "precision": runtime["precision"],
+        "target_geometry_precision": "float32",
+        "seed": runtime["random_seed"],
+        "attachment": model["attachment"],
+        "solver": "rk2" if deformation["use_rk2"] else "euler",
+        "timepoints": deformation["timepoints"],
+        "optimization": config["optimization"],
+        "artifacts": [
+            {"path": row["path"], "sha256": row["sha256"]}
+            for row in artifacts
+            if row["path"] != CONTRACT
+        ],
+    }
+    return (json.dumps(record, sort_keys=True, indent=2, allow_nan=False) + "\n").encode()
+
+
+def verify_contract(root, manifest, *, before_launch=False):
+    """Reject upgrades or downgrades of a prepared run, including detached copies."""
+    config = manifest["effective_config"]
+    artifacts = manifest["protected_artifacts"]
+    asset = root / CONTRACT
+    if "numerical_profile" not in config["runtime"] and not asset.exists():
+        # A stripped manifest and missing asset must not turn a protected
+        # experiment into a legacy run. Historical YAML need not parse today.
+        effective = root / "config/effective-config.yaml"
+        if (
+            before_launch
+            and effective.is_file()
+            and b"numerical_profile:" in effective.read_bytes()
+            and "numerical_profile" in load_config(effective)["runtime"]
+        ):
+            raise ConfigurationError("Numerical experiment declaration was removed")
+        return
+    validate(config)
+    paths = {r["path"]: r["sha256"] for r in artifacts}
+    if (
+        "numerical_profile" not in config["runtime"]
+        or len(paths) != len(artifacts)
+        or not {
+            CONTRACT,
+            "config/source-config.yaml",
+            "config/effective-config.yaml",
+            "engine/sitecustomize.py",
+        }
+        <= paths.keys()
+        or not asset.is_file()
+        or asset.resolve() != asset
+        or asset.read_bytes() != contract(config, artifacts)
+    ):
+        raise ConfigurationError("Numerical experiment contract mismatch")
+    staged = load_config(root / "config/effective-config.yaml")
+    original = load_config(root / "config/source-config.yaml")
+    if (
+        json.dumps(staged, sort_keys=True) != json.dumps(config, sort_keys=True)
+        or original["runtime"] != config["runtime"]
+        or original["optimization"] != config["optimization"]
+        or manifest["source_config"]["sha256"] != paths["config/source-config.yaml"]
+    ):
+        raise ConfigurationError("Numerical experiment configuration mismatch")
+    rows = manifest["inputs"]
+    ordered = [
+        r["path"]
+        for r in artifacts
+        if r["path"].startswith(
+            (
+                "input/template/",
+                "input/subjects/",
+            )
+        )
+    ]
+    if (
+        len(rows) < 3
+        or len(rows) != manifest["input_count"]["subjects"] + 1
+        or ordered != [r["staged_path"] for r in rows]
+        or any(paths[p] != r["geometry"]["sha256"] for p, r in zip(ordered, rows, strict=True))
+        or [r["role"] for r in rows] != ["template"] + ["subject"] * (len(rows) - 1)
+    ):
+        raise ConfigurationError("Numerical experiment input order or identity changed")
+    from diffeoforge.backends.deformetrica_reference import render_engine_file_bytes
+
+    deformation = config["model"]["deformation"]
+
+    def staged_input(key, folder):
+        if not deformation.get(key):
+            return None
+        name = f"input/{folder}/{Path(deformation[key]).name}"
+        if name not in paths:
+            raise ConfigurationError("Numerical experiment lacks protected initialization")
+        return Path("..") / name
+
+    expected = render_engine_file_bytes(
+        config,
+        Path("..") / ordered[0],
+        [Path("..") / p for p in ordered[1:]],
+        staged_input("initial_control_points", "control-points"),
+        staged_input("initial_momenta", "momenta"),
+    )
+    if any(
+        f"engine/{name}" not in paths or (root / "engine" / name).read_bytes() != payload
+        for name, payload in expected.items()
+    ):
+        raise ConfigurationError("Numerical experiment engine differs from the frozen settings")
+    if (root / "resume").exists():
+        raise ConfigurationError("Numerical experiments require a fresh run")
+    if (root / "result.json").is_file() and not before_launch:
+        result = json.loads((root / "result.json").read_bytes())
+        if result.get("status") == "completed":
+            verify_backend(result.get("backend_environment", {}))
+            if not verify_start(root, config):
+                raise ConfigurationError("Inconsistent numerical start record")
+
+
+# The probe runs before the started event. Repeat it in the estimator interpreter
+# because the Python executable beside a launcher is not proof of what it runs.
+_PROBE = f"""
+import hashlib, importlib.metadata, importlib.util, json, pathlib
+def _df_baseline_backend():
+    base = pathlib.Path(importlib.util.find_spec("deformetrica").origin).parent
+    files = {{path.relative_to(base).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+             for path in base.rglob("*.py")}}
+    digest = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+    packages = {tuple(BACKEND["packages"])!r}
+    return dict(sources_sha256=digest,
+                packages={{name: importlib.metadata.version(name) for name in packages}})
+"""
+
+PROBE = _PROBE + "value['numerical_backend'] = _df_baseline_backend()\n"
+
+
+def verify_backend(probe):
+    if (
+        not isinstance(probe, dict)
+        or probe.get("probe_status") != "verified"
+        or probe.get("numerical_backend") != BACKEND
+        or probe.get("packages") != BACKEND["packages"]
+    ):
+        raise ConfigurationError("Numerical experiment backend unavailable or changed")
+
+
+def _start(config, digest):
+    profile = config["runtime"]["numerical_profile"]
+    return dict(
+        version=VERSION,
+        contract_sha256=digest,
+        initial_log_likelihood=float(profile["initial_log_likelihood"]),
+    )
+
+
+def verify_start(root, config):
+    """A launcher that skipped the run-local adapter cannot report success."""
+    path = root / START
+    try:
+        expected = _start(config, sha256_file(root / CONTRACT))
+        return (
+            path.resolve() == path
+            and path.read_bytes() == json.dumps(expected, sort_keys=True).encode()
+        )
+    except OSError:
+        return False
+
+
+def observer(config):
+    """Observe the native first evaluation before any proposal. Never replace its value."""
+    validate(config)
+    expected = float(config["runtime"]["numerical_profile"]["initial_log_likelihood"])
+    body = (
+        _PROBE
+        + f"""
+if _df_baseline_backend() != {BACKEND!r}:
+    raise RuntimeError("Numerical experiment backend changed")
+from deformetrica.core.estimators.gradient_ascent import GradientAscent as _df_baseline_ga
+_df_original_evaluate = _df_baseline_ga._evaluate_model_fit
+def _df_check_start(self, parameters, with_grad=False):
+    result = _df_original_evaluate(self, parameters, with_grad=with_grad)
+    if not getattr(self, '_df_start_seen', False):
+        initial = float(result[0] + result[1])
+        if not with_grad or self.current_iteration != 0 or initial != {expected!r}:
+            raise RuntimeError("Numerical experiment starting objective mismatch")
+        digest = hashlib.sha256(pathlib.Path({CONTRACT!r}).read_bytes()).hexdigest()
+        record = dict(version={VERSION!r}, contract_sha256=digest,
+                      initial_log_likelihood=initial)
+        with open({START!r}, 'xb') as f:
+            f.write(json.dumps(record, sort_keys=True).encode())
+        self._df_start_seen = True
+    return result
+_df_baseline_ga._evaluate_model_fit = _df_check_start
+"""
+    )
+    return (
+        "try:\n" + indent(body, "    ") + "\nexcept BaseException:\n    import os, traceback\n"
+        "    traceback.print_exc()\n    os._exit(1)\n"
+    )

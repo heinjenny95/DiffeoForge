@@ -48,6 +48,10 @@ def validate_reference_config(config: Mapping[str, Any]) -> None:
     """Reject unsupported reference-backend modes before run preparation."""
 
     runtime = config["runtime"]
+    if "numerical_profile" in runtime:
+        from diffeoforge.reference_numerical_profile import validate
+
+        validate(config)
     if runtime["backend"] != BACKEND_ID:
         raise ConfigurationError(f"Unsupported backend: {runtime['backend']}")
     if runtime["device"] not in {"cpu", "cuda"}:
@@ -275,6 +279,12 @@ def render_engine_file_bytes(
             morphospace_source=morphospace_adapter(
                 config, tuple(path.name for path in staged_subjects)),
         )
+    if "numerical_profile" in config["runtime"]:
+        from diffeoforge.reference_numerical_profile import observer
+
+        if len(staged_subjects) < 2:
+            raise ConfigurationError("Numerical experiments require a joint atlas")
+        estimator_source = (estimator_source or "") + observer(config)
     if estimator_source:
         rendered["sitecustomize.py"] = estimator_source.encode("utf-8")
     from diffeoforge.reference_finite_accepted_guard import extend_engine_files
@@ -343,6 +353,8 @@ def generate_resume_optimization_file(
     """Generate optimization XML that resumes from the run-local state file."""
 
     validate_reference_config(config)
+    if "numerical_profile" in config["runtime"]:
+        raise ConfigurationError("Numerical experiments require a fresh run")
     validate_engine_parameters(config)
     path.write_bytes(
         _optimization_xml(
@@ -409,6 +421,8 @@ def build_shooting_command(
     """
 
     validate_reference_config(config)
+    if "numerical_profile" in config["runtime"]:
+        raise ConfigurationError("Numerical experiments are limited to fresh estimation")
     if type(verified_grid) is not bool:
         raise TypeError("verified_grid must be a boolean")
     if verified_grid:
@@ -461,6 +475,9 @@ def reference_process_environment(config: Mapping[str, Any]) -> dict[str, str]:
     else:
         environment["USE_CUDA"] = "0"
         environment["MKL_CBWR"] = REFERENCE_CPU_MKL_MODE
+        if "numerical_profile" in runtime:
+            environment.update(MKL_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1",
+                               NUMEXPR_NUM_THREADS="1")
     return environment
 
 
@@ -490,8 +507,10 @@ def _build_launcher_command(
 
     scipy_compat = (arguments[0] == "estimate"
                     and config.get("optimization", {}).get("method") == "lbfgs")
-    if (singleton or verified_shooting_grid or scipy_compat
-            or (arguments[0] == "estimate" and compact(config))):
+    estimate_adapter = arguments[0] == "estimate" and (
+        compact(config) or "numerical_profile" in runtime
+    )
+    if singleton or verified_shooting_grid or scipy_compat or estimate_adapter:
         # Use the original executable/interpreter. The adapter is confined to this
         # protected engine directory; no global runtime or package file changes.
         environment["PYTHONPATH"] = (

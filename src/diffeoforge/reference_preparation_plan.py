@@ -531,6 +531,10 @@ def plan_reference_preparation(
             source.stat().st_size,
             receipt["source_config_sha256"],
         ))
+    if "numerical_profile" in config["runtime"]:
+        from diffeoforge.reference_numerical_profile import CONTRACT, contract
+
+        protected_files.append(_generated_file(CONTRACT, contract(config, protected_files)))
     plan = {
         "schema_version": SCHEMA_VERSION,
         "status": STATUS,

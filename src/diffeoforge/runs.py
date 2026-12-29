@@ -807,6 +807,14 @@ def _prepare_run(
                 "run_directory": "never overwritten or reused",
             },
         }
+        if "numerical_profile" in config["runtime"]:
+            from diffeoforge.reference_numerical_profile import CONTRACT, contract, verify_contract
+
+            asset = temp_directory / CONTRACT
+            artifacts = manifest["protected_artifacts"]
+            asset.write_bytes(contract(config, artifacts))
+            artifacts.append(_artifact_record(temp_directory, asset))
+            verify_contract(temp_directory, manifest)
         _validate_manifest_schema(manifest)
         if expected_plan is not None:
             _assert_staged_run_matches_plan(
@@ -978,6 +986,9 @@ def _verify_protected_artifacts(
             raise ConfigurationError(f"Protected artifact checksum mismatch: {candidate}")
     if surfaces:
         raise ConfigurationError(f"Staged input missing from protected artifacts: {min(surfaces)}")
+    from diffeoforge.reference_numerical_profile import verify_contract
+
+    verify_contract(run_directory, manifest, before_launch=verify_surfaces)
 
 
 def _verify_prepared_run_contents(
@@ -1090,6 +1101,11 @@ def _probe_backend_environment(config: Mapping[str, Any]) -> Mapping[str, Any]:
                 f"the executable kernel check failed: {gpu_probe.summary}"
             )
     packages = ("deformetrica", "torch", "pykeops", "numpy", "scipy")
+    numerical_probe = ""
+    if "numerical_profile" in config["runtime"]:
+        from diffeoforge.reference_numerical_profile import PROBE
+
+        numerical_probe = PROBE
     script = (
         "import importlib.metadata as m, json, os, platform, shutil, sys\n"
         "from pathlib import Path\n"
@@ -1121,6 +1137,7 @@ def _probe_backend_environment(config: Mapping[str, Any]) -> Mapping[str, Any]:
         "'compute_capability':'.'.join(str(v) for v in "
         "torch.cuda.get_device_capability(0)) if count else None,"
         "'cuda_compiler':shutil.which('nvcc')})\n"
+        f"{numerical_probe}"
         "print(json.dumps(value, sort_keys=True))\n"
     )
 
@@ -1959,6 +1976,10 @@ def _execute_owned(
     _require_current_cpu_command(config, manifest["command_preview"], context="Prepared run")
     ensure_launcher_available(config)
     environment_probe = _probe_backend_environment(config)
+    if "numerical_profile" in config["runtime"]:
+        from diffeoforge.reference_numerical_profile import verify_backend
+
+        verify_backend(environment_probe)
     if resume_provenance is not None and "iteration_extension" in resume_provenance:
         if config["optimization"]["max_iterations"] != (
             resume_provenance["iteration_extension"]["maximum_iterations"]
@@ -2278,6 +2299,11 @@ def _execute_owned(
             run_path / "logs" / "convergence.csv",
         )
     convergence_hashes = _convergence_hashes(run_path)
+    if "numerical_profile" in config["runtime"] and return_code == 0 and not interrupted:
+        from diffeoforge.reference_numerical_profile import verify_start
+
+        if not verify_start(run_path, config):
+            execution_error = execution_error or "Missing or inconsistent numerical start record"
     output_summary = _inventory_outputs(run_path)
     checkpoint_summary = _checkpoint_summary(run_path)
     if interrupted:
@@ -2731,6 +2757,8 @@ def inspect_resume_source(
             f"{source_run}"
         )
     _verify_protected_artifacts(source_run, source_manifest, verify_surfaces=True)
+    if "numerical_profile" in source_manifest["effective_config"]["runtime"]:
+        raise ConfigurationError("Numerical experiments require a fresh run")
     from diffeoforge.reference_finite_accepted_guard import reject_guarded_resume
 
     reject_guarded_resume(source_manifest["effective_config"])
