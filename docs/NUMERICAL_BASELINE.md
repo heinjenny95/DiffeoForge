@@ -46,12 +46,49 @@ first evaluation of a resumed estimator could otherwise silently reset
 the reference for convergence. Runs without an explicit declaration
 retain their original preparation and resume behavior.
 
+## Float64 Current experiment
+
+For a separate CPU precision trial, use the same joint setup and budget
+with the following runtime fields. Replace the example value with the
+exact first objective for this precision and these inputs. The Float32
+start belongs to the historical profile.
+
+```yaml
+precision: float64
+numerical_profile:
+  version: current-cpu-f64-v1
+  initial_log_likelihood: -1.125
+```
+
+The template and every subject must declare `POINTS <count> double`.
+VTK can round ASCII coordinates during parsing even if the solver later
+requests double tensors. Preserve the originals. If needed, export separate
+double files from the original full-precision coordinates and record their
+hashes. Promoting values that already lost digits cannot recover them.
+
+The protected contract records the run-local adapter hash. In the verified
+estimator process the adapter rebuilds both sets of centers and oriented
+area normals from the coordinates at every evaluation. Recomputing the
+target self-product costs one extra kernel evaluation per surface and
+avoids stale values after changes to geometry, precision or kernel width.
+The source remains connected to autograd.
+
+For each subject the log likelihood includes the negative Current squared
+distance divided by the noise variance and the negative initial momentum
+energy `pᵀ K(q,q) p`. Both terms and their sums use Float64. The adapter
+checks raw gradients and the gradients returned to the optimizer, including
+any configured Sobolev smoothing. A nonfinite result aborts the experiment.
+GradientAscent still requires strictly positive improvement and compares
+the latest change against the change since the verified first evaluation.
+Euler and the historical RK2 final interval are unchanged. This experiment
+has the same fresh-run and downstream restrictions as the baseline.
+
 ## Regression controls
 
 Run the public synthetic tests with the ordinary development environment.
 
 ```sh
-python -m pytest -q tests/test_reference_numerical_profile.py tests/test_numerical_reference_cases.py
+python -m pytest -q tests/test_reference_numerical_profile.py tests/test_numerical_reference_cases.py tests/test_reference_current_precision.py tests/test_reference_current_gradients.py
 ```
 
 Set `DIFFEOFORGE_NUMERICAL_REFERENCE_PYTHON` to the absolute path of the
@@ -59,6 +96,9 @@ tested CPU backend's Python interpreter for additional subprocess tests.
 The small triangle isolates Current cancellation and the translation
 derivative. The co-moving point isolates the historical last RK2 interval
 on five grids. The analytical solution and observed legacy outputs are
-separate assertions. A future corrected profile needs its own expectations
-and a distinct identifier. Keep larger validation inputs, reference
+separate assertions. The two-subject control compares unsmoothed gradients
+with independent complex-step derivatives and central differences for
+both solvers. Native checks also exercise precision changes, in-place
+geometry edits, orientation, multiple variances and optimizer boundaries.
+Keep larger validation inputs, reference
 vectors, checkpoints and run logs in private storage.

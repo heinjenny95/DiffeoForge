@@ -1,12 +1,12 @@
 # Development continuity
 
-## dev300 — opt-in numerical baseline
+## dev300 — opt-in CPU Current precision trial
 
-The [CPU Current baseline](NUMERICAL_BASELINE.md) binds a synthetic replay
-to a fresh start and the unchanged historical solver. Existing studies
-retain their original profiles. The analytical controls reproduce the
-precision loss and the last RK2 interval discrepancy. Both corrections
-and their scientific qualification remain open.
+The [CPU Current experiments](NUMERICAL_BASELINE.md) have separate fresh
+starts for the historical Float32 solver and the Float64 trial. The trial
+rebuilds target geometry and checks the objective and gradients in the
+estimator process. Existing studies retain their original profiles.
+The final RK2 interval and scientific qualification remain open.
 
 ## dev300 — five review corrections through 7eee4a8
 
