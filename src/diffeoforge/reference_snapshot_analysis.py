@@ -75,11 +75,13 @@ def _verify(root, source):
             or checksum.read_bytes() != (sha256_file(path) + "\n").encode()):
         raise ConfigurationError("Incomplete or corrupt snapshot analysis manifest")
     record = load_strict_json_object(path.read_bytes(), path, label="Snapshot analysis")
+    inventory = _inventory(root)
     if (record.get("version") != VERSION or record.get("source") != source
             or record.get("visual_review") != "not_reviewed"
             or record.get("anatomical_approval") is not False
             or record.get("status") != "completed"
-            or record.get("artifacts") != _inventory(root)):
+            or inventory.get("state.json", {}).get("sha256") != source["state_sha256"]
+            or record.get("artifacts") != inventory):
         raise ConfigurationError("Snapshot analysis integrity or attribution mismatch")
     return root
 
@@ -152,10 +154,14 @@ def _generate(root, work, run, snapshot, source, cancelled):
     (root / "state.json").write_bytes(state.read_bytes())
     if sha256_file(root / "state.json") != source["state_sha256"]:
         raise ConfigurationError("Snapshot metadata changed during analysis")
+    terminal = snapshot["report"].get("terminal") or {}
     record = {
         "version": VERSION, "status": "completed", "source": source, "created_at": utc_now(),
         "diffeoforge_version": __version__, "source_revision": _revision(),
         "native_receipt": receipt,
+        "containing_run_termination": {
+            key: terminal.get(key) for key in ("iteration", "criterion", "reason")
+        },
         "cohort": labels, "visual_review": "not_reviewed", "anatomical_approval": False,
         "pca": pca, "surface_qc": qc["protocol"], "artifacts": _inventory(root),
         "seconds": {"export": exported - started, "morphospace": projected - exported,
@@ -166,6 +172,10 @@ def _generate(root, work, run, snapshot, source, cancelled):
     (root / "manifest.sha256").write_bytes((sha256_file(manifest) + "\n").encode())
 
 
+def _not_cancelled():
+    return False
+
+
 def analyse_snapshot(run: Path | str, iteration: int, *, cancelled=None) -> Path:
     """Return one verified snapshot-analysis bundle, publishing only a complete result."""
     from diffeoforge.reference_stopping import verified_snapshot
@@ -173,8 +183,7 @@ def analyse_snapshot(run: Path | str, iteration: int, *, cancelled=None) -> Path
     if type(iteration) is not int or iteration < 0:
         raise ConfigurationError("Snapshot iteration must be a nonnegative integer")
     if cancelled is None:
-        def cancelled():
-            return False
+        cancelled = _not_cancelled
     run = Path(run).expanduser().resolve(strict=True)
     snapshot = verified_snapshot(run, iteration)
     source = _source(run, iteration, snapshot)
@@ -192,6 +201,7 @@ def analyse_snapshot(run: Path | str, iteration: int, *, cancelled=None) -> Path
         if cancelled():
             raise InterruptedError("Snapshot analysis cancelled")
         _generate(stage, work, run, snapshot, source, cancelled)
+        del snapshot  # Release the checkpoint arrays before the final source check.
         _verify(stage, source)
         if cancelled():
             raise InterruptedError("Snapshot analysis cancelled")

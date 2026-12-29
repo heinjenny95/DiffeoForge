@@ -9,7 +9,7 @@ import numpy as np
 from diffeoforge import atlas_surface_qc as qc
 from diffeoforge._atlas_distance_metric import distance_matrix
 from diffeoforge.analysis.pca import PCAUnavailableError
-from diffeoforge.analysis.pca_artifacts import write_pca_artifacts
+from diffeoforge.analysis.pca_artifacts import pca_float, write_pca_artifacts
 from diffeoforge.analysis.shape_space import (
     _check_lddmm_memory,
     _momenta_pca_dimension_limit,
@@ -39,7 +39,7 @@ def morphospace(root, parameters, width, labels):
     _write_csv_exclusive(
         root / "parameters/control-points.csv",
         chain([["control_point", "x", "y", "z"]],
-              ([str(i), *map(number, row)] for i, row in enumerate(q))),
+              ([str(i), *map(pca_float, row)] for i, row in enumerate(q))),
     )
     distances = distance_matrix(p, q, width)
     if distances.shape != (samples, samples) or not np.isfinite(distances).all():
