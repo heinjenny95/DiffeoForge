@@ -43,3 +43,28 @@ def install(require_rk2=False):
 
     Exponential.flow = flow
 """
+
+# The 4.3.0 surface writer labels even double coordinates as float. Native
+# readers then round the final field before a comparison can take place.
+DOUBLE_EXPORT = r"""
+from pathlib import Path
+import numpy as np
+from deformetrica.core.observations.deformable_objects.landmarks.surface_mesh import SurfaceMesh
+
+
+def write_surface(self, output_dir, name, points=None):
+    xyz = np.asarray(self.points if points is None else points)
+    faces = np.asarray(self.connectivity)
+    if (xyz.dtype != np.float64 or xyz.shape != (len(self.points), 3)
+            or not np.isfinite(xyz).all() or faces.ndim != 2 or faces.shape[1] != 3):
+        raise RuntimeError("Expected finite Float64 coordinates and triangular faces")
+    with (Path(output_dir) / name).open("w", encoding="ascii") as stream:
+        stream.write("# vtk DataFile Version 3.0\nvtk output\nASCII\nDATASET POLYDATA\n")
+        stream.write("POINTS %d double\n" % len(xyz))
+        np.savetxt(stream, xyz, fmt="%.17g")
+        stream.write("POLYGONS %d %d\n" % (len(faces), 4 * len(faces)))
+        np.savetxt(stream, faces, fmt="3 %d %d %d")
+
+
+SurfaceMesh.write = write_surface
+"""

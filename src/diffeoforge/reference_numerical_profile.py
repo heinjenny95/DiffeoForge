@@ -11,6 +11,7 @@ from textwrap import indent
 from diffeoforge.config import ConfigurationError, load_config
 from diffeoforge.mesh import sha256_file, vtk_point_type
 from diffeoforge.reference_current_precision import SOURCE
+from diffeoforge.reference_rk2 import DOUBLE_EXPORT
 from diffeoforge.reference_rk2 import SOURCE as RK2_SOURCE
 
 VERSION = "current-cpu-baseline-v1"
@@ -134,6 +135,8 @@ def contract(config, artifacts):
     if version in _CORRECTED_RK2:
         record["rk2_adapter_sha256"] = hashlib.sha256(RK2_SOURCE.encode()).hexdigest()
         record["transport"] = "heun_stored_endpoints"
+    if version == FLOAT64_RK2_VERSION:
+        record["surface_export_sha256"] = hashlib.sha256(DOUBLE_EXPORT.encode()).hexdigest()
     return (json.dumps(record, sort_keys=True, indent=2, allow_nan=False) + "\n").encode()
 
 
@@ -304,6 +307,8 @@ def observer(config):
             f"exec(compile({RK2_SOURCE!r}, '<{RK2_VERSION}>', 'exec'), _df_rk2)\n"
             "_df_rk2['install'](require_rk2=True)\n"
         )
+    if profile["version"] == FLOAT64_RK2_VERSION:
+        extension += f"exec(compile({DOUBLE_EXPORT!r}, '<double-surface-export>', 'exec'), {{}})\n"
     body = (
         _PROBE
         + f"""

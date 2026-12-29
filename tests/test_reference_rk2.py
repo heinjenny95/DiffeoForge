@@ -13,7 +13,7 @@ import pytest
 from test_numerical_reference_cases import RK2_ENDPOINT
 
 from diffeoforge.mesh import read_vtk_points
-from diffeoforge.reference_rk2 import SOURCE
+from diffeoforge.reference_rk2 import DOUBLE_EXPORT, SOURCE
 from diffeoforge.subprocess_policy import hidden_windows_process_kwargs
 
 PROBE = Path(__file__).resolve().parents[1] / "tools/probe_rk2.py"
@@ -29,7 +29,7 @@ def flow():
 
 
 def test_source_and_native_probe_support_pinned_python():
-    for source in (SOURCE, PROBE.read_text(encoding="utf-8")):
+    for source in (SOURCE, DOUBLE_EXPORT, PROBE.read_text(encoding="utf-8")):
         ast.parse(source, feature_version=(3, 8))
 
 
@@ -178,8 +178,10 @@ if NATIVE_PYTHON is not None:
         )
         adapter = tmp_path / "rk2.py"
         adapter.write_text(SOURCE, encoding="utf-8")
+        export = tmp_path / "export.py"
+        export.write_text(DOUBLE_EXPORT, encoding="utf-8")
         result = subprocess.run(
-            [NATIVE_PYTHON, "-IB", str(PROBE), str(adapter)],
+            [NATIVE_PYTHON, "-IB", str(PROBE), str(adapter), str(export)],
             cwd=tmp_path,
             env={**os.environ, "CUDA_VISIBLE_DEVICES": "", "MKL_CBWR": "COMPATIBLE"},
             input=json.dumps(cases),

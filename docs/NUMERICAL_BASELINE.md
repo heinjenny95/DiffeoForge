@@ -104,6 +104,11 @@ field at the end of each interval. Shooting itself stays unchanged.
 The corrected profiles require a fresh initial objective even when the
 inputs match an older trial.
 
+The combined profile also writes the template, flow meshes and
+reconstructions with a `double` VTK point declaration and 17 significant
+digits. The native VTK reader can then recover the stored Float64 points
+exactly. Historical trials retain their original file formats.
+
 The experiment contract binds the transport adapter by SHA-256. The
 run-local interpreter uses it for the objective, gradients, repeated
 shooting of the same parameters and final flow export. The fresh-run

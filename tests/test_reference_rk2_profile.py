@@ -23,7 +23,7 @@ from diffeoforge.mesh import sha256_file
 from diffeoforge.reference_final_export_recovery import prepare_final_export
 from diffeoforge.reference_fixed_shooting import shoot
 from diffeoforge.reference_preparation_plan import plan_reference_preparation
-from diffeoforge.reference_rk2 import SOURCE
+from diffeoforge.reference_rk2 import DOUBLE_EXPORT, SOURCE
 
 
 def trial(tmp_path, double):
@@ -61,10 +61,15 @@ def test_preparation_binds_integrator_and_precision_independently(tmp_path, doub
         == ("float64" if double else "float32")
     )
     assert ("current_adapter_sha256" in contract) == double
+    assert ("surface_export_sha256" in contract) == double
+    if double:
+        export_digest = hashlib.sha256(DOUBLE_EXPORT.encode()).hexdigest()
+        assert contract["surface_export_sha256"] == export_digest
     hook = (run / "engine/sitecustomize.py").read_text(encoding="utf-8")
     ast.parse(hook, feature_version=(3, 8))
     assert repr(SOURCE) in hook and "_df_rk2['install'](require_rk2=True)" in hook
     assert ("_df_current['install']()" in hook) == double
+    assert (repr(DOUBLE_EXPORT) in hook) == double
     assert b"<use-rk2>On</use-rk2>" in (run / "engine/optimization_parameters.xml").read_bytes()
     config = manifest["effective_config"]
     start = dict(

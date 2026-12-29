@@ -15,6 +15,8 @@ from deformetrica.core.observations.deformable_objects.deformable_multi_object i
 )
 from deformetrica.core.observations.deformable_objects.landmarks.surface_mesh import SurfaceMesh
 from deformetrica.support.kernels.torch_kernel import TorchKernel
+from vtk import vtkPolyDataReader
+from vtk.util.numpy_support import vtk_to_numpy
 
 
 def solve(case, rk2):
@@ -65,7 +67,16 @@ def main():
     corrected = [check(case, *old[i]) for i, case in enumerate(cases)]
     mesh = SurfaceMesh(np.array(cases[-1]["x"]), np.array([[0, 1, 2]]))
     template = DeformableMultiObject([mesh])
+    runpy.run_path(sys.argv[2])
     corrected[-1].write_flow(["mesh"], [".vtk"], template, template.get_data(), str(Path.cwd()))
+    for i, expected in enumerate(trajectory(corrected[-1])):
+        reader = vtkPolyDataReader()
+        reader.SetFileName(f"mesh__tp_{i}.vtk")
+        reader.Update()
+        surface = reader.GetOutput()
+        actual = vtk_to_numpy(surface.GetPoints().GetData())
+        assert actual.dtype == np.float64 and surface.GetNumberOfPolys() == 1
+        np.testing.assert_array_equal(actual, expected.numpy())
     install(require_rk2=True)
     with TestCase().assertRaisesRegex(RuntimeError, "Euler transport"):
         solve(cases[0], False)
