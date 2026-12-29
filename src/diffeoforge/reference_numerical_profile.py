@@ -1,15 +1,19 @@
-"""Opt-in, fresh CPU experiments. This profile observes the historical solver."""
+"""Opt-in, fresh CPU experiments with separate historical and Float64 contracts."""
 
 from __future__ import annotations
 
+import hashlib
 import json
+import sys
 from pathlib import Path
 from textwrap import indent
 
 from diffeoforge.config import ConfigurationError, load_config
-from diffeoforge.mesh import sha256_file
+from diffeoforge.mesh import sha256_file, vtk_point_type
+from diffeoforge.reference_current_precision import SOURCE
 
 VERSION = "current-cpu-baseline-v1"
+FLOAT64_VERSION = "current-cpu-f64-v1"
 CONTRACT = "engine/numerical-profile.json"
 START = "output/numerical-start.json"
 # SHA-256 of sorted JSON mapping relative *.py names to their file SHA-256.
@@ -35,18 +39,20 @@ def validate(config):
     if (
         not isinstance(profile, dict)
         or set(profile) != {"version", "initial_log_likelihood"}
-        or profile["version"] != VERSION
+        or profile["version"] not in (VERSION, FLOAT64_VERSION)
     ):
         raise ConfigurationError("Invalid numerical experiment profile")
     initial = profile["initial_log_likelihood"]
-    if type(initial) not in (int, float) or not -3.4028234663852886e38 <= initial <= 0:
+    double = profile["version"] == FLOAT64_VERSION
+    limit = sys.float_info.max if double else 3.4028234663852886e38
+    if type(initial) not in (int, float) or not -limit <= initial <= 0:
         raise ConfigurationError("Invalid numerical experiment starting objective")
     optim = config["optimization"]
     provenance = config["project"].get("parameter_provenance", {})
     if (
         runtime["device"] != "cpu"
         or runtime["kernel_backend"] != "torch"
-        or runtime["precision"] != "float32"
+        or runtime["precision"] != ("float64" if double else "float32")
         or any(type(runtime[k]) is not int or runtime[k] != 1 for k in ("threads", "processes"))
         or config["model"]["attachment"]["type"] != "current"
         or optim["method"] != "gradient_ascent"
@@ -70,7 +76,15 @@ def validate(config):
         )
         or "atlas_stop" in config["project"]
     ):
-        raise ConfigurationError("Numerical experiment requires the unchanged joint CPU baseline")
+        raise ConfigurationError("Numerical experiment requires the matching joint CPU settings")
+
+
+def validate_surfaces(config, paths):
+    """VTK rounds ASCII coordinates to the declared type before the backend sees them."""
+    if config["runtime"]["numerical_profile"]["version"] == FLOAT64_VERSION:
+        for path in paths:
+            if vtk_point_type(path) != "double":
+                raise ConfigurationError(f"Float64 experiments require VTK POINTS double: {path}")
 
 
 def contract(config, artifacts):
@@ -83,7 +97,7 @@ def contract(config, artifacts):
         "profile": runtime["numerical_profile"],
         "backend": BACKEND,
         "precision": runtime["precision"],
-        "target_geometry_precision": "float32",
+        "target_geometry_precision": runtime["precision"],
         "seed": runtime["random_seed"],
         "attachment": model["attachment"],
         "solver": "rk2" if deformation["use_rk2"] else "euler",
@@ -95,6 +109,9 @@ def contract(config, artifacts):
             if row["path"] != CONTRACT
         ],
     }
+    if runtime["numerical_profile"]["version"] == FLOAT64_VERSION:
+        record["current_adapter_sha256"] = hashlib.sha256(SOURCE.encode()).hexdigest()
+        record["target_cache"] = "recompute_from_coordinates"
     return (json.dumps(record, sort_keys=True, indent=2, allow_nan=False) + "\n").encode()
 
 
@@ -163,6 +180,7 @@ def verify_contract(root, manifest, *, before_launch=False):
         or [r["role"] for r in rows] != ["template"] + ["subject"] * (len(rows) - 1)
     ):
         raise ConfigurationError("Numerical experiment input order or identity changed")
+    validate_surfaces(config, (root / p for p in ordered))
     from diffeoforge.backends.deformetrica_reference import render_engine_file_bytes
 
     deformation = config["model"]["deformation"]
@@ -227,7 +245,7 @@ def verify_backend(probe):
 def _start(config, digest):
     profile = config["runtime"]["numerical_profile"]
     return dict(
-        version=VERSION,
+        version=profile["version"],
         contract_sha256=digest,
         initial_log_likelihood=float(profile["initial_log_likelihood"]),
     )
@@ -249,12 +267,23 @@ def verify_start(root, config):
 def observer(config):
     """Observe the native first evaluation before any proposal. Never replace its value."""
     validate(config)
-    expected = float(config["runtime"]["numerical_profile"]["initial_log_likelihood"])
+    profile = config["runtime"]["numerical_profile"]
+    expected = float(profile["initial_log_likelihood"])
+    extension = ""
+    if profile["version"] == FLOAT64_VERSION:
+        extension = (
+            "_df_current = {}\n"
+            f"exec(compile({SOURCE!r}, '<{FLOAT64_VERSION}>', 'exec'), _df_current)\n"
+            "_df_current['install']()\n"
+        )
     body = (
         _PROBE
         + f"""
 if _df_baseline_backend() != {BACKEND!r}:
     raise RuntimeError("Numerical experiment backend changed")
+"""
+        + extension
+        + f"""\
 from deformetrica.core.estimators.gradient_ascent import GradientAscent as _df_baseline_ga
 _df_original_evaluate = _df_baseline_ga._evaluate_model_fit
 def _df_check_start(self, parameters, with_grad=False):
@@ -264,7 +293,7 @@ def _df_check_start(self, parameters, with_grad=False):
         if not with_grad or self.current_iteration != 0 or initial != {expected!r}:
             raise RuntimeError("Numerical experiment starting objective mismatch")
         digest = hashlib.sha256(pathlib.Path({CONTRACT!r}).read_bytes()).hexdigest()
-        record = dict(version={VERSION!r}, contract_sha256=digest,
+        record = dict(version={profile["version"]!r}, contract_sha256=digest,
                       initial_log_likelihood=initial)
         with open({START!r}, 'xb') as f:
             f.write(json.dumps(record, sort_keys=True).encode())

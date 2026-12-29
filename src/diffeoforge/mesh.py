@@ -161,7 +161,7 @@ class _VTKReader:
             yield from record.iter_unpack(block)
             count -= rows
 
-    def points(self, vertices):
+    def point_header(self) -> str:
         header = _HEADER_RE.fullmatch(self._line(skip_blank=False))
         self._line(skip_blank=False)  # Title, including an empty one.
         encoding = self._line().upper()
@@ -179,7 +179,10 @@ class _VTKReader:
         self.point_count = int(declaration[1])
         if not self.point_count:
             raise ConfigurationError(f"VTK mesh contains no points: {self.path}")
-        code = "f" if declaration[2].lower() == b"float" else "d"
+        return declaration[2].lower().decode("ascii")
+
+    def points(self, vertices):
+        code = "f" if self.point_header() == "float" else "d"
         minima = [math.inf] * 3
         maxima = [-math.inf] * 3
         for row in self.rows(self.point_count, 3, code, "POINTS"):
@@ -352,6 +355,15 @@ def read_vtk_topology(
         raise ConfigurationError(f"VTK mesh changed during inspection: {source}")
     _cache_vtk_metadata(metadata)
     return metadata, tuple(triangles)
+
+
+def vtk_point_type(path: Path) -> str:
+    """Return the scalar type VTK will apply before handing points to the solver."""
+    try:
+        with path.open("rb") as stream:
+            return _VTKReader(stream, path).point_header()
+    except OSError as error:
+        raise ConfigurationError(f"Could not read VTK mesh {path}: {error}") from error
 
 
 def read_vtk_points(path: Path | str) -> tuple[tuple[float, float, float], ...]:

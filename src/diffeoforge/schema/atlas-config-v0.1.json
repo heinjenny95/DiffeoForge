@@ -17,9 +17,12 @@
     "if": {"properties": {"runtime": {"required": ["numerical_profile"]}}},
     "then": {"properties": {
       "runtime": {"properties": {
-        "device": {"const": "cpu"}, "precision": {"const": "float32"},
+        "device": {"const": "cpu"},
         "kernel_backend": {"const": "torch"}, "threads": {"const": 1}
       }},
+      "project": {"properties": {"parameter_provenance": {
+        "not": {"required": ["surface_gather"]}
+      }}},
       "model": {"properties": {
         "attachment": {"properties": {"type": {"const": "current"}}}
       }},
@@ -80,7 +83,13 @@
       "runtime": {"properties": {"precision": {"const": "float64"}}},
       "project": {"properties": {"parameter_provenance": {"required": ["python_child_isolation"]}}}
     }},
-    "else": {"properties": {"runtime": {"properties": {"precision": {"const": "float32"}}}}}
+    "else": {"properties": {"runtime": {
+      "if": {"required": ["numerical_profile"], "properties": {
+        "numerical_profile": {"properties": {"version": {"const": "current-cpu-f64-v1"}}}
+      }},
+      "then": {"properties": {"precision": {"const": "float64"}}},
+      "else": {"properties": {"precision": {"const": "float32"}}}
+    }}}
   }, {
     "if": {"properties": {"project": {"required": ["parameter_provenance"], "properties": {
       "parameter_provenance": {"required": ["execution_profile"]}
@@ -1490,7 +1499,7 @@
           "additionalProperties": false,
           "required": ["version", "initial_log_likelihood"],
           "properties": {
-            "version": {"const": "current-cpu-baseline-v1"},
+            "version": {"enum": ["current-cpu-baseline-v1", "current-cpu-f64-v1"]},
             "initial_log_likelihood": {"type": "number", "maximum": 0}
           }
         },
