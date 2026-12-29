@@ -186,6 +186,50 @@ def _report(folder):
     return json.loads((folder / native.REPORT_NAME).read_text(encoding="utf-8"))
 
 
+@pytest.mark.parametrize("winerror,failures,success", [
+    (5, 5, True), (32, 6, True), (33, 99, False), (123, 1, False),
+])
+def test_observation_rename_retries_only_transient_windows_locks(
+    monkeypatch, tmp_path, winerror, failures, success,
+):
+    _, install = _adapt(monkeypatch, "morphospace_stability")
+    scope = install()
+    system = scope["_df_ms_os"]
+    delays, written, attempts = [], [], []
+    path = tmp_path / native.REPORT_NAME
+    path.write_bytes(b"old")
+
+    def write(stream):
+        written.append(stream.write(b"new"))
+
+    def replace(temporary, destination):
+        assert path.read_bytes() == b"old" and Path(temporary).read_bytes() == b"new"
+        attempts.append(temporary)
+        if len(attempts) <= failures:
+            error = PermissionError("locked")
+            error.winerror = winerror
+            raise error
+        system.replace(temporary, destination)
+
+    scope["_df_ms_os"] = SimpleNamespace(
+        fdopen=system.fdopen, fsync=system.fsync, path=system.path, unlink=system.unlink,
+        replace=replace,
+    )
+    scope["_df_ms_time"] = SimpleNamespace(sleep=delays.append)
+    if success:
+        scope["_df_ms_atomic"](path, write)
+        assert path.read_bytes() == b"new"
+    else:
+        with pytest.raises(PermissionError, match="locked"):
+            scope["_df_ms_atomic"](path, write)
+        assert path.read_bytes() == b"old"
+    assert written == [3] and len(set(attempts)) == 1
+    assert not list(tmp_path.glob(".df-morphospace-*"))
+    assert len(attempts) == 1 + len(delays)
+    assert len(delays) == (min(6, failures) if winerror in (5, 32, 33) else 0)
+    assert sum(delays) <= .63
+
+
 def _staged_optimizer(monkeypatch, folder, mode, maximum, *, checkpoint=None, history_sha256=None):
     folder.mkdir()
     gradient, install = _adapt(monkeypatch, mode)
@@ -263,7 +307,10 @@ def _production_quadratic(monkeypatch, folder, *, checkpoint=None, seed=None):
     return estimator
 
 
-def test_production_search_preserves_dual_window_decision_after_interrupt(monkeypatch, tmp_path):
+@pytest.mark.parametrize("at_decision", [False, True])
+def test_production_search_preserves_dual_window_decision_after_interrupt(
+    monkeypatch, tmp_path, at_decision,
+):
     from diffeoforge.mesh import sha256_file
     from diffeoforge.reference_morphospace_history import MorphospaceHistory, stage_history
 
@@ -294,13 +341,22 @@ def test_production_search_preserves_dual_window_decision_after_interrupt(monkey
     first.mkdir()
     (second / "resume").mkdir(parents=True)
     stopped = _production_quadratic(monkeypatch, first / "output")
-    stopped.cancel_at = 237
+    boundary = direct.current_iteration if at_decision else 237
+    if at_decision:
+        def interrupt_callback(*args):
+            if stopped.current_iteration == boundary:
+                raise KeyboardInterrupt
+
+        stopped.callback = stopped._call_user_callback = interrupt_callback
+    else:
+        stopped.cancel_at = boundary
     with pytest.raises(KeyboardInterrupt):
         stopped.update()
     checkpoint = Path(stopped.state_file)
     report = _report(first / "output")
-    assert report["terminal"]["iteration"] == 237
-    digest = stage_history(MorphospaceHistory(0, 237, report), first, second,
+    assert report["terminal"]["iteration"] == boundary
+    assert report["terminal"]["reason"] == "cancelled"
+    digest = stage_history(MorphospaceHistory(0, boundary, report), first, second,
                            report["policy"], sha256_file(checkpoint), [])
     replay = _production_quadratic(monkeypatch, second / "output",
                                    checkpoint=checkpoint.read_bytes(), seed=digest)
@@ -308,7 +364,8 @@ def test_production_search_preserves_dual_window_decision_after_interrupt(monkey
     replay.write()
     resumed = _report(second / "output")
     assert resumed["observations"][:len(report["observations"])] == report["observations"]
-    assert [r for r in resumed["observations"] if r["iteration"] != 237] == result["observations"]
+    scheduled = [r for r in resumed["observations"] if r["iteration"] % 25 == 0]
+    assert scheduled == result["observations"]
     # Pickle memoization can differ after a reload. Verify each file against
     # its own digest, then compare every saved value and optimizer block.
     for estimator, evidence in ((direct, result), (replay, resumed)):

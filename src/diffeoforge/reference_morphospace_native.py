@@ -119,15 +119,16 @@ def _df_ms_atomic(path, write):
             write(stream)
             stream.flush()
             _df_ms_os.fsync(stream.fileno())
-        # A monitor or Windows indexer can briefly hold the previous report open.
-        for attempt in range(4):
+        # A Windows monitor can hold the prior report open for longer than 70 ms.
+        # Retry only the atomic rename of the same flushed file, for at most 630 ms.
+        for delay in (0.01, 0.02, 0.04, 0.08, 0.16, 0.32, None):
             try:
                 _df_ms_os.replace(temporary, str(path))
                 break
-            except PermissionError:
-                if attempt == 3:
+            except PermissionError as error:
+                if delay is None or getattr(error, "winerror", None) not in {5, 32, 33}:
                     raise
-                _df_ms_time.sleep(0.01 * 2 ** attempt)
+                _df_ms_time.sleep(delay)
     finally:
         if _df_ms_os.path.exists(temporary):
             _df_ms_os.unlink(temporary)
