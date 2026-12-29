@@ -670,7 +670,7 @@ def _pairwise_agreement_record(
     left: np.ndarray,
     right: np.ndarray,
     *,
-    legacy: bool,
+    legacy: bool = False,
     dimensions: int,
     outlier_count: int,
 ) -> dict[str, object]:
