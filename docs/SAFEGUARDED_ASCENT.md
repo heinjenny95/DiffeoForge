@@ -42,6 +42,31 @@ analytic quadratic optimum. Use only synthetic inputs.
 
 ## Method and interpretation
 
+### Additional prespecified cancellation control
+
+The small four-subject approach to the common template exposed a limit of
+the initial two-term rule. At a deformation scale of 2⁻²², Current accepted
+a total of +8.61e-14 inside the raw surface roundoff envelope. A positive
+total has no physical interpretation in this model. Retain the original
+acceptance conditions and test an additional scale for cancellation within
+each distance. Let T be the sum of fixed target squared norms divided by
+their variances. Let D be the larger absolute attachment before and after a
+trial. Include (2 sqrt(T) + sqrt(D))² in the maximum multiplied by 64 eps.
+This follows from the triangle inequality in the weighted direct sum of
+the surface spaces. The source norm is bounded by sqrt(T) + sqrt(D).
+The absolute sizes of all three product contributions therefore sum to at
+most (2 sqrt(T) + sqrt(D))² by Cauchy–Schwarz. This is a conservative scale
+for a roundoff guard, not a forward-error theorem for a kernel library.
+
+On the central synthetic control in [the production protocol](PRODUCTION_NUMERICS.md),
+attenuate each displacement by 2⁻¹⁶ and 2⁻²² at tolerances 1e-4 and 1e-6,
+respectively. Require no accepted gain below the extended floor and no
+positive accepted objective. If the slope condition is met entirely inside
+the resolution band, require a numerical stop unless a reliable proposal
+is found. Recheck the larger crossing, ordinary recovery decisions, and
+the unattenuated trajectories. An unchanged budget may now end earlier.
+Keep the raw gradient and the first-order threshold unchanged.
+
 The protected production adapter verifies the pinned native GradientAscent
 entry point before installing its update. The objective remains the native
 attachment plus regularity with the production arithmetic and time grid.
