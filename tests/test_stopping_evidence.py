@@ -1,5 +1,6 @@
 """Cross the boundary between the pinned optimizer and the host without trusting pickle."""
 
+import csv
 import os
 import pickle
 from pathlib import Path
@@ -96,6 +97,33 @@ def test_missing_terminal_ledger_is_not_a_success(tmp_path):
         verify_terminal(run, manifest)
 
 
+@pytest.mark.parametrize("cancelled,reason", [(True, "interrupted"), (False, "backend_failure")])
+def test_hard_exit_closes_only_the_unsealed_live_table(tmp_path, cancelled, reason):
+    from diffeoforge.reference_stopping import SUMMARY
+    from diffeoforge.reference_stopping_recovery import close_unfinished_summary
+
+    path = write_run_config(tmp_path)
+    path.write_text(yaml.safe_dump(_config(path)))
+    run = prepare_run(path, run_id="aborted")
+    manifest = verify_prepared_run(run)
+    table = run / "output" / SUMMARY
+    live = ("criterion,status,storage_status,stop_reason\n"
+            "gradient_1e-6,not_reached,not_applicable,running\n")
+    table.write_text(live)
+    close_unfinished_summary(run, manifest, interrupted=cancelled)
+    assert list(csv.DictReader(table.read_text().splitlines())) == [{
+        "criterion": "gradient_1e-6", "status": "evaluation_failed",
+        "storage_status": "unconfirmed", "stop_reason": reason,
+    }]
+    before = table.read_bytes()
+    close_unfinished_summary(run, manifest, interrupted=not cancelled)
+    assert table.read_bytes() == before
+    table.write_text(live)
+    (run / "output-inventory.json").write_text("{}")
+    close_unfinished_summary(run, manifest, interrupted=cancelled)
+    assert table.read_text() == live
+
+
 def test_cli_resume_requires_explicit_rule_and_matching_threshold(tmp_path, monkeypatch):
     from diffeoforge import cli
 
@@ -190,6 +218,13 @@ def test_real_joint_atlas_restore_and_first_hit_identity(tmp_path, metric):
     assert verified_snapshot(second, 2)["initial_objective"] == original["initial_objective"]
     assert verified_snapshot(second, 0)["state"] == original["state"]
     assert verified_snapshot(second, 2)["state"]["measurement"]["morphospace"] is None
+    terminal_file = second / "output" / CHECKPOINT
+    original_terminal = terminal_file.read_bytes()
+    terminal_file.write_bytes(b"damaged later result")
+    assert verified_snapshot(second, 0)["state"] == original["state"]
+    with pytest.raises(ConfigurationError):
+        read_stopping_report(second)
+    terminal_file.write_bytes(original_terminal)
     with pytest.raises(ConfigurationError):
         verified_snapshot(second, 1)
     checkpoint = second / "output" / STATES / "iteration-0" / CHECKPOINT
