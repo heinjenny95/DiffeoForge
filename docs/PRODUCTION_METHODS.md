@@ -34,14 +34,18 @@ $$
 
 We sum changes in attachment and regularization using high-accuracy summation of the four signed terms. A step requires finite parameters, terms and derivatives and a strictly increased, nonpositive recorded objective. The gain must exceed 64 binary64 machine epsilons multiplied by the largest of one, the magnitudes of the old and new terms and totals, and the surface scale $(2\sqrt{T}+\sqrt{D})^2$. Here $T$ is the sum of target squared norms weighted by inverse variance and $D$ is the larger absolute attachment. The triangle inequality and Cauchy–Schwarz bound the magnitude of the product terms before subtraction on this scale. This conservative guard cannot bound discretization error. Pilot branches using L-BFGS retain their own update and stopping procedure.
 
-In optimizer-tolerance mode, the versioned first-order criterion is
+In gradient convergence mode, the versioned first-order criterion is
 
 $$
 \max_i \lvert g_i\rvert\max(1,\lvert x_i\rvert)
 \le \tau\max(1,\lvert F(x)-F_{\rm origin}\rvert).
 $$
 
-The reference is the objective at the start of the compatible optimization chain. The presets are $10^{-4}$ and $10^{-6}$. The criterion depends on coordinate units. It is a stationarity test with no guarantee of optimality or anatomical accuracy. Lack of resolvable progress, exhausted search, numerical failure and the accepted-iteration limit are recorded separately.
+The reference is the objective at the start of the compatible optimization chain. The joint gradient tolerance defaults to $10^{-6}$. The criterion depends on coordinate units. It is a stationarity test with no guarantee of optimality or anatomical accuracy. Lack of resolvable progress, exhausted search, numerical failure and the accepted-iteration limit are recorded separately.
+
+The alternative Deformetrica objective test requires $|F_k-F_{k-1}|<\tau |F_k-F_0|$ after an accepted update. Its two thresholds are $10^{-4}$ and $10^{-6}$. Both the starting objective and the previous accepted objective are retained across compatible continuations. This isolates the stopping predicate within the production optimization procedure. It cannot reproduce the trajectory of an older solver.
+
+Versioned joint runs track first hits passively. They retain accepted state, objective terms, next-step information and contemporaneous measurements. Analysis of a saved state uses the native writer and an isolated set of scientific outputs. The run's primary stop and the first hits are distinct records. See the [stopping and snapshot protocol](INDEPENDENT_STOPPING.md) for missing-data and interpretation rules.
 
 For morphospace stopping we evaluate the complete pairwise tangent distances every 25 accepted joint iterations. For each of the lags 200 and 400 we calculate $100\|v_k-v_{k-\ell}\|_2/\|v_{k-\ell}\|_2$ for the vector of upper-triangle distances and separately for each subject's distances to all other subjects. We require both complete lags to show a cohort change below 1% and a maximum individual change below 2% at the same scheduled check. An unavailable or zero baseline cannot establish stability. A fixed-iteration run and a morphospace run do not use the optimizer-tolerance criterion to declare success.
 

@@ -215,9 +215,10 @@ subjects to the fixed pilot template before joint optimization.
 
 | Rule | When fitting stops |
 | --- | --- |
-| Optimizer convergence | New production runs test the scaled gradient against the selected tolerance. Historical runs compare the latest objective change with total progress. The DiffeoForge preset is `1e-6` and the Deformetrica preset is `1e-4`. The iteration limit also applies. |
+| Deformetrica convergence | The latest objective gain falls strictly below the selected fraction of total progress since the joint start. Choose the 4.3 default `1e-4` or the stricter `1e-6`. This applies the original test on the current production solver. |
+| Gradient convergence | The largest scaled raw derivative meets the gradient tolerance. Its default is `1e-6`. This can happen at the starting state. Equal numbers on these two rules answer different questions. |
 | Morphospace stability | Every 25 accepted joint iterations the software checks distances between specimens. **Both complete windows of 200 and 400 iterations** must show less than 1% change for the cohort and less than 2% for every specimen. Earlier assessments are provisional. The limit applies unless explicitly disabled. |
-| Iteration limit | Fitting targets the reviewed joint iteration count even if the other criteria are met earlier. |
+| Fixed iteration limit | Fitting targets the reviewed count of accepted joint iterations even if the other criteria are met earlier. |
 
 For comparisons of distances between specimens, use
 [Morphospace stability](ATLAS_MORPHOSPACE_STOP.md). Check the changes with
@@ -226,6 +227,19 @@ reviewed Deformetrica atlas**. A time estimate to the iteration limit depends
 on the observed pace. It cannot predict convergence. To interrupt, choose
 **Cancel safely** and wait for the recorded stop. Any run can also stop for
 technical reasons.
+
+The two convergence rules also have a hard iteration limit. To see which
+other rules have already been met, expand **Stopping criteria**. A secondary
+hit saves the exact accepted state and leaves the primary decision unchanged.
+Look in the run's `output/Stopping criteria summary.csv` for the first hits
+and their measured values. An unavailable value is marked `NA`. Reaching a
+limit or a stable distance matrix does not imply gradient convergence.
+
+Keep the whole run folder. To reconstruct a saved state, follow
+[Analyse a saved joint atlas state](SNAPSHOT_ANALYSIS.md). Inspect the
+reconstructions for that state separately. The final atlas's visual decisions
+apply only to the final atlas. For older projects, read the recorded numerical
+profile and rule before comparing thresholds.
 
 ## Review the reconstructions
 

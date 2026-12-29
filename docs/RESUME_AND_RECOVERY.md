@@ -6,6 +6,19 @@ DiffeoForge treats interruption as a recorded scientific event, not as permissio
 to reuse or silently alter an existing run directory. A resumed calculation is
 always a new immutable successor run with an explicit link to its source.
 
+## Independent joint atlas policies
+
+For version 3 joint runs, see [independent stopping and recovery](INDEPENDENT_STOPPING.md).
+Keep the source run, its complete output inventory and protected inputs.
+The resume check verifies inherited first hits against that inventory.
+An interrupted checkpoint may be newer than the last live table. When a
+writer exits before publishing an updated table, the host marks an
+unconfirmed tail as a technical interruption before sealing the inventory.
+The successor rechecks the recovered state. No later checkpoint may stand
+in for an earlier missing first hit. A changed rule requires a separate
+completed-stage continuation. A saved intermediate analysis never changes
+the default resume point.
+
 ## Normal interruption
 
 Pressing `Ctrl+C` while `diffeoforge execute`, `run`, or `resume` streams the

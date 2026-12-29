@@ -99,8 +99,11 @@ for Hessians, sparse reductions or arbitrary CUDA runtimes.
 
 The [GradientAscent protocol](SAFEGUARDED_ASCENT.md) defines the strong Wolfe
 tests, tolerances, failure reasons and reuse of the accepted derivative.
-The presets retain their numerical values with a new first-order meaning
-under production GradientAscent. L-BFGS pilot paths retain their own solver,
+Version 3 joint policies select the [relative gain or gradient rule](STOPPING_NATIVE.md)
+explicitly and bind restoration to a separate observer digest. The reference
+comparisons below describe the frozen Phase 11 implementation. See
+[independent stopping](INDEPENDENT_STOPPING.md) for the later qualification.
+L-BFGS pilot paths retain their own solver,
 finite-state checks and stopping rules. The automatic morphospace stop uses
 both full windows in version 2. Historical reports preserve their original
 decision semantics.

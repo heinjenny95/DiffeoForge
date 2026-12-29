@@ -29,6 +29,7 @@ You can inspect the meshes and alignment before setting up the backend.
 | Your goal | Where to go |
 | --- | --- |
 | Learn the desktop workflow | [User guide](docs/USER_GUIDE.md) |
+| Compare stopping times on one atlas trajectory | [Joint stopping rules](docs/INDEPENDENT_STOPPING.md) · [Analyse a saved state](docs/SNAPSHOT_ANALYSIS.md) |
 | Set up the desktop from a checkout | [Run from source](#run-from-source) |
 | Run a first command-line example | [First-run workflow](docs/FIRST_RUN.md) |
 | Understand template, landmarks and alignment | [Input guidance](docs/USER_GUIDE.md#prepare-and-align) |

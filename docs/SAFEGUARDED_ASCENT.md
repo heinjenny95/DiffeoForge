@@ -145,8 +145,13 @@ by the accumulated objective gain. Coordinate units and model scaling still
 matter. A first-order stop cannot distinguish a saddle from a maximum or
 certify any particular registration accuracy. The unchanged historical
 token `native_tolerance` identifies an optimizer tolerance stop in the atlas
-report. The production profile and an explicit log message identify its
-new interpretation. See [the two presets](ATLAS_MORPHOSPACE_STOP.md).
+report. In a version 3 joint policy, read the explicit terminal criterion
+to distinguish the gradient and relative-gain tests. See
+[independent stopping rules](INDEPENDENT_STOPPING.md). The acceptance
+protocol above describes the original Phase 11 solver qualification.
+
+An exactly zero raw derivative in a version 3 joint run without a satisfied
+primary rule produces `exact_stationarity`. No iteration is synthesized.
 
 A zero directional slope without an enabled tolerance stop, or no
 resolvable change in the finite trials, produces `numerical_stagnation`.

@@ -4,8 +4,8 @@ On the Deformetrica atlas review page, select an initialization and a stopping
 rule. A completed pilot can seed either route. **Direct start** skips the
 remaining single-specimen fits. **Start from individual fits** runs those fits
 on the fixed pilot basis before joint optimization. Both routes preserve the
-approved pilot fields. Existing project configurations without a stopping
-policy retain their native behavior.
+approved pilot fields. Individual initialization, calibration, pilot fits
+and independent validation arms use their own optimization settings.
 
 **For morphospace studies, we recommend Morphospace stability.**
 This rule tests the quantity used to compare specimens. The cohort distance
@@ -14,10 +14,13 @@ less than 2% over **both 200 and 400 accepted joint iterations**.
 Inspect the reconstructed surfaces
 separately to assess anatomical fit.
 
-**Optimizer convergence** offers two presets for the joint atlas. The
-DiffeoForge preset (1e-6) is 100 times stricter than the Deformetrica
-preset (1e-4). The numbers are unchanged. Their interpretation depends
-on the stored numerical profile.
+**Deformetrica convergence** compares the latest objective gain to total
+progress. Choose the 4.3 default (1e-4) or the stricter threshold (1e-6).
+This reproduces the original test on an updated solver. Historical trajectories
+can differ in arithmetic, gradients, integration and search decisions.
+
+**Gradient convergence** tests a first-order residual. The default is 1e-6.
+The numerical tolerances on these two rules are not interchangeable.
 
 Production GradientAscent uses [safeguarded ascent v1](SAFEGUARDED_ASCENT.md).
 With free coordinates `x`, raw derivative `g` and objective `F`, it requires
@@ -27,15 +30,21 @@ state. The objective origin persists through compatible continuations.
 Insufficient numerical resolution and an exhausted line search have their
 own terminal reasons. Neither establishes convergence.
 
-Historical GradientAscent runs retain the Deformetrica 4.3 test
-`abs(F[k] - F[k-1]) < tolerance * abs(F[k] - F[0])`. Applying the same
-numerical preset under a different profile changes the stopping rule.
+Historical native GradientAscent used the Deformetrica 4.3 test
+`abs(F[k] - F[k-1]) < tolerance * abs(F[k] - F[0])`. A Phase 11 production
+run labelled `optimizer_convergence` used the scaled gradient. Check the
+recorded numerical profile when reopening these runs.
 
 Neither tolerance measures the error at a particular anatomical feature or
 the stability of the distances between specimens. Review shows the actual
-tolerance saved for the run. A distinct custom project tolerance is also
-available. Selecting a joint preset preserves the configured tolerance for
-individual initialization fits. Previously prepared runs keep their settings.
+tolerance saved for the run. The gradient tolerance can be customized.
+Selecting a joint rule preserves the configured tolerance for individual
+initialization fits. Previously prepared runs keep their settings.
+
+**Fixed iteration limit** only ends regularly at the selected accepted count.
+Mathematical stationarity or a technical stop can end any run earlier.
+Expand **Stopping criteria** to inspect the first hits. See the
+[comparison workflow and data dictionary](INDEPENDENT_STOPPING.md).
 
 ## Continue a saved atlas in stages
 
@@ -56,8 +65,9 @@ the optimizer cannot find another acceptable step.
 
 | Next question | Stopping rule to choose |
 | --- | --- |
-| Would a stricter numerical fit change my result? | **Optimizer convergence**. Choose a tolerance such as 1e-6 and a total iteration limit above the saved iteration. Either can end this stage. |
-| What does the atlas look like at a particular iteration? | **Run to iteration number**. Enter the total iteration you want to reach. A small objective update or stable distance matrix does not end this stage early. |
+| Would a stricter relative gain change the result? | **Deformetrica convergence** at 1e-6. Choose a total iteration limit above the saved iteration. |
+| How small is the scaled derivative? | **Gradient convergence** with its own tolerance and a total iteration limit. |
+| What does the atlas look like at a particular iteration? | **Fixed iteration limit**. Enter the total iteration you want to reach. A small objective update or stable distance matrix does not end this stage early. |
 | Are distances between specimens stable? | **Morphospace stability**. Choose a total iteration limit or select **No joint iteration limit**. |
 
 For example, a researcher can export the atlas that stopped at 1e-4, then
@@ -73,8 +83,11 @@ compact joint atlas checkpoints can store the gradient at the accepted
 iteration, the step size for each optimized parameter block, the accepted
 objective terms and the original objective reference. A compatible successor
 uses them for its first update. This applies when switching stopping rules
-as well as when extending an iteration limit. At a terminal step, preparing
-the checkpoint can require one additional gradient evaluation.
+as well as when extending an iteration limit. The current production
+solver reuses the derivative from the accepted trial. A new stage first
+checks the actual saved state. A criterion that was met earlier and then
+lost remains in the first-hit table, with a new decision based on current
+measurements.
 
 After an interruption, check the last saved iteration in the resume
 review. A forced shutdown can require replaying steps since the last

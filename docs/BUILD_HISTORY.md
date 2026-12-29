@@ -1,5 +1,16 @@
 # Private-alpha build numbering
 
+## v300 working tree • independent stopping and saved atlas states
+
+Unreleased. New joint production atlases separate Deformetrica relative
+gain, scaled gradient, two-window distance stability and fixed accepted
+iteration counts. A passive observer retains the original joint state,
+first hits and terminal state. The summary distinguishes measured hits,
+incomplete histories and technical stops. The CLI can [reconstruct saved
+states](SNAPSHOT_ANALYSIS.md) with separate inspection requirements.
+Existing projects keep their recorded definitions. Retain the complete
+run folder when moving a project. See [migration and comparison guidance](INDEPENDENT_STOPPING.md).
+
 ## v149 — guided template and adaptive pilot decisions
 
 v149 (`0.0.0.dev149`) recommends a starting template and a nonredundant pilot
