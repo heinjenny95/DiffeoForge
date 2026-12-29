@@ -135,7 +135,9 @@ def test_default_reference_execution_command_has_source_and_frozen_forms(
     )
 
 
-@pytest.mark.parametrize("launch", ["bounded", "open_ended", "tolerance_resume"])
+@pytest.mark.parametrize("launch", [
+    "bounded", "open_ended", "implicit_joint", "capped_joint", "tolerance_resume",
+])
 def test_reference_execution_controller_accepts_verified_completed_result(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -147,7 +149,23 @@ def test_reference_execution_controller_accepts_verified_completed_result(
     config = load_config(request.config_path)
     maximum = int(config["optimization"]["max_iterations"])
     iteration = 1
-    if launch == "open_ended":
+    if launch in ("implicit_joint", "capped_joint"):
+        from diffeoforge.reference_atlas_stop import independent_policy
+        from diffeoforge.reference_production import PROFILE
+
+        config["runtime"].update(production_profile=PROFILE, precision="float64")
+        for key in ("directory", "template"):
+            config["input"][key] = str(ROOT / "examples" / config["input"][key])
+        if launch == "capped_joint":
+            config["project"]["atlas_stop"] = independent_policy(
+                MORPHOSPACE_STABILITY, unlimited_iterations=False,
+            )
+        else:
+            iteration = maximum + 1
+            maximum = None
+        request.config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
+        request = replace(request, expected_config_sha256=sha256_file(request.config_path))
+    elif launch == "open_ended":
         config["project"]["atlas_stop"] = stop_policy(
             MORPHOSPACE_STABILITY, unlimited_iterations=True
         )
@@ -225,6 +243,7 @@ def test_reference_execution_controller_accepts_verified_completed_result(
     assert result.completed is True
     assert result.interrupted is False
     assert result.events == tuple(observed)
+    assert sha256_file(request.config_path) == request.expected_config_sha256
     assert controller.state == "completed"
     assert controller.request_cancel() is False
 

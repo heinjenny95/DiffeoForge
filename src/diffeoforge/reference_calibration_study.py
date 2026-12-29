@@ -3937,11 +3937,21 @@ def _final_configuration(
         calibration["full_cohort_initialization"]["individual_max_iterations"] = budget[
             "suggested_max_iterations"
         ]
-    validate_schema(config)
+    from diffeoforge.reference_production import default_stop
+
     final_path = root / "selected" / "atlas-calibrated.yaml"
     final_path.parent.mkdir(parents=True, exist_ok=True)
-    if final_path.exists():
-        existing = yaml.safe_load(final_path.read_text(encoding="utf-8"))
+    # Preserve the byte contract of a finish retry from before joint policies
+    # were recorded in the handoff itself. Never rewrite a saved handoff.
+    retry = final_path.exists()
+    existing = yaml.safe_load(final_path.read_text(encoding="utf-8")) if retry else None
+    recorded = isinstance(existing, dict) and isinstance(existing.get("project"), dict)
+    if "full_cohort_initialization" in calibration and (
+        not retry or recorded and "atlas_stop" in existing["project"]
+    ):
+        default_stop(config, len(calibration["full_cohort_initialization"]["subject_labels"]))
+    validate_schema(config)
+    if retry:
         from diffeoforge.reference_atlas_handoff import INITIAL_SCREEN_VERSION, initialization
 
         def matches_saved_contract(candidate):

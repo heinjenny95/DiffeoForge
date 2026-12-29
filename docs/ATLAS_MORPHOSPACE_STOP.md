@@ -7,7 +7,10 @@ on the fixed pilot basis before joint optimization. Both routes preserve the
 approved pilot fields. Individual initialization, calibration, pilot fits
 and independent validation arms use their own optimization settings.
 
-**For morphospace studies, we recommend Morphospace stability.**
+**Morphospace stability (Recommended)** is the default for new eligible
+joint atlases with **No joint iteration limit** selected. The recommendation is
+based on [synthetic distance comparisons](INDEPENDENT_STOPPING.md).
+Biological validation is pending.
 This rule tests the quantity used to compare specimens. The cohort distance
 matrix must change by less than 1% and each specimen's distance profile by
 less than 2% over **both 200 and 400 accepted joint iterations**.
@@ -19,7 +22,8 @@ progress. Choose the 4.3 default (1e-4) or the stricter threshold (1e-6).
 This reproduces the original test on an updated solver. Historical trajectories
 can differ in arithmetic, gradients, integration and search decisions.
 
-**Gradient convergence** tests a first-order residual. The default is 1e-6.
+**Gradient convergence** tests a first-order residual. Its standard
+threshold is 1e-6, also monitored when stability is primary.
 The numerical tolerances on these two rules are not interchangeable.
 
 Production GradientAscent uses [safeguarded ascent v1](SAFEGUARDED_ASCENT.md).
@@ -127,8 +131,9 @@ steps, rejected trials and gradient evaluations do not advance these windows.
 The optimizer tolerance does not end this mode.
 
 **Morphospace stability · no iteration limit** uses the same
-stability checks with an open-ended joint optimizer loop. The setup must
-explicitly select this policy. Individual initialization keeps its declared
+stability checks with an open-ended joint optimizer loop. This is the
+initial selection. Clear the checkbox to impose a joint limit. A saved
+bounded selection remains bounded. Individual initialization keeps its declared
 budget. Cancellation, numerical and line-search failures, and explicitly
 enabled anatomical review pauses retain their behavior. Live progress shows
 accepted iteration measurements and observed runtime. Completion time is

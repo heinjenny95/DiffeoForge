@@ -133,23 +133,25 @@ def test_failed_worker_reports_specific_guard_reason(tmp_path, monkeypatch):
     assert "different gradient" in events[-1].payload["message"]
 
 
-@pytest.mark.parametrize(("mode", "unlimited_iterations"), [
-    (None, False),
-    ("optimizer_convergence", False),
-    ("morphospace_stability", False),
-    ("morphospace_stability", True),
-    ("deformetrica_convergence", False),
-    ("gradient_convergence", False),
-    ("iteration_target", False),
+@pytest.mark.parametrize(("mode", "unlimited_iterations", "joint"), [
+    (None, False, False),
+    ("optimizer_convergence", False, False),
+    ("morphospace_stability", False, False),
+    ("morphospace_stability", True, False),
+    ("morphospace_stability", False, True),
+    ("morphospace_stability", True, True),
+    ("deformetrica_convergence", False, True),
+    ("gradient_convergence", False, True),
+    ("iteration_target", False, True),
 ])
 def test_reference_execution_worker_runs_full_lifecycle_and_emits_eta_progress(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     mode: str | None,
     unlimited_iterations: bool,
+    joint: bool,
 ) -> None:
     request = _request(tmp_path)
-    joint = mode in ("deformetrica_convergence", "gradient_convergence", "iteration_target")
     if mode is not None:
         from diffeoforge.reference_atlas_stop import independent_policy, stop_policy
 
@@ -254,6 +256,7 @@ def test_reference_execution_worker_runs_full_lifecycle_and_emits_eta_progress(
                 "deformetrica_convergence": "deformetrica_1e-4",
                 "gradient_convergence": "gradient_1e-6",
                 "iteration_target": "iteration_target_100",
+                "morphospace_stability": "morphospace_stability",
             }[mode]
             row = {
                 "iteration": final_iteration, "primary": mode, "primary_id": primary_id,
@@ -341,6 +344,7 @@ def test_reference_execution_worker_runs_full_lifecycle_and_emits_eta_progress(
         live = next(event.payload for event in events if event.kind == "stopping_progress")
         assert live["iteration"] == final_iteration
         assert live["hits"] == {"deformetrica_1e-4": 2}
+        assert "gradient_1e-6" in live["tracking"]
         assert live["relative_change"] is None and live["gradient_measure"] == 2e-5
         assert live["tolerance"] == config["project"]["atlas_stop"].get("tolerance")
     assert events[-1].payload["outcome"] == "completed"

@@ -45,7 +45,8 @@ def _config(path):
 def test_new_joint_default_and_fixed_phase11_arithmetic(tmp_path):
     cfg = _config(write_run_config(tmp_path))
     default_stop(cfg, 2)
-    assert cfg["project"]["atlas_stop"] == independent_policy(GRADIENT_CONVERGENCE)
+    assert cfg["project"]["atlas_stop"] == independent_policy(MORPHOSPACE_STABILITY)
+    assert cfg["project"]["atlas_stop"]["unlimited_iterations"] is True
     assert cfg["optimization"]["convergence_tolerance"] == 1e-4
     for device, expected in {
         "cpu": "222c2ddc16ade1eba2bc8f1e5f6ed2b78f2b26e89cb2265c204a32295c17e3ec",
@@ -78,7 +79,7 @@ def test_preserve_old_policies_and_exclude_nonjoint_stages(tmp_path):
 @pytest.mark.parametrize("source", INDEPENDENT_MODES)
 @pytest.mark.parametrize("target", INDEPENDENT_MODES)
 def test_distinct_continuation_preserves_policy_even_with_same_scalar(source, target):
-    policy = independent_policy(target)
+    policy = independent_policy(target, unlimited_iterations=False)
     plan = QualityContinuation(target, 1600, 100, "iteration_limit", source, 1600,
                                1e-6, "a" * 64, "b" * 64, policy)
     assert plan.resume_options() == {"iteration_limit": 1700, "joint_policy": policy}
@@ -142,6 +143,19 @@ def test_cli_resume_requires_explicit_rule_and_matching_threshold(tmp_path, monk
         assert calls[-1]["joint_policy"] == independent_policy(rule, tolerance=1e-6)
         assert calls[-1]["iteration_limit"] == 300
     assert len(calls) == 2
+    change = ["resume", str(tmp_path), "--joint-stop", MORPHOSPACE_STABILITY]
+    for budget in ([], ["--unlimited"], ["--iteration-limit", "300"]):
+        assert cli.main(change + budget) == 2
+        capped = "--iteration-limit" in budget
+        assert calls[-1]["joint_policy"] == independent_policy(
+            MORPHOSPACE_STABILITY, unlimited_iterations=not capped
+        )
+        assert calls[-1]["iteration_limit"] == (300 if capped else None)
+    for mode in (GRADIENT_CONVERGENCE, DEFORMETRICA_CONVERGENCE, ITERATION_TARGET):
+        assert cli.main(["resume", str(tmp_path), "--joint-stop", mode]) == 2
+    assert len(calls) == 5
+    assert cli.main(["resume", str(tmp_path)]) == 2
+    assert "joint_policy" not in calls[-1]
 
 
 def _checkpoint():
@@ -190,7 +204,43 @@ def test_verified_blocks_preserve_precision_and_reject_invalid_evidence(tmp_path
 
 
 @pytest.mark.parametrize("metric", ["current", "varifold"])
-def test_real_joint_atlas_restore_and_first_hit_identity(tmp_path, metric):
+def test_optional_limit_preserves_secondary_rules_on_extension(tmp_path, metric):
+    path = _native_cohort(tmp_path, metric)
+    config = load_config(path)
+    config["optimization"]["max_iterations"] = 2
+    config["project"]["atlas_stop"] = independent_policy(
+        MORPHOSPACE_STABILITY, unlimited_iterations=False
+    )
+    path.write_text(yaml.safe_dump(config))
+    run = prepare_run(path, run_id="bounded")
+    assert execute_run(run) == 0
+    original = read_stopping_report(run)
+    assert original["policy"] == config["project"]["atlas_stop"]
+    assert original["terminal"]["reason"] == "iteration_limit"
+    assert original["terminal"]["iteration"] == 2
+    assert original["primary"] not in original["hits"]
+    with (run / "output" / "Stopping criteria summary.csv").open() as stream:
+        rows = {r["criterion"]: r for r in csv.DictReader(stream)}
+    assert set(rows) == {
+        "deformetrica_1e-4", "deformetrica_1e-6", "gradient_1e-6", MORPHOSPACE_STABILITY,
+    }
+    assert rows[MORPHOSPACE_STABILITY]["status"] == "not_evaluable"
+    assert all(r["stop_reason"] == "iteration_limit" for r in rows.values())
+    extension = prepare_resume_run(run, run_id="extension", additional_iterations=300)
+    inherited = verify_prepared_run(extension)["effective_config"]
+    assert inherited["project"]["atlas_stop"] == original["policy"]
+    assert inherited["optimization"]["max_iterations"] == 302
+    changed = prepare_resume_run(run, run_id="different", iteration_limit=4,
+                                 joint_policy=independent_policy(GRADIENT_CONVERGENCE))
+    assert execute_run(changed) == 0
+    later = read_stopping_report(changed)
+    assert later["primary"] == "gradient_1e-6"
+    assert later["latest"]["initial_objective"] == original["latest"]["initial_objective"]
+    assert later["states"]["0"] == original["states"]["0"]
+    assert read_stopping_report(run) == original
+
+
+def _native_cohort(tmp_path, metric):
     python = os.environ.get("DIFFEOFORGE_NUMERICAL_REFERENCE_PYTHON")
     if not python:
         pytest.skip("Set DIFFEOFORGE_NUMERICAL_REFERENCE_PYTHON for the pinned CPU backend")
@@ -202,6 +252,14 @@ def test_real_joint_atlas_restore_and_first_hit_identity(tmp_path, metric):
     cfg["model"]["attachment"].update(type=metric, kernel_width=.5)
     cfg["model"]["deformation"].update(kernel_width=.8, initial_control_point_spacing=.8,
                                          use_rk2=True)
+    path.write_text(yaml.safe_dump(cfg))
+    return path
+
+
+@pytest.mark.parametrize("metric", ["current", "varifold"])
+def test_real_joint_atlas_restore_and_first_hit_identity(tmp_path, metric):
+    path = _native_cohort(tmp_path, metric)
+    cfg = load_config(path)
     cfg["project"]["atlas_stop"] = independent_policy(GRADIENT_CONVERGENCE, tolerance=1e6)
     path.write_text(yaml.safe_dump(cfg))
     first = prepare_run(path, run_id="origin")
@@ -233,6 +291,8 @@ def test_real_joint_atlas_restore_and_first_hit_identity(tmp_path, metric):
         verified_snapshot(second, 0)
     with pytest.raises(ConfigurationError):
         prepare_resume_run(second, run_id="bad", iteration_limit=5,
-                           joint_policy=independent_policy(MORPHOSPACE_STABILITY))
+                           joint_policy=independent_policy(
+                               MORPHOSPACE_STABILITY, unlimited_iterations=False
+                           ))
     assert not (second.parent / "bad").exists()
     assert verified_snapshot(first, 0)["state"] == original["state"]

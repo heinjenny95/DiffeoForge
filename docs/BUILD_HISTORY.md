@@ -2,7 +2,14 @@
 
 ## v300 working tree • independent stopping and saved atlas states
 
-Unreleased. New joint production atlases separate Deformetrica relative
+Unreleased. New eligible joint atlases default to **Morphospace stability**
+with **No joint iteration limit** selected. Users can impose a cap.
+Existing bounded choices and limits for other rules remain intact.
+The standard gradient threshold remains 1e-6 and is tracked in
+parallel. A budget stop never certifies stability. This recommendation for
+distance studies awaits biological validation.
+
+New joint production atlases separate Deformetrica relative
 gain, scaled gradient, two-window distance stability and fixed accepted
 iteration counts. A passive observer retains the original joint state,
 first hits and terminal state. The summary distinguishes measured hits,

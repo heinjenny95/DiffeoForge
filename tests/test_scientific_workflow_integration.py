@@ -120,7 +120,8 @@ def legacy_export_pilot(calibrated_pilot):
 def test_mesh_only_export_cannot_certify_a_monitored_run(calibrated_pilot, tmp_path):
     run = _completed_reference_run(tmp_path, config_path=calibrated_pilot[0])
     manifest = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["effective_config"]["project"]["atlas_stop"]["monitor"] is True
+    policy = manifest["effective_config"]["project"]["atlas_stop"]
+    assert policy["monitor"] is True and policy["mode"] == "morphospace_stability"
     with pytest.raises(ModernResultReviewError, match="joint stopping measurements"):
         results.review_reference_result(run, qc_only=True)
 

@@ -14,6 +14,12 @@ RULE_LABELS = {
     ITERATION_TARGET: "Fixed iteration limit",
 }
 
+STABILITY_CHECK = (
+    "Every 25 accepted joint iterations, compare pairwise shape distances over the "
+    "200- and 400-iteration windows. Both must show less than 1% change for the cohort "
+    "and less than 2% for every specimen."
+)
+
 RULE_DETAILS = {
     DEFORMETRICA_CONVERGENCE: (
         "The original Deformetrica 4.3 test compares the latest objective change with the "
@@ -22,12 +28,11 @@ RULE_DETAILS = {
     ),
     GRADIENT_CONVERGENCE: (
         "The scaled gradient must reach or fall below the gradient tolerance. "
-        "The default is 10⁻⁶."
+        "The standard gradient tolerance is 10⁻⁶."
     ),
     MORPHOSPACE_STABILITY: (
-        "Every 25 accepted joint iterations, both the 200- and 400-iteration windows "
-        "must show less than 1% change for the cohort and less than 2% for every specimen. "
-        "Earlier assessments are provisional."
+        STABILITY_CHECK + " Stability alone cannot establish numerical optimality, "
+        "anatomical accuracy or biological validity."
     ),
     ITERATION_TARGET: (
         "The joint fit runs to the requested accepted iteration even if other criteria "
@@ -50,6 +55,8 @@ TERMINAL_REASONS = {
 
 
 def reason_label(reason, mode):
+    if reason == "iteration_limit" and mode == MORPHOSPACE_STABILITY:
+        return "Iteration limit reached · stability criterion unmet"
     if reason == "native_tolerance" and mode in (DEFORMETRICA_CONVERGENCE, GRADIENT_CONVERGENCE):
         return RULE_LABELS[mode] + " criterion met"
     return TERMINAL_REASONS[reason]

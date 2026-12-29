@@ -10,6 +10,7 @@ from diffeoforge.reference_atlas_stop import (
     GRADIENT_CONVERGENCE,
     ITERATION_TARGET,
     MORPHOSPACE_STABILITY,
+    MORPHOSPACE_STABILITY_UNLIMITED,
     OPTIMIZER_CONVERGENCE,
     atlas_stop_choice,
     choose_atlas_stop,
@@ -28,6 +29,60 @@ def _production(tmp_path):
     config["optimization"]["convergence_tolerance"] = 3e-5
     source.write_text(yaml.safe_dump(config), encoding="utf-8")
     return source
+
+
+def test_implicit_cli_plan_and_api_leave_general_budget_and_input_untouched(tmp_path):
+    from diffeoforge.cli import main
+    from diffeoforge.reference_atlas_stop import atlas_iteration_limit
+    from diffeoforge.reference_preparation_plan import plan_reference_preparation
+    from diffeoforge.runs import verify_prepared_run
+
+    path = _production(tmp_path)
+    original = path.read_bytes()
+    config = load_config(path)
+    plan = plan_reference_preparation(path, run_id="implicit")
+    assert "atlas_stop" not in config["project"]
+    assert main(["prepare", str(path), "--run-id", "implicit"]) == 0
+    effective = verify_prepared_run(plan["run"]["destination"])["effective_config"]
+    assert plan["effective_config"] == effective
+    assert effective["project"]["atlas_stop"] == {
+        "version": 3, "monitor": True, "mode": "morphospace_stability",
+        "check_interval": 25, "window_iterations": 200, "long_window_iterations": 400,
+        "cohort_threshold_percent": 1.0, "specimen_threshold_percent": 2.0,
+        "unlimited_iterations": True,
+    }
+    assert atlas_iteration_limit(effective) is None
+    assert effective["optimization"] == config["optimization"]
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("policy", [
+    independent_policy(MORPHOSPACE_STABILITY, unlimited_iterations=True),
+    independent_policy(MORPHOSPACE_STABILITY, unlimited_iterations=False),
+    independent_policy(DEFORMETRICA_CONVERGENCE, tolerance=1e-4),
+    independent_policy(DEFORMETRICA_CONVERGENCE, tolerance=1e-6),
+    independent_policy(GRADIENT_CONVERGENCE),
+    independent_policy(GRADIENT_CONVERGENCE, tolerance=8e-7),
+    independent_policy(ITERATION_TARGET, monitor=False),
+    stop_policy(OPTIMIZER_CONVERGENCE),
+])
+def test_preparation_preserves_recorded_policy_and_source(tmp_path, policy):
+    from diffeoforge.runs import prepare_run, verify_prepared_run
+
+    source = _production(tmp_path)
+    config = load_config(source)
+    config["project"]["atlas_stop"] = policy
+    source.write_text(yaml.safe_dump(config), encoding="utf-8")
+    saved = source.read_bytes()
+    run = prepare_run(source, run_id="preserved")
+    assert verify_prepared_run(run)["effective_config"]["project"]["atlas_stop"] == policy
+    assert source.read_bytes() == saved
+    if independent(policy):
+        assert choose_atlas_stop(source, policy["mode"]) == source
+        assert choose_atlas_stop(
+            source, policy["mode"], tolerance=policy.get("tolerance"),
+            unlimited_iterations=policy.get("unlimited_iterations", False),
+        ) == source
 
 
 def test_linked_tolerances_preserve_optimizer_and_separate_equal_numbers(tmp_path):
@@ -52,7 +107,8 @@ def test_linked_tolerances_preserve_optimizer_and_separate_equal_numbers(tmp_pat
         config = load_config(current)
         policy = config["project"]["atlas_stop"]
         assert policy["version"] == 3 and policy["monitor"] is True
-        assert atlas_stop_choice(config) == mode and policy.get("tolerance") == value
+        expected = MORPHOSPACE_STABILITY_UNLIMITED if mode == MORPHOSPACE_STABILITY else mode
+        assert atlas_stop_choice(config) == expected and policy.get("tolerance") == value
         assert config["optimization"] == load_config(source)["optimization"]
         validate_atlas_stop(config, subject_count=2)
     assert source.read_bytes() == original

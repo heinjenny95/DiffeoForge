@@ -8742,11 +8742,8 @@ class DiffeoForgeWindow(QMainWindow):
                 f"{reason} · accepted iteration {start}\n"
                 f"{budget}\nNew run: {self._wrappable_path(request.destination)}"
             )
-            self.run_boundary_label.setText(
-                resume_detail + " " + (RULE_DETAILS[joint["mode"]] if joint else
-                "Both the 200- and 400-iteration windows must show less than "
-                "1% change for the cohort and less than 2% for every specimen.")
-            )
+            rule = joint["mode"] if joint else MORPHOSPACE_STABILITY
+            self.run_boundary_label.setText(resume_detail + " " + RULE_DETAILS[rule])
             self.run_progress_bar.setFormat("Continuation not started")
         if request.final_export_only:
             self.run_mode_label.setText("Recover the saved state's final export")
@@ -10640,6 +10637,8 @@ class DiffeoForgeWindow(QMainWindow):
         self._sync_navigation_state()
 
     def _sync_pilot_atlas_start_controls(self) -> None:
+        from diffeoforge.desktop.atlas_stop_text import RULE_DETAILS
+
         visible = bool(
             isinstance(self._review, ProjectReviewResult)
             and self._review.engine is DesktopEngine.DEFORMETRICA_REFERENCE
@@ -10659,8 +10658,6 @@ class DiffeoForgeWindow(QMainWindow):
         self.atlas_stop_fields.sync()
         stop_choice = self.atlas_stop_combo.currentData()
         if stop_choice in (DEFORMETRICA_CONVERGENCE, GRADIENT_CONVERGENCE, ITERATION_TARGET):
-            from diffeoforge.desktop.atlas_stop_text import RULE_DETAILS
-
             stop_detail = RULE_DETAILS[stop_choice]
         elif stop_choice in (*NATIVE_PRESETS, OPTIMIZER_CONVERGENCE):
             stop_detail = (
@@ -10671,17 +10668,10 @@ class DiffeoForgeWindow(QMainWindow):
                 "the cohort (<1% change) and every specimen (<2%)."
             )
         else:
-            stop_detail = (
-                "Recommended for morphospace studies. Check the distances between specimens "
-                "every 25 accepted joint iterations. Both the 200- and 400-iteration windows "
-                "must show less than 1% change for the cohort and less than 2% for every "
-                "specimen. Earlier assessments are provisional. Individual fits are excluded. "
-            )
-            stop_detail += (
-                "Joint fitting has no iteration limit. Cancel or a technical stop can end "
-                "the run. Optional anatomical review pauses still apply when enabled."
+            stop_detail = RULE_DETAILS[MORPHOSPACE_STABILITY] + (
+                " Joint fitting has no iteration limit. Clear the checkbox to apply a safety cap."
                 if stop_choice == MORPHOSPACE_STABILITY_UNLIMITED else
-                "The configured iteration budget applies."
+                " The joint iteration limit remains a safety cap."
             )
         self.atlas_stop_detail.setText(stop_detail)
         direct = self.pilot_atlas_start_combo.currentData()

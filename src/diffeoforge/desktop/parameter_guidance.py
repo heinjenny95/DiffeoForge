@@ -243,9 +243,9 @@ DEFORMETRICA_PARAMETER_GUIDANCE: dict[str, ParameterGuidance] = {
     ),
     "maximum_iterations": ParameterGuidance(
         summary=(
-            "The iteration budget for gradient ascent. The fixed joint rule runs to this "
-            "limit unless stationarity, cancellation or a technical stop intervenes. "
-            "Morphospace stability also offers an explicit uncapped option."
+            "The iteration budget for gradient ascent. New joint atlases check morphospace "
+            "stability without a limit by default. Clear “No joint iteration limit” in Review "
+            "to use this cap. Other stopping rules always use the limit."
         ),
         sections=(
             (
@@ -294,7 +294,8 @@ DEFORMETRICA_PARAMETER_GUIDANCE: dict[str, ParameterGuidance] = {
         summary=(
             "Sets the base optimizer threshold. Production GradientAscent tests the scaled "
             "gradient. Historical Deformetrica fits test relative objective change. "
-            "Choose the joint atlas rule and its own tolerance separately in Review."
+            "Choose the joint atlas rule separately in Review. Morphospace stability "
+            "uses fixed thresholds."
         ),
         sections=(
             (

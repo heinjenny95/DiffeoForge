@@ -13,8 +13,12 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from diffeoforge.desktop.atlas_review_controls import add_deformetrica_tolerances, add_joint_rules
-from diffeoforge.desktop.atlas_stop_text import RULE_DETAILS, reason_label
+from diffeoforge.desktop.atlas_review_controls import (
+    DEFAULT_STABILITY_UNLIMITED,
+    add_deformetrica_tolerances,
+    add_joint_rules,
+)
+from diffeoforge.desktop.atlas_stop_text import RULE_DETAILS, STABILITY_CHECK, reason_label
 from diffeoforge.reference_atlas_stop import (
     DEFAULT_GRADIENT_TOLERANCE,
     DEFORMETRICA_CONVERGENCE,
@@ -55,7 +59,7 @@ class AtlasContinuationDialog(QDialog):
         else:
             self.rule.addItem("Optimizer convergence", OPTIMIZER_CONVERGENCE)
             self.rule.addItem("Run to iteration number", ITERATION_TARGET)
-            self.rule.addItem("Morphospace stability (recommended)", MORPHOSPACE_STABILITY)
+            self.rule.addItem("Morphospace stability (Recommended)", MORPHOSPACE_STABILITY)
         self.rule.setCurrentIndex(self.rule.findData(previous_mode))
         form.addRow("Stopping rule", self.rule)
         self.tolerance = QComboBox()
@@ -88,7 +92,8 @@ class AtlasContinuationDialog(QDialog):
         form.addRow(self.limit_label, self.limit)
         self.unlimited = QCheckBox("No joint iteration limit")
         self.unlimited.setChecked(
-            source.source_mode == MORPHOSPACE_STABILITY and previous_limit is None
+            previous_limit is None if source.source_mode == MORPHOSPACE_STABILITY
+            else DEFAULT_STABILITY_UNLIMITED
         )
         form.addRow(self.unlimited)
         layout.addLayout(form)
@@ -127,6 +132,7 @@ class AtlasContinuationDialog(QDialog):
                 "iteration_limit": limit,
                 "joint_policy": independent_policy(
                     mode, tolerance=tolerance, unlimited_iterations=unlimited,
+                    monitor=self.source_policy.get("monitor", True),
                 ),
             }
         if unlimited:
@@ -171,7 +177,7 @@ class AtlasContinuationDialog(QDialog):
         budget = (f"Up to {int(self.limit.text()) - self.source.checkpoint_iteration} more "
                   "joint iterations. " if capped else "")
         if self.source_policy is not None:
-            detail = RULE_DETAILS[mode]
+            detail = STABILITY_CHECK if quality else RULE_DETAILS[mode]
             if not independent(self.source_policy):
                 detail += " First hits before monitoring began are unknown."
         elif native:
@@ -180,11 +186,7 @@ class AtlasContinuationDialog(QDialog):
                 "as soon as the selected tolerance is met, even with a higher iteration limit."
             )
         elif quality:
-            detail = (
-                "Earlier verified measurements count towards the comparison windows. "
-                "Both the 200- and 400-iteration windows must show less than 1% change "
-                "for the cohort and less than 2% for every specimen."
-            )
+            detail = STABILITY_CHECK + " Earlier verified measurements count towards both windows."
             if capped and options["quality_iterations"] < 400:
                 detail += (
                     " Without saved measurements this budget ends before the first full comparison"

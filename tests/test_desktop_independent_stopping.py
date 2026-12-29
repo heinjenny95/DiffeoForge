@@ -50,7 +50,7 @@ def test_joint_review_preserves_values_when_switching_rule_and_hides_irrelevant_
     fields.sync()
     assert [fields.kind.itemText(i) for i in range(fields.kind.count())] == [
         "Deformetrica convergence", "Gradient convergence",
-        "Morphospace stability (recommended)", "Fixed iteration limit",
+        "Morphospace stability (Recommended)", "Fixed iteration limit",
     ]
     assert choice.currentData() == DEFORMETRICA_CONVERGENCE
     assert fields.joint_tolerance() == 1e-6
@@ -70,7 +70,7 @@ def test_joint_review_preserves_values_when_switching_rule_and_hides_irrelevant_
     fields.kind.setCurrentIndex(fields.kind.findData(MORPHOSPACE_STABILITY))
     assert all(not label.isHidden() for label in fields.quality_values)
     assert fields.tolerance.isHidden() and fields.gradient.isHidden()
-    fields.unlimited.setChecked(True)
+    assert fields.unlimited.isChecked()
     assert fields.limit_value.isHidden() and choice.currentData().endswith("_unlimited")
     fields.kind.setCurrentIndex(fields.kind.findData(ITERATION_TARGET))
     assert all(label.isHidden() for label in fields.quality_values)
@@ -80,13 +80,23 @@ def test_joint_review_preserves_values_when_switching_rule_and_hides_irrelevant_
     assert fields.joint_tolerance() == 2.7e-12
     fields.kind.setCurrentIndex(fields.kind.findData(DEFORMETRICA_CONVERGENCE))
     assert fields.joint_tolerance() == 1e-4
+    fields.kind.setCurrentIndex(fields.kind.findData(MORPHOSPACE_STABILITY))
+    assert fields.unlimited.isChecked()
+    fields.unlimited.setChecked(False)
+    fields.kind.setCurrentIndex(fields.kind.findData(GRADIENT_CONVERGENCE))
+    fields.kind.setCurrentIndex(fields.kind.findData(MORPHOSPACE_STABILITY))
+    assert not fields.unlimited.isChecked()
+    assert choice.currentData() == MORPHOSPACE_STABILITY
+    assert not fields.limit_value.isHidden() and fields.limit_value.text() == "3,000"
     fields.close()
 
 
 @pytest.mark.parametrize("old_mode", (*INDEPENDENT_MODES, OPTIMIZER_CONVERGENCE))
 def test_continuation_binds_each_successor_rule_and_absolute_budget(app, old_mode):
     historical = old_mode == OPTIMIZER_CONVERGENCE
-    policy = stop_policy(old_mode) if historical else independent_policy(old_mode)
+    policy = stop_policy(old_mode) if historical else independent_policy(
+        old_mode, unlimited_iterations=False,
+    )
     source = SimpleNamespace(
         checkpoint_iteration=1600, source_reason="iteration_limit", source_tolerance=1e-4,
         source_mode=old_mode, source_maximum_iterations=1600,
@@ -96,6 +106,8 @@ def test_continuation_binds_each_successor_rule_and_absolute_budget(app, old_mod
     if historical:
         assert dialog.options()["joint_policy"]["tolerance"] == 1e-4
         assert "unknown" in dialog.detail.text()
+    else:
+        assert dialog.options() == {"iteration_limit": 1900, "joint_policy": policy}
     dialog.limit.setText("1600")
     assert not dialog.review.isEnabled()
     dialog.limit.setText("2123")
@@ -111,16 +123,62 @@ def test_continuation_binds_each_successor_rule_and_absolute_budget(app, old_mod
         if mode == DEFORMETRICA_CONVERGENCE:
             dialog.deformetrica.setCurrentIndex(1)
             assert "historical" in dialog.detail.text()
+        if mode == MORPHOSPACE_STABILITY:
+            assert dialog.unlimited.isChecked() == (old_mode != MORPHOSPACE_STABILITY)
+            dialog.unlimited.setChecked(False)
         options = dialog.options()
         assert options["iteration_limit"] == 2123
         assert options["joint_policy"]["mode"] == mode
         if mode in (DEFORMETRICA_CONVERGENCE, GRADIENT_CONVERGENCE):
             assert options["joint_policy"]["tolerance"] == 1e-6
         if mode == MORPHOSPACE_STABILITY:
+            assert "unlimited_iterations" not in options["joint_policy"]
             dialog.unlimited.setChecked(True)
             assert dialog.options()["iteration_limit"] is None
             assert dialog.options()["joint_policy"]["unlimited_iterations"]
             assert dialog.limit.isHidden()
+    dialog.close()
+
+
+@pytest.mark.parametrize("policy", [
+    independent_policy(MORPHOSPACE_STABILITY, unlimited_iterations=True),
+    independent_policy(MORPHOSPACE_STABILITY, unlimited_iterations=False),
+    independent_policy(GRADIENT_CONVERGENCE, tolerance=7.1e-9, monitor=False),
+    independent_policy(DEFORMETRICA_CONVERGENCE, tolerance=1e-6),
+])
+def test_continuation_keeps_saved_settings_until_explicit_change(app, policy):
+    maximum = None if policy.get("unlimited_iterations") else 3000
+    source = SimpleNamespace(
+        checkpoint_iteration=925, source_tolerance=1e-4, source_mode=policy["mode"],
+        source_reason=("morphospace_stable" if policy["mode"] == MORPHOSPACE_STABILITY
+                       else "native_tolerance"),
+        source_maximum_iterations=maximum,
+    )
+    dialog = AtlasContinuationDialog(source, source_policy=policy)
+    assert dialog.options() == {"iteration_limit": maximum, "joint_policy": policy}
+    dialog.rule.setCurrentIndex(dialog.rule.findData(MORPHOSPACE_STABILITY))
+    assert dialog.rule.currentText() == "Morphospace stability (Recommended)"
+    assert "pairwise shape distances" in dialog.detail.text()
+    if policy["mode"] != MORPHOSPACE_STABILITY:
+        assert dialog.options() == {
+            "iteration_limit": None,
+            "joint_policy": independent_policy(MORPHOSPACE_STABILITY, monitor=policy["monitor"]),
+        }
+    else:
+        assert dialog.unlimited.isChecked() == (maximum is None)
+    dialog.unlimited.setChecked(False)
+    dialog.limit.setText("2250")
+    dialog.rule.setCurrentIndex(dialog.rule.findData(ITERATION_TARGET))
+    assert dialog.options()["iteration_limit"] == 2250
+    assert dialog.unlimited.isHidden()
+    dialog.rule.setCurrentIndex(dialog.rule.findData(MORPHOSPACE_STABILITY))
+    assert not dialog.unlimited.isChecked()
+    assert dialog.options() == {
+        "iteration_limit": 2250,
+        "joint_policy": independent_policy(
+            MORPHOSPACE_STABILITY, unlimited_iterations=False, monitor=policy["monitor"],
+        ),
+    }
     dialog.close()
 
 
@@ -130,7 +188,7 @@ def test_desktop_request_rechecks_mathematical_policy_including_origin_zero(tmp_
 
     plan = QualityContinuation(
         mode, 0, 420, "native_tolerance", GRADIENT_CONVERGENCE, 100, 1e-6,
-        "a" * 64, "b" * 64, independent_policy(mode),
+        "a" * 64, "b" * 64, independent_policy(mode, unlimited_iterations=False),
     )
     request = replace(
         _request(tmp_path), resume_source=tmp_path / "source", quality_continuation=plan,
@@ -221,6 +279,28 @@ def test_exact_stationarity_has_no_convergence_claim_or_continuation(tmp_path, m
     assert maximum is None and plan is None
     assert "Gradient is zero" in text and "selected criterion unmet" in text
     assert "No further optimization" in text and "convergence" not in text
+
+
+def test_stability_cap_displays_unmet_primary_even_when_gradient_hit(tmp_path, monkeypatch):
+    from diffeoforge.desktop import reference_result_review as result
+
+    policy = independent_policy(MORPHOSPACE_STABILITY, unlimited_iterations=False)
+    report = SimpleNamespace(
+        manifest={"effective_config": {"project": {"atlas_stop": policy}}}, max_iterations=300,
+    )
+    terminal = {"iteration": 300, "reason": "iteration_limit", "checkpoint_sha256": "a" * 64}
+    evidence = {"terminal": terminal, "observations": []}
+    register = {
+        "terminal": dict(terminal), "joint_origin_iteration": 0, "policy": policy,
+        "tracking": {"gradient_1e-6": 0, MORPHOSPACE_STABILITY: 0},
+        "hits": {"gradient_1e-6": 247}, "evaluated": ["gradient_1e-6"],
+    }
+    monkeypatch.setattr(result, "read_morphospace_stability", lambda *a, **k: evidence)
+    monkeypatch.setattr(result, "read_stopping_report", lambda _: register)
+    review = result._atlas_stop_review(tmp_path, report)
+    assert review.label == "Iteration limit reached · stability criterion unmet"
+    assert "Gradient 10⁻⁶   Iteration 247" in review.criteria
+    assert "Morphospace stability   Not evaluable" in review.criteria
 
 
 @pytest.mark.parametrize("qc_only", [True, False])

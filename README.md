@@ -49,6 +49,10 @@ You can inspect the meshes and alignment before setting up the backend.
    the shared settings preserve the individual fits.
 3. **Review parameters** — Check the cohort, starting method, stopping
    criterion and iteration limit before committing to the full run.
+   New joint production atlases default to **Morphospace stability** with
+   **No joint iteration limit** selected. Clear it to set a cap.
+   This rule assesses changes in pairwise shape distances.
+   Inspect the actual stopping reason and the surface fits separately.
 4. **Compute atlas** — Start the reviewed run, follow progress and check
    why the optimizer stopped.
 5. **Visual quality review** — Compare reconstructions with their originals

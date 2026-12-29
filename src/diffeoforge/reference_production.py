@@ -43,9 +43,10 @@ def validate(config):
 
 
 def default_stop(config, count, *, historical=False):
+    """Bind the rule only at a new joint boundary, preserving any saved policy."""
     from diffeoforge.reference_atlas_handoff import initialization
     from diffeoforge.reference_atlas_stop import (
-        GRADIENT_CONVERGENCE,
+        DEFAULT_JOINT_MODE,
         OPTIMIZER_CONVERGENCE,
         atlas_stop_available,
         independent_policy,
@@ -63,7 +64,7 @@ def default_stop(config, count, *, historical=False):
     if "atlas_stop" not in config["project"]:
         config["project"]["atlas_stop"] = (
             stop_policy(OPTIMIZER_CONVERGENCE) if historical
-            else independent_policy(GRADIENT_CONVERGENCE)
+            else independent_policy(DEFAULT_JOINT_MODE)
         )
 
 

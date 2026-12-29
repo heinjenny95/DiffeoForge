@@ -6,9 +6,29 @@ The version 3 policy applies to full-cohort production GradientAscent with
 compact final export. The observer starts when the joint optimization starts.
 The initial controls, momentum field and objective are those after any
 individual fits. The pilot, calibration and validation optimizers keep their
-own rules. A new qualifying joint run with no explicit choice uses the
-standard gradient criterion. We recommend explicitly selecting morphospace
-stability for a distance-stability study.
+own rules. A new eligible joint atlas defaults to **Morphospace stability**
+with **No joint iteration limit** selected. Clear this option to impose a
+joint cap. Stability may never occur. Checkpoints, cancellation and safety
+stops remain active. If an optional budget expires first, record an iteration-limit stop and
+check the two windows. A budget shorter than 400 accepted steps cannot
+establish stability from a fresh start.
+
+This recommendation targets the pairwise distances used in morphometrics.
+In the four-surface synthetic controls, both windows first passed at 925
+accepted steps for Current and Varifold. The respective scaled gradient
+measures were approximately 0.001992 and 0.002019, around 2,000 times the
+standard gradient threshold. Continuing until that threshold may add work
+with uncertain benefit for a distance analysis. These two trajectories
+establish neither a general stopping time nor biological adequacy. Inspect
+reconstructions and assess biological sensitivity separately.
+
+New eligible project files and completed pilot handoffs store the open-ended
+choice. For a fresh run from YAML with no joint policy the preparation plan
+and effective configuration record the default without rewriting the source.
+Such a file alone cannot identify a previous run's policy. For comparisons
+use the original manifest. Existing choices, including the earlier v3
+gradient default, remain bound to their runs. Compatible continuations keep
+that policy unless a change is requested.
 
 | Primary rule | Earliest possible decision | What a hit establishes |
 | --- | --- | --- |
@@ -34,6 +54,7 @@ settings unchanged.
 atlas_stop:
   version: 3
   mode: morphospace_stability
+  unlimited_iterations: true
   monitor: true
   check_interval: 25
   window_iterations: 200
@@ -44,10 +65,14 @@ atlas_stop:
 
 Choose `deformetrica_convergence` with `tolerance: 1.0e-4` or
 `tolerance: 1.0e-6`, `gradient_convergence` with its positive finite
-`tolerance` (default 1e-6 when constructed through the UI or API), or
+`tolerance` (standard gradient threshold 1e-6), or
 `iteration_target` without a tolerance. The cap comes from
 `optimization.max_iterations`. Only the morphospace mode accepts
-`unlimited_iterations: true`. The internal `monitor: false` control is for
+`unlimited_iterations: true`. To cap an explicitly written stability policy,
+omit that key from the block. The absence of the flag **in a saved policy**
+continues to mean bounded. This differs from creating a new joint atlas
+with no policy at all. Individual fits keep their own budgets.
+The internal `monitor: false` control is for
 paired experiments. It evaluates the primary rule and retains the normal
 final export without producing first-hit directories. Keep monitoring
 enabled throughout a study.
@@ -68,8 +93,19 @@ code = execute_run(run)
 diffeoforge run atlas.yaml --run-id joint-a
 diffeoforge analyse-snapshot RUN --iteration 19
 diffeoforge resume RUN --joint-stop deformetrica_convergence --joint-tolerance 1e-6 --iteration-limit 2000 --run-id joint-b
-diffeoforge resume RUN --joint-stop morphospace_stability --unlimited --run-id joint-c
+diffeoforge resume RUN --joint-stop morphospace_stability --run-id joint-c
+diffeoforge resume RUN --joint-stop morphospace_stability --iteration-limit 2000 --run-id joint-d
 ```
+
+When choosing stability for the first time, both the API and CLI default
+to open-ended measurement. The explicit CLI flag `--unlimited` is also
+accepted on resume. For a new full-cohort configuration use
+`diffeoforge init MESHES --units unitless --iteration-limit 2000`
+or pass `joint_iteration_limit=2000` to `initialize_project` to set a cap.
+Use `unlimited_iterations=False` in the Python policy writer to
+choose the configured cap. Selecting an already recorded stability policy
+again in the writer preserves its limit unless a change is specified.
+Resuming an interrupted run without a policy change preserves its choice.
 
 These are independent examples. Replace RUN with a verified run directory.
 Use only your own trusted native checkpoints. The reference runtime restores
@@ -129,7 +165,7 @@ run or its parent before recovery may lose evidence.
 ## Continue and interpret
 
 A rule change creates a separate successor at the last suitable accepted
-checkpoint. Use a total cap greater than its index. The first decision
+checkpoint. If setting a total cap, choose one greater than its index. The first decision
 uses the restored point itself when the required quantities are available.
 A previously reached but now violated predicate remains a recorded first
 hit. The new stage continues until a current measurement passes, a limit

@@ -202,7 +202,8 @@ def _joint(monkeypatch, path, mode, *, monitor=True, tol=None, cap=3, value=0., 
     digest = hashlib.sha256(original.encode()).hexdigest()
     monkeypatch.setattr(solver, "UPDATE_SHA256", digest)
     monkeypatch.setattr(atlas, "UPDATE_SHA256", digest)
-    cfg = _config(independent_policy(mode, tolerance=tol, monitor=monitor))
+    cfg = _config(independent_policy(mode, tolerance=tol, monitor=monitor,
+                                     unlimited_iterations=False))
     labels = ("left", "right")
     context = dict(version=1, iteration_limit=cap, atlas_id="atlas", run_id="one",
                    seed_sha256=None, model_signature=optimizer_model_signature(cfg, labels))

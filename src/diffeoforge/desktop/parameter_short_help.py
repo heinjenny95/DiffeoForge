@@ -34,8 +34,8 @@ SHORT_HELP = {
         " permits more residual mismatch. Inspect anatomy when comparing fits."
     ),
     "maximum_iterations": (
-        "Sets the iteration budget. Choose the joint stopping rule in Review. Only "
-        "morphospace stability offers an uncapped joint fit."
+        "New joint atlases check morphospace stability without a limit by default. "
+        "Clear “No joint iteration limit” in Review to use this cap."
     ),
     "initial_step_size": (
         "Initial optimizer step. Too large may trigger more line-search attempts; too small can"
@@ -43,7 +43,7 @@ SHORT_HELP = {
     ),
     "convergence_tolerance": (
         "Base optimizer threshold. Production GradientAscent tests the scaled gradient. "
-        "The joint atlas has its own rule and tolerance in Review."
+        "The joint atlas has a separate stopping rule in Review."
     ),
     "attachment_type": (
         "Automatic compares both methods on the same pilot originals. Inspect the suggested "

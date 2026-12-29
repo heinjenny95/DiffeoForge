@@ -324,6 +324,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     init_parser.add_argument("--threads", type=int, help="CPU threads (default: at most 4).")
     init_parser.add_argument(
+        "--iteration-limit", type=int,
+        help="Cap joint morphospace fitting at this accepted iteration (default: no joint limit).",
+    )
+    init_parser.add_argument(
         "--device",
         choices=("cpu", "cuda"),
         default="cpu",
@@ -1269,7 +1273,8 @@ def build_parser() -> argparse.ArgumentParser:
                                help="Tolerance for the selected gradient or Deformetrica rule.")
     budget = resume_parser.add_mutually_exclusive_group()
     budget.add_argument("--iteration-limit", type=int, help="Absolute joint iteration limit.")
-    budget.add_argument("--unlimited", action="store_true", help="Uncapped morphospace stop.")
+    budget.add_argument("--unlimited", action="store_true",
+                        help="No joint limit (default when choosing morphospace stability).")
     resume_parser.add_argument(
         "--prepare-only",
         action="store_true",
@@ -1710,6 +1715,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 deformation_kernel_width=args.deformation_kernel_width,
                 initial_control_point_spacing=args.control_point_spacing,
                 noise_std=args.noise_std,
+                joint_iteration_limit=args.iteration_limit,
                 device=args.device,
                 threads=args.threads,
                 random_seed=args.random_seed,
@@ -3139,13 +3145,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         try:
             options = {}
             if args.joint_stop:
-                from diffeoforge.reference_atlas_stop import independent_policy
+                from diffeoforge.reference_atlas_stop import (
+                    MORPHOSPACE_STABILITY,
+                    independent_policy,
+                )
 
-                if args.iteration_limit is None and not args.unlimited:
-                    raise ConfigurationError("Choose --iteration-limit or --unlimited.")
+                if args.iteration_limit is None and args.joint_stop != MORPHOSPACE_STABILITY:
+                    raise ConfigurationError("This joint rule requires --iteration-limit.")
                 options["joint_policy"] = independent_policy(
                     args.joint_stop, tolerance=args.joint_tolerance,
-                    unlimited_iterations=args.unlimited,
+                    unlimited_iterations=args.iteration_limit is None,
                 )
                 options["iteration_limit"] = args.iteration_limit
             elif (args.iteration_limit is not None or args.unlimited

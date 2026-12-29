@@ -218,9 +218,10 @@ def test_reopened_atlas_continues_from_visual_qc(
         selected = "morphospace_stability" if rule == "morphospace_stability_unlimited" else rule
         dialog.rule.setCurrentIndex(dialog.rule.findData(selected))
         dialog.tolerance.setCurrentText("1e-6")
-        if ceiling is None:
-            dialog.unlimited.setChecked(True)
-        else:
+        if selected == "morphospace_stability":
+            assert dialog.unlimited.isChecked()
+            dialog.unlimited.setChecked(ceiling is None)
+        if ceiling is not None:
             dialog.limit.setText(str(ceiling))
         assert dialog.review.isEnabled()
         return widgets.QDialog.DialogCode.Accepted
@@ -962,6 +963,56 @@ def test_atlas_review_dispatches_two_independent_choices(review_window, monkeypa
     assert window.pilot_atlas_start_combo.currentData() is direct
     assert window.atlas_stop_combo.currentData() == mode
     assert window.atlas_start_buttons.group.checkedId() == int(direct)
+    assert not window._pilot_atlas_start_pending()
+
+
+@pytest.mark.parametrize("use_cap", [False, True])
+def test_joint_review_defaults_to_unlimited_stability_after_capped_project(
+    review_window, monkeypatch, use_cap,
+):
+    from types import SimpleNamespace
+
+    from diffeoforge.desktop.info_disclosure import InfoDisclosure
+    from diffeoforge.desktop.project_review import ProjectReviewResult
+    from diffeoforge.desktop.project_setup import DesktopEngine
+
+    window = review_window
+    path = window._result_review.run_directory / "saved-pilot.yaml"
+    review = ProjectReviewResult(
+        DesktopEngine.DEFORMETRICA_REFERENCE, "Synthetic atlas", path, "a" * 64,
+        path.with_suffix(".html"), "Report", 7, (), (), (), "",
+        preserved_pilot_atlas=True, atlas_stop_available=True, atlas_independent=True,
+        atlas_rebind=True, atlas_limit=1500,
+    )
+    window._review_succeeded(replace(review, atlas_stop_mode="morphospace_stability"))
+    fields = window.atlas_stop_fields
+    assert not fields.unlimited.isChecked()
+    window._review_succeeded(review)
+    window._reference_readiness = SimpleNamespace(ready=True)
+    window._run_result = window._result_review = None
+    queued = []
+    monkeypatch.setattr(window, "_thread_pool", SimpleNamespace(start=queued.append))
+    window._sync_ready_state()
+    assert fields.kind.currentText() == "Morphospace stability (Recommended)"
+    assert fields.unlimited.isChecked() and fields.limit_value.isHidden()
+    assert "no iteration limit" in window.atlas_stop_detail.text()
+    if use_cap:
+        fields.unlimited.setChecked(False)
+        assert fields.limit_value.text() == "1,500" and not fields.limit_value.isHidden()
+    assert [v.text() for v in fields.quality_values] == ["< 1%", "< 2%", "200 and 400 iterations"]
+    disclosure = window.atlas_stop_card.findChild(InfoDisclosure)
+    assert disclosure.panel.isHidden()
+    disclosure.toggle_button.click()
+    detail = window.atlas_stop_detail.text()
+    assert "pairwise shape distances" in detail and "25 accepted joint iterations" in detail
+    assert "numerical optimality" in detail and "biological validity" in detail
+    assert "safety cap" in detail
+    window._show_run_page()
+    assert len(queued) == 1
+    expected = "morphospace_stability" if use_cap else "morphospace_stability_unlimited"
+    assert queued[0].stop_mode == expected and queued[0].stop_tolerance is None
+    window._review_succeeded(replace(review, atlas_stop_mode=expected, atlas_rebind=False))
+    assert fields.unlimited.isChecked() == (not use_cap)
     assert not window._pilot_atlas_start_pending()
 
 

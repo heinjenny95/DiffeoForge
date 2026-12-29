@@ -217,11 +217,16 @@ subjects to the fixed pilot template before joint optimization.
 | --- | --- |
 | Deformetrica convergence | The latest objective gain falls strictly below the selected fraction of total progress since the joint start. Choose the 4.3 default `1e-4` or the stricter `1e-6`. This applies the original test on the current production solver. |
 | Gradient convergence | The largest scaled raw derivative meets the gradient tolerance. Its default is `1e-6`. This can happen at the starting state. Equal numbers on these two rules answer different questions. |
-| Morphospace stability | Every 25 accepted joint iterations the software checks distances between specimens. **Both complete windows of 200 and 400 iterations** must show less than 1% change for the cohort and less than 2% for every specimen. Earlier assessments are provisional. The limit applies unless explicitly disabled. |
+| Morphospace stability | Every 25 accepted joint iterations the software checks distances between specimens. **Both complete windows of 200 and 400 iterations** must show less than 1% change for the cohort and less than 2% for every specimen. Earlier assessments are provisional. A joint limit is optional. |
 | Fixed iteration limit | Fitting targets the reviewed count of accepted joint iterations even if the other criteria are met earlier. |
 
-For comparisons of distances between specimens, use
-[Morphospace stability](ATLAS_MORPHOSPACE_STOP.md). Check the changes with
+[Morphospace stability](ATLAS_MORPHOSPACE_STOP.md) is recommended and
+preselected with **No joint iteration limit** for new joint production atlases.
+This tests the stability of pairwise shape distances. It cannot certify
+an optimum, reconstruction quality or biological validity. A budget
+reached first is reported as an iteration limit. Stability is not guaranteed.
+Clear the checkbox to impose a limit. Saved choices stay in effect.
+Check the changes with
 **Review atlas choices** if prompted. On **Compute atlas**, choose **Start
 reviewed Deformetrica atlas**. A time estimate to the iteration limit depends
 on the observed pace. It cannot predict convergence. To interrupt, choose

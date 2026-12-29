@@ -36,6 +36,8 @@ def _write_landmarks(path: Path) -> Path:
 
 
 def test_reference_review_uses_effective_preflight_parameters(tmp_path: Path) -> None:
+    from diffeoforge.reference_atlas_stop import MORPHOSPACE_STABILITY, choose_atlas_stop
+
     setup = create_project(
         ProjectSetupRequest(
             mesh_directory=MESH_DIRECTORY,
@@ -54,6 +56,10 @@ def test_reference_review_uses_effective_preflight_parameters(tmp_path: Path) ->
     assert review.subject_count == 5
     assert review.report_path == setup.report_path
     assert review.report_path.is_file()
+    assert review.atlas_independent and not review.atlas_rebind
+    assert review.atlas_stop_mode == "morphospace_stability_unlimited"
+    assert values["Atlas stopping rule"] == "Morphospace stability · no iteration limit"
+    assert review.atlas_joint_tolerance is None
     assert values["Coordinate unit"] == "millimeter"
     assert values["Attachment"].startswith("current · width ")
     assert "line search 10" in values["Optimizer safeguards"]
@@ -61,13 +67,19 @@ def test_reference_review_uses_effective_preflight_parameters(tmp_path: Path) ->
     assert values["Output cadence"].startswith("save every 5")
     assert evidence["Attachment / template scale"] == "10.000%"
     assert evidence["Deformation / template scale"] == "15.000%"
-    assert evidence["Compute cost"].startswith("roughly ")
-    assert "broad range" in evidence["Compute cost"]
-    assert review.runtime_estimate is not None
+    assert evidence["Compute cost"] == "Open-ended joint optimization"
+    assert review.runtime_estimate is None
+    capped = choose_atlas_stop(setup.config_path, MORPHOSPACE_STABILITY, unlimited_iterations=False)
+    capped_review = review_project(capped, setup.engine)
+    assert capped_review.atlas_stop_mode == MORPHOSPACE_STABILITY
+    cost = next(item.value for item in capped_review.workload if item.label == "Compute cost")
+    assert cost.startswith("roughly ") and "broad range" in cost
+    assert capped_review.runtime_estimate is not None
+    assert review.atlas_limit == capped_review.runtime_estimate.maximum_iterations
     assert (
-        review.runtime_estimate.lower_seconds
-        <= review.runtime_estimate.typical_seconds
-        <= review.runtime_estimate.upper_seconds
+        capped_review.runtime_estimate.lower_seconds
+        <= capped_review.runtime_estimate.typical_seconds
+        <= capped_review.runtime_estimate.upper_seconds
     )
     assert any("exploratory" in warning for warning in review.warnings)
 
@@ -86,6 +98,13 @@ def test_joint_review_keeps_base_and_primary_tolerances_separate(tmp_path: Path)
         units="millimeter", engine=DesktopEngine.DEFORMETRICA_REFERENCE,
     ))
     config = yaml.safe_load(setup.config_path.read_text(encoding="utf-8"))
+    del config["project"]["atlas_stop"]
+    setup.config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    digest = sha256_file(setup.config_path)
+    implicit = review_project(setup.config_path, setup.engine)
+    assert implicit.atlas_stop_mode == "morphospace_stability_unlimited"
+    assert implicit.runtime_estimate is None and implicit.atlas_rebind
+    assert sha256_file(setup.config_path) == digest
     config["project"]["atlas_stop"] = stop_policy(OPTIMIZER_CONVERGENCE)
     config["optimization"]["convergence_tolerance"] = 1e-4
     setup.config_path.write_text(yaml.safe_dump(config), encoding="utf-8")

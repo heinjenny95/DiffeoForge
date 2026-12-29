@@ -11,6 +11,7 @@ from diffeoforge.initialization import (
     detect_template,
     initialize_project,
 )
+from diffeoforge.reference_atlas_stop import MORPHOSPACE_STABILITY, independent_policy
 
 REPOSITORY_ROOT = Path(__file__).parents[1]
 MESH_DIRECTORY = REPOSITORY_ROOT / "examples" / "synthetic" / "meshes"
@@ -48,6 +49,8 @@ def test_init_creates_valid_transparent_geometry_scaled_config(tmp_path: Path) -
     inputs = validate_input_paths(loaded, config_path)
     diagonal = result.preflight.template.bounding_box_diagonal
     assert inputs.subject_count == 5
+    assert loaded["project"]["atlas_stop"] == independent_policy(MORPHOSPACE_STABILITY)
+    assert result.config == result.preflight.config == loaded
     assert inputs.template.name == "template.vtk"
     assert loaded["runtime"]["launcher"]["type"] == "container"
     assert loaded["model"]["attachment"]["kernel_width"] == pytest.approx(
@@ -154,7 +157,30 @@ def test_init_cli_creates_config_and_html_report(capsys, tmp_path: Path) -> None
     captured = capsys.readouterr()
     assert return_code == 0
     assert config_path.is_file()
+    assert load_config(config_path)["project"]["atlas_stop"] == independent_policy(
+        MORPHOSPACE_STABILITY
+    )
     assert config_path.with_suffix(".preflight.html").is_file()
     assert "Subject meshes: 5" in captured.out
     assert "exploratory geometry-scaled values" in captured.out
     assert "Preflight report:" in captured.out
+
+
+def test_optional_joint_cap_in_cli_and_generated_api_config(tmp_path):
+    from diffeoforge.reference_atlas_stop import atlas_iteration_limit
+
+    cli = tmp_path / "limited.yaml"
+    args = ["init", str(MESH_DIRECTORY), "--units", "unitless", "--no-report"]
+    assert main([*args, "--config", str(cli), "--iteration-limit", "321"]) == 0
+    expected = independent_policy(MORPHOSPACE_STABILITY, unlimited_iterations=False)
+    config = load_config(cli)
+    assert config["project"]["atlas_stop"] == expected
+    assert atlas_iteration_limit(config) == 321
+    automatic = initialize_project(
+        MESH_DIRECTORY, units="unitless", config_path=tmp_path / "open.yaml", max_iterations=321,
+    )
+    assert automatic.config["optimization"]["max_iterations"] == 321
+    assert atlas_iteration_limit(automatic.config) is None
+    invalid = tmp_path / "invalid.yaml"
+    assert main([*args, "--config", str(invalid), "--iteration-limit", "0"]) == 2
+    assert not invalid.exists()

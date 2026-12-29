@@ -199,6 +199,7 @@ def initialize_project(
     inspection_cache_roots: tuple[Path, ...] = (),
     preprocessing: Mapping[str, Any] | None = None,
     max_iterations: int | None = None,
+    joint_iteration_limit: int | None = None,
     initial_step_size: float | None = None,
     convergence_tolerance: float | None = None,
     attachment_type: str = "current",
@@ -306,7 +307,7 @@ def initialize_project(
                 f"{parameter_name} ratio must be a positive number; received {ratio!r}"
             )
 
-    from diffeoforge.reference_production import PROFILE
+    from diffeoforge.reference_production import PROFILE, default_stop
 
     provisional: dict[str, Any] = {
         "schema_version": "0.1",
@@ -422,6 +423,18 @@ def initialize_project(
         effective_overrides["initial_control_point_spacing"]
     )
     provisional["model"]["noise_std"] = effective_overrides["noise_std"]
+    # Pin a new full-cohort choice in the generated file. Calibration projects
+    # acquire their joint policy only at the subsequent atlas handoff.
+    default_stop(provisional, len(inputs.subjects))
+    if joint_iteration_limit is not None:
+        if type(joint_iteration_limit) is not int or joint_iteration_limit < 1:
+            raise ConfigurationError("The joint iteration limit must be a positive integer.")
+        if "atlas_stop" not in provisional["project"]:
+            raise ConfigurationError("A joint limit requires a full-cohort atlas.")
+        if max_iterations is not None and max_iterations != joint_iteration_limit:
+            raise ConfigurationError("Choose one iteration limit for the joint atlas.")
+        provisional["optimization"]["max_iterations"] = joint_iteration_limit
+        provisional["project"]["atlas_stop"].pop("unlimited_iterations", None)
     validate_schema(provisional)
 
     derived_parameters = tuple(derived)

@@ -212,7 +212,7 @@ def _reference_review(config_path: Path, config_sha256: str) -> ProjectReviewRes
         independent_available,
         project_tolerance,
     )
-    from diffeoforge.reference_production import active
+    from diffeoforge.reference_production import active, default_stop
 
     shared, sources = desktop_locations()
     preflight = collect_preflight(
@@ -224,9 +224,14 @@ def _reference_review(config_path: Path, config_sha256: str) -> ProjectReviewRes
     )
     production_readiness = assess_reference_production_readiness(preflight)
     config = preflight.config
+    joint = independent_available(config)
+    rebind = joint and not independent(config["project"].get("atlas_stop"))
+    if joint and "atlas_stop" not in config["project"]:
+        # Show the budget that preparation will use, keeping the reviewed source intact.
+        config = {**config, "project": dict(config["project"])}
+        default_stop(config, len(preflight.subjects))
     stop_mode = atlas_stop_choice(config)
     policy = config["project"].get("atlas_stop", {})
-    joint = independent_available(config)
     tolerance = policy.get("tolerance")
     if joint and policy.get("mode") == OPTIMIZER_CONVERGENCE:
         # A production preset from Phase 11 always tested the gradient.
@@ -494,8 +499,7 @@ def _reference_review(config_path: Path, config_sha256: str) -> ProjectReviewRes
                 "Joint fitting has no iteration limit. Cancel and technical stops stay available. "
                 if unlimited else "The configured iteration budget applies. "
             ) + (RULE_DETAILS[policy["mode"]] if independent(policy)
-                 else "Every 25 accepted joint iterations, require less than 1% cohort change "
-                 "and less than 2% change per specimen over both 200 and 400 iterations."
+                 else RULE_DETAILS[MORPHOSPACE_STABILITY]
                  if stop_mode in (MORPHOSPACE_STABILITY, MORPHOSPACE_STABILITY_UNLIMITED)
                  else "The accepted iteration sets the endpoint." if stop_mode == ITERATION_TARGET
                  else "The optimizer tests the scaled gradient." if active(config)
@@ -712,7 +716,7 @@ def _reference_review(config_path: Path, config_sha256: str) -> ProjectReviewRes
         atlas_project_tolerance=project_tolerance(config),
         atlas_independent=joint,
         atlas_joint_tolerance=tolerance,
-        atlas_rebind=joint and not independent(policy),
+        atlas_rebind=rebind,
         atlas_limit=optimization["max_iterations"],
     )
 

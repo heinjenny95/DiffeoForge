@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, TextIO
 
-from diffeoforge.config import load_config
+from diffeoforge.config import load_config, validate_input_paths
 from diffeoforge.desktop.reference_prelaunch import DesktopReferenceLaunchRequest
 from diffeoforge.desktop.reference_worker_protocol import (
     DesktopReferenceWorkerCommand,
@@ -21,8 +21,9 @@ from diffeoforge.desktop.reference_worker_protocol import (
     ReferenceWorkerEventLedger,
 )
 from diffeoforge.desktop.worker_protocol import parse_json_object, sha256_file
-from diffeoforge.reference_atlas_stop import atlas_iteration_limit
+from diffeoforge.reference_atlas_stop import atlas_iteration_limit, independent_available
 from diffeoforge.reference_process_control import request_live_cancel
+from diffeoforge.reference_production import default_stop
 from diffeoforge.result_report import collect_run_report
 from diffeoforge.runs import verify_prepared_run
 from diffeoforge.subprocess_policy import hidden_windows_process_kwargs
@@ -248,7 +249,12 @@ class ReferenceExecutionController:
                 if maximum_iterations is not None:
                     maximum_iterations += self.request.additional_iterations
             else:
-                maximum_iterations = atlas_iteration_limit(load_config(self.request.config_path))
+                config = load_config(self.request.config_path)
+                if "atlas_stop" not in config["project"] and independent_available(config):
+                    # Mirror prepare_run for a new joint atlas without a saved choice.
+                    inputs = validate_input_paths(config, self.request.config_path)
+                    default_stop(config, len(inputs.subjects))
+                maximum_iterations = atlas_iteration_limit(config)
         except (OSError, RuntimeError, TypeError, ValueError) as error:
             with self._lock:
                 self._state = "failed"

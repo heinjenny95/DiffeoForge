@@ -464,6 +464,32 @@ def completed_joint_pilot(tmp_path, monkeypatch, request):
     return completed
 
 
+def test_direct_handoff_reads_earlier_implicit_gradient_without_reinterpreting_it(
+    completed_joint_pilot, monkeypatch,
+):
+    from diffeoforge import reference_atlas_stop as rules
+    from diffeoforge.reference_atlas_handoff import (
+        _write_linked_atlas_config,
+        verify_prepared_direct_joint_start,
+    )
+
+    source = completed_joint_pilot.final_config_path
+    config = load_config(source)
+    del config["project"]["atlas_stop"]
+    old = _write_linked_atlas_config(config, source.with_name("implicit.yaml"))
+    direct = choose_direct_joint_start(old, enabled=True)
+    with monkeypatch.context() as patch:
+        patch.setattr(rules, "DEFAULT_JOINT_MODE", rules.GRADIENT_CONVERGENCE)
+        run = prepare_run(direct, run_id="implicit-gradient")
+    saved = verify_prepared_run(run)
+    assert saved["effective_config"]["project"]["atlas_stop"] == rules.independent_policy(
+        rules.GRADIENT_CONVERGENCE
+    )
+    saved["effective_config"]["project"]["atlas_stop"]["tolerance"] = 1e-3
+    with pytest.raises(ConfigurationError, match="saved handoff"):
+        verify_prepared_direct_joint_start(run, saved)
+
+
 @pytest.mark.parametrize("completed_joint_pilot", ["historical", "production"], indirect=True)
 def test_direct_joint_handoff_preserves_pilot_and_prepares_native_run(
     completed_joint_pilot, monkeypatch
@@ -509,10 +535,14 @@ def test_direct_joint_handoff_preserves_pilot_and_prepares_native_run(
     abandon_prepared_run(interrupted, checkpoint=b"opaque interrupted state")
     recover_run(interrupted, reason="Synthetic interruption", confirm_process_stopped=True)
     if "production_profile" in config["runtime"]:
-        from diffeoforge.reference_atlas_stop import GRADIENT_CONVERGENCE, independent_policy
+        from diffeoforge.reference_atlas_stop import MORPHOSPACE_STABILITY, independent_policy
 
-        assert manifest["effective_config"]["project"]["atlas_stop"] == independent_policy(
-            GRADIENT_CONVERGENCE)
+        automatic = independent_policy(MORPHOSPACE_STABILITY)
+        assert automatic["unlimited_iterations"] is True
+        assert load_config(source)["project"]["atlas_stop"] == automatic
+        assert config["project"]["atlas_stop"] == automatic
+        assert manifest["effective_config"]["project"]["atlas_stop"] == automatic
+        assert verify_prepared_run(serial)["effective_config"]["project"]["atlas_stop"] == automatic
         with pytest.raises(ConfigurationError, match="Missing production gradient"):
             prepare_resume_run(interrupted, run_id="direct-resume")
         assert all(p.read_bytes() == data for p, data in before.items())
@@ -635,7 +665,7 @@ def test_joint_tolerance_presets_round_trip_to_custom_project_value(tmp_path):
     custom = choose_atlas_stop(source, OPTIMIZER_CONVERGENCE)
     strict = choose_atlas_stop(custom, DIFFEOFORGE_TOLERANCE)
     standard = choose_atlas_stop(strict, DEFORMETRICA_TOLERANCE)
-    quality = choose_atlas_stop(standard, MORPHOSPACE_STABILITY)
+    quality = choose_atlas_stop(standard, MORPHOSPACE_STABILITY, unlimited_iterations=False)
     for path, choice, tolerance in (
         (custom, OPTIMIZER_CONVERGENCE, 3e-5), (strict, DIFFEOFORGE_TOLERANCE, 1e-6),
         (standard, DEFORMETRICA_TOLERANCE, 1e-4), (quality, MORPHOSPACE_STABILITY, 3e-5),
@@ -649,16 +679,19 @@ def test_joint_tolerance_presets_round_trip_to_custom_project_value(tmp_path):
     assert source.read_bytes() == before
 
 
-def test_unlimited_stop_setup_is_explicit_and_uses_separate_linked_config(tmp_path):
+def test_new_stability_selection_defaults_to_unlimited_and_preserves_a_saved_cap(tmp_path):
     from diffeoforge.config import validate_schema
     from diffeoforge.reference_atlas_stop import choose_atlas_stop, stop_policy
 
     source = write_run_config(tmp_path)
     original = source.read_bytes()
-    capped = choose_atlas_stop(source, "morphospace_stability")
+    automatic = choose_atlas_stop(source, "morphospace_stability")
+    capped = choose_atlas_stop(automatic, "morphospace_stability", unlimited_iterations=False)
     unlimited = choose_atlas_stop(capped, "morphospace_stability", unlimited_iterations=True)
     assert unlimited != capped and source.read_bytes() == original
-    assert choose_atlas_stop(unlimited, "morphospace_stability") == capped
+    assert unlimited == automatic
+    assert choose_atlas_stop(unlimited, "morphospace_stability") == unlimited
+    assert choose_atlas_stop(capped, "morphospace_stability") == capped
     with pytest.raises(ConfigurationError, match="Only automatic"):
         stop_policy("optimizer_convergence", unlimited_iterations=True)
     config = load_config(unlimited)

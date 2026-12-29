@@ -9,6 +9,8 @@ DIFFEOFORGE_TOLERANCE = "diffeoforge_tolerance"
 DEFORMETRICA_TOLERANCE = "deformetrica_tolerance"
 NATIVE_PRESETS = {DIFFEOFORGE_TOLERANCE: 1e-6, DEFORMETRICA_TOLERANCE: 1e-4}
 MORPHOSPACE_STABILITY = "morphospace_stability"
+DEFAULT_JOINT_MODE = MORPHOSPACE_STABILITY
+_UNSPECIFIED = object()
 MORPHOSPACE_STABILITY_UNLIMITED = "morphospace_stability_unlimited"
 ITERATION_TARGET = "iteration_target"
 _MODES = (OPTIMIZER_CONVERGENCE, MORPHOSPACE_STABILITY, ITERATION_TARGET)
@@ -60,10 +62,12 @@ def independent(policy):
     return isinstance(policy, dict) and policy.get("version") == INDEPENDENT_VERSION
 
 
-def independent_policy(mode, *, tolerance=None, unlimited_iterations=False, monitor=True):
-    """Declare one joint stopping decision separately from the initialization optimizer."""
+def independent_policy(mode, *, tolerance=None, unlimited_iterations=_UNSPECIFIED, monitor=True):
+    """New stability choices are open-ended. A saved policy has its own limit semantics."""
     if mode not in INDEPENDENT_MODES or type(monitor) is not bool:
         raise ConfigurationError("Invalid joint stopping mode or monitoring setting.")
+    if unlimited_iterations is _UNSPECIFIED:
+        unlimited_iterations = mode == MORPHOSPACE_STABILITY
     if type(unlimited_iterations) is not bool or (
         unlimited_iterations and mode != MORPHOSPACE_STABILITY
     ):
@@ -184,7 +188,7 @@ def _linked_choice(config):
     return choice
 
 
-def choose_atlas_stop(config_path, mode, *, tolerance=None, unlimited_iterations=False):
+def choose_atlas_stop(config_path, mode, *, tolerance=None, unlimited_iterations=_UNSPECIFIED):
     """Save a sibling choice and preserve the original project and pilot evidence."""
     from diffeoforge.reference_atlas_handoff import _write_linked_atlas_config
 
@@ -192,9 +196,19 @@ def choose_atlas_stop(config_path, mode, *, tolerance=None, unlimited_iterations
     config = load_config(path)
     original = project_tolerance(config)
     previous = _linked_choice(config)
+    recorded = config["project"].get("atlas_stop", {})
+    if unlimited_iterations is _UNSPECIFIED:
+        # A saved bounded policy omits the flag. Preserve it when reselecting
+        # the same rule, including on an unversioned configuration.
+        unlimited_iterations = mode == MORPHOSPACE_STABILITY and (
+            recorded.get("mode") != mode or recorded.get("unlimited_iterations", False)
+        )
     if independent_available(config):
+        if recorded.get("mode") == mode and tolerance is None:
+            tolerance = recorded.get("tolerance")
         policy = independent_policy(
             mode, tolerance=tolerance, unlimited_iterations=unlimited_iterations,
+            monitor=recorded.get("monitor", True),
         )
         optimizer_tolerance = original
     else:

@@ -334,6 +334,8 @@ def test_checkpoint_dialog_validates_limit_and_tolerance(app):
     assert dialog.review.isEnabled()
     assert dialog.options() == {"optimizer_tolerance": 3.5e-7, "iteration_limit": 1701}
     dialog.rule.setCurrentIndex(dialog.rule.findData("morphospace_stability"))
+    assert dialog.options() == {"quality_stop": "morphospace_stability_unlimited"}
+    dialog.unlimited.setChecked(False)
     assert "before the first full comparison" in dialog.detail.text()
     dialog.limit.setText("2099")
     assert "before the first full comparison" in dialog.detail.text()

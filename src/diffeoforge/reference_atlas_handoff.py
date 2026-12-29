@@ -524,6 +524,12 @@ def verify_prepared_learned_seed(run, manifest):
 
 def verify_prepared_direct_joint_start(run, manifest):
     """Use the protected prepared copies without requiring the original pilot directory."""
+    from diffeoforge.reference_atlas_stop import (
+        GRADIENT_CONVERGENCE,
+        MORPHOSPACE_STABILITY,
+        independent,
+        independent_policy,
+    )
     from diffeoforge.reference_production import default_stop
     from diffeoforge.reference_quality_continuation import read_continuation_origin
 
@@ -537,12 +543,18 @@ def verify_prepared_direct_joint_start(run, manifest):
         raise ConfigurationError("Prepared direct joint start lost its source configuration.")
     expected = _direct_joint_configuration(load_config(run / source), run / source)
     prepared = new_run_config(load_config(run / "config/source-config.yaml"))
-    from diffeoforge.reference_atlas_stop import independent
-
-    default_stop(prepared, len(plan["subject_labels"]), historical=not independent(
-        manifest["effective_config"]["project"].get("atlas_stop")
-    ))
+    saved = manifest["effective_config"]["project"].get("atlas_stop")
+    implicit = "atlas_stop" not in prepared["project"]
+    default_stop(prepared, len(plan["subject_labels"]), historical=not independent(saved))
     expected_stop = prepared["project"].get("atlas_stop")
+    # Early v3 preparations pinned this exact default only in the manifest.
+    # Never infer a different rule from the tolerance or override a source choice.
+    prior_defaults = (
+        independent_policy(GRADIENT_CONVERGENCE),
+        independent_policy(MORPHOSPACE_STABILITY, unlimited_iterations=False),
+    )
+    if implicit and independent(expected_stop) and saved in prior_defaults:
+        expected_stop = saved
 
     origin = read_continuation_origin(run, manifest)
     if origin is not None:

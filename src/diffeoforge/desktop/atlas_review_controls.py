@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 from diffeoforge.desktop.atlas_stop_text import RULE_LABELS
 from diffeoforge.reference_atlas_stop import (
     DEFAULT_GRADIENT_TOLERANCE,
+    DEFAULT_JOINT_MODE,
     DEFORMETRICA_CONVERGENCE,
     DEFORMETRICA_TOLERANCE,
     DIFFEOFORGE_TOLERANCE,
@@ -27,13 +28,18 @@ from diffeoforge.reference_atlas_stop import (
     MORPHOSPACE_STABILITY_UNLIMITED,
     NATIVE_PRESETS,
     OPTIMIZER_CONVERGENCE,
+    independent_policy,
     stop_policy,
+)
+
+DEFAULT_STABILITY_UNLIMITED = independent_policy(MORPHOSPACE_STABILITY).get(
+    "unlimited_iterations", False,
 )
 
 
 def add_joint_rules(combo):
     for mode, name in RULE_LABELS.items():
-        combo.addItem(name + (" (recommended)" if mode == MORPHOSPACE_STABILITY else ""), mode)
+        combo.addItem(name + (" (Recommended)" if mode == MORPHOSPACE_STABILITY else ""), mode)
 
 
 def add_deformetrica_tolerances(combo):
@@ -139,12 +145,16 @@ class AtlasStopFields(QWidget):
             self.selection.clear()
             self.kind.clear()
             self.tolerance.clear()
-            self.unlimited.setChecked(False)
+            # Keep the checkbox as the user's preference while another rule is visible.
+            # sync() restores an explicit saved stability choice, including a finite cap.
+            self.unlimited.setChecked(DEFAULT_STABILITY_UNLIMITED)
             if self.independent:
                 add_joint_rules(self.kind)
                 add_joint_rules(self.selection)
                 add_deformetrica_tolerances(self.tolerance)
-                initial = GRADIENT_CONVERGENCE
+                initial = DEFAULT_JOINT_MODE
+                if initial == MORPHOSPACE_STABILITY and DEFAULT_STABILITY_UNLIMITED:
+                    initial = MORPHOSPACE_STABILITY_UNLIMITED
                 label = "Deformetrica tolerance"
                 gradient = DEFAULT_GRADIENT_TOLERANCE
                 if selected == DEFORMETRICA_CONVERGENCE:
@@ -156,7 +166,7 @@ class AtlasStopFields(QWidget):
                 self.gradient.setText(str(gradient))
             else:
                 self.kind.addItem("Optimizer convergence", DIFFEOFORGE_TOLERANCE)
-                self.kind.addItem("Morphospace stability", MORPHOSPACE_STABILITY)
+                self.kind.addItem("Morphospace stability (Recommended)", MORPHOSPACE_STABILITY)
                 self.kind.addItem("Iteration limit", ITERATION_TARGET)
                 label = "Optimizer tolerance"
                 self.tolerance.addItem("10⁻⁶ · Stricter tolerance", DIFFEOFORGE_TOLERANCE)
