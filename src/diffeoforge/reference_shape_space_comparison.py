@@ -39,6 +39,7 @@ from diffeoforge.reference_pca import (
     ReferenceMomentaInput,
     load_reference_momenta,
 )
+from diffeoforge.reference_production import active as production_active
 from diffeoforge.reference_shape_space_visualization import (
     agreement_heatmap_svg,
     default_profile_svg,
@@ -513,7 +514,19 @@ def _write_method_cache(
             shutil.rmtree(temporary)
 
 
-def _squared_distances(values: np.ndarray) -> np.ndarray:
+def _legacy_distances(inputs: ReferenceMomentaInput) -> bool:
+    return not production_active(inputs.run_report.manifest["effective_config"])
+
+
+def _squared_distances(values: np.ndarray, *, legacy: bool = False) -> np.ndarray:
+    if not legacy:
+        # Keep close neighbours distinct even when outliers displace the mean.
+        # Per-row workspace avoids a subject x subject x feature tensor.
+        result = np.zeros((len(values), len(values)), dtype=np.float64)
+        for i in range(len(values) - 1):
+            delta = values[i + 1:] - values[i]
+            result[i, i + 1:] = result[i + 1:, i] = np.einsum("ij,ij->i", delta, delta)
+        return result
     centered = values - np.mean(values, axis=0)
     gram = centered @ centered.T
     diagonal = np.diag(gram)
@@ -540,13 +553,14 @@ def _embedding_metrics(
     scores: np.ndarray,
     target_squared: np.ndarray,
     *,
+    legacy: bool,
     dimensions: int,
     reference_scores: np.ndarray,
     reference_outliers: set[int],
 ) -> dict[str, object]:
     retained = min(dimensions, scores.shape[1])
     selected = np.asarray(scores[:, :retained], dtype=np.float64)
-    observed = np.sqrt(_squared_distances(selected))
+    observed = np.sqrt(_squared_distances(selected, legacy=legacy))
     target = np.sqrt(target_squared)
     indices = np.triu_indices(target.shape[0], 1)
     observed_vector = observed[indices]
@@ -656,14 +670,15 @@ def _pairwise_agreement_record(
     left: np.ndarray,
     right: np.ndarray,
     *,
+    legacy: bool,
     dimensions: int,
     outlier_count: int,
 ) -> dict[str, object]:
     retained = min(dimensions, left.shape[1], right.shape[1])
     left_selected = np.asarray(left[:, :retained], dtype=np.float64)
     right_selected = np.asarray(right[:, :retained], dtype=np.float64)
-    left_squared = _squared_distances(left_selected)
-    right_squared = _squared_distances(right_selected)
+    left_squared = _squared_distances(left_selected, legacy=legacy)
+    right_squared = _squared_distances(right_selected, legacy=legacy)
     indices = np.triu_indices(left.shape[0], 1)
     left_distances = np.sqrt(left_squared[indices])
     right_distances = np.sqrt(right_squared[indices])
@@ -706,6 +721,7 @@ def _agreement_analysis(
     scores: dict[str, np.ndarray],
     selected: tuple[str, ...],
     *,
+    legacy: bool,
     outlier_count: int,
 ) -> dict[str, object]:
     if not selected:
@@ -725,6 +741,7 @@ def _agreement_analysis(
                         method_b_id,
                         scores[method_a_id],
                         scores[method_b_id],
+                        legacy=legacy,
                         dimensions=dimensions_value,
                         outlier_count=outlier_count,
                     )
@@ -937,6 +954,7 @@ def _isomap(
 
 def _method_document(
     *,
+    legacy: bool,
     method_id: str,
     label: str,
     role: str,
@@ -952,6 +970,7 @@ def _method_document(
         str(dimensions): _embedding_metrics(
             scores,
             target_squared,
+            legacy=legacy,
             dimensions=dimensions,
             reference_scores=reference_scores,
             reference_outliers=reference_outliers,
@@ -1328,6 +1347,7 @@ def _finalize_comparison_payload(
         manifest["agreement_analysis"] = _agreement_analysis(
             scores,
             selected,
+            legacy=_legacy_distances(inputs),
             outlier_count=outlier_count,
         )
     return manifest, scores
@@ -1433,10 +1453,12 @@ def _comparison_payload(
     momenta = np.asarray(inputs.momenta, dtype=np.float64)
     controls = np.asarray(inputs.control_points, dtype=np.float64)
     labels = inputs.subject_labels
+    legacy = _legacy_distances(inputs)
     target_squared = lddmm_momenta_squared_distances(
         momenta,
         controls,
         deformation_kernel_width=width,
+        legacy=legacy,
     )
     # Fit the full available metric space even for a small export. Coincident
     # controls can reduce its rank below the linear feature bound.
@@ -1458,6 +1480,7 @@ def _comparison_payload(
             scores[DEFAULT_METHOD_ID] = metric_pca.scores[:, :exported]
             methods.append(
                 _method_document(
+                    legacy=legacy,
                     method_id="lddmm_deformation_kernel_pca",
                     label=METHOD_LABELS[DEFAULT_METHOD_ID],
                     role="default_candidate_model_aligned_linear_ordination",
@@ -1483,6 +1506,7 @@ def _comparison_payload(
             scores[TANGENT_PCOA_METHOD_ID] = pcoa.coordinates[:, :exported]
             methods.append(
                 _method_document(
+                    legacy=legacy,
                     method_id=TANGENT_PCOA_METHOD_ID,
                     label=METHOD_LABELS[TANGENT_PCOA_METHOD_ID],
                     role="distance_based_cross_check",
@@ -1508,6 +1532,7 @@ def _comparison_payload(
             scores["cartesian_momenta_pca"] = cartesian.scores[:, :exported]
             methods.append(
                 _method_document(
+                    legacy=legacy,
                     method_id="cartesian_momenta_pca",
                     label=METHOD_LABELS["cartesian_momenta_pca"],
                     role="legacy_compatibility",
@@ -1526,13 +1551,14 @@ def _comparison_payload(
         roberts_id = "roberts_2026_cartesian_momenta_rbf_kpca"
         if not restore_cached(roberts_id):
             roberts_compatibility = rbf_kernel_pca_from_squared_distances(
-                _squared_distances(momenta.reshape(count, -1)),
+                _squared_distances(momenta.reshape(count, -1), legacy=legacy),
                 gamma=ROBERTS_2026_RBF_GAMMA,
                 sample_labels=labels,
             )
             scores[roberts_id] = roberts_compatibility.scores[:, :exported]
             methods.append(
                 _method_document(
+                    legacy=legacy,
                     method_id=roberts_id,
                     label=METHOD_LABELS[roberts_id],
                     role="published_workflow_compatibility",
@@ -1578,6 +1604,7 @@ def _comparison_payload(
         scores[method_id] = result.scores[:, :exported]
         methods.append(
             _method_document(
+                legacy=legacy,
                 method_id=method_id,
                 label=METHOD_LABELS[method_id],
                 role="exploratory_nonlinear_sensitivity",
@@ -1603,6 +1630,7 @@ def _comparison_payload(
             scores["isomap"] = isomap_scores[:, :exported]
             methods.append(
                 _method_document(
+                    legacy=legacy,
                     method_id="isomap",
                     label=METHOD_LABELS["isomap"],
                     role="exploratory_nonlinear_ordination",
@@ -1627,6 +1655,7 @@ def _comparison_payload(
             scores["diffusion_map"] = diffusion.coordinates[:, :exported]
             methods.append(
                 _method_document(
+                    legacy=legacy,
                     method_id="diffusion_map",
                     label=METHOD_LABELS["diffusion_map"],
                     role="exploratory_nonlinear_ordination",
@@ -2265,6 +2294,7 @@ def _verify_selection_structure_and_documents(
         expected_agreement = _agreement_analysis(
             scores,
             method_ids,
+            legacy=_legacy_distances(inputs),
             outlier_count=outlier_count,
         )
         if not _agreement_analysis_matches(

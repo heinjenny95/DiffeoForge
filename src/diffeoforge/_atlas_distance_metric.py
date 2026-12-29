@@ -6,6 +6,7 @@ from numbers import Real
 import numpy as np
 
 WINDOW_ITERATIONS = 200
+LONG_WINDOW_ITERATIONS = 400
 CHECK_INTERVAL = 25
 COHORT_THRESHOLD_PERCENT = 1.0
 SUBJECT_THRESHOLD_PERCENT = 2.0
@@ -58,7 +59,7 @@ def gaussian_control_point_kernel(control_points, kernel_width):
     return _readonly((kernel + kernel.T) * 0.5)
 
 
-def lddmm_momenta_squared_distances(momenta, control_points, *, deformation_kernel_width):
+def _legacy_momenta_squared_distances(momenta, control_points, *, deformation_kernel_width):
     """Return pairwise squared tangent distances induced by the LDDMM kernel."""
     values, controls = _momenta_and_controls(momenta, control_points)
     kernel = gaussian_control_point_kernel(controls, deformation_kernel_width)
@@ -74,14 +75,14 @@ def _squared_distances_from_gram(gram):
     return _readonly(squared)
 
 
-def distance_matrix(momenta, controls, width):
-    """Measure a checkpoint in its own basis without normalizing the distance scale."""
+def distance_matrix_legacy(momenta, controls, width):
+    """Reproduce the original Gram subtraction for historical continuations only."""
     momenta, controls = _momenta_and_controls(
         np.asarray(momenta, dtype=np.float64), np.asarray(controls, dtype=np.float64),
     )
     count = controls.shape[0]
     if count * count <= _MAX_DIAGNOSTIC_KERNEL_ELEMENTS:
-        return np.sqrt(lddmm_momenta_squared_distances(
+        return np.sqrt(_legacy_momenta_squared_distances(
             momenta, controls, deformation_kernel_width=width,
         ))
 
@@ -98,6 +99,78 @@ def distance_matrix(momenta, controls, width):
         kernel = np.exp(-np.maximum(squared, 0.0) / (width * width))
         gram += np.einsum("sic,ij,tjc->st", momenta[:, block, :], kernel, momenta, optimize=True)
     return np.sqrt(_squared_distances_from_gram(gram))
+
+
+def _gaussian_block(left, right, width):
+    delta = left[:, None, :] - right[None, :, :]
+    delta /= width
+    squared = np.einsum("ijk,ijk->ij", delta, delta)
+    np.negative(squared, out=squared)
+    return np.exp(squared, out=squared)
+
+
+def _tiled_product(fields, controls, width, block, limit):
+    """Apply K to all subjects and axes, bounding both dimensions of every tile."""
+    samples, points, _ = fields.shape
+    packed = np.ascontiguousarray(fields.transpose(1, 0, 2)).reshape(points, -1)
+    result = np.zeros_like(packed)
+    columns = min(points, limit)
+    rows = max(1, limit // columns)
+    for i in range(0, points, rows):
+        left = slice(i, i + rows)
+        for j in range(0, points, columns):
+            right = slice(j, j + columns)
+            result[left] += block(controls[left], controls[right], width) @ packed[right]
+    return result.reshape(points, samples, 3).transpose(1, 0, 2).reshape(samples, -1)
+
+
+def lddmm_momenta_squared_distances(momenta, control_points, *, deformation_kernel_width):
+    """Apply the same tiled metric to native observations and analysis inputs."""
+    values, controls = _momenta_and_controls(momenta, control_points)
+    width = _positive_real("kernel_width", deformation_kernel_width)
+
+    def apply(fields):
+        return _tiled_product(
+            fields, controls, width, _gaussian_block, _MAX_DIAGNOSTIC_KERNEL_ELEMENTS,
+        )
+
+    # Translation by the first sample is exact for equal fields and removes
+    # a shared mean. A close pair far from this origin can still cancel.
+    relative = values - values[:1]
+    gram = relative.reshape(len(values), -1) @ apply(relative).T
+    del relative
+    if not np.isfinite(gram).all():
+        raise ValueError("Nonfinite deformation metric")
+    diagonal = np.diag(gram)
+    scale = diagonal[:, None] + diagonal[None, :]
+    squared = scale - (gram + gram.T)
+    np.fill_diagonal(squared, 0.0)
+
+    # Recompute ill-conditioned differences BEFORE applying K. At a ratio
+    # of 1e-4, subtracting self-products has already lost about four digits.
+    # Batch by at most one cohort so work space stays O(samples * controls).
+    left, right = np.nonzero(np.triu(squared <= 1e-4 * np.abs(scale), k=1))
+    for start in range(0, len(left), len(values)):
+        i = left[start:start + len(values)]
+        j = right[start:start + len(values)]
+        delta = values[i] - values[j]
+        if np.any(delta):
+            direct = np.einsum("ij,ij->i", delta.reshape(len(i), -1), apply(delta))
+        else:
+            direct = 0.0
+        squared[i, j] = squared[j, i] = direct
+    if not np.isfinite(squared).all():
+        raise ValueError("Nonfinite deformation distance")
+    np.maximum(squared, 0.0, out=squared)
+    return _readonly(squared)
+
+
+def distance_matrix(momenta, controls, width):
+    """Measure a checkpoint in its own basis without normalizing its distance scale."""
+    return np.sqrt(lddmm_momenta_squared_distances(
+        np.asarray(momenta, dtype=np.float64), np.asarray(controls, dtype=np.float64),
+        deformation_kernel_width=width,
+    ))
 
 
 def compare_distances(old, new, subject_labels):

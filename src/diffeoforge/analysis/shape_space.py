@@ -16,11 +16,16 @@ import numpy as np
 
 from diffeoforge._atlas_distance_metric import (
     _MAX_DIAGNOSTIC_KERNEL_ELEMENTS,
+    _gaussian_block,
     _momenta_and_controls,
     _positive_real,
     _readonly,
     _squared_distances_from_gram,
+    _tiled_product,
     gaussian_control_point_kernel,
+)
+from diffeoforge._atlas_distance_metric import (
+    lddmm_momenta_squared_distances as _atlas_squared_distances,
 )
 from diffeoforge.analysis.pca import (
     PCAMetricIdentity,
@@ -196,37 +201,22 @@ def _checked_fields(
     return _momenta_and_controls(momenta, controls)
 
 
-def _gaussian_block(left: np.ndarray, right: np.ndarray, width: float) -> np.ndarray:
-    delta = left[:, None, :] - right[None, :, :]
-    delta /= width
-    squared = np.einsum("ijk,ijk->ij", delta, delta)
-    np.negative(squared, out=squared)
-    return np.exp(squared, out=squared)
-
-
 def _kernel_product(fields: np.ndarray, controls: np.ndarray, width: float) -> np.ndarray:
-    """Apply K to all subjects and axes, bounding both dimensions of every tile."""
-    samples, points, _ = fields.shape
-    packed = np.ascontiguousarray(fields.transpose(1, 0, 2)).reshape(points, -1)
-    result = np.zeros_like(packed)
-    columns = min(points, _MAX_DIAGNOSTIC_KERNEL_ELEMENTS)
-    rows = max(1, _MAX_DIAGNOSTIC_KERNEL_ELEMENTS // columns)
-    for i in range(0, points, rows):
-        left = slice(i, i + rows)
-        for j in range(0, points, columns):
-            right = slice(j, j + columns)
-            result[left] += _gaussian_block(controls[left], controls[right], width) @ packed[right]
-    return result.reshape(points, samples, 3).transpose(1, 0, 2).reshape(samples, -1)
+    return _tiled_product(fields, controls, width, _gaussian_block, _MAX_DIAGNOSTIC_KERNEL_ELEMENTS)
 
 
 def lddmm_momenta_squared_distances(
     momenta: np.ndarray, control_points: np.ndarray, *, deformation_kernel_width: float,
+    legacy: bool = False,
 ) -> np.ndarray:
-    """Use the same bounded kernel product for shape-space comparisons as for PCA."""
+    """Bound analysis workspace before dispatching to the shared atlas distance routine."""
     values, controls = _checked_fields(momenta, control_points, distances=True)
     width = _positive_real("kernel_width", deformation_kernel_width)
-    weighted = _kernel_product(values, controls, width)
-    return _squared_distances_from_gram(values.reshape(len(values), -1) @ weighted.T)
+    if legacy:
+        # Comparison bundles bind historical scores and metrics exactly.
+        weighted = _kernel_product(values, controls, width)
+        return _squared_distances_from_gram(values.reshape(len(values), -1) @ weighted.T)
+    return _atlas_squared_distances(values, controls, deformation_kernel_width=width)
 
 
 def _momenta_feature_labels(points: int) -> tuple[str, ...]:
