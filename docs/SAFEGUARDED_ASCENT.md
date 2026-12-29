@@ -152,3 +152,56 @@ The public regression cases are in `tests/test_reference_gradient_search.py`
 and `tests/test_reference_morphospace_native.py`. They exercise exact
 quadratics, invalid proposals, checkpoint restoration, independent stop
 modes and a long trajectory interrupted between measurement points.
+
+## Native interruption and decision checks
+
+The synthetic four-subject check used 162 vertices and 320 triangles per
+surface, 96 control points, one host thread, six corrected RK2 time points,
+Sobolev smoothing, scaled initial rate 0.01, ten search trials, tolerance
+1e-6 and 31 accepted steps. Checkpoints were due every five accepted steps
+and morphospace observations every 25. For each of Current and Varifold on
+CPU/Torch and CUDA/KeOps, run one uninterrupted process and four pairs of
+prefix and successor processes. Each process had a separate output directory.
+Use the protected adapter, verified history and field staging routines, and
+the real native estimator and export path.
+
+| Event | Last complete checkpoint reused | Additional accepted observation |
+| --- | ---: | --- |
+| Regular stage ending at 26 | 26 | 26 |
+| SIGINT in the first derivative trial after 26 | 26 | 26 |
+| SIGKILL during that trial | 25 | None |
+| Immediate exit after fsync before replacing checkpoint 30 | 25 | None |
+
+All 16 restarts reproduced the corresponding uninterrupted state exactly
+within each execution profile. Checks included all accepted parameters,
+raw gradients, block rates, objective terms and origin, implementation and
+model identity, and every completed search's trial sequence. Each resumed
+run retained the field and distance arrays at 0 and 25 and reproduced the
+terminal arrays at 31. The extra observation at 26 was retained where
+available. Whole checkpoint files can differ due to metadata. The test
+counted 36 native processes in the final matrix. It exercises native
+recovery separately from GUI and supervisor lifecycle checks.
+
+Against the pre-fusion CUDA implementation and against CPU, dense CUDA
+accepted the same trial index at every step and reached the same iteration
+limit. The table gives maximum absolute differences over the stored
+objective sequence and final parameter blocks. These cross-implementation
+comparisons are descriptive.
+
+| Comparison | Trials over 31 steps | Objective | Final parameters |
+| --- | ---: | ---: | ---: |
+| Current, CUDA before and after fusion | 51 | 1.79e-13 | 4.45e-16 |
+| Varifold, CUDA before and after fusion | 60 | 1.23e-13 | 8.89e-16 |
+| Current, CPU and dense CUDA | 51 | 3.13e-13 | 1.17e-13 |
+| Varifold, CPU and dense CUDA | 60 | 1.62e-13 | 3.94e-14 |
+
+A separate CPU singleton check compared standalone pilot optimization with
+the fixed-template, fixed-control individual initialization branch. Both
+methods, both tolerance presets and Euler and RK2 were tested on identical
+and deformed surfaces. All 16 pairs agreed in accepted objective history,
+final momentum bytes and maximum raw derivative. Identical surfaces with
+zero momentum stopped at the initial state, with maximum derivative below
+7.47e-14. Nontrivial cases improved at all three tested steps. Neither
+branch changed the frozen parameters. These bounded synthetic checks do
+not establish the integration grid, stopping tolerance or anatomical
+suitability for a biological dataset.
