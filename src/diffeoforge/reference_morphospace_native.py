@@ -27,10 +27,12 @@ def manifest_subject_labels(manifest):
 
 def adapter_source(config, subject_labels, *, reference=None, require_saved=False,
                    previous_reference=None, optimizer_state=False, history_sha256=None,
-                   objective_origin=None):
+                   objective_origin=None, stopping=None):
     """Stage the same metric used by host atlas analysis in the native runtime."""
     policy = config.get("project", {}).get("atlas_stop")
     if policy is None:
+        if stopping is not None:
+            raise ValueError("Independent stopping requires a joint atlas policy")
         return ""
     validate_stability_windows(policy)
     if (config["output"].get("checkpoint_mode") != "compact_final_export"
@@ -61,14 +63,33 @@ def adapter_source(config, subject_labels, *, reference=None, require_saved=Fals
                 raise ValueError("Only the tolerance can change on a retained objective reference.")
             require_saved = old
         hooks = ADAPTER_SOURCE + "\n_df_install_reference_dump()\n"
+    observer, optimizer = "", OPTIMIZER_SOURCE
+    if stopping is not None or policy.get("version") == 3:
+        from diffeoforge.reference_atlas_stop import validate_independent_policy
+        from diffeoforge.reference_stopping_native import adapter_source as stopping_source
+
+        validate_independent_policy(policy)
+        if (not active(config) or not stopping or stopping.get("version") != 1
+                or stopping["model_signature"] != optimizer_model_signature(config, labels)):
+            raise ValueError("Missing or incompatible independent stopping context")
+        observer = stopping_source(policy, stopping["iteration_limit"], stopping)
+        # Add the extension before the original, atomic checkpoint serialization.
+        # Keep the protected Phase 11 payload byte-identical outside this opt-in.
+        marker = "        state[_df_opt_key] = payload\n"
+        if optimizer.count(marker) != 1:
+            raise RuntimeError("Unknown optimizer checkpoint structure")
+        optimizer = optimizer.replace(
+            marker, marker + "        _df_st_extend(estimator, session, state)\n"
+        ).replace("protocol=_df_opt_pickle.HIGHEST_PROTOCOL", "protocol=4")
     return (
-        hooks + "\n" + metric_source(legacy=not active(config)) + OPTIMIZER_SOURCE + NATIVE_SOURCE
+        hooks + "\n" + metric_source(legacy=not active(config)) + optimizer + NATIVE_SOURCE
         + f"\n{VERSION_MARKER}\n_df_ms_history_sha256 = {history_sha256!r}\n"
         + f"\n_df_opt_signature = {optimizer_model_signature(config, labels)!r}\n"
         + f"_df_opt_restore = {optimizer_state!r}\n"
         + f"_df_opt_objective_origin = {objective_origin!r}\n"
         + "_df_opt_install_dump(_df_ms_ga)\n"
         + ("_df_ms_rebind = _df_sg_bind\n" if active(config) else "")
+        + observer
         + f"\n_df_ms_install_update({policy!r}, {labels!r}, {width!r}, {UPDATE_SHA256!r}, "
         f"{reference!r}, {require_saved!r})\n"
     )
