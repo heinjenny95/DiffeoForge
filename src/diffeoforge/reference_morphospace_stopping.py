@@ -23,9 +23,15 @@ from diffeoforge.reference_atlas_stop import (
     MORPHOSPACE_STABILITY,
     OPTIMIZER_CONVERGENCE,
     atlas_iteration_limit,
+    validate_stability_windows,
 )
 from diffeoforge.reference_morphospace_history import read_history_seed
-from diffeoforge.reference_morphospace_native import REPORT_NAME, manifest_subject_labels
+from diffeoforge.reference_morphospace_native import (
+    REPORT_NAME,
+    REPORT_VERSION,
+    VERSION_MARKER,
+    manifest_subject_labels,
+)
 from diffeoforge.strict_json import load_strict_json_object
 
 if TYPE_CHECKING:
@@ -39,14 +45,19 @@ __all__ = [
 
 _REASONS = {
     "backend_failure", "cancelled", "iteration_limit", "line_search_exhausted",
-    "morphospace_stable", "native_tolerance", "numerical_failure", "optimizer_callback",
+    "morphospace_stable", "native_tolerance", "numerical_failure", "numerical_stagnation",
+    "optimizer_callback",
 }
 _EXPORTS = {"complete", "failed", "not_started", "pending"}
 
 
-def metric_source() -> str:
+def metric_source(*, legacy=False) -> str:
     """Return the exact source to evaluate in an isolated native runtime namespace."""
-    return files("diffeoforge").joinpath("_atlas_distance_metric.py").read_text(encoding="utf-8")
+    source = files("diffeoforge").joinpath("_atlas_distance_metric.py").read_text(encoding="utf-8")
+    if legacy:
+        # A continuation compares against distances measured by its original profile.
+        source += "\ndistance_matrix = distance_matrix_legacy\n"
+    return source
 
 
 def capped_optimizer_reference(run, config, checkpoint_sha256, inherited=None):
@@ -82,6 +93,23 @@ def optimizer_reference_from_history(report, config):
 def _require(condition, detail):
     if not condition:
         raise ConfigurationError(f"Saved morphospace stability evidence {detail}.")
+
+
+def _historical_rule(run, manifest):
+    """Distinguish old reports from new stages using the legacy numerical profile."""
+    if "production_profile" in manifest["effective_config"]["runtime"]:
+        return False
+    name = "engine/sitecustomize.py"
+    record = next((r for r in manifest["protected_artifacts"] if r["path"] == name), None)
+    if record is None:
+        return True
+    adapter = run / name
+    _require(adapter.is_file() and not adapter.is_symlink() and not adapter.parent.is_symlink(),
+             "has no regular native adapter")
+    source = adapter.read_bytes()
+    _require(hashlib.sha256(source).hexdigest() == record["sha256"],
+             "has a changed native adapter")
+    return VERSION_MARKER.encode("ascii") not in source
 
 
 def _number(value):
@@ -155,13 +183,16 @@ def read_morphospace_stability(
     labels = manifest_subject_labels(manifest)
     width = config["model"]["deformation"]["kernel_width"]
     origin = report.get("joint_origin_iteration")
-    _require(type(report.get("version")) is int and report["version"] == 1
-             and policy is not None and report.get("policy") == policy
+    historical = _historical_rule(run, manifest)
+    _require(type(report.get("version")) is int
+             and report["version"] == (1 if historical else REPORT_VERSION)
+             and isinstance(policy, dict) and report.get("policy") == policy
              and report.get("subject_labels") == list(labels)
              and len(labels) >= 2 and len(set(labels)) == len(labels)
              and _number(report.get("deformation_kernel_width"))
              and report["deformation_kernel_width"] == width
              and type(origin) is int and origin >= 0, "does not match the prepared run")
+    validate_stability_windows(policy, historical=historical)
     _require("terminal" in report and isinstance(report.get("observations"), list),
              "has no observation and terminal record")
 
@@ -259,7 +290,12 @@ def read_morphospace_stability(
         if reason == "morphospace_stable":
             _require(policy["mode"] == MORPHOSPACE_STABILITY and rows and rows[-1]["stable"],
                      "does not support the reported automatic stop")
-            if long_window is not None and last_iteration - origin >= long_window:
+            if not historical:
+                _require((last_iteration - origin) % interval == 0,
+                         "reports an automatic stop outside the saved check cadence")
+            if not historical or (
+                long_window is not None and last_iteration - origin >= long_window
+            ):
                 _require(rows[-1]["long_window"]["stable"],
                          "does not support the reported automatic stop over the longer window")
         if reason == "native_tolerance":

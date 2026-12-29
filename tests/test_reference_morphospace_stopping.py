@@ -58,6 +58,26 @@ def test_scale_changes_survive_and_require_both_strict_thresholds():
         assert change["worst_subjects"] == list(labels)
 
 
+@pytest.mark.parametrize("threshold", [1.0, 2.0])
+@pytest.mark.parametrize("direction", [-1, 0, 1])
+def test_strict_thresholds_at_adjacent_representable_distances(threshold, direction):
+    # One-dimensional ground truth. With four neighbours at ±100, moving
+    # only the middle subject by 2 changes its profile by 2% and the cohort
+    # by 2/sqrt(5)%, so only the individual threshold can bind.
+    before = np.array([0., 100.] if threshold == 1 else [0., 100., 100., -100., -100.])
+    after = before.copy()
+    distance = 100.0 - threshold
+    after[0] = 100.0 - np.nextafter(distance, distance - direction)
+    labels = tuple(map(str, range(len(before))))
+    change = compare_distances(np.abs(before[:, None] - before),
+                               np.abs(after[:, None] - after), labels)
+    if threshold == 2:
+        assert change["cohort_percent"] < 1
+    value = change["cohort_percent" if threshold == 1 else "max_subject_percent"]
+    assert np.sign(value - threshold) == direction
+    assert change["stable"] is (direction < 0)
+
+
 @pytest.mark.parametrize("invalid", [
     np.zeros((3, 3)),
     np.array([[0, 0, 0], [0, 0, 1], [0, 1, 0]]),
@@ -117,7 +137,7 @@ def test_large_diagnostic_uses_bounded_blocks_without_changing_the_metric(monkey
 
 def _retained_report(
     tmp_path, *, interrupted=False, full_window=None, reason=None, unlimited=False,
-    recoverable=False,
+    recoverable=False, short_only=False, historical=False, no_long_policy=False,
 ):
     configuration_path = write_run_config(tmp_path)
     config = yaml.safe_load(configuration_path.read_text(encoding="utf-8"))
@@ -125,13 +145,29 @@ def _retained_report(
     policy = stop_policy(mode, unlimited_iterations=unlimited)
     config["project"]["atlas_stop"] = policy
     config["output"]["checkpoint_mode"] = "compact_final_export"
-    end = 2 if full_window is None else 400
+    end = 2 if full_window is None else (200 if short_only else 400)
     config["optimization"]["max_iterations"] = 2 if unlimited else end
     if recoverable:
         config["optimization"]["max_iterations"] = 100
     configuration_path.write_text(yaml.safe_dump(config), encoding="utf-8")
     run = prepare_run(configuration_path, run_id="native-report")
     assert read_morphospace_stability(run) is None
+    if historical:
+        # Seal a synthetic archived manifest and adapter, predating the
+        # two-window decision rule. No historical adapter is executed.
+        manifest_path = run / "manifest.json"
+        manifest = _read_manifest(run)
+        manifest["effective_config"]["runtime"].pop("production_profile", None)
+        if no_long_policy:
+            policy.pop("long_window_iterations")
+            manifest["effective_config"]["project"]["atlas_stop"] = policy
+        adapter = run / "engine/sitecustomize.py"
+        adapter.write_text("# Archived adapter fixture\n", encoding="utf-8")
+        record = next(r for r in manifest["protected_artifacts"]
+                      if r["path"] == "engine/sitecustomize.py")
+        record.update(bytes=adapter.stat().st_size, sha256=sha256_file(adapter))
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        (run / "manifest.sha256").write_text(sha256_file(manifest_path) + "\n")
     output = run / "output"
     (output / "morphospace-checkpoints").mkdir()
     labels = list(manifest_subject_labels(_read_manifest(run)))
@@ -139,6 +175,8 @@ def _retained_report(
     momenta = np.array([[[0.0, 0, 0]], [[1.0, 0, 0]]])
     if full_window is None:
         points = [(0, 1.0), (2, 1.03)]
+    elif short_only:
+        points = [(step, 1.) for step in range(0, 201, 25)]
     else:
         points = [(step, 1.0 if step < 200 else 1.015) for step in range(0, 400, 25)]
         points.append((400, 1.0075 if full_window else 1.015))
@@ -164,6 +202,8 @@ def _retained_report(
                                  weighted_fit_error=16.0,
                                  long_window=window(400, iteration, distances),
                                  **window(200, iteration, distances)))
+        if no_long_policy:
+            observations[-1].pop("long_window")
         snapshots[iteration] = checkpoint, distances
     terminal_path = output / "deformetrica-state.p"
     terminal = None
@@ -172,7 +212,8 @@ def _retained_report(
         terminal = {"reason": reason or "native_tolerance", "iteration": end,
                     "checkpoint_sha256": sha256_file(terminal_path), "export": "complete"}
     report = {
-        "version": 1, "policy": policy, "subject_labels": labels, "deformation_kernel_width": 0.1,
+        "version": 1 if historical else 2, "policy": policy, "subject_labels": labels,
+        "deformation_kernel_width": 0.1,
         "joint_origin_iteration": 0, "observations": observations, "terminal": terminal,
     }
     (output / REPORT_NAME).write_text(json.dumps(report), encoding="utf-8")
@@ -351,4 +392,27 @@ def test_reader_refuses_short_only_automatic_stop_when_long_window_open(tmp_path
     last = saved["observations"][-1]
     assert last["stable"] and not last["long_window"]["stable"]
     with pytest.raises(ConfigurationError, match="automatic stop over the longer window"):
+        read_morphospace_stability(run)
+
+
+@pytest.mark.parametrize("no_long_policy", [True, False])
+def test_read_only_historical_short_stop_remains_its_original_decision(tmp_path, no_long_policy):
+    run, saved = _retained_report(tmp_path, full_window=True, reason="morphospace_stable",
+                                 historical=True, short_only=True, no_long_policy=no_long_policy)
+    before = {p: sha256_file(p) for p in run.rglob("*") if p.is_file()}
+    reopened = read_morphospace_stability(run)
+    assert reopened == saved
+    assert reopened["version"] == 1 and reopened["terminal"]["iteration"] == 200
+    assert reopened["terminal"]["reason"] == "morphospace_stable"
+    assert before == {p: sha256_file(p) for p in run.rglob("*") if p.is_file()}
+
+
+def test_new_report_rejects_early_automatic_stop_and_rule_downgrade(tmp_path):
+    run, report = _retained_report(tmp_path, full_window=True, reason="morphospace_stable",
+                                  short_only=True)
+    with pytest.raises(ConfigurationError, match="automatic stop over the longer window"):
+        read_morphospace_stability(run)
+    report["version"] = 1
+    (run / "output" / REPORT_NAME).write_text(json.dumps(report), encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="does not match the prepared run"):
         read_morphospace_stability(run)

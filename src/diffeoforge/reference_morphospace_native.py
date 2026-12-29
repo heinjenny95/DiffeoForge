@@ -2,6 +2,7 @@
 
 from pathlib import PurePosixPath
 
+from diffeoforge.reference_atlas_stop import validate_stability_windows
 from diffeoforge.reference_convergence_context import (
     ADAPTER_SOURCE,
     UPDATE_SHA256,
@@ -10,6 +11,8 @@ from diffeoforge.reference_convergence_context import (
 from diffeoforge.reference_optimizer_state import OPTIMIZER_SOURCE, optimizer_model_signature
 
 REPORT_NAME = "morphospace-stability.json"
+REPORT_VERSION = 2
+VERSION_MARKER = f"_df_ms_report_version = {REPORT_VERSION}"
 LIVE_PREFIX = "DiffeoForge morphospace stability: "
 
 
@@ -29,6 +32,7 @@ def adapter_source(config, subject_labels, *, reference=None, require_saved=Fals
     policy = config.get("project", {}).get("atlas_stop")
     if policy is None:
         return ""
+    validate_stability_windows(policy)
     if (config["output"].get("checkpoint_mode") != "compact_final_export"
             or config["optimization"]["method"] != "gradient_ascent"):
         raise ValueError("Atlas stopping evidence requires compact native GradientAscent")
@@ -39,6 +43,7 @@ def adapter_source(config, subject_labels, *, reference=None, require_saved=Fals
     if len(labels) < 2 or len(set(labels)) != len(labels):
         raise ValueError("Atlas stopping evidence requires an ordered multi-specimen cohort")
     from diffeoforge.reference_morphospace_stopping import metric_source
+    from diffeoforge.reference_production import active
 
     width = config["model"]["deformation"]["kernel_width"]
     hooks = ""
@@ -57,8 +62,8 @@ def adapter_source(config, subject_labels, *, reference=None, require_saved=Fals
             require_saved = old
         hooks = ADAPTER_SOURCE + "\n_df_install_reference_dump()\n"
     return (
-        hooks + "\n" + metric_source() + OPTIMIZER_SOURCE + NATIVE_SOURCE
-        + f"\n_df_ms_history_sha256 = {history_sha256!r}\n"
+        hooks + "\n" + metric_source(legacy=not active(config)) + OPTIMIZER_SOURCE + NATIVE_SOURCE
+        + f"\n{VERSION_MARKER}\n_df_ms_history_sha256 = {history_sha256!r}\n"
         + f"\n_df_opt_signature = {optimizer_model_signature(config, labels)!r}\n"
         + f"_df_opt_restore = {optimizer_state!r}\n"
         + f"_df_opt_objective_origin = {objective_origin!r}\n"
@@ -230,7 +235,7 @@ class _df_ms_Session:
                                _df_ms_json_bytes(self.observations[-1]).decode("ascii").strip())
 
     def publish(self):
-        payload = dict(version=1, policy=self.policy, subject_labels=self.labels,
+        payload = dict(version=_df_ms_report_version, policy=self.policy, subject_labels=self.labels,
                        deformation_kernel_width=self.width, joint_origin_iteration=self.origin,
                        observations=self.observations, terminal=self.terminal)
         _df_ms_atomic(self.report, lambda stream: stream.write(_df_ms_json_bytes(payload)))
@@ -249,11 +254,11 @@ class _df_ms_Session:
                     previous_checkpoint=old_checkpoint, **change)
 
     def can_stop(self, row):
-        if self.policy["mode"] != "morphospace_stability" or not row["stable"]:
-            return False
-        long_window = self.policy.get("long_window_iterations")
-        return (long_window is None or self.accepted - self.origin < long_window
-                or row["long_window"]["stable"])
+        # Terminal snapshots can be off cadence. They remain diagnostic even
+        # if a previous stage happened to supply both off-cadence anchors.
+        return (self.policy["mode"] == "morphospace_stability"
+                and (self.accepted - self.origin) % self.policy["check_interval"] == 0
+                and row["stable"] and row["long_window"]["stable"])
 
     def snapshot(self):
         if self.observations and self.observations[-1]["iteration"] == self.accepted:

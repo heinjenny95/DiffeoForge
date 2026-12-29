@@ -12,6 +12,25 @@ MORPHOSPACE_STABILITY = "morphospace_stability"
 MORPHOSPACE_STABILITY_UNLIMITED = "morphospace_stability_unlimited"
 ITERATION_TARGET = "iteration_target"
 _MODES = (OPTIMIZER_CONVERGENCE, MORPHOSPACE_STABILITY, ITERATION_TARGET)
+LONG_WINDOW_ITERATIONS = 400
+_STABILITY_WINDOWS = {
+    "window_iterations": 200,
+    "long_window_iterations": LONG_WINDOW_ITERATIONS,
+    "check_interval": 25,
+    "cohort_threshold_percent": 1.0,
+    "specimen_threshold_percent": 2.0,
+}
+
+
+def validate_stability_windows(policy, *, historical=False):
+    """Validate fixed settings even when reading an old manifest without a policy schema."""
+    for key, expected in _STABILITY_WINDOWS.items():
+        if historical and key == "long_window_iterations" and key not in policy:
+            continue
+        value = policy.get(key)
+        if (value != expected or type(value) is bool
+                or (type(expected) is int and type(value) is not int)):
+            raise ConfigurationError("Atlas stopping requires the fixed 200/400-iteration policy.")
 
 
 def stop_policy(mode, *, unlimited_iterations=False):
@@ -21,14 +40,7 @@ def stop_policy(mode, *, unlimited_iterations=False):
         unlimited_iterations and mode != MORPHOSPACE_STABILITY
     ):
         raise ConfigurationError("Only automatic morphospace stopping can run without a limit.")
-    policy = {
-        "mode": mode,
-        "window_iterations": 200,
-        "long_window_iterations": 400,
-        "check_interval": 25,
-        "cohort_threshold_percent": 1.0,
-        "specimen_threshold_percent": 2.0,
-    }
+    policy = {"mode": mode, **_STABILITY_WINDOWS}
     if unlimited_iterations:
         policy["unlimited_iterations"] = True
     return policy

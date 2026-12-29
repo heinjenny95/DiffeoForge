@@ -285,7 +285,7 @@ def test_reference_result_displays_verified_stop_and_preserves_log(
         ))
         previous = record
     (output / REPORT_NAME).write_text(json.dumps({
-        "version": 1, "policy": policy, "subject_labels": list(labels),
+        "version": 2, "policy": policy, "subject_labels": list(labels),
         "deformation_kernel_width": width, "joint_origin_iteration": 0,
         "observations": observations,
         "terminal": {"reason": reason, "iteration": 2, "export": "complete",

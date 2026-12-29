@@ -240,6 +240,55 @@ def test_off_grid_stage_uses_original_quality_windows(monkeypatch, tmp_path, rec
                == row["checkpoint"]["sha256"] for row in prefix)
 
 
+def test_stopping_rule_switches_preserve_cadence_across_off_grid_interrupt(monkeypatch, tmp_path):
+    from diffeoforge.mesh import sha256_file
+    from diffeoforge.reference_atlas_stop import stop_policy
+    from diffeoforge.reference_morphospace_history import MorphospaceHistory, stage_history
+
+    # At 402, off-grid snapshots at 2 and 202 supply both full comparisons.
+    # Only the next scheduled check at 425 can end a quality stage.
+    stages = [
+        ("optimizer_convergence", 450, 2, "native_tolerance"),
+        ("morphospace_stability", 450, 202, "cancelled"),
+        ("iteration_target", 401, 401, "iteration_limit"),
+        ("morphospace_stability", 402, 402, "iteration_limit"),
+        ("morphospace_stability", 500, 425, "morphospace_stable"),
+    ]
+    history = None
+    for mode, budget, expected, reason in stages:
+        folder = tmp_path / str(expected)
+        (folder / "resume").mkdir(parents=True)
+        kwargs = {}
+        if history is not None:
+            digest = stage_history(history, source, folder, stop_policy(mode),
+                                   sha256_file(checkpoint), [])
+            kwargs.update(history_sha256=digest, checkpoint=checkpoint.read_bytes())
+        estimator = _staged_optimizer(monkeypatch, folder / "output", mode, budget, **kwargs)
+        if reason == "cancelled":
+            estimator.cancel_at = expected + 1
+            with pytest.raises(KeyboardInterrupt):
+                estimator.update()
+        else:
+            estimator.update()
+            estimator.write()
+        report = _report(folder / "output")
+        rows = report["observations"]
+        if history is not None:
+            prefix = history.report["observations"]
+            assert rows[:len(prefix)] == prefix
+        assert report["joint_origin_iteration"] == 0
+        assert report["terminal"]["reason"] == reason
+        assert report["terminal"]["iteration"] == expected
+        if expected in (402, 425):
+            assert rows[-1]["stable"] and rows[-1]["long_window"]["stable"]
+        source = folder
+        checkpoint = Path(estimator.state_file)
+        history = MorphospaceHistory(0, expected, report)
+        if expected < 400:
+            assert history.next_full_check == 400
+    assert [r["iteration"] for r in rows if r["iteration"] % 25 == 0] == list(range(0, 426, 25))
+
+
 @pytest.mark.parametrize("first_mode", ["iteration_target", "optimizer_convergence"])
 def test_saved_optimizer_reproduces_uninterrupted_steps(monkeypatch, tmp_path, first_mode):
     direct = _staged_optimizer(monkeypatch, tmp_path / "direct", "iteration_target", 83)
@@ -453,7 +502,7 @@ def test_sigint_waits_for_model_boundary_and_restores_handler(monkeypatch, tmp_p
 
 
 @pytest.mark.parametrize(("mode", "stop"), [
-    ("optimizer_convergence", 2), ("morphospace_stability", 200),
+    ("optimizer_convergence", 2), ("morphospace_stability", 400),
 ])
 def test_interrupt_at_terminal_gradient_replays_stop_decision(monkeypatch, tmp_path, mode, stop):
     from diffeoforge.mesh import sha256_file
@@ -607,13 +656,14 @@ def test_staged_tolerance_rebinds_only_the_verified_threshold(monkeypatch, tmp_p
 def test_fixed_iteration_target_continues_past_tolerance_and_stability(monkeypatch, tmp_path):
     gradient, install = _adapt(monkeypatch, "iteration_target")
     install()
-    estimator = gradient(tmp_path, maximum=275)
+    estimator = gradient(tmp_path, maximum=475)
     estimator.update()
     estimator.write()
     report = _report(tmp_path)
-    assert any(row["stable"] and row["iteration"] == 200 for row in report["observations"])
+    assert any(row["stable"] and row["long_window"]["stable"] and row["iteration"] == 400
+               for row in report["observations"])
     assert report["terminal"]["reason"] == "iteration_limit"
-    assert report["terminal"]["iteration"] == 275
+    assert report["terminal"]["iteration"] == 475
     assert report["terminal"]["export"] == "complete"
 
 
@@ -637,29 +687,66 @@ def test_tolerance_terminal_includes_last_accepted_step_not_printed(monkeypatch,
     assert row["objective"] > report["observations"][0]["objective"]
 
 
-@pytest.mark.parametrize("maximum", [200, 325])
+@pytest.mark.parametrize("maximum", [400, 525])
 def test_auto_exports_exact_accepted_checkpoint_in_one_invocation(monkeypatch, tmp_path, maximum):
     gradient, install = _adapt(monkeypatch, "morphospace_stability")
     install()
     estimator = gradient(tmp_path, maximum=maximum)
     estimator.update()
     assert estimator.invocations == 1
-    assert estimator.current_iteration == 200
+    assert estimator.current_iteration == 400
     assert estimator.exports == []
     estimator.write()
     report = _report(tmp_path)
     row = report["observations"][-1]
-    assert row["previous_iteration"] == 0
+    assert report["version"] == 2
+    assert row["previous_iteration"] == 200
     assert row["window_iterations"] == 200
     assert row["stable"]
-    assert row["long_window"]["window_iterations"] == 200
-    assert not row["long_window"]["stable"]
+    assert row["long_window"]["previous_iteration"] == 0
+    assert row["long_window"]["window_iterations"] == 400
+    assert row["long_window"]["stable"]
     assert estimator.exports[0][0] == report["terminal"]["iteration"] == row["iteration"]
     assert report["terminal"]["reason"] == "morphospace_stable"
     assert report["terminal"]["checkpoint_sha256"] == hashlib.sha256(
         Path(estimator.state_file).read_bytes()).hexdigest()
     with np.load(tmp_path / row["checkpoint"]["path"], allow_pickle=False) as archive:
         np.testing.assert_array_equal(archive["momenta"], estimator.exports[0][1])
+
+
+@pytest.mark.parametrize("maximum", [200, 325, 399])
+def test_short_window_alone_never_confers_quality_at_a_cap(monkeypatch, tmp_path, maximum):
+    gradient, install = _adapt(monkeypatch, "morphospace_stability")
+    install()
+    estimator = gradient(tmp_path, maximum=maximum)
+    estimator.update()
+    report = _report(tmp_path)
+    assert report["observations"][8]["stable"]
+    assert all(not row["long_window"]["stable"] for row in report["observations"])
+    assert report["terminal"]["reason"] == "iteration_limit"
+    assert report["terminal"]["iteration"] == maximum
+
+
+@pytest.mark.parametrize("unlimited", [False, True])
+def test_slow_drift_passes_at_200_but_fails_at_400(monkeypatch, tmp_path, unlimited):
+    gradient, install = _adapt(monkeypatch, "morphospace_stability",
+                               unlimited_iterations=unlimited)
+    install()
+
+    def pattern(momenta, iteration):
+        return momenta * (1.0 + 0.00003 * min(iteration, 400))
+
+    estimator = gradient(tmp_path, maximum=50 if unlimited else 600, pattern=pattern)
+    estimator.update()
+    report = _report(tmp_path)
+    rows = {r["iteration"]: r for r in report["observations"]}
+    assert list(rows) == list(range(0, 476, 25))
+    assert rows[200]["stable"] and rows[400]["stable"]
+    assert rows[400]["long_window"]["cohort_percent"] == pytest.approx(1.2)
+    assert not rows[400]["long_window"]["stable"]
+    assert rows[475]["stable"] and rows[475]["long_window"]["stable"]
+    assert report["terminal"]["reason"] == "morphospace_stable"
+    assert report["terminal"]["iteration"] == 475
 
 
 @pytest.mark.parametrize("case", ["one_subject", "cohort"])
@@ -786,13 +873,10 @@ def test_unlimited_native_tolerance_policy_is_rejected(monkeypatch):
         install()
 
 
-def test_already_prepared_policy_keeps_legacy_observations(monkeypatch, tmp_path):
-    gradient, install = _adapt(monkeypatch, "morphospace_stability", long_window=None)
-    install()
-    gradient(tmp_path).update()
-    report = _report(tmp_path)
-    assert not any("long_window" in row for row in report["observations"])
-    assert report["terminal"]["iteration"] == 200
+def test_cannot_stage_a_new_adapter_with_a_short_only_policy(monkeypatch):
+    _, install = _adapt(monkeypatch, "morphospace_stability", long_window=None)
+    with pytest.raises(ValueError, match="200/400"):
+        install()
 
 
 @pytest.mark.parametrize(("mode", "unlimited_iterations"), [
@@ -810,13 +894,13 @@ def test_prior_iterations_and_individual_fits_do_not_count(
     individual.update()
     assert individual.current_iteration == 1
     assert not (tmp_path / native.REPORT_NAME).exists()
-    estimator = gradient(tmp_path, origin=100, maximum=301)
+    estimator = gradient(tmp_path, origin=100, maximum=501)
     estimator.update()
     report = _report(tmp_path)
     assert report["joint_origin_iteration"] == 100
     assert report["observations"][0]["iteration"] == 100
     if mode == "morphospace_stability":
-        assert report["terminal"]["iteration"] == 300
+        assert report["terminal"]["iteration"] == 500
     else:
         assert report["terminal"]["iteration"] == 111
 
@@ -873,7 +957,7 @@ def test_failure_and_cancellation_keep_true_accepted_iteration(
 def test_cancel_during_flow_export_is_distinct_from_stable_fit(monkeypatch, tmp_path):
     gradient, install = _adapt(monkeypatch, "morphospace_stability")
     install()
-    estimator = gradient(tmp_path)
+    estimator = gradient(tmp_path, maximum=450)
     estimator.update()
 
     def interrupt():

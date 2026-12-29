@@ -7,6 +7,7 @@ from pathlib import Path
 
 from diffeoforge.config import ConfigurationError
 from diffeoforge.mesh import sha256_file
+from diffeoforge.reference_atlas_stop import LONG_WINDOW_ITERATIONS
 from diffeoforge.reference_morphospace_native import REPORT_NAME
 from diffeoforge.strict_json import load_strict_json_object
 
@@ -47,7 +48,8 @@ class MorphospaceHistory:
         policy = self.report["policy"]
         interval = policy["check_interval"]
         next_tick = (self.checkpoint_iteration - self.origin_iteration) // interval + 1
-        return self.origin_iteration + max(next_tick * interval, policy["window_iterations"])
+        # A successor to a short-only legacy report also requires 400 steps.
+        return self.origin_iteration + max(next_tick * interval, LONG_WINDOW_ITERATIONS)
 
 
 def verified_history(source, inventory, checkpoint, report=None):
@@ -92,7 +94,7 @@ def _long_windows(rows, stage, width, labels, window):
     """Add longer comparisons when an older policy recorded only the short window."""
     import numpy as np
 
-    from diffeoforge._atlas_distance_metric import compare_distances, distance_matrix
+    from diffeoforge._atlas_distance_metric import compare_distances, distance_matrix_legacy
 
     recent = {}
     for row in rows:
@@ -102,8 +104,9 @@ def _long_windows(rows, stage, width, labels, window):
         distances = None
         if checkpoint is not None:
             with np.load(stage / checkpoint["path"], allow_pickle=False) as arrays:
-                distances = (arrays["distances"] if "distances" in arrays else distance_matrix(
-                    arrays["momenta"], arrays["control_points"], width))
+                distances = (arrays["distances"] if "distances" in arrays
+                             else distance_matrix_legacy(
+                                 arrays["momenta"], arrays["control_points"], width))
         previous = min(recent, default=None)
         previous_checkpoint, old = recent.get(previous, (None, None))
         change = compare_distances(old, distances, labels)
