@@ -466,9 +466,9 @@ class ReferenceExecutionController:
         event: DesktopReferenceWorkerEvent,
         maximum_iterations: int | None,
     ) -> None:
-        if event.kind not in {"activity", "progress"}:
+        if event.kind not in {"activity", "progress", "stopping_progress"}:
             return
-        iteration = event.payload["iteration" if event.kind == "progress" else "last_iteration"]
+        iteration = event.payload["last_iteration" if event.kind == "activity" else "iteration"]
         if (
             event.payload["maximum_iterations"] != maximum_iterations
             or (maximum_iterations is not None and iteration is not None

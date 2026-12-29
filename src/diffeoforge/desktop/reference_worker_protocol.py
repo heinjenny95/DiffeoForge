@@ -31,6 +31,7 @@ ReferenceWorkerEventKind = Literal[
     "resources",
     "progress",
     "morphospace_progress",
+    "stopping_progress",
     "terminal",
 ]
 ReferenceWorkerOutcome = Literal[
@@ -168,6 +169,22 @@ def validate_reference_worker_event(value: Mapping[str, Any]) -> None:
         "desktop-reference-worker-event-v0.1.json",
         "Reference worker event",
     )
+    if value["kind"] == "stopping_progress":
+        payload = value["payload"]
+        iteration = payload["iteration"]
+        origin = payload["joint_origin_iteration"]
+        tracking = payload["tracking"]
+        hits = payload["hits"]
+        maximum = payload["maximum_iterations"]
+        if (
+            payload["primary_id"] not in tracking
+            or payload["primary"] != "morphospace_stability" and maximum is None
+            or maximum is not None and iteration > maximum
+            or any(not origin <= start <= iteration for start in tracking.values())
+            or any(key not in tracking or not tracking[key] <= n <= iteration
+                   for key, n in hits.items())
+        ):
+            raise DesktopReferenceWorkerProtocolError("Invalid live stopping measurements")
 
 
 class ReferenceWorkerEventLedger:
@@ -184,6 +201,7 @@ class ReferenceWorkerEventLedger:
         self._last_activity_elapsed: float | None = None
         self._last_progress_iteration: int | None = None
         self._last_morphospace_iteration: int | None = None
+        self._last_stopping: Mapping[str, Any] | None = None
         self._inspection: Mapping[str, Any] | None = None
         self._terminal: DesktopReferenceWorkerEvent | None = None
 
@@ -307,6 +325,19 @@ class ReferenceWorkerEventLedger:
                     "Reference worker progress iterations must increase strictly"
                 )
             self._last_progress_iteration = iteration
+        elif event.kind == "stopping_progress":
+            payload = event.payload
+            prior = self._last_stopping
+            if self._last_phase_index != REFERENCE_WORKER_PHASES.index("execute") or (
+                prior is not None and (
+                    payload["iteration"] <= prior["iteration"]
+                    or payload["tracking"] != prior["tracking"]
+                    or payload["primary_id"] != prior["primary_id"]
+                    or not prior["hits"].items() <= payload["hits"].items()
+                )
+            ):
+                raise DesktopReferenceWorkerProtocolError("Invalid live stopping history")
+            self._last_stopping = payload
         elif event.kind == "morphospace_progress":
             payload = event.payload
             iteration = payload["iteration"]

@@ -29,9 +29,13 @@ from diffeoforge.reference_atlas_stop import (
     MORPHOSPACE_STABILITY,
     OPTIMIZER_CONVERGENCE,
     atlas_iteration_limit,
+    independent,
 )
 from diffeoforge.reference_morphospace_native import LIVE_PREFIX
 from diffeoforge.reference_morphospace_stopping import read_morphospace_stability
+from diffeoforge.reference_stopping import read_stopping_report
+from diffeoforge.reference_stopping_native import LIVE_PREFIX as STOPPING_PREFIX
+from diffeoforge.reference_stopping_native import criteria
 from diffeoforge.report import PreflightInspectionProgress, collect_preflight
 from diffeoforge.result_report import collect_run_report
 from diffeoforge.runs import execute_run, prepare_resume_run, prepare_run, verify_prepared_run
@@ -237,8 +241,7 @@ def run_reference_execution_worker(
         elif request.quality_continuation is not None:
             run_directory = prepare_resume_run(
                 request.resume_source, run_id=request.run_id,
-                quality_stop=request.quality_continuation.mode,
-                quality_iterations=request.quality_continuation.additional_iterations,
+                **request.quality_continuation.resume_options(),
                 expected_quality_continuation=request.quality_continuation,
             )
         elif request.tolerance_continuation is not None:
@@ -293,7 +296,11 @@ def run_reference_execution_worker(
         # unchanged original source-config. Observe the actual successor settings.
         config = verify_prepared_run(run_directory)["effective_config"]
         maximum_iterations = atlas_iteration_limit(config)
-        stop_mode = config["project"].get("atlas_stop", {}).get("mode")
+        policy = config["project"].get("atlas_stop", {})
+        stop_mode = policy.get("mode")
+        joint = independent(policy)
+        if joint:
+            primary_id, required_criteria = criteria(policy, maximum_iterations)
         tolerance = float(config["optimization"]["convergence_tolerance"])
         tracker = ReferenceProgressTracker(
             maximum_iterations,
@@ -303,6 +310,7 @@ def run_reference_execution_worker(
         started = time.monotonic()
         last_iteration: int | None = None
         last_morphospace_iteration: int | None = None
+        last_stopping_iteration = -1
         latest_resources: Mapping[str, object] | None = None
         review_wait_started = None
         review_wait_seconds = 0.0
@@ -314,10 +322,32 @@ def run_reference_execution_worker(
 
         def observe_line(line: str) -> None:
             nonlocal last_iteration, review_wait_started, review_wait_seconds, review_finished
-            nonlocal export_started, last_morphospace_iteration
+            nonlocal export_started, last_morphospace_iteration, last_stopping_iteration
             if cancel_event.is_set() or request.final_export_only:
                 # execute_run delivers and verifies the backend cancellation.
                 # Raising here would bypass that handshake on the next log line.
+                return
+            if STOPPING_PREFIX in line:
+                if not joint:
+                    return
+                try:
+                    row = json.loads(line.split(STOPPING_PREFIX, 1)[1])
+                    if (row["primary"] != stop_mode or row["primary_id"] != primary_id
+                            or row["iteration"] <= last_stopping_iteration
+                            or not required_criteria.keys() <= row["tracking"].keys()):
+                        return
+                    emit("stopping_progress", {
+                        "tolerance": policy.get("tolerance"),
+                        "maximum_iterations": maximum_iterations,
+                        **{key: row[key] for key in (
+                            "iteration", "primary", "primary_id", "hits", "tracking",
+                            "relative_change", "gradient_measure", "joint_origin_iteration",
+                        )},
+                    })
+                    last_stopping_iteration = row["iteration"]
+                except (AttributeError, DesktopReferenceWorkerProtocolError, TypeError,
+                        ValueError, KeyError):
+                    pass
                 return
             if LIVE_PREFIX in line:
                 if stop_mode != MORPHOSPACE_STABILITY:
@@ -472,6 +502,8 @@ def run_reference_execution_worker(
         if stop_mode is not None and not request.final_export_only:
             if read_morphospace_stability(run_directory) is None:
                 raise RuntimeError("The accepted primary atlas stop assessment is missing.")
+            if joint and read_stopping_report(run_directory) is None:
+                raise RuntimeError("The joint stopping report could not be verified.")
         return terminal("completed", "Deformetrica completed and its result evidence verified.")
     except (OSError, RuntimeError, TypeError, UnicodeError, ValueError) as error:
         if parent_disconnected.is_set():

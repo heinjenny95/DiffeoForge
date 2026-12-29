@@ -128,7 +128,7 @@
         "source_maximum_iterations": {"type": ["integer", "null"], "minimum": 1},
         "source_reason": {"enum": ["native_tolerance", "iteration_limit", "morphospace_stable",
                                    "line_search_exhausted", "numerical_stagnation",
-                                   "exact_stationarity", "optimizer_callback"]},
+                                   "optimizer_callback"]},
         "source_tolerance": {"type": "number", "exclusiveMinimum": 0},
         "checkpoint_sha256": {"$ref": "#/$defs/sha256"},
         "source_log_sha256": {"$ref": "#/$defs/sha256"},
@@ -175,8 +175,7 @@
         "then": {"properties": {
           "mode": {"enum": ["morphospace_stability", "morphospace_stability_unlimited"]},
           "checkpoint_iteration": {"minimum": 1},
-          "source_mode": {"enum": ["optimizer_convergence", "morphospace_stability", "iteration_target"]},
-          "source_reason": {"not": {"const": "exact_stationarity"}}
+          "source_mode": {"enum": ["optimizer_convergence", "morphospace_stability", "iteration_target"]}
         }}
       }]
     },

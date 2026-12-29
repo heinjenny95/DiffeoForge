@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
 from typing import Any
@@ -32,6 +32,7 @@ REFERENCE_LAUNCH_REQUEST_VERSION = "0.4"
 TOLERANCE_LAUNCH_REQUEST_VERSION = "0.5"
 QUALITY_LAUNCH_REQUEST_VERSION = "0.6"
 STAGED_OPTIMIZER_VERSION = "0.7"
+INDEPENDENT_LAUNCH_REQUEST_VERSION = "0.8"
 
 
 class DesktopReferencePrelaunchError(RuntimeError):
@@ -53,12 +54,13 @@ def validate_reference_launch_request(value: Mapping[str, Any]) -> None:
         if version not in {
             "0.2", "0.3", REFERENCE_LAUNCH_REQUEST_VERSION, TOLERANCE_LAUNCH_REQUEST_VERSION,
             QUALITY_LAUNCH_REQUEST_VERSION, STAGED_OPTIMIZER_VERSION,
+            INDEPENDENT_LAUNCH_REQUEST_VERSION,
         }:
             raise DesktopReferencePrelaunchError("Unsupported reference launch request version")
         jsonschema.Draft202012Validator(_schema(str(version))).validate(dict(value))
         if version in (TOLERANCE_LAUNCH_REQUEST_VERSION, STAGED_OPTIMIZER_VERSION):
             ToleranceContinuation(**value["tolerance_continuation"])
-        if version == QUALITY_LAUNCH_REQUEST_VERSION:
+        if version in (QUALITY_LAUNCH_REQUEST_VERSION, INDEPENDENT_LAUNCH_REQUEST_VERSION):
             QualityContinuation(**value["quality_continuation"])
     except jsonschema.ValidationError as error:
         location = ".".join(str(part) for part in error.absolute_path) or "document"
@@ -67,7 +69,10 @@ def validate_reference_launch_request(value: Mapping[str, Any]) -> None:
             f"{error.message}"
         ) from error
     except ConfigurationError as error:
-        label = "morphospace" if version == QUALITY_LAUNCH_REQUEST_VERSION else "tolerance"
+        label = {
+            QUALITY_LAUNCH_REQUEST_VERSION: "morphospace",
+            INDEPENDENT_LAUNCH_REQUEST_VERSION: "joint atlas",
+        }.get(version, "tolerance")
         raise DesktopReferencePrelaunchError(f"Invalid {label} continuation: {error}") from error
 
 
@@ -166,8 +171,11 @@ class DesktopReferenceLaunchRequest:
             )
             payload["tolerance_continuation"] = self.tolerance_continuation.record()
         if self.quality_continuation is not None:
-            payload["reference_launch_request_version"] = QUALITY_LAUNCH_REQUEST_VERSION
-            payload["quality_continuation"] = asdict(self.quality_continuation)
+            payload["reference_launch_request_version"] = (
+                INDEPENDENT_LAUNCH_REQUEST_VERSION if self.quality_continuation.joint_policy
+                else QUALITY_LAUNCH_REQUEST_VERSION
+            )
+            payload["quality_continuation"] = self.quality_continuation.record()
         return payload
 
     @property
@@ -218,7 +226,7 @@ class DesktopReferenceLaunchRequest:
             or self.resume_source is None or self.final_export_only or self.additional_iterations
             or self.tolerance_continuation is not None
         ):
-            raise DesktopReferencePrelaunchError("The morphospace continuation is not bound.")
+            raise DesktopReferencePrelaunchError("The atlas continuation is not bound.")
         if self.additional_iterations and self.resume_source is None:
             raise DesktopReferencePrelaunchError(
                 "Additional iterations require a source checkpoint"
@@ -304,8 +312,7 @@ class DesktopReferenceLaunchRequest:
                     self.resume_source,
                     **(self.tolerance_continuation.resume_options() if self.tolerance_continuation
                        else {"additional_iterations": self.additional_iterations}),
-                    quality_stop=quality.mode if quality else None,
-                    quality_iterations=quality.additional_iterations if quality else 300,
+                    **(quality.resume_options() if quality else {}),
                 )
             except (OSError, ConfigurationError, TypeError, ValueError) as error:
                 raise DesktopReferencePrelaunchError(
@@ -318,7 +325,7 @@ class DesktopReferenceLaunchRequest:
                 )
             if self.quality_continuation != evidence.quality_continuation:
                 raise DesktopReferencePrelaunchError(
-                    "The morphospace continuation changed after review."
+                    "The atlas continuation changed after review."
                 )
             source_config = evidence.source_run / "config" / "source-config.yaml"
             if self.final_export_only:
@@ -453,6 +460,7 @@ def build_reference_resume_launch_request(
     optimizer_tolerance: float | None = None, iteration_limit: int | None = None,
     quality_stop: str | None = None,
     quality_iterations: int = 300,
+    joint_policy: dict | None = None,
 ) -> DesktopReferenceLaunchRequest:
     """Bind a verified checkpoint to a new immutable desktop successor."""
     request, _ = bind_reference_resume_launch_request(
@@ -460,7 +468,7 @@ def build_reference_resume_launch_request(
         additional_iterations=additional_iterations, final_export_only=final_export_only,
         optimizer_tolerance=optimizer_tolerance, iteration_limit=iteration_limit,
         after_tolerance=after_tolerance, quality_stop=quality_stop,
-        quality_iterations=quality_iterations,
+        quality_iterations=quality_iterations, joint_policy=joint_policy,
     )
     return request
 
@@ -470,6 +478,7 @@ def bind_reference_resume_launch_request(
     additional_iterations: int = 0, final_export_only: bool = False,
     optimizer_tolerance: float | None = None, iteration_limit: int | None = None,
     after_tolerance: bool = False, quality_stop: str | None = None, quality_iterations: int = 300,
+    joint_policy: dict | None = None,
 ) -> tuple[DesktopReferenceLaunchRequest, ResumeSourceEvidence]:
     """Bind the request and return its verified source for the desktop review."""
 
@@ -478,7 +487,7 @@ def bind_reference_resume_launch_request(
             source_run_directory, additional_iterations=additional_iterations,
             optimizer_tolerance=optimizer_tolerance, iteration_limit=iteration_limit,
             after_tolerance=after_tolerance, quality_stop=quality_stop,
-            quality_iterations=quality_iterations,
+            quality_iterations=quality_iterations, joint_policy=joint_policy,
         )
         source_config = evidence.source_run / "config" / "source-config.yaml"
         source_config_record = next(

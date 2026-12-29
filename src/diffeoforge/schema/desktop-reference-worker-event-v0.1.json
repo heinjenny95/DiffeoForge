@@ -17,7 +17,7 @@
       "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
     },
     "sequence": {"type": "integer", "minimum": 0},
-    "kind": {"enum": ["accepted", "phase", "inspection", "activity", "resources", "progress", "morphospace_progress", "terminal"]},
+    "kind": {"enum": ["accepted", "phase", "inspection", "activity", "resources", "progress", "morphospace_progress", "stopping_progress", "terminal"]},
     "payload": {"type": "object"}
   },
   "allOf": [
@@ -50,11 +50,43 @@
       "then": {"properties": {"payload": {"$ref": "#/$defs/morphospace_progress"}}}
     },
     {
+      "if": {"properties": {"kind": {"const": "stopping_progress"}}},
+      "then": {"properties": {"payload": {"$ref": "#/$defs/stopping_progress"}}}
+    },
+    {
       "if": {"properties": {"kind": {"const": "terminal"}}},
       "then": {"properties": {"payload": {"$ref": "#/$defs/terminal"}}}
     }
   ],
   "$defs": {
+    "criterion_id": {
+      "type": "string", "maxLength": 64,
+      "pattern": "^(deformetrica_1e-(4|6)|gradient_[0-9]+([.][0-9]+)?(e[+-]?[0-9]+)?|morphospace_stability|iteration_target_[1-9][0-9]*)$"
+    },
+    "criterion_iterations": {
+      "type": "object", "propertyNames": {"$ref": "#/$defs/criterion_id"},
+      "additionalProperties": {"type": "integer", "minimum": 0}
+    },
+    "stopping_progress": {
+      "type": "object", "additionalProperties": false,
+      "required": ["iteration", "primary", "primary_id", "tolerance", "relative_change",
+                   "gradient_measure", "maximum_iterations", "joint_origin_iteration", "hits", "tracking"],
+      "properties": {
+        "iteration": {"type": "integer", "minimum": 0},
+        "primary": {"enum": ["deformetrica_convergence", "gradient_convergence", "morphospace_stability", "iteration_target"]},
+        "primary_id": {"$ref": "#/$defs/criterion_id"},
+        "relative_change": {"type": ["number", "null"], "minimum": 0},
+        "gradient_measure": {"type": ["number", "null"], "minimum": 0},
+        "maximum_iterations": {"type": ["integer", "null"], "minimum": 1},
+        "tolerance": {"type": ["number", "null"], "exclusiveMinimum": 0},
+        "joint_origin_iteration": {"type": "integer", "minimum": 0},
+        "tracking": {"$ref": "#/$defs/criterion_iterations"},
+        "hits": {"$ref": "#/$defs/criterion_iterations"}
+      },
+      "if": {"properties": {"primary": {"enum": ["deformetrica_convergence", "gradient_convergence"]}}},
+      "then": {"properties": {"tolerance": {"type": "number"}}},
+      "else": {"properties": {"tolerance": {"type": "null"}}}
+    },
     "morphospace_progress": {
       "type": "object",
       "additionalProperties": false,

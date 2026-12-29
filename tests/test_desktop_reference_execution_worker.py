@@ -138,6 +138,9 @@ def test_failed_worker_reports_specific_guard_reason(tmp_path, monkeypatch):
     ("optimizer_convergence", False),
     ("morphospace_stability", False),
     ("morphospace_stability", True),
+    ("deformetrica_convergence", False),
+    ("gradient_convergence", False),
+    ("iteration_target", False),
 ])
 def test_reference_execution_worker_runs_full_lifecycle_and_emits_eta_progress(
     tmp_path: Path,
@@ -146,20 +149,24 @@ def test_reference_execution_worker_runs_full_lifecycle_and_emits_eta_progress(
     unlimited_iterations: bool,
 ) -> None:
     request = _request(tmp_path)
+    joint = mode in ("deformetrica_convergence", "gradient_convergence", "iteration_target")
     if mode is not None:
-        from diffeoforge.reference_atlas_stop import stop_policy
+        from diffeoforge.reference_atlas_stop import independent_policy, stop_policy
 
         request = replace(
             request, run_id="desktop-ref-example",
             destination=request.destination.with_name("desktop-ref-example"),
         )
         config = load_config(request.config_path)
-        config["project"]["atlas_stop"] = stop_policy(
+        factory = independent_policy if joint else stop_policy
+        config["project"]["atlas_stop"] = factory(
             mode, unlimited_iterations=unlimited_iterations
         )
         monkeypatch.setattr(execution_worker, "verify_prepared_run",
                             lambda _path: {"effective_config": config})
         monkeypatch.setattr(execution_worker, "read_morphospace_stability",
+                            lambda _path: {"terminal": {"export": "complete"}})
+        monkeypatch.setattr(execution_worker, "read_stopping_report",
                             lambda _path: {"terminal": {"export": "complete"}})
     monkeypatch.setattr(execution_worker, "collect_preflight", lambda _path, **_kwargs: object())
     monkeypatch.setattr(
@@ -242,6 +249,26 @@ def test_reference_execution_worker_runs_full_lifecycle_and_emits_eta_progress(
             line = "INFO DiffeoForge morphospace stability: " + json.dumps(row)
             line_callback(line)
             line_callback(line)
+        if joint:
+            primary_id = {
+                "deformetrica_convergence": "deformetrica_1e-4",
+                "gradient_convergence": "gradient_1e-6",
+                "iteration_target": "iteration_target_100",
+            }[mode]
+            row = {
+                "iteration": final_iteration, "primary": mode, "primary_id": primary_id,
+                "hits": {"deformetrica_1e-4": 2}, "joint_origin_iteration": 0,
+                "relative_change": None, "gradient_measure": 2.0e-5,
+                "tracking": dict.fromkeys((
+                    "deformetrica_1e-4", "deformetrica_1e-6", "gradient_1e-6",
+                    "morphospace_stability", primary_id,
+                ), 0),
+            }
+            prefix = "INFO DiffeoForge stopping criteria: "
+            line_callback(prefix + "invalid")
+            line_callback(prefix + json.dumps({**row, "primary_id": "foreign"}))
+            line_callback(prefix + json.dumps(row))
+            line_callback(prefix + json.dumps(row))
         line_callback("DiffeoForge final mesh export started: 3 specimens\n")
         activity_callback(27.0, "Writing mesh", "output/reference_info.log")
         (request.destination / "result.json").write_text(
@@ -277,6 +304,7 @@ def test_reference_execution_worker_runs_full_lifecycle_and_emits_eta_progress(
         "progress",
         "progress",
         *(("morphospace_progress",) if mode == "morphospace_stability" else ()),
+        *(("stopping_progress",) if joint else ()),
         "activity",
         "phase",
         "phase",
@@ -309,6 +337,12 @@ def test_reference_execution_worker_runs_full_lifecycle_and_emits_eta_progress(
         stability = next(event.payload for event in events if event.kind == "morphospace_progress")
         assert stability["weighted_fit_error"] == 8.0
         assert stability["long_window"]["window_iterations"] == 3
+    if joint:
+        live = next(event.payload for event in events if event.kind == "stopping_progress")
+        assert live["iteration"] == final_iteration
+        assert live["hits"] == {"deformetrica_1e-4": 2}
+        assert live["relative_change"] is None and live["gradient_measure"] == 2e-5
+        assert live["tolerance"] == config["project"]["atlas_stop"].get("tolerance")
     assert events[-1].payload["outcome"] == "completed"
     assert events[-1].payload["result_sha256"] == sha256_file(
         request.destination / "result.json"
