@@ -8,6 +8,7 @@ from pathlib import Path
 
 from diffeoforge.desktop.run_layout import run_candidates
 from diffeoforge.reference_morphospace_history import MorphospaceHistory
+from diffeoforge.reference_numerical_profile import CONTRACT as NUMERICAL_CONTRACT
 from diffeoforge.runs import (
     RESUMABLE_STATES,
     ResumeSourceEvidence,
@@ -80,6 +81,7 @@ class RecoveredReferenceRun:
     run_directory: Path
     terminal_status: str
     resumable: ResumableReferenceRun | None
+    fresh_run_required: bool = False
 
 
 def _json_object(path: Path) -> dict:
@@ -301,14 +303,19 @@ def recover_abandoned_reference_run(
         confirm_process_stopped=True,
     )
     terminal_status = str(result["status"])
+    # Recovery has just verified the protected contract. A checkpoint in a
+    # numerical experiment is retained evidence and cannot seed a successor.
+    fresh_run_required = (abandoned.run_directory / NUMERICAL_CONTRACT).is_file()
     if (
         terminal_status not in RESUMABLE_STATES
         or not result["checkpoint"]["available"]
+        or fresh_run_required
     ):
         return RecoveredReferenceRun(
             abandoned.run_directory,
             terminal_status=terminal_status,
             resumable=None,
+            fresh_run_required=fresh_run_required,
         )
     evidence = inspect_resume_source(abandoned.run_directory)
     return RecoveredReferenceRun(

@@ -8,7 +8,7 @@ from copy import deepcopy
 
 import pytest
 import yaml
-from test_runs import _run_tree, write_run_config
+from test_runs import _run_tree, abandon_prepared_run, write_run_config
 
 from diffeoforge import reference_numerical_profile as baseline
 from diffeoforge import runs
@@ -19,19 +19,34 @@ from diffeoforge.backends.deformetrica_reference import (
     validate_reference_config,
 )
 from diffeoforge.config import ConfigurationError, load_config, validate_schema
+from diffeoforge.desktop.resumable_results import (
+    discover_abandoned_reference_runs,
+    inspect_resumable_reference_runs,
+    recover_abandoned_reference_run,
+)
+from diffeoforge.desktop.run_location import (
+    RunLookupPurpose,
+    describe_run_location,
+    explain_missing_run,
+)
 from diffeoforge.mesh import sha256_file
+from diffeoforge.reference_final_export_recovery import prepare_final_export
 from diffeoforge.reference_preparation_plan import plan_reference_preparation
 from diffeoforge.subprocess_policy import hidden_windows_process_kwargs
 
 
-def experiment(tmp_path, *, rk2=True, warm=False):
+def experiment(tmp_path, *, rk2=True, warm=False, version="current-cpu-baseline-v1"):
     path = write_run_config(tmp_path)
     config = load_config(path)
     config["runtime"].update(
         kernel_backend="torch",
         threads=1,
-        numerical_profile={"version": "current-cpu-baseline-v1", "initial_log_likelihood": -1.125},
+        numerical_profile={"version": version, "initial_log_likelihood": -1.125},
     )
+    if version in (baseline.FLOAT64_VERSION, baseline.FLOAT64_RK2_VERSION):
+        config["runtime"]["precision"] = "float64"
+        for mesh in (tmp_path / "meshes").glob("*.vtk"):
+            mesh.write_bytes(mesh.read_bytes().replace(b"POINTS 4 float", b"POINTS 4 double"))
     config["optimization"]["max_iterations"] = 100
     deformation = config["model"]["deformation"]
     deformation.update(timepoints=10, use_rk2=rk2)
@@ -194,6 +209,150 @@ def probe():
     )
 
 
+def _synthetic_backend(monkeypatch, script):
+    monkeypatch.setattr(runs, "ensure_launcher_available", lambda config: None)
+    monkeypatch.setattr(runs, "_probe_backend_environment", lambda config: probe())
+    monkeypatch.setattr(
+        runs,
+        "build_command",
+        lambda config, path: CommandSpec(
+            argv=(sys.executable, "-I", "-c", script),
+            working_directory=str(path),
+            environment={"MKL_CBWR": "COMPATIBLE"},
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "version",
+    [
+        baseline.VERSION,
+        baseline.FLOAT64_VERSION,
+        baseline.RK2_VERSION,
+        baseline.FLOAT64_RK2_VERSION,
+    ],
+)
+def test_interrupt_after_checkpoint_blocks_resume_and_promotion(tmp_path, monkeypatch, version):
+    source = runs.prepare_run(experiment(tmp_path, version=version), run_id="trial")
+    start = dict(
+        version=version,
+        initial_log_likelihood=-1.125,
+        contract_sha256=sha256_file(source / baseline.CONTRACT),
+    )
+    # Exercise process interruption and terminal publication with a tiny synthetic backend.
+    script = f"""
+from pathlib import Path
+import time
+Path({baseline.START!r}).write_bytes({json.dumps(start, sort_keys=True).encode()!r})
+partial = Path("output/partial")
+partial.write_bytes(b"synthetic-checkpoint")
+partial.rename("output/deformetrica-state.p")
+time.sleep(10)
+"""
+    _synthetic_backend(monkeypatch, script)
+    checkpoint = source / "output/deformetrica-state.p"
+    assert runs.execute_run(source, cancel_requested=checkpoint.is_file) == 130
+    status = runs.run_status(source)
+    assert status["status"] == "interrupted" and status["result"]["checkpoint"]["available"]
+    assert checkpoint.read_bytes() == b"synthetic-checkpoint"
+    before = _run_tree(source)
+    with pytest.raises(ConfigurationError, match="fresh"):
+        runs.prepare_resume_run(source, run_id="resume")
+    with pytest.raises(ConfigurationError, match="fresh"):
+        runs.prepare_resume_run(source, run_id="promote", precision="float64")
+    with pytest.raises(ConfigurationError, match="fresh"):
+        prepare_final_export(source, run_id="export")
+    with pytest.raises(ConfigurationError, match="first execution"):
+        runs.execute_run(source)
+    assert _run_tree(source) == before
+    assert not any((source.parent / name).exists() for name in ("resume", "promote", "export"))
+
+
+@pytest.mark.parametrize("trial", [False, True])
+def test_desktop_recovery_preserves_checkpoint_and_respects_profile(tmp_path, trial):
+    if trial:
+        config = experiment(tmp_path, version=baseline.FLOAT64_RK2_VERSION)
+    else:
+        config = write_run_config(tmp_path)
+    source = runs.prepare_run(config, run_id="crashed")
+    checkpoint = b"synthetic-checkpoint"
+    abandon_prepared_run(source, checkpoint=checkpoint)
+    (abandoned,) = discover_abandoned_reference_runs(source)
+    recovered = recover_abandoned_reference_run(abandoned, reason="synthetic interruption")
+    assert recovered.terminal_status == runs.run_status(source)["status"] == "interrupted"
+    assert (source / "output/deformetrica-state.p").read_bytes() == checkpoint
+    assert recovered.fresh_run_required is trial
+    inspected = inspect_resumable_reference_runs(source)
+    advice = explain_missing_run(RunLookupPurpose.OPEN_COMPLETED, describe_run_location(source))
+    if trial:
+        assert recovered.resumable is None and not inspected.runs
+        assert "fresh" in inspected.rejected[0].reason
+        assert "fresh run" in advice and "Resume interrupted run" not in advice
+    else:
+        assert "Resume interrupted run" in advice
+        assert recovered.resumable is not None and inspected.runs == (recovered.resumable,)
+        successor = runs.prepare_resume_run(source, run_id="ordinary-successor")
+        assert (successor / "resume/source-checkpoint.p").read_bytes() == checkpoint
+
+
+def test_switching_valid_profiles_after_crash_blocks_recovery_before_writes(tmp_path):
+    source = runs.prepare_run(experiment(tmp_path, version=baseline.RK2_VERSION), run_id="trial")
+    manifest = runs.verify_prepared_run(source)
+    abandon_prepared_run(source, checkpoint=b"synthetic-checkpoint")
+    (abandoned,) = discover_abandoned_reference_runs(source)
+    manifest["effective_config"]["runtime"]["numerical_profile"]["version"] = baseline.VERSION
+    reseal(source, manifest)
+    before = _run_tree(source)
+    with pytest.raises(ConfigurationError, match="contract mismatch"):
+        recover_abandoned_reference_run(abandoned, reason="synthetic interruption")
+    assert _run_tree(source) == before
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        baseline.START,
+        "engine/sitecustomize.py",
+        "config/source-config.yaml",
+        "config/effective-config.yaml",
+    ],
+)
+@pytest.mark.parametrize("terminal", [False, True])
+def test_remaining_experiment_marker_blocks_recovery_and_resume(tmp_path, marker, terminal):
+    path = experiment(tmp_path)
+    trial = runs.prepare_run(path, run_id="trial")
+    config = load_config(path)
+    del config["runtime"]["numerical_profile"]
+    path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    source = runs.prepare_run(path, run_id="ordinary")
+    manifest = runs.verify_prepared_run(source)
+    abandon_prepared_run(source, checkpoint=b"synthetic-checkpoint")
+    if terminal:
+        runs.recover_run(source, reason="synthetic interruption", confirm_process_stopped=True)
+        assert runs.inspect_resume_source(source).terminal_status == "interrupted"
+    # Isolate each piece of evidence even when the remaining files look entirely historical.
+    proof = source / marker
+    if marker == baseline.START:
+        proof.write_bytes(b"{}")
+    else:
+        proof.write_bytes((trial / marker).read_bytes())
+        item = next(row for row in manifest["protected_artifacts"] if row["path"] == marker)
+        item.update(sha256=sha256_file(proof), bytes=proof.stat().st_size)
+        if marker == "config/source-config.yaml":
+            manifest["source_config"]["sha256"] = item["sha256"]
+        reseal(source, manifest)
+    before = _run_tree(source)
+    with pytest.raises(ConfigurationError, match="Numerical experiment"):
+        if terminal:
+            runs.prepare_resume_run(source, run_id="resume")
+        else:
+            runs.recover_run(source, reason="synthetic interruption", confirm_process_stopped=True)
+    with pytest.raises(ConfigurationError, match="fresh"):
+        build_shooting_command(config, source)
+    assert not (source.parent / "resume").exists()
+    assert _run_tree(source) == before
+
+
 @pytest.mark.parametrize("defect", ["missing", "no_probe", "sources", "package", "torch"])
 def test_profile_requires_verified_environment_before_start(tmp_path, monkeypatch, defect):
     trial = runs.prepare_run(experiment(tmp_path), run_id="profile")
@@ -218,17 +377,7 @@ def test_profile_requires_verified_environment_before_start(tmp_path, monkeypatc
 
 def test_no_success_without_native_start_record(tmp_path, monkeypatch):
     trial = runs.prepare_run(experiment(tmp_path), run_id="profile")
-    monkeypatch.setattr(runs, "ensure_launcher_available", lambda config: None)
-    monkeypatch.setattr(runs, "_probe_backend_environment", lambda config: probe())
-    monkeypatch.setattr(
-        runs,
-        "build_command",
-        lambda config, path: CommandSpec(
-            argv=(sys.executable, "-I", "-c", "pass"),
-            working_directory=str(path),
-            environment={"MKL_CBWR": "COMPATIBLE"},
-        ),
-    )
+    _synthetic_backend(monkeypatch, "pass")
     with pytest.raises(ConfigurationError, match="numerical start record"):
         runs.execute_run(trial)
     assert runs.run_status(trial)["status"] == "failed"
@@ -250,6 +399,9 @@ def test_stripping_profile_and_asset_does_not_make_a_legacy_run(tmp_path):
 @pytest.mark.parametrize("metadata", [{}, {"effective_config": {"project": {}}}])
 def test_metadata_only_recovery_needs_no_runtime_but_detects_experiment(tmp_path, metadata):
     partial = dict(metadata, protected_artifacts=[])
+    config = tmp_path / "config/source-config.yaml"
+    config.parent.mkdir()
+    config.write_text("# numerical_profile: comment only\nlegacy: true\n", encoding="utf-8")
     runs._verify_protected_artifacts(tmp_path, partial)
     asset = tmp_path / baseline.CONTRACT
     asset.parent.mkdir()

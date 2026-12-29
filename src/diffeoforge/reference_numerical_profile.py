@@ -8,6 +8,8 @@ import sys
 from pathlib import Path
 from textwrap import indent
 
+import yaml
+
 from diffeoforge.config import ConfigurationError, load_config
 from diffeoforge.mesh import sha256_file, vtk_point_type
 from diffeoforge.reference_current_precision import SOURCE
@@ -90,10 +92,43 @@ def validate(config):
         raise ConfigurationError("Numerical experiment requires the matching joint CPU settings")
 
 
+def _retains_experiment(root: Path) -> bool:
+    """Detect an experiment even after removing its manifest declaration and contract."""
+    if (root / START).exists():
+        return True
+    for name in (
+        "engine/sitecustomize.py",
+        "config/effective-config.yaml",
+        "config/source-config.yaml",
+    ):
+        path = root / name
+        if not path.is_file():
+            continue
+        if not path.resolve().is_relative_to(root.resolve()):
+            raise ConfigurationError("Numerical experiment evidence escapes the run directory")
+        payload = path.read_bytes()
+        if name == "engine/sitecustomize.py":
+            if b"def _df_baseline_backend(" in payload:
+                return True
+        elif b"numerical_profile" in payload:
+            # Historical YAML may predate the current schema. A comment or file name
+            # mentioning the field does not declare a profile.
+            try:
+                value = yaml.safe_load(payload)
+            except yaml.YAMLError as error:
+                raise ConfigurationError("Cannot verify numerical profile declaration") from error
+            runtime = value.get("runtime") if isinstance(value, dict) else None
+            if isinstance(runtime, dict) and "numerical_profile" in runtime:
+                return True
+    return False
+
+
 def reject_experimental_shooting(config, source_run: Path):
     """A replay may supply its own config independently of the source field."""
-    if "numerical_profile" in config.get("runtime", {}) or any(
-        (source_run / name).exists() for name in (CONTRACT, START)
+    if (
+        "numerical_profile" in config.get("runtime", {})
+        or (source_run / CONTRACT).exists()
+        or _retains_experiment(source_run)
     ):
         raise ConfigurationError("Numerical experiments are limited to fresh estimation")
 
@@ -150,15 +185,7 @@ def verify_contract(root, manifest, *, before_launch=False):
     if "numerical_profile" not in config.get("runtime", {}):
         if asset.exists() or any(row["path"] == CONTRACT for row in artifacts):
             raise ConfigurationError("Numerical experiment contract mismatch")
-        # A stripped manifest and missing asset must not turn a protected
-        # experiment into a legacy run. Historical YAML need not parse today.
-        effective = root / "config/effective-config.yaml"
-        if (
-            before_launch
-            and effective.is_file()
-            and b"numerical_profile:" in effective.read_bytes()
-            and "numerical_profile" in load_config(effective)["runtime"]
-        ):
+        if _retains_experiment(root):
             raise ConfigurationError("Numerical experiment declaration was removed")
         return
     validate(config)

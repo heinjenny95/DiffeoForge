@@ -8381,6 +8381,15 @@ class DiffeoForgeWindow(QMainWindow):
         if recovered.resumable is None:
             self.status_label.setObjectName("statusWarning")
             self.status_label.setStyleSheet("")
+            if recovered.fresh_run_required:
+                self._report_run_lookup_problem(
+                    f"Run recorded as {recovered.terminal_status}",
+                    "Recovery preserved the available output. This numerical experiment "
+                    "requires a fresh run from the original inputs. Its checkpoints cannot "
+                    f"be resumed.\n\n{recovered.run_directory}",
+                    level="statusWarning",
+                )
+                return
             self._report_run_lookup_problem(
                 "Run recorded as interrupted",
                 "The stopped run is now recorded as interrupted, but no checkpoint was "

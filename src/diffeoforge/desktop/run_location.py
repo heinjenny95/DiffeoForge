@@ -36,6 +36,7 @@ class RunFolderState(Enum):
 
     COMPLETED = "completed"
     STOPPED_WITH_CHECKPOINT = "stopped_with_checkpoint"
+    STOPPED_EXPERIMENT = "stopped_experiment"
     STOPPED_WITHOUT_CHECKPOINT = "stopped_without_checkpoint"
     STARTED = "started"
     PREPARED = "prepared"
@@ -162,6 +163,16 @@ def _classify(directory: Path) -> RunFolderFinding | None:
         recovered = isinstance(result.get("recovery"), dict)
         origin = " It was recorded by crash recovery." if recovered else ""
         if available:
+            config = manifest.get("effective_config")
+            runtime = config.get("runtime") if isinstance(config, dict) else None
+            if isinstance(runtime, dict) and "numerical_profile" in runtime:
+                return RunFolderFinding(
+                    directory,
+                    RunFolderState.STOPPED_EXPERIMENT,
+                    f"a numerical experiment recorded as {status} with a checkpoint.{origin}"
+                    + _progress_detail(result)
+                    + " This experiment requires a fresh run from the original inputs.",
+                )
             return RunFolderFinding(
                 directory,
                 RunFolderState.STOPPED_WITH_CHECKPOINT,
