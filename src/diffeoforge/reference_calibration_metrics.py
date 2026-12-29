@@ -321,6 +321,7 @@ def _collect_reference_calibration_metrics_from_report(
     *,
     progress_callback: Callable[[int, int, str], None] | None = None,
     atlas_surface: bool = False,
+    legacy_surface: bool = False,
 ) -> ReferenceCalibrationRunMetrics | AtlasSurfaceMetrics:
     """Derive QC from the full report already verified in this open operation."""
     run = report.run_directory
@@ -423,7 +424,8 @@ def _collect_reference_calibration_metrics_from_report(
                 assess_surface(mesh)
                 yield subjects[name], mesh
 
-        measured = surface_qc_many(surface_pairs())
+        measured = (surface_qc_many(surface_pairs(), legacy=True)
+                    if legacy_surface else surface_qc_many(surface_pairs()))
         for index, (subject, row) in enumerate(zip(names, measured, strict=True), start=1):
             surface_by_subject[subject] = row
             subject_residuals.append((subject, row["p95"]))

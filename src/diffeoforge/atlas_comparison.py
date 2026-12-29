@@ -106,6 +106,7 @@ def _review_recorded_source(source: dict[str, Any], *, legacy: bool = False) -> 
                 create_pca_if_missing=False,
                 bundle_directory=source["pca_bundle_directory"],
                 legacy_qc=legacy or source.get("registration_metric") == "nearest-vertex-v1",
+                legacy_surface=source.get("registration_metric") == "atlas-point-to-surface-v1",
             )
         if source["engine_route"] == "modern":
             return review_modern_result(directory)

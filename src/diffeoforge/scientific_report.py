@@ -259,7 +259,8 @@ def _canonical_json(value: object) -> str:
 
 
 def _review_atlas(
-    run_directory: Path | str, *, bundle_directory: Path | None = None, legacy_qc: bool = False
+    run_directory: Path | str, *, bundle_directory: Path | None = None,
+    legacy_qc: bool = False, legacy_surface: bool = False,
 ) -> ModernResultReview:
     run = Path(run_directory).expanduser().resolve()
     try:
@@ -270,7 +271,7 @@ def _review_atlas(
         if bundle_directory is not None:
             return review_reference_result(
                 run, create_pca_if_missing=False, bundle_directory=bundle_directory,
-                legacy_qc=legacy_qc,
+                legacy_qc=legacy_qc, legacy_surface=legacy_surface,
             )
         from diffeoforge.desktop.reference_result_review import review_current_reference_result
 
@@ -651,13 +652,15 @@ def _registration_methods(review: ModernResultReview) -> str:
     definition = metric_definition(review)
     if definition is None:
         return "The recorded attachment residual was used to prioritize visual inspection."
-    if definition["version"] == "atlas-point-to-surface-v1":
+    if definition["version"] in ("atlas-point-to-surface-v1", "atlas-point-to-surface-v2"):
+        engine = ("MeshLab" if definition["version"] == "atlas-point-to-surface-v1"
+                  else "A Float64 bounding volume hierarchy")
         seeds = ", ".join(str(seed) for seed in definition["seeds"])
         description = (
             f"Each of {definition['repeats']} repeats sampled {definition['samples_per_repeat']} "
             f"points per surface (seeds {seeds}). Triangles were selected at equal-area "
             "stratum midpoints in face order. Uniform barycentric sampling within triangles "
-            "used the same seed on both surfaces in each repeat. MeshLab measured unsigned "
+            f"used the same seed on both surfaces in each repeat. {engine} measured unsigned "
             "Euclidean distances to the closest point on the full opposite triangle mesh. "
             "The point-to-surface P95 was the maximum of the linearly interpolated 95th "
             "percentiles across both directions and both repeats. It was also expressed "
@@ -677,6 +680,44 @@ def _registration_methods(review: ModernResultReview) -> str:
         "Cohorts with fewer than four specimens required review of every specimen. "
         "Uncertain and implausible ratings also required review."
     )
+
+
+def _numerical_methods(engine_route, config):
+    """Report the recorded numerical contract independently of the observed stop."""
+    if engine_route != "deformetrica_reference":
+        return ""
+    from diffeoforge.reference_production import PROFILE, active
+
+    if not active(config):
+        return "This atlas used the historical Deformetrica numerical workflow. "
+    integration = (
+        "explicit midpoint shooting and Heun transport with the stored endpoint field"
+        if config["model"]["deformation"]["use_rk2"] else "explicit Euler shooting and transport"
+    )
+    text = (
+        f"Numerical profile {PROFILE} used binary64 arithmetic throughout geometry, "
+        "kernel evaluation, regularization, objective and gradient calculations. "
+        f"Integration used {integration}. "
+    )
+    if config["optimization"]["method"] != "gradient_ascent":
+        return text
+    text += (
+        "Gradient ascent used a safeguarded strong Wolfe line search "
+        "(safeguarded-ascent-v1). "
+    )
+    mode = config.get("project", {}).get("atlas_stop", {}).get("mode", "optimizer_convergence")
+    if mode == "optimizer_convergence":
+        tolerance = config["optimization"]["convergence_tolerance"]
+        text += f"The scaled raw gradient tolerance was {float(tolerance):g}. "
+    elif mode == "morphospace_stability":
+        text += (
+            "Every 25 accepted joint iterations, automatic stability required changes below "
+            "1% in cohort distances and below 2% in every individual distance profile over "
+            "both 200 and 400 accepted iterations. "
+        )
+    elif mode == "iteration_target":
+        text += "The stopping rule targeted a fixed number of accepted iterations. "
+    return text
 
 
 def _methods(
@@ -751,6 +792,7 @@ def _methods(
         f"{float(attachment['kernel_width']):g}; deformation kernel width was "
         f"{float(deformation['kernel_width']):g} with {int(deformation['timepoints'])} "
         f"time points and {noise}. {gpa_text} Optimization used {optimizer_method}. "
+        f"{_numerical_methods(review.engine_route, config)}"
         "Subject shape variation was summarized using "
         f"{pca_method} of subject-specific initial momenta. "
         + (
@@ -1556,6 +1598,10 @@ def _verify_scientific_atlas_report(
             bundle_directory=analysis_path.parent,
             legacy_qc=legacy or (
                 isinstance(definition, dict) and definition.get("version") == "nearest-vertex-v1"
+            ),
+            legacy_surface=(
+                isinstance(definition, dict)
+                and definition.get("version") == "atlas-point-to-surface-v1"
             ),
         )
         if not legacy and definition != metric_definition(review):

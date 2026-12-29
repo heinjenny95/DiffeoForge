@@ -1,7 +1,7 @@
 # Atlas reconstruction QC
 
-Protocol `atlas-point-to-surface-v1` applies to newly screened Deformetrica
-atlases from dev288. The Current/Varifold pilot comparison supplies the
+Protocol `atlas-point-to-surface-v2` applies to newly screened Deformetrica
+atlases from dev300. The Current/Varifold pilot comparison supplies the
 sampling and distance routines. This is a geometric assessment of completed
 reconstructions. It leaves the attachment objective, optimizer, stopping
 criteria and morphospace stability calculation unchanged.
@@ -12,7 +12,8 @@ We assessed each atlas reconstruction against its corresponding target mesh
 in atlas coordinates. For each of two replicate samples, we drew 8,192
 area-stratified points on each mesh and measured the unsigned Euclidean
 distance from each point to the closest point on the complete opposing
-triangulated surface. We calculated the 95th percentile of these distances
+triangulated surface. We used double precision throughout the search.
+We calculated the 95th percentile of these distances
 separately for each direction and replicate. For each direction we retained
 the larger of the two replicate percentiles. We defined the symmetric
 surface error (P95) as the larger of the two directional values and also
@@ -54,8 +55,15 @@ d_{S\to U,r,i}=\min_{y\in U}\|x_{S,r,i}-y\|_2, \qquad
 q_{S\to U,r}=Q_{0.95}\bigl(\{d_{S\to U,r,i}\}_{i=1}^{N}\bigr).
 $$
 
-The minimization includes triangle interiors, edges and vertices. DF uses
-the unsigned MeshLab point-to-surface distance filter via PyMeshLab.
+The minimization includes triangle interiors, edges and vertices. A
+bounding volume hierarchy groups triangles by a spatial key. This key
+affects only traversal order. Full Float64 coordinates determine every
+bounding box and point-to-triangle calculation. A distance to an actual
+triangle supplies an upper bound. Branches whose boxes already lie farther
+away can be discarded. Signed subareas distinguish interior, edge and
+vertex projections. There is no search radius or reduced proxy mesh.
+See the [independent comparison](SYNTHETIC_GROUND_TRUTH.md).
+
 For ordered values $z_{(1)}\le\ldots\le z_{(n)}$, set $h=1+(n-1)p$,
 $j=\lfloor h\rfloor$ and $g=h-j$. The linear sample quantile is
 $Q_p=(1-g)z_{(j)}+g z_{(\min(j+1,n))}$ (type 7).
@@ -91,13 +99,19 @@ piecewise-planar geometry.
 
 ## Files and compatibility
 
-* The new v2 review workflow marker stores the distance definition, full
+* The v2 review workflow marker stores the distance definition, full
   screening plan, both directional percentiles, replicate values and seeds,
   target diagonal, symmetric distance, percentage, threshold and flags.
   Drafts, finalized reviews, release records and report exports retain the
-  protocol. The scientific report and atlas comparison bundles use v0.2.
-  Comparisons keep summaries separate for unlike metrics.
-* Review evidence predating this protocol keeps the original nearest-vertex
+  protocol. Comparisons keep summaries separate for unlike metrics.
+* Historical `atlas-point-to-surface-v1` screens from dev288 retain the
+  PyMeshLab distance worker. Its scalar values showed single-precision
+  rounding in synthetic controls. Historical reports and comparisons
+  continue to use their declared calculation. Version 2 changes only the
+  distance arithmetic. The sample design, aggregation and flag rule are
+  unchanged. A review workflow version alone cannot distinguish the two
+  distance implementations.
+* Review evidence predating both protocols keeps the original nearest-vertex
   proxy. It selects up to 5,000 evenly indexed vertices per mesh, measures
   distances to the selected vertices of the other mesh in both directions
   and takes a single linear P95 after concatenation. Historical verification
@@ -106,7 +120,7 @@ piecewise-planar geometry.
 * On an unavailable measurement or conflicting records the visual review
   cannot be released. The application does not substitute a vertex proxy
   for a failed surface calculation. Install the desktop or analysis extra
-  for PyMeshLab. Measurement batches hold at most four mesh pairs and use
+  for PyMeshLab when verifying v1. Batches hold at most four mesh pairs and use
   the existing isolated worker. Each query retains its own opposing surface.
 * A retrospective remeasurement must identify the original files, keep
   original decisions under their original protocol and report the proposed

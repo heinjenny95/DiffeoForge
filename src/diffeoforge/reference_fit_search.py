@@ -40,7 +40,7 @@ def surface_samples(vertices, faces, count=SAMPLES, *, seed=20261001):
 
 
 def distances_to_surface(points, vertices, faces):
-    """Unsigned sampled point-to-triangle distance using MeshLab's spatial index."""
+    """Unsigned Float64 point-to-triangle distance on the complete opposing mesh."""
     from diffeoforge.mesh_filter_worker import run_mesh_filter
 
     values = run_mesh_filter(
@@ -57,12 +57,7 @@ def _checked_distances(values, count):
 
 
 def grouped_surface_distances(groups, vertices, faces):
-    """One isolated MeshLab call for independent queries on the same full surface.
-
-    Preserve query order, samples and empty groups. The native maximum search
-    distance still exceeds the entire combined geometry's bounding diagonal;
-    batching cannot introduce a distance cutoff or substitute a vertex proxy.
-    """
+    """Use one full-surface index, preserving point order and empty groups."""
     arrays = [np.asarray(group, float).reshape(-1, 3) for group in groups]
     counts = [len(group) for group in arrays]
     if not sum(counts):
@@ -71,7 +66,7 @@ def grouped_surface_distances(groups, vertices, faces):
     return list(np.split(values, np.cumsum(counts)[:-1]))
 
 
-def independent_surface_distances(queries):
+def independent_surface_distances(queries, *, legacy=False):
     """Run grouped queries on distinct surfaces under one bounded worker at a time."""
     from diffeoforge.mesh_filter_worker import independent_measurements
 
@@ -83,8 +78,11 @@ def independent_surface_distances(queries):
             counts = [len(group) for group in arrays]
             sizes.append(counts)
             if sum(counts):
-                yield dict(vertices=np.asarray(vertices, float), faces=np.asarray(faces, np.int32),
-                           points=np.concatenate(arrays))
+                request = dict(vertices=np.asarray(vertices, float),
+                               faces=np.asarray(faces, np.int32), points=np.concatenate(arrays))
+                if legacy:
+                    request["legacy_distance"] = np.array(True)
+                yield request
 
     measured = iter(independent_measurements("distances", requests()))
     results = []

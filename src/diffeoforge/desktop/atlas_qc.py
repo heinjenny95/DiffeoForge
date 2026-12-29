@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from diffeoforge.atlas_surface_qc import VERSION, definition
+from diffeoforge.atlas_surface_qc import LEGACY_VERSION, VERSION, definition
 from diffeoforge.desktop.result_review import ModernResultReviewError
 
 WORKFLOW = "registration-qc-pca-workflow.json"
@@ -46,6 +46,10 @@ def _record(path: Path):
 
 
 def uses_surface_qc(run: Path, *, default: bool = True) -> bool:
+    return surface_version(run, default=VERSION if default else None) is not None
+
+
+def surface_version(run: Path, *, default: str | None = VERSION) -> str | None:
     """Only unscreened cohorts default to the new protocol.
 
     Earlier workflows have no metric identifier. A draft can also predate
@@ -58,9 +62,12 @@ def uses_surface_qc(run: Path, *, default: bool = True) -> bool:
     if marker.is_symlink() or marker.exists():
         payload = _record(marker)
         if payload.get("version") == 1 and "distance_definition" not in payload:
-            methods.add(False)
+            methods.add(None)
         elif payload.get("version") == 2 and payload.get("distance_definition") == definition():
-            methods.add(True)
+            methods.add(VERSION)
+        elif (payload.get("version") == 2
+              and payload.get("distance_definition") == definition(LEGACY_VERSION)):
+            methods.add(LEGACY_VERSION)
         else:
             raise ModernResultReviewError("Unsupported saved atlas QC distance definition.")
     records = [folder / name for name in (
@@ -74,21 +81,21 @@ def uses_surface_qc(run: Path, *, default: bool = True) -> bool:
             continue
         payload = _record(path)
         source = payload.get("source")
-        if not isinstance(source, dict) or source.get("registration_metric") not in (None, VERSION):
+        if not isinstance(source, dict):
             raise ModernResultReviewError("Unsupported saved atlas QC source.")
-        surface = "registration_metric" in source
-        if surface and source["registration_metric"] != VERSION:
+        version = source.get("registration_metric")
+        if "registration_metric" in source and version not in (LEGACY_VERSION, VERSION):
             raise ModernResultReviewError("Unsupported saved atlas QC source.")
         if "distance_definition" in payload:
             saved = payload["distance_definition"]
-            if ((surface and saved != definition()) or
-                    (not surface and (not isinstance(saved, dict)
+            if ((version and saved != definition(version)) or
+                    (not version and (not isinstance(saved, dict)
                                       or saved.get("version") != "nearest-vertex-v1"))):
                 raise ModernResultReviewError("Saved atlas QC distance definition changed.")
-        methods.add(surface)
+        methods.add(version)
     if len(methods) > 1:
         raise ModernResultReviewError("Conflicting saved atlas QC methods. Check the review.")
-    return True in methods if methods else default
+    return methods.pop() if methods else default
 
 
 def measurement_text(item):

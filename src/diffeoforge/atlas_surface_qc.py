@@ -18,16 +18,19 @@ from diffeoforge.mesh import TriangleMesh, read_vtk_polydata
 from diffeoforge.reference_attachment_comparison import SAMPLES
 from diffeoforge.reference_fit_search import independent_surface_distances, surface_samples
 
-VERSION = "atlas-point-to-surface-v1"
+LEGACY_VERSION = "atlas-point-to-surface-v1"
+VERSION = "atlas-point-to-surface-v2"
 SEEDS = (20261021, 20261022)
 _PAIRS_PER_BATCH = 4
 _Surface = Path | str | TriangleMesh
 
 
-def definition() -> dict[str, Any]:
+def definition(version: str = VERSION) -> dict[str, Any]:
     """Return fresh JSON metadata describing the statistic, separate from the flag rule."""
+    if version not in (LEGACY_VERSION, VERSION):
+        raise ValueError("Unsupported atlas surface distance version")
     return {
-        "version": VERSION,
+        "version": version,
         "method": "point-to-surface",
         "samples_per_repeat": SAMPLES,
         "repeats": len(SEEDS),
@@ -39,7 +42,9 @@ def definition() -> dict[str, Any]:
         ),
         "distance": (
             "Unsigned Euclidean distance to the closest point on the complete opposing "
-            "triangle surface, measured in mesh coordinates with MeshLab."
+            "triangle surface, measured in mesh coordinates "
+            + ("with MeshLab." if version == LEGACY_VERSION
+               else "in Float64 with a bounding volume hierarchy.")
         ),
         "aggregation": (
             "Linear 95th percentile per direction and repeat. Each directed P95 is the "
@@ -105,14 +110,16 @@ def _queries(pairs, diagonals):
 
 
 def surface_qc_many(
-    pairs: Iterable[tuple[_Surface, _Surface]],
+    pairs: Iterable[tuple[_Surface, _Surface]], *, legacy: bool = False,
 ) -> Iterator[dict[str, Any]]:
     """Measure pairs in input order. Each direction has its own full mesh and spatial index."""
     pending = iter(pairs)
     while True:
         diagonals: list[float] = []
         batch = islice(pending, _PAIRS_PER_BATCH)
-        distances = independent_surface_distances(_queries(batch, diagonals))
+        queries = _queries(batch, diagonals)
+        distances = (independent_surface_distances(queries, legacy=True)
+                     if legacy else independent_surface_distances(queries))
         if len(distances) != 2 * len(diagonals):
             raise ValueError("Incomplete bidirectional surface measurements")
         if not diagonals:

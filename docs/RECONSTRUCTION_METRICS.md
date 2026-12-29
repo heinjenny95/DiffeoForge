@@ -16,6 +16,11 @@ checks in the reference workflow. Module paths are relative to
 | Fit search and control density | `reference_fit_search.surface_fit` and `reference_control_density.measure_fit` use one 2,048-point sample per surface with seed 20261001 and the higher directional P95. The original-surface measurements can coexist with pooled calibration metrics in the same trial. | This is a lower-cost screen. The full protocol could be used for final whole-shape comparisons after evaluating its effect on selection and runtime. |
 | Mesh-resolution comparisons | `mesh_resolution_study` uses the nearest-vertex proxy for surface comparisons and changes in subject residuals. | A strong candidate for a separate, versioned change because resolution is itself varied. Re-evaluate the reference and every resolution at the same time and revisit any decision margins. |
 
+New point-to-triangle queries use the bounded Float64 search in
+`_surface_distance`. Existing atlas reviews with an
+`atlas-point-to-surface-v1` tag replay their original PyMeshLab distances.
+The distinction is recorded in [the QC protocol](ATLAS_SURFACE_QC.md).
+
 Point-to-surface sampling reduces dependence on vertex placement. Sampling
 variation, face order and differences in the represented piecewise-planar
 geometry can still affect the estimate. A small affected region can escape a

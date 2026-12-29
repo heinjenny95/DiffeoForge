@@ -169,6 +169,11 @@ def _apply_filter(pm, operation, data, suffix=""):
     # Each call owns a fresh MeshSet and its spatial index. Always copy results
     # out of native memory before releasing the corresponding set.
     vertices, faces = data["vertices" + suffix], data["faces" + suffix]
+    if operation == "distances" and "legacy_distance" + suffix not in data:
+        from diffeoforge._surface_distance import distances
+
+        return dict(distances=distances(data["points" + suffix], vertices, faces))
+    # Historical atlas screens retain their original MeshLab scalar field.
     ms = pm.MeshSet()
     ms.add_mesh(pm.Mesh(vertex_matrix=vertices, face_matrix=faces))
     if operation == "decimate":
@@ -216,9 +221,12 @@ def main(argv=None) -> int:
         # MeshLab must resolve plugins against its private Qt version.
         for key in ("QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH", "QML2_IMPORT_PATH"):
             os.environ.pop(key, None)
-        import pymeshlab as pm
-
         with np.load(args.source, allow_pickle=False) as data:
+            pm = None
+            if (args.operation != "distances"
+                    or any(key.startswith("legacy_distance") for key in data.files)):
+                import pymeshlab as pm
+
             if "batch_size" in data:
                 count = int(data["batch_size"])
                 if args.operation not in _MEASUREMENT_KEYS or not 2 <= count <= _MAX_FILTERS:
