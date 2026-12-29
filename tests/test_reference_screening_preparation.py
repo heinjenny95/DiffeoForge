@@ -57,16 +57,26 @@ def test_cold_singleton_screen_protects_default_adapters(tmp_path, cold_screen):
     assert manifest["effective_config"]["output"]["checkpoint_mode"] == "compact_final_export"
 
 
-def test_cold_singleton_screen_prepares_seven_protected_files(tmp_path, cold_screen):
+@pytest.mark.parametrize("production", [False, True])
+def test_native_full_screen_protects_numerical_adapter(tmp_path, cold_screen, production):
     config, inputs = cold_screen
-    # Native full outputs need neither a compact checkpoint adapter nor WSL supervision.
+    # Historical full output has no run-local arithmetic. New full output still needs it.
+    if not production:
+        config["runtime"].pop("production_profile")
+        config["runtime"]["precision"] = "float32"
     config["runtime"].update(
         device="cpu", launcher={"type": "native", "executable": "deformetrica"}
     )
     config["optimization"]["method"] = "gradient_ascent"
     config["output"]["checkpoint_mode"] = "native_full_outputs"
     config["output"].pop("process_control", None)
-    manifest = _prepare_screen(tmp_path, config, inputs)
+    files = ("engine/sitecustomize.py",) if production else ()
+    manifest = _prepare_screen(tmp_path, config, inputs, files)
+    if production:
+        from diffeoforge.reference_production import PROFILE
+
+        assert manifest["effective_config"]["runtime"]["production_profile"] == PROFILE
+        return
     missing = copy.deepcopy(manifest)
     missing["protected_artifacts"].pop()
     with pytest.raises(ConfigurationError, match="too short"):

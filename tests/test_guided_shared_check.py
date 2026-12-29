@@ -41,6 +41,7 @@ def test_shared_field_check_stays_visible_with_next_form_progress(panel):
 def test_shared_check_prepares_saved_field_without_transferring_approval(
         tmp_path, monkeypatch, timepoints, identifier):
     from diffeoforge import reference_attachment_comparison as comparison
+    from diffeoforge.reference_production import PROFILE, field_profile
 
     configure = comparison.configure
 
@@ -63,6 +64,7 @@ def test_shared_check_prepares_saved_field_without_transferring_approval(
         config = load_config(next(c.config_path for c in snapshot.candidates
                                   if c.candidate_id == identifier))
         return dict(version=shared.VERSION, reference=strategy._reference(snapshot, identifier),
+                    **field_profile(config),
                     integration={k: config["model"]["deformation"][k]
                                  for k in ("timepoints", "use_rk2")},
                     precision=config["runtime"]["precision"], initialization_only=True,
@@ -76,6 +78,12 @@ def test_shared_check_prepares_saved_field_without_transferring_approval(
     )
     info = guided.record(child)
     config = load_config(child.candidates[0].config_path)
+    assert config["runtime"]["production_profile"] == PROFILE
+    assert info["strategy"]["shared_model_check"]["production_profile"] == PROFILE
+    unbound = dict(info["strategy"]["shared_model_check"])
+    del unbound["production_profile"]
+    with pytest.raises(ValueError, match="different numerical profiles"):
+        shared.configure(config, unbound, config["optimization"]["method"])
     inputs = validate_input_paths(config, child.candidates[0].config_path)
     assert info["goal"] == "shared_check" and info["target"] == guided.record(base)["target"]
     assert child.attachment_comparison["refinement"]["initialization"] == "learned"
