@@ -13,7 +13,17 @@ KERNEL = "8c9e4638392ccbf1d739b74f10d2165a8808fa1cf0cf14a22111b16f953e8004"
 REDUCTION = "85648e329dc238b18f343dea40c17ee2e5775c576def0933930154c32f8cf724"
 
 
-def source_for(profile):
+def source_for(profile, config=None):
+    from diffeoforge.reference_production import active
+
+    if active(config or {}):
+        # Production already installed the dense first-order reduction. Reuse
+        # only the protected declaration, receipts and optional local scope.
+        original = source_for(profile)
+        header = original[:original.index(b"# Column zero")]
+        body = original[original.index(b"def install(context):"):]
+        body = body.partition(b"CURRENT_FORMULA =")[0]
+        return header + _PRODUCTION_CHECK + body
     if profile == CURRENT_PROFILE:
         return CURRENT_SOURCE
     if profile == LOCAL_PROFILE:
@@ -30,7 +40,7 @@ def verify_receipt(run, config):
     profile = validate_execution_profile(config)
     if not profile:
         return
-    source = source_for(profile)
+    source = source_for(profile, config)
     root = Path(run)
     receipt = root / "output" / RECEIPT
     module = root / "engine" / "fused_varifold.py"
@@ -48,6 +58,25 @@ def verify_receipt(run, config):
     if (module.read_bytes() != source or json.loads(receipt.read_bytes()) != expected
             or json.loads(guard.read_bytes()).get("fused_varifold") != policy):
         raise ValueError("Adaptive CUDA execution evidence changed")
+
+
+_PRODUCTION_CHECK = br'''
+def patch():
+    from deformetrica.core.model_tools.attachments.multi_object_attachment import (
+        MultiObjectAttachment as Attachment,
+    )
+    from deformetrica.support.kernels.keops_kernel import KeopsKernel
+    from pykeops.torch import Genred
+
+    if getattr(Attachment, '_df_dense', None) != 'surface-f64-v1':
+        raise RuntimeError('Expected production dense Float64 reduction')
+    for cls, expected in ((Attachment, ATTACHMENT), (KeopsKernel, KERNEL), (Genred, REDUCTION)):
+        file = inspect.getsourcefile(cls)
+        if not file or hashlib.sha256(Path(file).read_bytes()).hexdigest() != expected:
+            raise RuntimeError('Unexpected adaptive CUDA implementation')
+
+
+'''
 
 
 SOURCE = br'''"""Run-local pair reductions for one guarded CUDA L-BFGS process."""

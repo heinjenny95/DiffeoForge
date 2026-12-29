@@ -11,6 +11,7 @@ import numpy as np
 import torch
 
 from deformetrica.core import default
+from deformetrica.core.observations.deformable_objects.landmarks.landmark import Landmark
 from deformetrica.core.model_tools.attachments.multi_object_attachment import MultiObjectAttachment
 from deformetrica.core.model_tools.deformations.exponential import Exponential
 from deformetrica.core.models import deterministic_atlas as atlas
@@ -61,6 +62,9 @@ def product(left, right, kernel):
     return torch.dot(a, double(field, "Varifold kernel").reshape(-1))
 
 
+source_product = product
+
+
 def target_terms(target, kernel, kind):
     # Local to this target. Retain one detached entry only. Versions, identities
     # and pointers alone miss edits through NumPy views or an in-place reindex.
@@ -90,8 +94,8 @@ def metric(kind):
     def distance(points, source, target, kernel):
         left = describe(source, points, kind)
         right, yy = target_terms(target, kernel, kind)
-        xx = product(left, left, kernel)
-        xy = product(left, right, kernel)
+        xx = source_product(left, left, kernel)
+        xy = source_product(left, right, kernel)
         # Pair the differences before summing. Never infer a zero gradient
         # from a residual that is small on the scale of its self terms.
         result = double((xx - xy) + (yy - xy), "surface discrepancy")
@@ -148,6 +152,17 @@ def write_matrix(array, output_dir, name, fmt="%.17g"):
     _original_writer(array, output_dir, name, fmt=fmt)
 
 
+def write_points(self, output_dir, name, points=None):
+    xyz = np.asarray(self.points if points is None else points)
+    if (xyz.dtype != np.float64 or xyz.shape != (len(self.points), 3)
+            or not np.isfinite(xyz).all()):
+        raise ValueError("Invalid Float64 landmark export")
+    with (Path(output_dir) / name).open("w", encoding="ascii") as stream:
+        stream.write("# vtk DataFile Version 3.0\nvtk output\nASCII\nDATASET POLYDATA\n")
+        stream.write("POINTS %d double\n" % len(xyz))
+        np.savetxt(stream, xyz, fmt="%.17g")
+
+
 def checked_gradients(attachment, regularity, template_data, freeze_template, template_points,
                       freeze_control_points, control_points, freeze_momenta, momenta,
                       use_sobolev_gradient, sobolev_kernel, with_grad=False):
@@ -178,6 +193,8 @@ torch.set_default_dtype(torch.float64)
 default.tensor_scalar_type = torch.DoubleTensor
 default.dtype = "float64"
 Reader.read_file = staticmethod(read_file)
+Landmark.write = write_points
+SurfaceMesh._df_original_faces = staticmethod(SurfaceMesh._get_centers_and_normals)
 SurfaceMesh._get_centers_and_normals = staticmethod(faces)
 SurfaceMesh.get_centers_and_normals = geometry
 SurfaceMesh._df_profile = PROFILE
