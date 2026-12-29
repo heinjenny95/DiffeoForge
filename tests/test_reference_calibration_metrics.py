@@ -56,6 +56,14 @@ def test_atlas_rms_uses_ordered_vertex_displacement(tmp_path: Path) -> None:
     assert atlas_rms_distance(first_path, second_path) == pytest.approx(2.0)
 
 
+def test_atlas_rms_refuses_reordered_topology_even_with_coincident_vertices(tmp_path):
+    mesh = _triangle()
+    first = write_vtk_polydata(tmp_path / "first.vtk", mesh.vertices, mesh.triangles)
+    flipped = write_vtk_polydata(tmp_path / "flipped.vtk", mesh.vertices, ((0, 2, 1),))
+    with pytest.raises(ValueError, match="identical ordered topology"):
+        atlas_rms_distance(first, flipped)
+
+
 def test_regional_area_qc_uses_bound_conforming_source_grid_and_rejects_tampering(
     tmp_path, monkeypatch
 ):

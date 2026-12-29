@@ -2,17 +2,78 @@
 
 import copy
 import math
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
 
 from diffeoforge import reference_calibration_study as study
+from diffeoforge.reference_calibration_metrics import CONVERGENCE_SIGNALS
 
 DEFAULT_TOLERANCES = {
     "atlas_rms_relative": 0.005,
     "objective_relative": 0.01,
     "residual_relative": 0.01,
 }
+
+
+def valid_measurements(metrics: Mapping | None) -> bool:
+    """Check one declared grid's recorded measurements before numeric conversion."""
+    if not isinstance(metrics, Mapping):
+        return False
+    residuals = metrics.get("subject_residual_p95")
+    if (
+        metrics.get("completed") is not True
+        or metrics.get("fit_scope") not in (None, "full_targets")  # Older joint fits omit it.
+        or type(metrics.get("converged")) is not bool
+        or (
+            metrics["converged"]
+            and metrics.get("optimizer_stop_signal") not in CONVERGENCE_SIGNALS
+        )
+        or type(metrics.get("invalid_face_count")) is not int
+        or metrics["invalid_face_count"] < 0
+        or not isinstance(residuals, Mapping)
+    ):
+        return False
+    # Validate before conversion or taking the maximum. A NaN in one mesh
+    # could otherwise disappear behind another mesh's finite difference.
+    attachment = metrics.get("attachment_objective_magnitude")
+    regularity = metrics.get("deformation_energy")
+    values = (
+        attachment, regularity, metrics.get("residual_p95"), metrics.get("runtime_seconds"),
+        *residuals.values(),
+    )
+    try:
+        return (
+            all(type(v) in (int, float) and math.isfinite(v) and v >= 0 for v in values)
+            and math.isfinite(float(attachment) + float(regularity))
+        )
+    except OverflowError:
+        return False
+
+
+def full_cohort(metrics: Mapping, subjects: Sequence[str]) -> bool:
+    """Both the reconstruction count and the P95 identities must match the pilot."""
+    count = metrics.get("subject_reconstruction_count")
+    residuals = metrics.get("subject_residual_p95")
+    return (
+        type(count) is int
+        and count == len(subjects) > 0
+        and isinstance(residuals, Mapping)
+        and len(residuals) == count
+        and set(residuals) == set(subjects)
+    )
+
+
+def valid_reference(metrics: Mapping | None, subjects: Sequence[str]) -> bool:
+    """Only a complete, converged and geometrically valid fit can certify a coarser fit."""
+    return (
+        metrics is not None
+        and valid_measurements(metrics)
+        and full_cohort(metrics, subjects)
+        and metrics["converged"]
+        and metrics["invalid_face_count"] == 0
+    )
 
 
 def verified_tolerances(manifest, stage, candidates, events):
@@ -166,9 +227,7 @@ def verify_extension(root, event, events):
     )]
     metrics = candidate.metrics
     if (config != expected or seed["subject_labels"] != names
-            or not metrics.get("converged") or metrics.get("invalid_face_count") != 0
-            or metrics.get("fit_scope") not in (None, "full_targets")
-            or metrics.get("subject_reconstruction_count") != len(names)):
+            or not valid_reference(metrics, names)):
         raise ValueError("Finer resolution changed a locked configuration or valid full cohort")
     decisions = [e for e in events if e["event"] == "stage_selected"
                  and e.get("stage_id") == "timepoints"
@@ -199,11 +258,11 @@ def next_resolution(snapshot):
     if not all(c.status == "completed" for c in snapshot.candidates):
         return None
     last = snapshot.candidates[-1]
-    metrics = last.metrics or {}
-    if (not metrics.get("converged") or metrics.get("invalid_face_count") != 0
-            or metrics.get("fit_scope") not in (None, "full_targets")
-            or metrics.get("subject_reconstruction_count") != snapshot.plan.pilot_subject_count
-            or snapshot.visual_reviews.get(last.candidate_id) is False):
+    names = [s.filename for s in snapshot.plan.selected_pilot_subjects]
+    if (
+        not valid_reference(last.metrics, names)
+        or snapshot.visual_reviews.get(last.candidate_id) is False
+    ):
         return None
     return int(snapshot.current_stage.candidates[-1].values["timepoints"]) + 10
 

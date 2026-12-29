@@ -39,6 +39,7 @@ _RECONSTRUCTION_MARKER = "__Reconstruction__"
 _SUBJECT_MARKER = "__subject_"
 _MAX_DISTANCE_VERTICES = 5_000
 _DISTANCE_BLOCK_SIZE = 512
+CONVERGENCE_SIGNALS = ("tolerance_threshold", "lbfgs_tolerance")
 
 
 @dataclass(frozen=True)
@@ -472,7 +473,7 @@ def _collect_reference_calibration_metrics_from_report(
             maximum_iterations=report.max_iterations,
         )
     )
-    converged = stop.signal in {"tolerance_threshold", "lbfgs_tolerance"}
+    converged = stop.signal in CONVERGENCE_SIGNALS
     if stop.signal == "pilot_review_request":
         from diffeoforge.pilot_live_review import verified_finish
 

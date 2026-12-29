@@ -3581,6 +3581,7 @@ def _stage_evidence(
     }
     assert snapshot.current_stage is not None
     numerical: dict[str, tuple[float, float, float]] = {}
+    incomplete: set[str] = set()
     from diffeoforge.reference_pilot_qualification import declarations
 
     if (
@@ -3588,6 +3589,19 @@ def _stage_evidence(
         and snapshot.current_stage.kind == "integration_accuracy"
         and not declarations(_load_events(snapshot.study_directory))
     ):
+        if snapshot.integration_tolerances:
+            from diffeoforge.reference_integration_check import (
+                full_cohort,
+                valid_measurements,
+                valid_reference,
+            )
+
+            names = [s.filename for s in snapshot.plan.selected_pilot_subjects]
+            incomplete = {
+                fit.candidate_id for fit in snapshot.candidates
+                if fit.metrics is not None
+                and (fit.status != "completed" or not valid_measurements(fit.metrics))
+            }
         ordered = [
             candidate
             for candidate in snapshot.candidates
@@ -3608,24 +3622,23 @@ def _stage_evidence(
             first = candidate.metrics
             second = neighbor.metrics
             assert first is not None and second is not None
-            if snapshot.integration_tolerances and (
-                not second.get("converged")
-                or second.get("invalid_face_count") != 0
-                or second.get("fit_scope") not in (None, "full_targets")
-                or second.get("subject_reconstruction_count") != snapshot.plan.pilot_subject_count
-            ):
-                continue  # An unfinished or invalid finer run cannot certify stability.
-            residual_difference = _relative_difference(
-                float(first["residual_p95"]), float(second["residual_p95"])
-            )
             if snapshot.integration_tolerances:
-                names = {s.filename for s in snapshot.plan.selected_pilot_subjects}
-                left = first.get("subject_residual_p95", {})
-                right = second.get("subject_residual_p95", {})
-                if set(left) != names or set(right) != names:
-                    continue  # A cohort average cannot certify unmeasured specimens.
+                # Preserve diagnostics for a capped coarse fit. The assessment
+                # checks its convergence and validity before ranking it.
+                if (
+                    candidate.candidate_id in incomplete
+                    or not full_cohort(first, names)
+                    or not valid_reference(second, names)
+                ):
+                    continue
+                left = first["subject_residual_p95"]
+                right = second["subject_residual_p95"]
                 residual_difference = max(
                     _relative_difference(float(left[name]), float(right[name])) for name in names
+                )
+            else:
+                residual_difference = _relative_difference(
+                    float(first["residual_p95"]), float(second["residual_p95"])
                 )
             try:
                 rms = atlas_rms_distance(
@@ -3650,6 +3663,10 @@ def _stage_evidence(
     evidence: list[CalibrationCandidateEvidence] = []
     for candidate in snapshot.candidates:
         metrics = candidate.metrics
+        notes = (candidate.error,) if candidate.error else ()
+        if candidate.candidate_id in incomplete:
+            metrics = None
+            notes += ("Incomplete or inconsistent full-cohort integration measurements.",)
         comparison = numerical.get(candidate.candidate_id)
         raw_subject_residuals = metrics.get("subject_residual_p95", {}) if metrics else {}
         subject_residuals = (
@@ -3684,7 +3701,7 @@ def _stage_evidence(
                 objective_relative_difference=(comparison[1] if comparison is not None else None),
                 residual_relative_difference=(comparison[2] if comparison is not None else None),
                 review_approved=reviews.get(candidate.candidate_id),
-                notes=((candidate.error,) if candidate.error else ()),
+                notes=notes,
                 subject_residual_p95=subject_residuals,
                 subject_normalized_residual_p95=tuple(
                     sorted(normalized_candidate_subject_fit(snapshot, candidate).items())
