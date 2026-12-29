@@ -23,6 +23,7 @@ import numpy as np
 from diffeoforge.analysis.pca import momenta_pca
 from diffeoforge.analysis.shape_space import (
     _momenta_pca_dimension_limit,
+    _squared_distance_matrix,
     diffusion_map_from_squared_distances,
     isomap_from_squared_distances,
     lddmm_metric_momenta_pca,
@@ -520,13 +521,7 @@ def _legacy_distances(inputs: ReferenceMomentaInput) -> bool:
 
 def _squared_distances(values: np.ndarray, *, legacy: bool = False) -> np.ndarray:
     if not legacy:
-        # Keep close neighbours distinct even when outliers displace the mean.
-        # Per-row workspace avoids a subject x subject x feature tensor.
-        result = np.zeros((len(values), len(values)), dtype=np.float64)
-        for i in range(len(values) - 1):
-            delta = values[i + 1:] - values[i]
-            result[i, i + 1:] = result[i + 1:, i] = np.einsum("ij,ij->i", delta, delta)
-        return result
+        return _squared_distance_matrix(values)
     centered = values - np.mean(values, axis=0)
     gram = centered @ centered.T
     diagonal = np.diag(gram)

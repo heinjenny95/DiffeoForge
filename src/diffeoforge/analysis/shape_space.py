@@ -336,11 +336,12 @@ def _legacy_lddmm_metric_momenta_pca(
 
 
 def _squared_distance_matrix(values: np.ndarray) -> np.ndarray:
-    gram = values @ values.T
-    diagonal = np.diag(gram)
-    result = diagonal[:, None] + diagonal[None, :] - 2.0 * gram
-    result = np.maximum((result + result.T) * 0.5, 0.0)
-    np.fill_diagonal(result, 0.0)
+    # Keep close neighbours distinct even when outliers displace the mean.
+    # Per-row workspace avoids a subject x subject x feature tensor.
+    result = np.zeros((len(values), len(values)), dtype=np.float64)
+    for i in range(len(values) - 1):
+        delta = values[i + 1:] - values[i]
+        result[i, i + 1:] = result[i + 1:, i] = np.einsum("ij,ij->i", delta, delta)
     return result
 
 

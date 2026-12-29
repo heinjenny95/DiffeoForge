@@ -14,6 +14,7 @@ from diffeoforge._atlas_distance_metric import (
 from diffeoforge.analysis.shape_space import (
     lddmm_metric_momenta_pca,
     lddmm_momenta_squared_distances,
+    rbf_kernel_pca,
 )
 from diffeoforge.reference_shape_space_comparison import (
     _nearest_neighbor_overlap,
@@ -157,3 +158,13 @@ def test_subject_and_cohort_percentages_and_neighbour_overlap(shift):
         assert round(overlap * k * len(a)) == count
         _check(overlap * k * len(a), count)
         print(k, count, k * len(a))
+
+
+def test_nonzero_rbf_kernel_distances_survive_a_shared_offset():
+    # A preset gamma resolves each of these binary separations in kernel space.
+    coordinates = np.array([0., 1., 3., 6.])[:, None]
+    features = 1. + coordinates * 2**-30
+    fit = rbf_kernel_pca(features, gamma=2.**60)
+    gaussian = np.exp(-_distances(coordinates)**2)
+    center = np.eye(4) - 0.25
+    _check(fit.centered_kernel, center @ gaussian @ center)
