@@ -21,8 +21,10 @@ from diffeoforge.desktop.registration_release import (
     inspection_binding,
     release_registration_results,
 )
+from diffeoforge.desktop.result_review import ModernResultReviewError
 from diffeoforge.mesh import sha256_file
-from diffeoforge.reference_atlas_handoff import initialization
+from diffeoforge.reference_atlas_handoff import _write_linked_atlas_config, initialization
+from diffeoforge.reference_atlas_stop import OPTIMIZER_CONVERGENCE, stop_policy
 from diffeoforge.reference_pca import (
     REFERENCE_PCA_MANIFEST,
     load_reference_momenta,
@@ -104,8 +106,27 @@ def calibrated_pilot(tmp_path_factory):
     return reopened.final_config_path, integration.candidates[0].run_directory
 
 
-def test_pilot_handoff_to_joint_pca_stability_and_bound_report(calibrated_pilot, tmp_path):
+@pytest.fixture(scope="module")
+def legacy_export_pilot(calibrated_pilot):
+    # _completed_reference_run simulates the historical mesh-only output.
+    # Declare that policy explicitly without altering the approved pilot.
     config_path, pilot_run = calibrated_pilot
+    config = load_config(config_path)
+    config["project"]["atlas_stop"] = stop_policy(OPTIMIZER_CONVERGENCE)
+    path = _write_linked_atlas_config(config, config_path.with_name("legacy-export.yaml"))
+    return path, pilot_run
+
+
+def test_mesh_only_export_cannot_certify_a_monitored_run(calibrated_pilot, tmp_path):
+    run = _completed_reference_run(tmp_path, config_path=calibrated_pilot[0])
+    manifest = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["effective_config"]["project"]["atlas_stop"]["monitor"] is True
+    with pytest.raises(ModernResultReviewError, match="joint stopping measurements"):
+        results.review_reference_result(run, qc_only=True)
+
+
+def test_pilot_handoff_to_joint_pca_stability_and_bound_report(legacy_export_pilot, tmp_path):
+    config_path, pilot_run = legacy_export_pilot
     config = load_config(config_path)
     inputs = validate_input_paths(config, config_path)
     pilot = load_reference_momenta(pilot_run)
@@ -196,13 +217,13 @@ def _gallery_with_synthetic_thumbnails(root, pca, reconstructions, endpoints, *a
 
 @pytest.mark.parametrize(("indices", "axes"), [([0, 4], "0"), ([0, 2, 4], "0,1")])
 def test_reviewed_cohort_binds_shooting_and_offline_gallery(
-    calibrated_pilot,
+    legacy_export_pilot,
     tmp_path,
     monkeypatch,
     indices,
     axes,
 ):
-    config_path, _ = calibrated_pilot
+    config_path, _ = legacy_export_pilot
     run = _completed_reference_run(
         tmp_path,
         config_path=config_path,
