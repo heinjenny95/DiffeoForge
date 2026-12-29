@@ -2321,6 +2321,13 @@ def _execute_owned(
             verify_terminal(run_path, manifest)
         except (ConfigurationError, OSError, KeyError, TypeError, ValueError) as error:
             execution_error = f"Joint stopping verification failed. {error}"
+    if return_code != 0 or interrupted:
+        from diffeoforge.reference_stopping_recovery import close_unfinished_summary
+
+        try:
+            close_unfinished_summary(run_path, manifest, interrupted=interrupted)
+        except (ConfigurationError, OSError, KeyError, TypeError, ValueError) as error:
+            execution_error = f"{execution_error or ''} Stopping summary recovery failed. {error}"
     output_summary = _inventory_outputs(run_path)
     checkpoint_summary = _checkpoint_summary(run_path)
     if interrupted:
@@ -2409,6 +2416,10 @@ def _recover_owned(evidence: AbandonedRunEvidence, normalized_reason: str) -> Ma
         run_path / "logs" / "convergence.csv",
     )
     convergence_hashes = _convergence_hashes(run_path)
+    if not evidence.output_inventory_present:
+        from diffeoforge.reference_stopping_recovery import close_unfinished_summary
+
+        close_unfinished_summary(run_path, evidence.manifest, interrupted=True)
     output_summary = (
         _verify_existing_output_inventory(run_path)
         if evidence.output_inventory_present

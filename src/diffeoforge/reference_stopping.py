@@ -164,7 +164,7 @@ def verify_terminal(run, manifest):
                  "Snapshot observation prefix mismatch.")
 
 
-def _evidence(run):
+def _evidence(run, *, snapshot=False):
     from diffeoforge.runs import (
         _read_json_object,
         _read_manifest,
@@ -178,7 +178,20 @@ def _evidence(run):
     _require(result["run_id"] == manifest["run_id"], "Foreign run result.")
     _, inventory = _read_output_inventory(run, result)
     records = {row["path"]: row["sha256"] for row in inventory["files"]}
-    report = _index(run, manifest, records, complete=result["status"] == "completed")
+    completed = result["status"] == "completed"
+    # A historical state's own scientific evidence is independent of later
+    # exports and of the final checkpoint. Require its bound ledger and inputs.
+    report = _index(run, manifest, records, complete=completed and not snapshot)
+    if report and not completed and report.get("terminal") is None:
+        from diffeoforge.reference_final_export_recovery import checkpoint_iteration
+
+        if CHECKPOINT in records:
+            path, digest = _file(run / "output", CHECKPOINT, records)
+            report = _recover_publication(
+                run, manifest, records, report, checkpoint_iteration(path), digest,
+            )
+        report["failed"] = True
+        report["host_status"] = result["status"]
     return manifest, report, records
 
 
@@ -208,7 +221,7 @@ def verified_snapshot(run, iteration):
     from diffeoforge.reference_snapshot_checkpoint import read_blocks
 
     run = Path(run).resolve()
-    manifest, report, records = _evidence(run)
+    manifest, report, records = _evidence(run, snapshot=True)
     _require(type(iteration) is int and iteration >= 0 and report
              and str(iteration) in report["states"], "No verified snapshot at this iteration.")
     state, checkpoint = _snapshot(
@@ -225,7 +238,11 @@ def verified_snapshot(run, iteration):
                          state["context"]["model_signature"], len(state["subject_labels"]))
     row = state["measurement"]
     _require(all(row[k] == blocks[k] for k in ("initial_objective", "attachment", "regularity"))
-             and row["objective"] == blocks["attachment"] + blocks["regularity"],
+             and row["objective"] == blocks["attachment"] + blocks["regularity"]
+             and isinstance(blocks["stopping"], dict)
+             and blocks["stopping"]["previous_objective"] == row["previous_objective"]
+             and blocks["stopping"]["iteration"] == iteration
+             and blocks["stopping"]["run_id"] == state["run_id"],
              "Checkpoint and snapshot objectives differ.")
     return dict(manifest=manifest, report=report, state=state, checkpoint=checkpoint, **blocks)
 
@@ -295,16 +312,18 @@ def _stage_seed(source, destination, manifest, evidence, k, artifacts):
     records = {row["path"]: row["sha256"] for row in evidence.inventory["files"]}
     completed = evidence.terminal_status == "completed"
     report = _index(source, manifest, records, complete=completed)
+    inherited = {}
+    inherited_keys = set()
     if not completed:
         if report is None and (source / "engine" / SEED).is_file():
             # A second interruption can precede even the first journal update.
-            out = source / "engine"
-            records = {item["path"][7:]: item["sha256"] for item in manifest["protected_artifacts"]
-                       if item["path"].startswith("engine/")}
-            report, _ = _json(out, SEED, records)
-        else:
-            report = _recover_publication(source, manifest, records, report, k,
-                                          evidence.checkpoint_sha256)
+            inherited = {item["path"][7:]: item["sha256"]
+                         for item in manifest["protected_artifacts"]
+                         if item["path"].startswith("engine/")}
+            report, _ = _json(source / "engine", SEED, inherited)
+            inherited_keys = set(report["states"])
+        report = _recover_publication(source, manifest, records, report, k,
+                                      evidence.checkpoint_sha256)
     if report is None:
         _require(k == evidence.morphospace_history.origin_iteration,
                  "Missing first-hit evidence after the joint origin.")
@@ -317,12 +336,13 @@ def _stage_seed(source, destination, manifest, evidence, k, artifacts):
         index = info["iteration"]
         _require(type(index) is int and str(index) == key and 0 <= index <= k,
                  "Snapshot outside the retained accepted history.")
-        _snapshot(out, info, records, index, manifest)
+        root = source / "engine" if key in inherited_keys else out
+        _snapshot(root, info, inherited if key in inherited_keys else records, index, manifest)
         relative = f"{STATES}/iteration-{index}"
         folder = engine / relative
         folder.mkdir(parents=True)
         for name, field in (("state.json", "state_sha256"), (CHECKPOINT, "checkpoint_sha256")):
-            _copy_and_verify(out / relative / name, folder / name, info[field])
+            _copy_and_verify(root / relative / name, folder / name, info[field])
             artifacts.append(folder / name)
     # A kill before publication must retry the decision at the exact recovered
     # accepted state. Never turn a later checkpoint into an earlier first hit.
