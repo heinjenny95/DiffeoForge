@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import copy
+import os
 import tempfile
 from dataclasses import replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from diffeoforge.reference_calibration import CalibrationCandidate
 
-VERSION = "retained-approved-stage-v1"
+LEGACY_VERSION = "retained-approved-stage-v1"
+VERSION = "retained-approved-stage-v2"
 
 
 def _values(config):
@@ -89,26 +91,70 @@ def _previous(snapshot, *, for_qualification=False):
     raise study.ReferenceCalibrationStudyError("Previous fit lineage cannot be resolved")
 
 
+def _legacy_directory(label):
+    """Parse a saved absolute name without accessing it on this machine."""
+    from diffeoforge import reference_calibration_study as study
+
+    if isinstance(label, str):
+        windows = PureWindowsPath(label)
+        path = windows if windows.drive else PurePosixPath(label)
+        if path.is_absolute() and ".." not in path.parts:
+            return path
+    raise study.ReferenceCalibrationStudyError("Invalid retained-fit directory")
+
+
+def _source_root(root, record):
+    """Resolve self-references here and external references through the study lineage."""
+    from diffeoforge import reference_calibration_study as study
+
+    source = record["retained_source"]
+    owner = record.get("study_directory")
+    saved = source.get("study_directory")
+    if source.get("version") == VERSION:
+        if owner == saved == ".":
+            return root
+        raise study.ReferenceCalibrationStudyError("Invalid local retained-fit reference")
+    if source.get("version") != LEGACY_VERSION:
+        raise study.ReferenceCalibrationStudyError("Unknown retained-fit protocol")
+    # v1 wrote the same absolute directory twice for a local fit. Treat those
+    # names as labels only, even when the original still exists after a copy.
+    _legacy_directory(owner)
+    _legacy_directory(saved)
+    if owner == saved:
+        return root
+    # Only a search extension can have a selection in another study. Never
+    # open an arbitrary path from the retained evidence as a fallback.
+    for _ in range(64):
+        parent = study._verify_manifest(root).get("search_extension_source")
+        if not parent:
+            break
+        root = Path(parent["study_directory"]).resolve()
+        if saved == str(root) and parent["manifest_sha256"] == source["manifest_sha256"]:
+            return root
+    raise study.ReferenceCalibrationStudyError("Retained fit is outside the study lineage")
+
+
 def verify_reference(root, record):
     """Share immutable ancestor checks through the complete retained-field chain."""
     from diffeoforge import reference_calibration_study as study
 
     with study.calibration_verification_scope():
-        key = Path(root).resolve(), study._canonical_hash(record)
+        root = Path(root).resolve()
+        key = root, study._canonical_hash(record)
         cache = study._LOAD_CONTEXT.retained_references
         witnesses = study._LOAD_CONTEXT.retained_witnesses
         if key in cache:
             if cache[key] is None:
                 raise study.ReferenceCalibrationStudyError('Cyclic retained-fit reference')
-            study._verify_manifest(Path(record['retained_source']['study_directory']))
+            source, candidate = cache[key]
+            study._verify_manifest(source)
             if any(_optional_identity(p) != identity for p, identity in witnesses.items()):
                 raise study.ReferenceCalibrationStudyError(
                     'Retained evidence changed during this action')
-            return copy.deepcopy(cache[key])
+            return copy.deepcopy(candidate)
         cache[key] = None
         try:
-            candidate = _verify_reference(root, record)
-            source = Path(record['retained_source']['study_directory']).resolve()
+            source, candidate = _verify_reference(root, record)
             series, _ = study._search_extension_series(source)
             paths = {Path(root)/study.STUDY_MANIFEST, Path(root)/study.STUDY_EVENTS,
                      Path(root)/'visual-reviews.json', source/study.STUDY_EVENTS,
@@ -117,7 +163,7 @@ def verify_reference(root, record):
                 paths.update(candidate.run_directory/name for name in (
                     'manifest.json', 'result.json', 'output-inventory.json', 'evidence.json'))
             witnesses.update({p: _optional_identity(p) for p in paths})
-            cache[key] = copy.deepcopy(candidate)
+            cache[key] = source, copy.deepcopy(candidate)
             return candidate
         except BaseException:
             cache.pop(key, None)
@@ -136,11 +182,9 @@ def _verify_reference(root, record):
     from diffeoforge.mesh import sha256_file
 
     source = record["retained_source"]
-    if source.get("version") != VERSION:
-        raise study.ReferenceCalibrationStudyError("Unknown retained-fit protocol")
-    source_root = Path(source["study_directory"]).resolve()
+    source_root = _source_root(root, record)
     source_manifest = study._verify_manifest(source_root)
-    current_manifest = study._read_json(root / study.STUDY_MANIFEST, "study")
+    current_manifest = source_manifest if source_root == root else study._verify_manifest(root)
     if (
         sha256_file(source_root / study.STUDY_MANIFEST) != source["manifest_sha256"]
         or source_manifest["inputs"]["subjects"] != current_manifest["inputs"]["subjects"]
@@ -153,7 +197,9 @@ def _verify_reference(root, record):
         )
     events = study._load_events(source_root)
     selection = next((e for e in events if e["event_hash"] == source["selection_event_hash"]), None)
-    candidate, completed = _candidate(source_root, source["stage_id"], source["candidate_id"])
+    candidate, completed = _candidate(
+        source_root, source["stage_id"], source["candidate_id"], events=events,
+    )
     if (
         selection is None
         or selection.get("event") != "stage_selected"
@@ -197,7 +243,7 @@ def _verify_reference(root, record):
         if earlier is None:
             raise study.ReferenceCalibrationStudyError("Previous fit has no bound visual approval")
         verify_reference(source_root, earlier)
-    return candidate
+    return source_root, candidate
 
 
 def restore_retained_reviews(root, events, stage_id, reviews):
@@ -245,6 +291,21 @@ def overlay_plan(plan, events):
     return plan
 
 
+def _legacy_preparation(directory):
+    """Reproduce v1 files published just before an interrupted ledger commit."""
+    from diffeoforge import reference_calibration_study as study
+    from diffeoforge.config import load_config
+
+    # This selects only the serialization. The publisher still compares
+    # every byte against the independently reconstructed fit and approval.
+    evidence = directory / "evidence.json"
+    if evidence.is_file():
+        source = study._read_json(evidence, "retained fit").get("retained_source")
+        return isinstance(source, dict) and source.get("version") == LEGACY_VERSION
+    config = directory / "atlas.yaml"
+    return config.is_file() and Path(load_config(config)["input"]["directory"]).is_absolute()
+
+
 def register_previous_fit(snapshot, *, for_qualification=False):
     """Register read-only evidence, without a fit, new QC approval or old-file edits."""
     from diffeoforge import reference_calibration_study as study
@@ -265,15 +326,40 @@ def register_previous_fit(snapshot, *, for_qualification=False):
     source_root, selection, candidate, completed = _previous(
         snapshot, for_qualification=for_qualification
     )
+    target = study._safe_study_path(root, f"retained-fits/{stage.stage_id}")
+    portable = source_root == root and not _legacy_preparation(target)
+    legacy_root = None
+    if portable and candidate.config_path.parent.parent.name == "retained-fits":
+        prior = study._read_json(candidate.config_path.with_name("evidence.json"), "retained fit")
+        source = prior["retained_source"]
+        if (
+            source["version"] == LEGACY_VERSION
+            and prior["study_directory"] == source["study_directory"]
+        ):
+            legacy_root = _legacy_directory(prior["study_directory"])
+
+    def input_path(value):
+        path = candidate.config_path.parent / value
+        if not portable:
+            return str(path.resolve())
+        # A second retention can follow a move of a v1 study. Rebase only
+        # paths inside its recorded root, leaving external inputs untouched.
+        if legacy_root is not None:
+            original = type(legacy_root)(value)
+            if not original.is_relative_to(legacy_root):
+                return value
+            path = study._safe_study_path(root, original.relative_to(legacy_root).as_posix())
+        elif Path(value).is_absolute() and not path.is_relative_to(root):
+            return value
+        return os.path.relpath(path, target).replace("\\", "/")
+
     config = copy.deepcopy(load_config(candidate.config_path))
     for field in ("directory", "template"):
-        config["input"][field] = str(
-            (candidate.config_path.parent / config["input"][field]).resolve()
-        )
+        config["input"][field] = input_path(config["input"][field])
     deformation = config["model"]["deformation"]
     for field in ("initial_control_points", "initial_momenta"):
         if deformation.get(field):
-            deformation[field] = str((candidate.config_path.parent / deformation[field]).resolve())
+            deformation[field] = input_path(deformation[field])
     values = _values(config)
     declaration = CalibrationCandidate(
         candidate_id,
@@ -282,7 +368,7 @@ def register_previous_fit(snapshot, *, for_qualification=False):
         "Unchanged saved reconstruction and prior anatomical approval; no new optimization.",
     )
     record = dict(
-        study_directory=str(root),
+        study_directory="." if portable else str(root),
         stage_id=stage.stage_id,
         candidate=declaration.as_manifest(),
         metrics=dict(candidate.metrics),
@@ -292,8 +378,8 @@ def register_previous_fit(snapshot, *, for_qualification=False):
             else {}
         ),
         retained_source=dict(
-            version=VERSION,
-            study_directory=str(source_root),
+            version=VERSION if portable else LEGACY_VERSION,
+            study_directory="." if portable else str(source_root),
             stage_id=selection["stage_id"],
             candidate_id=candidate.candidate_id,
             manifest_sha256=sha256_file(source_root / study.STUDY_MANIFEST),

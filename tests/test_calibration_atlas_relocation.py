@@ -60,13 +60,20 @@ def before_integration(boundary, tmp_path_factory):
     bundle = bundle.rename(base / "review")
     attachment = calibration.load_reference_calibration_study(bundle / "study")
     _review(attachment, CHOICE)
-    advanced, _ = _select(attachment, CHOICE)
+    _select(attachment, CHOICE)
     for stage_id in ("deformation", "noise"):
+        bundle = bundle.rename(base / f"{stage_id} prepared")
+        advanced = calibration.load_reference_calibration_study(bundle / "study")
         assert advanced.current_stage.stage_id == stage_id
         stage = _fit(bundle)
         choice = stage.candidates[0].candidate_id
-        _review(stage, choice)
-        advanced, _ = _select(stage, choice)
+        bundle = bundle.rename(base / f"{stage_id} fitted")
+        reviewed = _review(calibration.load_reference_calibration_study(bundle / "study"), choice)
+        bundle = bundle.rename(base / f"{stage_id} reviewed")
+        reopened = calibration.load_reference_calibration_study(bundle / "study")
+        assert reopened.visual_review_revisions == reviewed.visual_review_revisions
+        _select(reopened, choice)
+    advanced = calibration.load_reference_calibration_study(bundle / "study")
     assert advanced.current_stage.stage_id == "timepoints"
     return bundle.rename(base / "ready")
 
@@ -139,6 +146,7 @@ def test_moved_integration_uses_the_local_verified_atlas(before_integration, tmp
     seed = handoff.learned_seed(load_config(completed.final_config_path))
     expected_run = archived / fitted.candidates[0].run_directory.relative_to(root)
     saved = _files(archived)
+    calibration.verify_completed_calibration_results(completed)
     assert handoff._saved_pilot_run(completed, seed["source_run_manifest_sha256"]) == expected_run
     with pytest.raises(ConfigurationError, match="exact selected pilot"):
         handoff._saved_pilot_run(completed, "0" * 64)

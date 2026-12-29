@@ -1,10 +1,19 @@
+import copy
+import shutil
+
 import pytest
 from pilot_view_helpers import wait_pilot_view
-from test_reference_calibration_study import _afk_runner, _approve_for_test, _review_ready_stage
+from test_reference_calibration_study import (
+    _afk_runner,
+    _approve_for_test,
+    _CompletedController,
+    _review_ready_stage,
+)
+from test_run_ownership import _files
 
 from diffeoforge import reference_calibration_study as study
 from diffeoforge.config import load_config, validate_input_paths
-from diffeoforge.reference_stage_retention import keep_previous_fit
+from diffeoforge.reference_stage_retention import keep_previous_fit, verify_reference
 
 
 @pytest.mark.parametrize("other_approved", [False, True])
@@ -63,6 +72,168 @@ def _second_stage(tmp_path, monkeypatch):
         first.study_directory, selected_candidate_id=candidate.candidate_id, visual_approvals={}
     )
     return runner, first, candidate, second
+
+
+def _legacy_second_stage(tmp_path, monkeypatch):
+    """Recreate v1 files published just before an interrupted ledger commit."""
+    _, first = _review_ready_stage(tmp_path, monkeypatch)
+    root = first.study_directory
+    accepted = first.candidates[0]
+    _approve_for_test(root, accepted.candidate_id)
+
+    def select():
+        return study.record_reference_calibration_stage_review(
+            root, selected_candidate_id=accepted.candidate_id, visual_approvals={},
+        )[0]
+
+    def interrupted(*args):
+        raise InterruptedError("ledger commit")
+
+    with monkeypatch.context() as patch, pytest.raises(InterruptedError, match="ledger commit"):
+        patch.setattr(study, "_commit_stage_events", interrupted)
+        select()
+    directory = root / "retained-fits" / "deformation"
+    config_path = directory / "atlas.yaml"
+    config = load_config(config_path)
+    for field in ("directory", "template"):
+        config["input"][field] = str((directory / config["input"][field]).resolve())
+    study._write_yaml(config_path, config, overwrite=True)
+    evidence = directory / "evidence.json"
+    legacy = study._read_json(evidence, "retained fit")
+    legacy["config_sha256"] = study.sha256_file(config_path)
+    legacy["study_directory"] = str(root)
+    legacy["retained_source"].update(
+        version="retained-approved-stage-v1", study_directory=str(root),
+    )
+    study._write_json(evidence, legacy, overwrite=True)
+    before = _files(directory)
+    second = select()
+    assert _files(directory) == before
+    return accepted, second
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_retention_uses_only_local_evidence_after_copy_and_move(tmp_path, monkeypatch, legacy):
+    if legacy:
+        accepted, second = _legacy_second_stage(tmp_path, monkeypatch)
+    else:
+        _, _, accepted, second = _second_stage(tmp_path, monkeypatch)
+    root = second.study_directory
+    event = next(e for e in study._load_events(root) if e["event"] == "stage_retained")
+    expected = str(root) if legacy else "."
+    assert event["study_directory"] == event["retained_source"]["study_directory"] == expected
+
+    def check(directory):
+        snapshot = study.load_reference_calibration_study(directory)
+        retained = snapshot.candidates[-1]
+        assert snapshot.visual_reviews[retained.candidate_id] is True
+        assert study.calibration_candidate_run_directory(retained) == directory / relative_run
+        if not legacy or snapshot.current_stage.stage_id == "noise":
+            config = load_config(retained.config_path)
+            inputs = validate_input_paths(config, retained.config_path)
+            assert inputs.input_directory.is_relative_to(directory)
+            assert inputs.template.is_relative_to(directory)
+
+    relative_run = accepted.run_directory.relative_to(root)
+    for stage in ("deformation", "noise"):
+        # Noise inherits the preceding retained fit, including its original approval.
+        if stage == "noise":
+            root = root.rename(tmp_path / "after deformation")
+            keep_previous_fit(root)
+        before = _files(root)
+        copied = shutil.copytree(root, tmp_path / f"copy {stage}")
+        check(copied)
+        original = root / relative_run / "result.json"
+        local = copied / relative_run / "result.json"
+        data = local.read_bytes()
+        local.write_bytes(data + b" ")
+        with pytest.raises(study.ReferenceCalibrationStudyError, match="evidence"):
+            check(copied)
+        local.unlink()
+        with pytest.raises(study.ReferenceCalibrationStudyError, match="evidence"):
+            check(copied)
+        local.write_bytes(data)
+        original.write_bytes(data + b" ")
+        check(copied)
+        original.write_bytes(data)
+        assert _files(root) == _files(copied) == before
+    moved = root.rename(tmp_path / "moved")
+    check(moved)
+    assert _files(moved) == before
+
+
+def test_retention_in_a_search_extension_preserves_the_imported_run(tmp_path, monkeypatch):
+    first = _afk_runner(tmp_path, monkeypatch).run_current_stage()
+    accepted = first.candidates[0]
+    successor = study.create_reference_calibration_search_extension_study(
+        first.study_directory, tmp_path / "successor",
+        safety_limits={
+            "attachment_kernel_width": (1e-8, 100.0),
+            "deformation_kernel_width": (1e-8, 100.0),
+            "initial_control_point_spacing": (1e-8, 100.0),
+        },
+    )
+    root = successor.study_directory
+    study.ReferenceCalibrationStudyRunner(
+        root, controller_factory=_CompletedController,
+    ).run_current_stage()
+    _approve_for_test(root, accepted.candidate_id)
+    study.record_reference_calibration_stage_review(
+        root, selected_candidate_id=accepted.candidate_id, visual_approvals={},
+    )
+    moved = root.rename(tmp_path / "moved")
+    retained = study.load_reference_calibration_study(moved).candidates[-1]
+    assert study.calibration_candidate_run_directory(retained) == accepted.run_directory
+    (accepted.run_directory / "result.json").write_bytes(b"changed")
+    with pytest.raises(study.ReferenceCalibrationStudyError, match="evidence"):
+        study.load_reference_calibration_study(moved)
+
+
+def test_legacy_extension_can_retain_a_selection_from_its_declared_parent(tmp_path, monkeypatch):
+    from diffeoforge import reference_stage_retention as retention
+
+    # Older stages have no baseline at preparation. After an extension,
+    # the attachment selection lives in the parent and has no local run.
+    with monkeypatch.context() as patch:
+        patch.setattr(retention, "register_previous_fit", lambda snapshot: snapshot)
+        runner, _, accepted, _ = _second_stage(tmp_path, monkeypatch)
+    second = runner.run_current_stage()
+    successor = study.create_reference_calibration_search_extension_study(
+        second.study_directory, tmp_path / "successor",
+        safety_limits={
+            "deformation_kernel_width": (1e-8, 100.0),
+            "initial_control_point_spacing": (1e-8, 100.0),
+        },
+    )
+    retention.register_previous_fit(successor)
+    moved = successor.study_directory.rename(tmp_path / "moved")
+    retained = study.load_reference_calibration_study(moved).candidates[-1]
+    assert retained.candidate_id == "deformation-retained"
+    assert study.calibration_candidate_run_directory(retained) == accepted.run_directory
+
+
+def test_retained_source_requires_unambiguous_local_identity(tmp_path, monkeypatch):
+    _, _, _, second = _second_stage(tmp_path, monkeypatch)
+    root = second.study_directory
+    event = next(e for e in study._load_events(root) if e["event"] == "stage_retained")
+    for owner, source in (
+        (str(tmp_path / "other"), str(root)), ("../study", "../study"), (".", "."),
+    ):
+        changed = copy.deepcopy(event)
+        changed["study_directory"] = owner
+        changed["retained_source"].update(
+            version="retained-approved-stage-v1", study_directory=source,
+        )
+        with pytest.raises(study.ReferenceCalibrationStudyError, match="lineage|directory"):
+            verify_reference(root, changed)
+    changed = copy.deepcopy(event)
+    changed["retained_source"]["study_directory"] = str(root)
+    with pytest.raises(study.ReferenceCalibrationStudyError, match="local retained"):
+        verify_reference(root, changed)
+    changed = copy.deepcopy(event)
+    changed["retained_source"]["manifest_sha256"] = "0" * 64
+    with pytest.raises(study.ReferenceCalibrationStudyError, match="manifest changed"):
+        verify_reference(root, changed)
 
 
 def test_retained_fit_reuses_exact_output_and_real_previous_approval(tmp_path, monkeypatch):
@@ -184,10 +355,6 @@ def test_retained_fit_cannot_override_an_explicit_new_rejection(tmp_path, monkey
 
 
 def test_source_approval_withdrawal_and_false_parameter_labels_block_reuse(tmp_path, monkeypatch):
-    import copy
-
-    from diffeoforge.reference_stage_retention import verify_reference
-
     _, _, accepted, second = _second_stage(tmp_path, monkeypatch)
     event = next(
         e for e in study._load_events(second.study_directory) if e["event"] == "stage_retained"

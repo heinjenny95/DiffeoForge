@@ -1921,17 +1921,36 @@ def _resolve_candidate_run_directory(candidate: CalibrationStudyCandidateState) 
         if path is None or path in seen:
             raise ReferenceCalibrationStudyError("Missing or cyclic preserved candidate evidence")
         seen.add(path)
-        if (path / "manifest.json").is_file():
-            return path
-        record = _read_json(path / "evidence.json", "preserved candidate evidence")
-        if record.get("retained_source"):
+        if path.parent.name == "retained-fits":
             from diffeoforge.reference_stage_retention import verify_reference
 
-            previous = verify_reference(Path(record["study_directory"]), record)
+            # The live candidate owns retained-fits/<stage>/atlas.yaml and
+            # evidence.json. Neither file's creation-time directory is a root.
+            root = path.parent.parent
+            event = next((
+                e for e in _load_events(root)
+                if e["event"] == "stage_retained" and e.get("stage_id") == path.name
+            ), None)
+            if (
+                event is None
+                or current.candidate_id != event["candidate"]["candidate_id"]
+                or current.config_path != path / "atlas.yaml"
+                or _safe_study_path(root, event["config"]) != current.config_path
+                or _safe_study_path(root, event["evidence"]) != path / "evidence.json"
+                or sha256_file(current.config_path) != event["config_sha256"]
+                or sha256_file(path / "evidence.json") != event["evidence_sha256"]
+            ):
+                raise ReferenceCalibrationStudyError("Retained fit reference changed")
+            previous = verify_reference(root, event)
             if previous.metrics != current.metrics:
                 raise ReferenceCalibrationStudyError("Retained metrics changed")
             current = previous
             continue
+        if (path / "manifest.json").is_file():
+            return path
+        record = _read_json(path / "evidence.json", "preserved candidate evidence")
+        if record.get("retained_source"):
+            raise ReferenceCalibrationStudyError("Invalid retained fit location")
         source = load_reference_calibration_study(
             record["source_study_directory"], _restore_reviews=False
         )
@@ -1940,7 +1959,7 @@ def _resolve_candidate_run_directory(candidate: CalibrationStudyCandidateState) 
                 source.study_directory, restore_reviews=False,
             )
         previous = next(
-            (c for c in source.candidates if c.candidate_id == candidate.candidate_id), None
+            (c for c in source.candidates if c.candidate_id == current.candidate_id), None
         )
         event = next(
             (
@@ -1958,7 +1977,7 @@ def _resolve_candidate_run_directory(candidate: CalibrationStudyCandidateState) 
             or record.get("metrics") != current.metrics
             or event is None
             or event.get("event") != "candidate_completed"
-            or event.get("candidate_id") != candidate.candidate_id
+            or event.get("candidate_id") != current.candidate_id
             or event.get("metrics") != current.metrics
         ):
             raise ReferenceCalibrationStudyError(
@@ -1972,11 +1991,18 @@ def _candidate_review_binding(candidate: CalibrationStudyCandidateState) -> dict
     if candidate.status != "completed" or candidate.run_directory is None:
         raise ReferenceCalibrationStudyError("Visual review requires a completed candidate")
     run_directory = calibration_candidate_run_directory(candidate)
+
+    def receipt(name):
+        path = run_directory / name
+        if path.is_symlink() or not path.is_file():
+            raise _CalibrationEvidenceError(f"Missing or redirected review evidence: {path}")
+        return sha256_file(path)
+
     return {
         "config_sha256": sha256_file(candidate.config_path),
-        "run_manifest_sha256": sha256_file(run_directory / "manifest.json"),
-        "result_sha256": sha256_file(run_directory / "result.json"),
-        "inventory_sha256": sha256_file(run_directory / "output-inventory.json"),
+        "run_manifest_sha256": receipt("manifest.json"),
+        "result_sha256": receipt("result.json"),
+        "inventory_sha256": receipt("output-inventory.json"),
         "metrics_sha256": _canonical_hash(candidate.metrics),
     }
 
