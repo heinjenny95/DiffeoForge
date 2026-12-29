@@ -1,6 +1,5 @@
 """Synthetic cancellation at study launch, between attempts and during desktop shutdown."""
 
-import pickle
 import shutil
 import threading
 from types import SimpleNamespace
@@ -11,9 +10,9 @@ from test_reference_validation import (
     _completed_parent_validation,
     _CompletedController,
 )
-from test_runs import abandon_prepared_run
 from test_scientific_provenance import _SyntheticController
 from test_study_orphan_recovery import _SyntheticBackend
+from test_validation_iteration_budget import _interrupt
 from test_validation_progress import pump
 
 from diffeoforge import reference_holdout_study as holdout
@@ -21,7 +20,7 @@ from diffeoforge import reference_template_robustness as templates
 from diffeoforge import reference_validation_study as validation
 from diffeoforge.mesh import sha256_file
 from diffeoforge.reference_validation import ValidationRunEvidence
-from diffeoforge.runs import prepare_run, recover_run
+from diffeoforge.runs import prepare_run
 
 
 @pytest.fixture(scope="module")
@@ -162,8 +161,7 @@ def test_cancel_on_resume_keeps_previous_checkpoint(study):
                 pytest.fail("A cancelled resume must never reach the backend")
             request = requests[0]
             run = prepare_run(request.config_path, run_id=request.run_id)
-            abandon_prepared_run(run, checkpoint=pickle.dumps({"current_iteration": 3}))
-            recover_run(run, reason="synthetic interruption", confirm_process_stopped=True)
+            _interrupt(run, 3)
             return SimpleNamespace(completed=False, outcome="interrupted")
 
     def receive(event):

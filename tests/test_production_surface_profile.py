@@ -128,6 +128,22 @@ def test_regional_handoff_retains_binary64_and_profile(tmp_path):
     assert prod.PROFILE in estimator_adapter_source(config, labels=("a", "b"))
 
 
+def test_missing_joint_gradient_state_cannot_be_silently_reinitialized(tmp_path):
+    import pickle
+
+    from test_runs import abandon_prepared_run
+
+    from diffeoforge.runs import prepare_resume_run, recover_run
+
+    path, config = fresh(tmp_path)
+    path.write_text(yaml.safe_dump(config))
+    run = prepare_run(path, run_id="abrupt")
+    abandon_prepared_run(run, checkpoint=pickle.dumps({"current_iteration": 1}))
+    recover_run(run, reason="lost optimizer", confirm_process_stopped=True)
+    with pytest.raises(ConfigurationError, match="gradient and step-size"):
+        prepare_resume_run(run, run_id="must-fail")
+
+
 NATIVE_CHECK = """
 import numpy as np
 from deformetrica.support.kernels import factory

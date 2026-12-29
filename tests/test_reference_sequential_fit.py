@@ -436,7 +436,7 @@ def test_joint_seed_orders_fields_and_refuses_another_control_basis(tmp_path, mo
         lookup[run] = SimpleNamespace(
             subject_labels=(sequence.sequence_info(child.study_directory)["filename"],),
             momenta=np.full((1, len(controls), 3), float(i)),
-            control_points=np.round(controls.copy(), 6),
+            control_points=controls.copy(),
             momenta_path=momenta,
             run_report=SimpleNamespace(
                 manifest={"effective_config": load_config(candidate.config_path)}

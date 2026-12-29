@@ -1,7 +1,6 @@
 """A completed backend can outlive its study writer. No optimizer is launched here."""
 
 import json
-import pickle
 import shutil
 from types import SimpleNamespace
 
@@ -9,6 +8,7 @@ import pytest
 from test_reference_validation import _calibrated_project, _completed_parent_validation
 from test_reference_validation_recovery import _hashes
 from test_runs import abandon_prepared_run
+from test_validation_iteration_budget import study_checkpoint
 
 from diffeoforge import reference_holdout_study as holdout
 from diffeoforge import reference_validation_recovery as recovery
@@ -249,7 +249,7 @@ def test_unclosed_execution_requires_checkpoint_recovery_before_continuation(tmp
     class Interrupted(_SyntheticBackend):
         def run(self, **kwargs):
             run = runs.prepare_run(self.request.config_path, run_id=self.request.run_id)
-            abandon_prepared_run(run, checkpoint=pickle.dumps({"current_iteration": 3}))
+            abandon_prepared_run(run, checkpoint=study_checkpoint(run, 3))
             raise SystemExit("lost backend")
 
     with pytest.raises(SystemExit, match="lost backend"):

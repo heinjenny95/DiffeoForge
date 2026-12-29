@@ -34,7 +34,7 @@ def mock_singleton(monkeypatch, snapshot):
     inputs = SimpleNamespace(
         subject_labels=(info["filename"],),
         momenta=values,
-        control_points=np.round(controls, 6),
+        control_points=controls.copy(),
         momenta_path=file,
         run_report=SimpleNamespace(
             manifest=dict(

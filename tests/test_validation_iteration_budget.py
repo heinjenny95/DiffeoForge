@@ -137,9 +137,20 @@ def test_invalid_or_unbounded_frozen_budget_is_rejected_before_launch(
         _request(module, spec, maximum=maximum)
 
 
+def study_checkpoint(run, iteration):
+    from diffeoforge.reference_optimizer_state import OPTIMIZER_KEY
+    from diffeoforge.reference_production import active
+
+    state = {"current_iteration": iteration}
+    if iteration is not None and active(verify_prepared_run(run)["effective_config"]):
+        # Host-only budget fixture. The native codec tests exercise the complete
+        # payload and reject malformed fields before an optimizer can advance.
+        state[OPTIMIZER_KEY] = {"iteration": iteration}
+    return None if iteration is None else pickle.dumps(state)
+
+
 def _interrupt(run, iteration):
-    checkpoint = None if iteration is None else pickle.dumps({"current_iteration": iteration})
-    abandon_prepared_run(run, checkpoint=checkpoint)
+    abandon_prepared_run(run, checkpoint=study_checkpoint(run, iteration))
     recover_run(run, reason="synthetic interruption", confirm_process_stopped=True)
 
 

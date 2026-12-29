@@ -299,7 +299,8 @@ def test_preserved_handoff_verifies_staged_evidence_without_source(preserved, tm
     path = run / "manifest.json"
     path.write_text(json.dumps(manifest), encoding="utf-8")
     (run / "manifest.sha256").write_text(f"{sha256_file(path)}  manifest.json\n")
-    with pytest.raises(ConfigurationError, match="seed|subject identities"):
+    reason = "production numerical adapter" if defect == "model" else "seed|subject identities"
+    with pytest.raises(ConfigurationError, match=reason):
         verify_prepared_run(run)
 
 

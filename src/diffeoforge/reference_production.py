@@ -43,14 +43,22 @@ def validate(config):
 
 
 def default_stop(config, count):
+    from diffeoforge.reference_atlas_handoff import initialization
     from diffeoforge.reference_atlas_stop import (
         OPTIMIZER_CONVERGENCE,
         atlas_stop_available,
         stop_policy,
     )
 
-    if active(config) and count >= 2 and atlas_stop_available(config):
-        config["project"].setdefault("atlas_stop", stop_policy(OPTIMIZER_CONVERGENCE))
+    if not active(config) or count < 2 or not atlas_stop_available(config):
+        return
+    # Independent calibration and resampling arms deliberately clear the parent
+    # quality policy. They use the same optimizer checkpoint codec without a
+    # joint observer. A learned full-cohort handoff starts a new joint history.
+    provenance = config["project"].get("parameter_provenance", {})
+    if "recommendation" in provenance and not initialization(config):
+        return
+    config["project"].setdefault("atlas_stop", stop_policy(OPTIMIZER_CONVERGENCE))
 
 
 def shooting_source(config):

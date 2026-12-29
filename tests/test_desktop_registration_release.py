@@ -251,7 +251,9 @@ def test_reopened_atlas_continues_from_visual_qc(
         assert "continues to the requested iteration" in window.run_boundary_label.text()
         assert "tolerance" not in window.run_summary_label.text().split("New iteration limit")[1]
     else:
-        assert "First full comparison at iteration 411" in window.run_boundary_label.text()
+        assert "First full comparison over both windows at iteration 611" in (
+            window.run_boundary_label.text()
+        )
     assert window.start_atlas_button.text() == "Start atlas continuation"
     assert window.start_atlas_button.isEnabled()
     assert not queued and not request.destination.exists()
