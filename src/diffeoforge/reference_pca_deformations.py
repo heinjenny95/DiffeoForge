@@ -313,9 +313,14 @@ def create_reference_pca_deformation_design(
         model_path.write_bytes(_render_shooting_model(source_model.read_bytes()))
         optimization_path = engine_directory / "optimization_parameters.xml"
         shutil.copyfile(source_optimization, optimization_path)
+        from diffeoforge.reference_production import shooting_source, verify_source
         from diffeoforge.reference_shooting_grid import SITECUSTOMIZE
 
-        (engine_directory / "sitecustomize.py").write_text(SITECUSTOMIZE, encoding="utf-8")
+        config = inputs.run_report.manifest["effective_config"]
+        verify_source(run, config)
+        (engine_directory / "sitecustomize.py").write_text(
+            shooting_source(config) + SITECUSTOMIZE, encoding="utf-8"
+        )
 
         artifacts = [
             _artifact(temporary, path)
@@ -441,11 +446,12 @@ def verify_reference_pca_deformation_design(
     if actual != declared:
         raise ReferencePCADeformationError("Design artifact inventory is incomplete")
     if manifest.get("design_version") == "0.2":
+        from diffeoforge.reference_production import shooting_source
         from diffeoforge.reference_shooting_grid import SITECUSTOMIZE
 
         if _safe_design_path(root, "engine/sitecustomize.py").read_text(
             encoding="utf-8"
-        ) != SITECUSTOMIZE:
+        ) != shooting_source(manifest) + SITECUSTOMIZE:
             raise ReferencePCADeformationError("Shooting grid adapter differs")
 
     source = manifest.get("source")

@@ -91,7 +91,7 @@ def _ordinary_assets(run, config, inputs):
         raise ValueError("The ordinary objective scope changed")
     expected = {
         "engine/finite_accepted_guard.py": C5_SOURCE,
-        "engine/ordinary_guard_runtime.py": runtime_source(),
+        "engine/ordinary_guard_runtime.py": runtime_source(config),
     }
     policy = _json(run / "engine/guard-policy.json")
     if policy.get("scope") != DECLARATION or any(

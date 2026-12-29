@@ -51,12 +51,20 @@ _SCOPE_VALIDATOR = """def require_scope(config, ordinary_plan, input_count):
 """
 _HOST = {"DECLARATION": DECLARATION, "SCOPE": SCOPE}
 exec(compile(_SCOPE_VALIDATOR, "<ordinary-scope>", "exec"), _HOST)
+_DOUBLE_SCOPE = _SCOPE_VALIDATOR.replace(
+    "config.get('runtime', {}).get('precision') != 'float32'",
+    "(config['runtime'].get('production_profile') != 'surface-f64-v1'"
+    " or config['runtime']['precision'] != 'float64')",
+).replace("Float32", "Float64")
+_DOUBLE_HOST = {"DECLARATION": DECLARATION, "SCOPE": SCOPE}
+exec(compile(_DOUBLE_SCOPE, "<ordinary-double-scope>", "exec"), _DOUBLE_HOST)
 
 
 def validate(config, subject_count=1):
     """Validate the explicit scope before rendering or staging any native asset."""
     try:
-        _HOST["require_scope"](config, SCOPE, {"templates": 1, "subjects": subject_count})
+        host = _DOUBLE_HOST if "production_profile" in config.get("runtime", {}) else _HOST
+        host["require_scope"](config, SCOPE, {"templates": 1, "subjects": subject_count})
     except (KeyError, TypeError, ValueError) as error:
         raise ConfigurationError(str(error)) from error
 
@@ -76,7 +84,7 @@ def mark(config):
         raise
 
 
-def runtime_source():
+def runtime_source(config=None):
     """Preserve the qualified shared observer; replace only its objective scope."""
     text = RUNTIME_SOURCE.decode("utf-8")
     changes = {
@@ -92,7 +100,9 @@ def runtime_source():
         text = text.replace(before, after)
     start = text.index("def require_scope(")
     end = text.index("\n\nclass ManifestContext:", start)
-    text = text[:start] + "SCOPE = " + repr(SCOPE) + "\n\n" + _SCOPE_VALIDATOR + text[end:]
+    production = "production_profile" in (config or {}).get("runtime", {})
+    scope = _DOUBLE_SCOPE if production else _SCOPE_VALIDATOR
+    text = text[:start] + "SCOPE = " + repr(SCOPE) + "\n\n" + scope + text[end:]
     needle = (
         "        opt = ET.fromstring((self.engine / 'optimization_parameters.xml').read_bytes())\n"
     )
@@ -122,7 +132,7 @@ def extend_engine_files(config, subject_count, rendered):
     if "_df_message_compat" not in body or "_df_minimize" not in body:
         raise ConfigurationError("Ordinary guard requires the existing SciPy message adapter")
     result["finite_accepted_guard.py"] = C5_SOURCE
-    result["ordinary_guard_runtime.py"] = runtime_source()
+    result["ordinary_guard_runtime.py"] = runtime_source(config)
     result["ordinary-scope.json"] = (json.dumps(SCOPE, sort_keys=True) + "\n").encode()
     policy = dict(
         version=VERSION,

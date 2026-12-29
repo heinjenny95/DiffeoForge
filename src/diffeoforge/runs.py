@@ -572,6 +572,9 @@ def _prepare_run(
     config = new_run_config(reviewed_config)
     validate_reference_config(config)
     summary = validate_input_paths(config, source_config)
+    from diffeoforge.reference_production import default_stop
+
+    default_stop(config, len(summary.subjects))
     if preflight is None:
         template_metadata, subject_metadata = inspect_inputs(summary)
     else:
@@ -749,8 +752,10 @@ def _prepare_run(
         with effective_config_path.open("x", encoding="utf-8", newline="\n") as handle:
             yaml.safe_dump(effective, handle, sort_keys=False, allow_unicode=True)
 
+        # A successor reads the absolute control/momenta paths in the effective
+        # manifest. The optimizer must hash the same model on the first launch.
         engine_files = generate_engine_files(
-            config,
+            effective if "production_profile" in config["runtime"] else config,
             engine_directory,
             Path("..") / staged_template_relative,
             [Path("..") / path for path in staged_subject_relatives],
@@ -989,6 +994,10 @@ def _verify_protected_artifacts(
     from diffeoforge.reference_numerical_profile import verify_contract
 
     verify_contract(run_directory, manifest, before_launch=verify_surfaces)
+    if verify_surfaces:
+        from diffeoforge.reference_production import verify_source
+
+        verify_source(run_directory, manifest["effective_config"], exact=True)
 
 
 def _verify_prepared_run_contents(
@@ -2830,9 +2839,18 @@ def inspect_resume_source(
         if terminal_status not in RESUMABLE_STATES:
             raise ConfigurationError("A completed joint atlas cannot reuse an initializer.")
         checkpoint_path, checkpoint_hash = generation.checkpoint, generation.digest
-    optimizer_state = bool(config["project"].get("atlas_stop")) and has_optimizer_state(
-        checkpoint_path
-    )
+    from diffeoforge.reference_production import active
+
+    production_ga = active(config) and config["optimization"]["method"] == "gradient_ascent"
+    optimizer_state = (
+        bool(config["project"].get("atlas_stop")) or production_ga
+    ) and has_optimizer_state(checkpoint_path)
+    if production_ga and generation is None and not optimizer_state:
+        from diffeoforge.reference_initialization_checkpoint import verified_joint_seed
+
+        if (not plan or terminal_status not in RESUMABLE_STATES
+                or not verified_joint_seed(source_run, plan, inventory, checkpoint_hash)):
+            raise ConfigurationError("Missing production gradient and step-size checkpoint")
     origin_reference = None
     atlas_reference = None
     if (not staged and quality_stop is None and not after_tolerance
@@ -3098,11 +3116,20 @@ def prepare_resume_run(
                 config["project"]["atlas_stop"] = stop_policy(continuation.stage_mode)
         elif additional_iterations:
             config["optimization"]["max_iterations"] = old_maximum + additional_iterations
+        if "atlas_stop" in config["project"]:
+            from diffeoforge.reference_atlas_stop import LONG_WINDOW_ITERATIONS
+
+            config["project"]["atlas_stop"].setdefault(
+                "long_window_iterations", LONG_WINDOW_ITERATIONS
+            )
         validate_reference_config(config)
         copied_artifacts: list[Path] = []
+        from diffeoforge.reference_production import active
+
         restore_optimizer = (
             evidence.optimizer_state and precision is None
-            and config["output"].get("checkpoint_mode") == "compact_final_export"
+            and (active(config)
+                 or config["output"].get("checkpoint_mode") == "compact_final_export")
         )
         from diffeoforge.reference_atlas_handoff import (
             EARLY_CHECK,
@@ -3198,7 +3225,10 @@ def prepare_resume_run(
         )
         from diffeoforge.reference_scipy_compat import estimator_adapter_source
 
-        estimator_source = estimator_adapter_source(config)
+        estimator_source = estimator_adapter_source(
+            config, labels=manifest_subject_labels(source_manifest),
+            restore_optimizer=restore_optimizer,
+        )
         history_hash = None
         if (evidence.morphospace_history is not None and precision is None
                 and config["output"].get("checkpoint_mode") == "compact_final_export"):

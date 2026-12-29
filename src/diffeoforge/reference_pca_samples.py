@@ -69,7 +69,11 @@ def native_axis_samples(
         endpoint_root / "engine/optimization_parameters.xml",
         root / "engine/optimization_parameters.xml",
     )
-    (root / "engine/sitecustomize.py").write_text(SITECUSTOMIZE, encoding="utf-8")
+    from diffeoforge.reference_production import shooting_source
+
+    (root / "engine/sitecustomize.py").write_text(
+        shooting_source(config) + SITECUSTOMIZE, encoding="utf-8"
+    )
     controls = int(pca.mean.size // 3)
     deviations = np.linspace(-2, 2, 17)
     observed = observed_axis_endpoints(pca, components)

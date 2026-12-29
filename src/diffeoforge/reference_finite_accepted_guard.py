@@ -27,7 +27,8 @@ def clear_runtime_markers(config):
 
     child_isolation(config)
     provenance = config.get("project", {}).get("parameter_provenance", {})
-    if provenance.get("surface_gather") == DOUBLE_GATHER:
+    if (provenance.get("surface_gather") == DOUBLE_GATHER
+            and "production_profile" not in config.get("runtime", {})):
         # Float64 applies only to this regional adaptive optimization.
         config["runtime"]["precision"] = "float32"
     for name in (
@@ -149,6 +150,10 @@ def extend_engine_files(config, subject_count, rendered):
             source = surface.SOURCE
         else:
             raise ConfigurationError("Unsupported deterministic CPU surface gather declaration")
+        if "production_profile" in config["runtime"]:
+            if gather == surface.LEGACY_DECLARATION:
+                raise ConfigurationError("Historical axes cannot be mixed with production")
+            source = surface.production_source(gather)
         result["cpu_surface_gather.py"] = source
         policy["surface_gather"] = dict(
             declaration=dict(gather), sha256=hashlib.sha256(source).hexdigest()
@@ -162,7 +167,7 @@ def extend_engine_files(config, subject_count, rendered):
             if (not plan.get("residual") or kinds.get("focus") != "SurfaceMesh"
                     or kinds.get("protect") != "Landmark"):
                 raise ConfigurationError("Local probes require a residual, focus and protection")
-        payload = source_for(profile)
+        payload = source_for(profile, config)
         result["fused_varifold.py"] = payload
         policy["fused_varifold"] = dict(
             profile=profile, sha256=hashlib.sha256(payload).hexdigest()

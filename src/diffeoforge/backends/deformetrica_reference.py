@@ -48,6 +48,9 @@ def validate_reference_config(config: Mapping[str, Any]) -> None:
     """Reject unsupported reference-backend modes before run preparation."""
 
     runtime = config["runtime"]
+    from diffeoforge.reference_production import validate
+
+    validate(config)
     if "numerical_profile" in runtime:
         from diffeoforge.reference_numerical_profile import validate
 
@@ -263,7 +266,9 @@ def render_engine_file_bytes(
 
     if needs_adapter(config) and (len(staged_subjects) != 1 or staged_momenta is None):
         raise ConfigurationError("Singleton warm fitting needs exactly one bound field/subject")
-    estimator_source = estimator_adapter_source(config)
+    estimator_source = estimator_adapter_source(
+        config, labels=tuple(path.name for path in staged_subjects)
+    )
     from diffeoforge.reference_checkpoint_schedule import needs_adapter as compact
     from diffeoforge.reference_checkpoint_schedule import render_adapter
 
@@ -426,11 +431,15 @@ def build_shooting_command(
     reject_experimental_shooting(config, run_directory)
     if type(verified_grid) is not bool:
         raise TypeError("verified_grid must be a boolean")
-    if verified_grid:
+    from diffeoforge.reference_production import active, shooting_source
+
+    if verified_grid or active(config):
         from diffeoforge.reference_shooting_grid import SITECUSTOMIZE
 
         adapter = run_directory / "engine/sitecustomize.py"
-        if not adapter.is_file() or adapter.read_text(encoding="utf-8") != SITECUSTOMIZE:
+        body = adapter.read_text(encoding="utf-8") if adapter.is_file() else ""
+        if (not body.startswith(shooting_source(config))
+                or verified_grid and body != shooting_source(config) + SITECUSTOMIZE):
             raise ConfigurationError("Verified Shooting grid adapter is missing or changed")
     arguments = (
         "compute",
@@ -509,9 +518,10 @@ def _build_launcher_command(
     scipy_compat = (arguments[0] == "estimate"
                     and config.get("optimization", {}).get("method") == "lbfgs")
     estimate_adapter = arguments[0] == "estimate" and (
-        compact(config) or "numerical_profile" in runtime
+        compact(config) or "numerical_profile" in runtime or "production_profile" in runtime
     )
-    if singleton or verified_shooting_grid or scipy_compat or estimate_adapter:
+    if (singleton or verified_shooting_grid or scipy_compat or estimate_adapter
+            or "production_profile" in runtime):
         # Use the original executable/interpreter. The adapter is confined to this
         # protected engine directory; no global runtime or package file changes.
         environment["PYTHONPATH"] = (

@@ -306,6 +306,8 @@ def initialize_project(
                 f"{parameter_name} ratio must be a positive number; received {ratio!r}"
             )
 
+    from diffeoforge.reference_production import PROFILE
+
     provisional: dict[str, Any] = {
         "schema_version": "0.1",
         "project": {
@@ -369,7 +371,8 @@ def initialize_project(
             "device": normalized_device,
             "threads": (threads if threads is not None else max(1, min(4, os.cpu_count() or 1))),
             "processes": 1,
-            "precision": "float32",
+            "precision": "float64",
+            "production_profile": PROFILE,
             "random_seed": random_seed,
             "kernel_backend": "keops",
             "verbosity": "INFO",

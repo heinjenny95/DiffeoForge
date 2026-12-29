@@ -162,6 +162,9 @@ def shoot(
         raise ValueError("Shooting needs at least two timepoints")
     run = Path(seed["source_run_directory"])
     reject_experimental_shooting(config, run)
+    from diffeoforge.reference_production import active, shooting_source, verify_source
+
+    verify_source(run, config)
     if "python_child_isolation" in config.get("project", {}).get("parameter_provenance", {}):
         from copy import deepcopy
 
@@ -194,7 +197,7 @@ def shoot(
             raise ValueError("Fixed material transport requires one Float64 surface")
         original = read_vtk_polydata(source / names["template"])
         transport = _material_geometry(original, cancelled=cancelled)
-        ordered = bool(transport["float32_invalid_normals"])
+        ordered = not active(config) and bool(transport["float32_invalid_normals"])
         if ordered:
             # Deformetrica 4.3 SurfaceMesh discards faces using Float32 normals
             # even for a Double flow. Landmark transports the same ordered xyz
@@ -250,7 +253,7 @@ def shoot(
         adapter = ADAPTER + ("\nordered_grid = True\n" if ordered else "")
     else:
         adapter = session_adapter(_GEODESIC)
-    (engine / "sitecustomize.py").write_text(adapter, encoding="utf-8")
+    (engine / "sitecustomize.py").write_text(shooting_source(config) + adapter, encoding="utf-8")
     artifacts = {
         str(p.relative_to(destination)): sha256_file(p)
         for p in destination.rglob("*")

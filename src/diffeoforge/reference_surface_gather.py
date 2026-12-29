@@ -220,3 +220,17 @@ _DOUBLE = br'''    if context.manifest['effective_config']['runtime']['precision
 '''
 
 DOUBLE_SOURCE = _HEADER % DOUBLE_GATHER + _DOUBLE + _RECEIPT
+
+
+def production_source(gather):
+    """Keep the original file guard and use the shared binary64 index_select path."""
+    header = (_HEADER % gather).replace(
+        b"original = SurfaceMesh._get_centers_and_normals",
+        b"original = SurfaceMesh._df_original_faces",
+    )
+    return header + b"""
+    if (SurfaceMesh._df_profile != 'surface-f64-v1'
+            or context.manifest['effective_config']['runtime']['precision'] != 'float64'):
+        raise ValueError('Missing production surface geometry')
+    selected = SurfaceMesh._get_centers_and_normals
+""" + _RECEIPT

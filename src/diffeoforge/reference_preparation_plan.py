@@ -374,6 +374,9 @@ def plan_reference_preparation(
     config = new_run_config(load_config(source_config))
     validate_reference_config(config)
     summary = validate_input_paths(config, source_config)
+    from diffeoforge.reference_production import default_stop
+
+    default_stop(config, len(summary.subjects))
     control_points_bytes = (
         None
         if summary.initial_control_points is None
@@ -445,7 +448,7 @@ def plan_reference_preparation(
     )
     effective_bytes = _effective_yaml_bytes(effective)
     engine_bytes = render_engine_file_bytes(
-        config,
+        effective if "production_profile" in config["runtime"] else config,
         Path("..") / staged_template_relative,
         [Path("..") / path for path in staged_subject_relatives],
         (

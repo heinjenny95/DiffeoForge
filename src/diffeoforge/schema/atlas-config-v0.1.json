@@ -93,11 +93,11 @@
       "project": {"properties": {"parameter_provenance": {"required": ["python_child_isolation"]}}}
     }},
     "else": {"properties": {"runtime": {
-      "if": {"required": ["numerical_profile"], "properties": {
+      "if": {"anyOf": [{"required": ["production_profile"]}, {"required": ["numerical_profile"], "properties": {
         "numerical_profile": {"properties": {
           "version": {"enum": ["current-cpu-f64-v1", "current-cpu-f64-rk2-v1"]}
         }}
-      }},
+      }}]},
       "then": {"properties": {"precision": {"const": "float64"}}},
       "else": {"properties": {"precision": {"const": "float32"}}}
     }}}
@@ -1476,6 +1476,7 @@
     },
     "runtime": {
       "type": "object",
+      "not": {"required": ["production_profile", "numerical_profile"]},
       "additionalProperties": false,
       "required": [
         "backend",
@@ -1505,6 +1506,7 @@
         "precision": {
           "enum": ["float32", "float64"]
         },
+        "production_profile": {"const": "surface-f64-v1"},
         "numerical_profile": {
           "type": "object",
           "additionalProperties": false,

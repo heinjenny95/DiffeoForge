@@ -430,6 +430,9 @@ def load_reference_momenta(
     backend = report.manifest.get("backend")
     if not isinstance(backend, dict) or backend.get("id") != "deformetrica_reference":
         raise ReferencePCAError("Reference PCA requires a Deformetrica reference manifest")
+    from diffeoforge.reference_production import verify_source
+
+    verify_source(run_path, report.manifest["effective_config"], exact=True)
     momenta_record = _one_output_record(report, MOMENTA_SUFFIX, "momenta parameter file")
     control_record = _one_output_record(
         report,
@@ -449,6 +452,20 @@ def load_reference_momenta(
         control_path,
         expected_count=momenta.shape[1],
     )
+    config = report.manifest["effective_config"]
+    if ("production_profile" in config["runtime"]
+            and config["optimization"]["freeze_control_points"]
+            and config["model"]["deformation"].get("initial_control_points")):
+        rows = [r for r in report.manifest["protected_artifacts"]
+                if r["path"].startswith("input/control-points/")]
+        if len(rows) != 1:
+            raise ReferencePCAError("Missing or ambiguous original control-point basis")
+        original = run_path / rows[0]["path"]
+        if sha256_file(original) != rows[0]["sha256"] or not np.array_equal(
+            read_deformetrica_control_points(original, expected_count=len(control_points)),
+            control_points,
+        ):
+            raise ReferencePCAError("Frozen control points changed during scientific export")
     return ReferenceMomentaInput(
         run_directory=run_path,
         run_report=report,
