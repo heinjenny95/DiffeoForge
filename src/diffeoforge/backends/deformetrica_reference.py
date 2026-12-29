@@ -238,6 +238,8 @@ def render_engine_file_bytes(
     staged_subjects: Sequence[Path],
     staged_control_points: Path | None = None,
     staged_momenta: Path | None = None,
+    *,
+    run_id: str | None = None,
 ) -> dict[str, bytes]:
     """Render the exact three Deformetrica XML inputs without writing files."""
 
@@ -275,6 +277,9 @@ def render_engine_file_bytes(
     if compact(config):
         from diffeoforge.reference_atlas_handoff import adapter_source
         from diffeoforge.reference_morphospace_native import adapter_source as morphospace_adapter
+        from diffeoforge.reference_stopping import stopping_context
+
+        labels = tuple(path.name for path in staged_subjects)
 
         estimator_source = render_adapter(
             estimator_source, adapter_source(config),
@@ -282,7 +287,7 @@ def render_engine_file_bytes(
                 config["output"].get("checkpoint_mode") == "compact_convergence_export"
             ),
             morphospace_source=morphospace_adapter(
-                config, tuple(path.name for path in staged_subjects)),
+                config, labels, stopping=stopping_context(config, labels, run_id)),
         )
     if "numerical_profile" in config["runtime"]:
         from diffeoforge.reference_numerical_profile import observer
@@ -312,6 +317,8 @@ def generate_engine_files(
     staged_subjects: Sequence[Path],
     staged_control_points: Path | None = None,
     staged_momenta: Path | None = None,
+    *,
+    run_id: str | None = None,
 ) -> tuple[Path, ...]:
     """Generate protected XML inputs and any run-local singleton adapter."""
 
@@ -322,6 +329,7 @@ def generate_engine_files(
         staged_subjects,
         staged_control_points,
         staged_momenta,
+        run_id=run_id,
     )
     model_path = engine_directory / "model.xml"
     dataset_path = engine_directory / "data_set.xml"

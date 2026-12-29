@@ -20,9 +20,12 @@ from diffeoforge._atlas_distance_metric import (
 from diffeoforge.config import ConfigurationError
 from diffeoforge.mesh import sha256_file
 from diffeoforge.reference_atlas_stop import (
+    DEFORMETRICA_CONVERGENCE,
+    GRADIENT_CONVERGENCE,
     MORPHOSPACE_STABILITY,
     OPTIMIZER_CONVERGENCE,
     atlas_iteration_limit,
+    independent,
     validate_stability_windows,
 )
 from diffeoforge.reference_morphospace_history import read_history_seed
@@ -44,6 +47,7 @@ __all__ = [
 ]
 
 _REASONS = {
+    "exact_stationarity",
     "backend_failure", "cancelled", "iteration_limit", "line_search_exhausted",
     "morphospace_stable", "native_tolerance", "numerical_failure", "numerical_stagnation",
     "optimizer_callback",
@@ -299,8 +303,11 @@ def read_morphospace_stability(
                 _require(rows[-1]["long_window"]["stable"],
                          "does not support the reported automatic stop over the longer window")
         if reason == "native_tolerance":
-            _require(policy["mode"] == OPTIMIZER_CONVERGENCE,
-                     "has a native tolerance stop in morphospace mode")
+            modes = ((DEFORMETRICA_CONVERGENCE, GRADIENT_CONVERGENCE)
+                     if independent(policy) else (OPTIMIZER_CONVERGENCE,))
+            _require(policy["mode"] in modes, "has a tolerance stop in an incompatible mode")
+        if reason == "exact_stationarity":
+            _require(independent(policy), "claims stationarity without an independent policy")
         if reason == "iteration_limit":
             _require(atlas_iteration_limit(config) is not None,
                      "reports an iteration limit for an uncapped atlas")

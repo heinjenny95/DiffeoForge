@@ -765,6 +765,7 @@ def _prepare_run(
                 else Path("..") / staged_control_points_relative
             ),
             None if staged_momenta_relative is None else Path("..") / staged_momenta_relative,
+            run_id=resolved_run_id,
         )
 
         protected_paths = [
@@ -2313,6 +2314,13 @@ def _execute_owned(
 
         if not verify_start(run_path, config):
             execution_error = execution_error or "Missing or inconsistent numerical start record"
+    if return_code == 0 and not interrupted and execution_error is None:
+        from diffeoforge.reference_stopping import verify_terminal
+
+        try:
+            verify_terminal(run_path, manifest)
+        except (ConfigurationError, OSError, KeyError, TypeError, ValueError) as error:
+            execution_error = f"Joint stopping verification failed. {error}"
     output_summary = _inventory_outputs(run_path)
     checkpoint_summary = _checkpoint_summary(run_path)
     if interrupted:
@@ -2741,10 +2749,26 @@ def inspect_resume_source(
     source_run_directory: Path | str, *, additional_iterations: int = 0,
     after_tolerance: bool = False, quality_stop: str | None = None, quality_iterations: int = 300,
     optimizer_tolerance: float | None = None, iteration_limit: int | None = None,
+    joint_policy: dict | None = None,
 ) -> ResumeSourceEvidence:
     """Verify resume eligibility and checkpoint integrity without changing any files."""
 
-    staged = optimizer_tolerance is not None or iteration_limit is not None
+    from diffeoforge.reference_atlas_stop import (
+        MORPHOSPACE_STABILITY_UNLIMITED,
+        independent,
+        validate_independent_policy,
+    )
+
+    if joint_policy is not None:
+        validate_independent_policy(joint_policy)
+        if (quality_stop is not None or optimizer_tolerance is not None
+                or (iteration_limit is not None and type(iteration_limit) is not int)):
+            raise ConfigurationError("Choose only one joint stopping rule and an integer limit.")
+        quality_stop = (MORPHOSPACE_STABILITY_UNLIMITED
+                        if joint_policy.get("unlimited_iterations") else joint_policy["mode"])
+    staged = joint_policy is None and (
+        optimizer_tolerance is not None or iteration_limit is not None
+    )
     if staged and (
         type(iteration_limit) is not int or (optimizer_tolerance is not None and (
             type(optimizer_tolerance) not in (int, float)
@@ -2766,6 +2790,10 @@ def inspect_resume_source(
             f"{source_run}"
         )
     _verify_protected_artifacts(source_run, source_manifest, verify_surfaces=True)
+    if independent(source_manifest["effective_config"]["project"].get("atlas_stop")) and (
+        staged or after_tolerance
+    ):
+        raise ConfigurationError("Select an explicit joint stopping policy for this atlas.")
     if "numerical_profile" in source_manifest["effective_config"]["runtime"]:
         raise ConfigurationError("Numerical experiments require a fresh run")
     from diffeoforge.reference_finite_accepted_guard import reject_guarded_resume
@@ -2902,6 +2930,7 @@ def inspect_resume_source(
         quality = quality_continuation_plan(
             source_run, source_manifest, checkpoint_path, checkpoint_hash, quality_stop,
             quality_iterations=quality_iterations, verified_stability=report,
+            joint_policy=joint_policy, iteration_limit=iteration_limit,
         )
         origin_reference = continuation_origin_reference(
             source_run, source_manifest, provenance=_load_resume_provenance(source_run),
@@ -2962,6 +2991,7 @@ def prepare_resume_run(
     expected_tolerance_continuation: ToleranceContinuation | None = None,
     optimizer_tolerance: float | None = None, iteration_limit: int | None = None,
     quality_stop: str | None = None,
+    joint_policy: dict | None = None,
     quality_iterations: int = 300,
     expected_quality_continuation: QualityContinuation | None = None,
     _stage_export: Callable[[Path, Mapping[str, Any]], Path] | None = None,
@@ -2978,7 +3008,8 @@ def prepare_resume_run(
         )
     if after_tolerance and checkpoint_mode not in {None, "compact_final_export"}:
         raise ConfigurationError("Tolerance continuation requires a reviewable final export.")
-    if (quality_stop is not None or iteration_limit is not None) and any(
+    changing_rule = any(x is not None for x in (joint_policy, quality_stop, iteration_limit))
+    if changing_rule and any(
         option is not None for option in (checkpoint_mode, precision, convergence_reference)
     ):
         raise ConfigurationError("Choose the stop rule separately from model or export changes.")
@@ -2986,7 +3017,7 @@ def prepare_resume_run(
         source_run_directory, additional_iterations=additional_iterations,
         optimizer_tolerance=optimizer_tolerance, iteration_limit=iteration_limit,
         after_tolerance=after_tolerance, quality_stop=quality_stop,
-        quality_iterations=quality_iterations,
+        quality_iterations=quality_iterations, joint_policy=joint_policy,
     )
     quality = evidence.quality_continuation
     if expected_quality_continuation is not None and expected_quality_continuation != quality:
@@ -3187,6 +3218,10 @@ def prepare_resume_run(
                     resume_hashes[source.name] = expected
         for artifact in source_manifest["protected_artifacts"]:
             relative = PurePosixPath(artifact["path"])
+            if relative.parts[:2] in (
+                ("engine", "stopping-states"), ("engine", "stopping-seed.json")
+            ):
+                continue
             if relative.as_posix() in {
                 "engine/backend_control.py",
                 "engine/optimization_parameters.xml", "engine/sitecustomize.py",
@@ -3236,6 +3271,11 @@ def prepare_resume_run(
                 evidence.morphospace_history, source_run, temp_directory,
                 config["project"]["atlas_stop"], checkpoint_hash, copied_artifacts,
             )
+        from diffeoforge.reference_stopping import stage_stopping
+
+        stopping = stage_stopping(
+            source_run, temp_directory, evidence, config, resolved_run_id, copied_artifacts,
+        )
         rendered_adapter = (
             render_adapter(
                 estimator_source, adapter_source(config, resume_hashes=resume_hashes),
@@ -3254,6 +3294,7 @@ def prepare_resume_run(
                     optimizer_state=restore_optimizer,
                     objective_origin=evidence.continuation_origin_reference,
                     history_sha256=history_hash,
+                    stopping=stopping,
                 ),
             )
             if compact(config) else estimator_source
@@ -3325,7 +3366,7 @@ def prepare_resume_run(
         if quality:
             if sha256_file(source_run / "logs/deformetrica.log") != quality.source_log_sha256:
                 raise ConfigurationError("The optimizer stop log changed during setup.")
-            provenance["quality_continuation"] = asdict(quality)
+            provenance["quality_continuation"] = quality.record()
         elif continuation:
             if sha256_file(source_run / "logs/deformetrica.log") != continuation.source_log_sha256:
                 raise ConfigurationError("The native stop log changed during continuation setup.")

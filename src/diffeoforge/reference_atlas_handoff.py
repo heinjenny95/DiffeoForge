@@ -537,7 +537,11 @@ def verify_prepared_direct_joint_start(run, manifest):
         raise ConfigurationError("Prepared direct joint start lost its source configuration.")
     expected = _direct_joint_configuration(load_config(run / source), run / source)
     prepared = new_run_config(load_config(run / "config/source-config.yaml"))
-    default_stop(prepared, len(plan["subject_labels"]))
+    from diffeoforge.reference_atlas_stop import independent
+
+    default_stop(prepared, len(plan["subject_labels"]), historical=not independent(
+        manifest["effective_config"]["project"].get("atlas_stop")
+    ))
     expected_stop = prepared["project"].get("atlas_stop")
 
     origin = read_continuation_origin(run, manifest)

@@ -457,6 +457,7 @@ def plan_reference_preparation(
             else Path("..") / staged_control_points_relative
         ),
         None if staged_momenta_relative is None else Path("..") / staged_momenta_relative,
+        run_id=resolved_run_id,
     )
     protected_files = [
         _copied_file(

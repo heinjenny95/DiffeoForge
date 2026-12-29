@@ -3,18 +3,23 @@
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from math import isfinite
 from pathlib import Path
 
 from diffeoforge.config import ConfigurationError
 from diffeoforge.mesh import sha256_file
 from diffeoforge.reference_atlas_stop import (
+    INDEPENDENT_MODES,
     MORPHOSPACE_STABILITY,
     MORPHOSPACE_STABILITY_UNLIMITED,
     OPTIMIZER_CONVERGENCE,
     atlas_stop_available,
+    independent,
+    independent_available,
+    independent_policy,
     stop_policy,
+    validate_independent_policy,
 )
 from diffeoforge.reference_morphospace_native import LIVE_PREFIX, manifest_subject_labels
 
@@ -43,20 +48,30 @@ class QualityContinuation:
     source_tolerance: float
     checkpoint_sha256: str
     source_log_sha256: str
+    joint_policy: dict | None = None
 
     def __post_init__(self):
+        joint = self.joint_policy
+        unlimited = self.mode == MORPHOSPACE_STABILITY_UNLIMITED
+        if joint is not None:
+            validate_independent_policy(joint)
+            expected = MORPHOSPACE_STABILITY_UNLIMITED if joint.get("unlimited_iterations") \
+                else joint["mode"]
+            if self.mode != expected:
+                raise ConfigurationError("Continuation mode differs from the joint policy.")
         if (
-            self.mode not in (MORPHOSPACE_STABILITY, MORPHOSPACE_STABILITY_UNLIMITED)
+            (joint is None and self.mode not in (
+                MORPHOSPACE_STABILITY, MORPHOSPACE_STABILITY_UNLIMITED))
             or type(self.checkpoint_iteration) is not int
-            or self.checkpoint_iteration < 1
-            or (self.additional_iterations is not None) != (self.mode == MORPHOSPACE_STABILITY)
+            or self.checkpoint_iteration < (1 if joint is None else 0)
+            or (self.additional_iterations is None) != unlimited
             or (
                 self.additional_iterations is not None
                 and (type(self.additional_iterations) is not int or self.additional_iterations < 1)
             )
             or self.source_reason not in COMPLETED_STAGE_REASONS
             or self.source_mode
-            not in (OPTIMIZER_CONVERGENCE, MORPHOSPACE_STABILITY, "iteration_target")
+            not in (OPTIMIZER_CONVERGENCE, *INDEPENDENT_MODES)
             or (
                 self.source_maximum_iterations is not None
                 and (
@@ -85,9 +100,22 @@ class QualityContinuation:
 
     @property
     def policy(self):
+        if self.joint_policy is not None:
+            return self.joint_policy
         return stop_policy(
             MORPHOSPACE_STABILITY, unlimited_iterations=self.maximum_iterations is None
         )
+
+    def record(self):
+        record = asdict(self)
+        if self.joint_policy is None:
+            del record["joint_policy"]
+        return record
+
+    def resume_options(self):
+        if self.joint_policy is not None:
+            return {"joint_policy": self.policy, "iteration_limit": self.maximum_iterations}
+        return {"quality_stop": self.mode, "quality_iterations": self.additional_iterations}
 
 
 def read_continuation_origin(run, manifest):
@@ -261,7 +289,8 @@ def completed_atlas_checkpoint(source, manifest, checkpoint, digest, *, verified
 
 
 def quality_continuation_plan(
-    source, manifest, checkpoint, digest, mode, *, quality_iterations=300, verified_stability=None
+    source, manifest, checkpoint, digest, mode, *, quality_iterations=300, verified_stability=None,
+    joint_policy=None, iteration_limit=None,
 ):
     iteration, reason, log_digest = completed_atlas_checkpoint(
         source,
@@ -274,6 +303,19 @@ def quality_continuation_plan(
 
     config = manifest["effective_config"]
     budget = None if mode == MORPHOSPACE_STABILITY_UNLIMITED else quality_iterations
+    previous = config["project"].get("atlas_stop")
+    if joint_policy is not None:
+        if not independent_available(config) or not previous:
+            raise ConfigurationError("Choose a compatible production joint atlas.")
+        if (iteration_limit is None) != joint_policy.get("unlimited_iterations", False):
+            raise ConfigurationError("Choose a matching limit for the joint stopping rule.")
+        budget = None if iteration_limit is None else iteration_limit - iteration
+    elif independent(previous):
+        if mode not in (MORPHOSPACE_STABILITY, MORPHOSPACE_STABILITY_UNLIMITED):
+            raise ConfigurationError("Choose an explicit joint policy.")
+        joint_policy = independent_policy(MORPHOSPACE_STABILITY,
+                                          unlimited_iterations=budget is None,
+                                          monitor=previous["monitor"])
     return QualityContinuation(
         mode,
         iteration,
@@ -281,7 +323,8 @@ def quality_continuation_plan(
         reason,
         config["project"].get("atlas_stop", {}).get("mode", OPTIMIZER_CONVERGENCE),
         atlas_iteration_limit(config),
-        config["optimization"]["convergence_tolerance"],
+        (previous or {}).get("tolerance", config["optimization"]["convergence_tolerance"]),
         digest,
         log_digest,
+        joint_policy,
     )

@@ -42,11 +42,13 @@ def validate(config):
         raise ConfigurationError("Invalid production numerical profile or precision")
 
 
-def default_stop(config, count):
+def default_stop(config, count, *, historical=False):
     from diffeoforge.reference_atlas_handoff import initialization
     from diffeoforge.reference_atlas_stop import (
+        GRADIENT_CONVERGENCE,
         OPTIMIZER_CONVERGENCE,
         atlas_stop_available,
+        independent_policy,
         stop_policy,
     )
 
@@ -58,7 +60,11 @@ def default_stop(config, count):
     provenance = config["project"].get("parameter_provenance", {})
     if "recommendation" in provenance and not initialization(config):
         return
-    config["project"].setdefault("atlas_stop", stop_policy(OPTIMIZER_CONVERGENCE))
+    if "atlas_stop" not in config["project"]:
+        config["project"]["atlas_stop"] = (
+            stop_policy(OPTIMIZER_CONVERGENCE) if historical
+            else independent_policy(GRADIENT_CONVERGENCE)
+        )
 
 
 def shooting_source(config):
