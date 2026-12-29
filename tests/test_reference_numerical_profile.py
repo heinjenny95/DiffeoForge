@@ -247,6 +247,17 @@ def test_stripping_profile_and_asset_does_not_make_a_legacy_run(tmp_path):
         runs.verify_prepared_run(run)
 
 
+@pytest.mark.parametrize("metadata", [{}, {"effective_config": {"project": {}}}])
+def test_metadata_only_recovery_needs_no_runtime_but_detects_experiment(tmp_path, metadata):
+    partial = dict(metadata, protected_artifacts=[])
+    runs._verify_protected_artifacts(tmp_path, partial)
+    asset = tmp_path / baseline.CONTRACT
+    asset.parent.mkdir()
+    asset.write_bytes(b"{}")
+    with pytest.raises(ConfigurationError, match="contract mismatch"):
+        runs._verify_protected_artifacts(tmp_path, partial)
+
+
 @pytest.mark.parametrize("change", ["start", "binding", "backend"])
 def test_completed_experiment_requires_original_start_and_backend(tmp_path, change):
     run = runs.prepare_run(experiment(tmp_path), run_id="baseline")

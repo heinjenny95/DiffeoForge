@@ -100,10 +100,14 @@ def contract(config, artifacts):
 
 def verify_contract(root, manifest, *, before_launch=False):
     """Reject upgrades or downgrades of a prepared run, including detached copies."""
-    config = manifest["effective_config"]
+    # Metadata-only recovery can verify a subset of a historical manifest.
+    # Check for the opt-in or its protected asset before requiring a full config.
+    config = manifest.get("effective_config", {})
     artifacts = manifest["protected_artifacts"]
     asset = root / CONTRACT
-    if "numerical_profile" not in config["runtime"] and not asset.exists():
+    if "numerical_profile" not in config.get("runtime", {}):
+        if asset.exists() or any(row["path"] == CONTRACT for row in artifacts):
+            raise ConfigurationError("Numerical experiment contract mismatch")
         # A stripped manifest and missing asset must not turn a protected
         # experiment into a legacy run. Historical YAML need not parse today.
         effective = root / "config/effective-config.yaml"
@@ -118,8 +122,7 @@ def verify_contract(root, manifest, *, before_launch=False):
     validate(config)
     paths = {r["path"]: r["sha256"] for r in artifacts}
     if (
-        "numerical_profile" not in config["runtime"]
-        or len(paths) != len(artifacts)
+        len(paths) != len(artifacts)
         or not {
             CONTRACT,
             "config/source-config.yaml",
