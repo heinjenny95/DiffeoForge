@@ -195,4 +195,6 @@ phylogenetic conclusion. Record the cohort and inspect the same individuals
 at each compared state. Keep missing or excluded subjects explicit.
 
 The [prospective protocol](STOPPING_VALIDATION_PROTOCOL.md) defines the
-synthetic controls. The qualification applies to these computations only.
+synthetic controls. The [validation results](INDEPENDENT_STOPPING_VALIDATION.md)
+give the measured differences, recovery checks and limitations for these
+computations.

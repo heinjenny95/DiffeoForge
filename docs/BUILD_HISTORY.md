@@ -17,6 +17,8 @@ incomplete histories and technical stops. The CLI can [reconstruct saved
 states](SNAPSHOT_ANALYSIS.md) with separate inspection requirements.
 Existing projects keep their recorded definitions. Retain the complete
 run folder when moving a project. See [migration and comparison guidance](INDEPENDENT_STOPPING.md).
+The [synthetic qualification](INDEPENDENT_STOPPING_VALIDATION.md) records
+the tested defaults, paired endpoints and remaining operational risks.
 
 ## v149 — guided template and adaptive pilot decisions
 
