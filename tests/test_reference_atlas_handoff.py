@@ -564,11 +564,16 @@ def test_direct_joint_rejects_edited_link_or_missing_recorded_review(completed_j
 
 
 @pytest.mark.parametrize("direct", [False, True])
-@pytest.mark.parametrize(("mode", "unlimited"), [
-    ("diffeoforge_tolerance", False), ("deformetrica_tolerance", False),
-    ("optimizer_convergence", False), ("morphospace_stability", False),
-    ("morphospace_stability", True),
-])
+@pytest.mark.parametrize(("completed_joint_pilot", "mode", "unlimited"), [
+    ("historical", "diffeoforge_tolerance", False),
+    ("historical", "deformetrica_tolerance", False),
+    ("historical", "optimizer_convergence", False),
+    ("production", "deformetrica_convergence", False),
+    ("production", "gradient_convergence", False),
+    ("production", "morphospace_stability", False),
+    ("production", "morphospace_stability", True),
+    ("production", "iteration_target", False),
+], indirect=["completed_joint_pilot"])
 def test_atlas_stop_is_independent_of_approved_pilot_initialization(
     completed_joint_pilot, direct, mode, unlimited,
 ):
@@ -576,6 +581,7 @@ def test_atlas_stop_is_independent_of_approved_pilot_initialization(
         NATIVE_PRESETS,
         atlas_iteration_limit,
         choose_atlas_stop,
+        independent_policy,
         stop_policy,
     )
 
@@ -590,7 +596,8 @@ def test_atlas_stop_is_independent_of_approved_pilot_initialization(
     original = load_config(initializer)["optimization"]["convergence_tolerance"]
     chosen = NATIVE_PRESETS.get(mode, original)
     rule = "optimizer_convergence" if mode in NATIVE_PRESETS else mode
-    expected = stop_policy(rule, unlimited_iterations=unlimited)
+    factory = independent_policy if "production_profile" in reopened["runtime"] else stop_policy
+    expected = factory(rule, unlimited_iterations=unlimited)
     if chosen != original:
         expected["project_convergence_tolerance"] = original
     assert reopened["project"]["atlas_stop"] == expected

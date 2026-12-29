@@ -14,6 +14,15 @@
     "output"
   ],
   "allOf": [{
+    "if": {"properties": {"project": {"required": ["atlas_stop"],
+      "properties": {"atlas_stop": {"required": ["version"]}}
+    }}},
+    "then": {"properties": {
+      "runtime": {"required": ["production_profile"]},
+      "optimization": {"properties": {"method": {"const": "gradient_ascent"}}},
+      "output": {"properties": {"checkpoint_mode": {"const": "compact_final_export"}}}
+    }}
+  }, {
     "if": {"properties": {"runtime": {"required": ["numerical_profile"]}}},
     "then": {"properties": {
       "runtime": {"properties": {
@@ -145,7 +154,11 @@
           "required": ["mode", "window_iterations", "long_window_iterations", "check_interval",
                        "cohort_threshold_percent", "specimen_threshold_percent"],
           "properties": {
-            "mode": {"enum": ["optimizer_convergence", "morphospace_stability", "iteration_target"]},
+            "version": {"const": 3},
+            "monitor": {"type": "boolean"},
+            "tolerance": {"type": "number", "exclusiveMinimum": 0},
+            "mode": {"enum": ["optimizer_convergence", "morphospace_stability", "iteration_target",
+                              "deformetrica_convergence", "gradient_convergence"]},
             "window_iterations": {"const": 200},
             "long_window_iterations": {"const": 400},
             "check_interval": {"const": 25},
@@ -155,10 +168,22 @@
             "unlimited_iterations": {"const": true}
           },
           "dependentSchemas": {
-            "project_convergence_tolerance": {"properties": {"mode": {"const": "optimizer_convergence"}}}
+            "project_convergence_tolerance": {"properties": {"mode": {"const": "optimizer_convergence"}}},
+            "unlimited_iterations": {"properties": {"mode": {"const": "morphospace_stability"}}},
+            "monitor": {"required": ["version"]},
+            "tolerance": {"required": ["version"],
+              "properties": {"mode": {"enum": ["deformetrica_convergence", "gradient_convergence"]}}}
           },
-          "if": {"required": ["unlimited_iterations"]},
-          "then": {"properties": {"mode": {"const": "morphospace_stability"}}}
+          "allOf": [{
+            "if": {"required": ["version"]},
+            "then": {"required": ["monitor"], "properties": {"mode": {"not": {"const": "optimizer_convergence"}}}}
+          }, {
+            "if": {"properties": {"mode": {"enum": ["deformetrica_convergence", "gradient_convergence"]}}},
+            "then": {"required": ["version", "tolerance"]}
+          }, {
+            "if": {"properties": {"mode": {"const": "deformetrica_convergence"}}},
+            "then": {"properties": {"tolerance": {"enum": [0.0001, 0.000001]}}}
+          }]
         },
         "cold_individual_initialization": {
           "type": "object",

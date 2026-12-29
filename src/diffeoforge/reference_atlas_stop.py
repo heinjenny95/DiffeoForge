@@ -12,6 +12,14 @@ MORPHOSPACE_STABILITY = "morphospace_stability"
 MORPHOSPACE_STABILITY_UNLIMITED = "morphospace_stability_unlimited"
 ITERATION_TARGET = "iteration_target"
 _MODES = (OPTIMIZER_CONVERGENCE, MORPHOSPACE_STABILITY, ITERATION_TARGET)
+DEFORMETRICA_CONVERGENCE = "deformetrica_convergence"
+GRADIENT_CONVERGENCE = "gradient_convergence"
+DEFAULT_GRADIENT_TOLERANCE = 1e-6
+DEFORMETRICA_TOLERANCES = (1e-4, 1e-6)
+INDEPENDENT_VERSION = 3
+INDEPENDENT_MODES = (
+    DEFORMETRICA_CONVERGENCE, GRADIENT_CONVERGENCE, MORPHOSPACE_STABILITY, ITERATION_TARGET,
+)
 LONG_WINDOW_ITERATIONS = 400
 _STABILITY_WINDOWS = {
     "window_iterations": 200,
@@ -34,6 +42,7 @@ def validate_stability_windows(policy, *, historical=False):
 
 
 def stop_policy(mode, *, unlimited_iterations=False):
+    """Return the unversioned policy used for historical runs."""
     if mode not in _MODES:
         raise ConfigurationError("Unknown atlas stopping mode.")
     if type(unlimited_iterations) is not bool or (
@@ -44,6 +53,54 @@ def stop_policy(mode, *, unlimited_iterations=False):
     if unlimited_iterations:
         policy["unlimited_iterations"] = True
     return policy
+
+
+def independent(policy):
+    """The version belongs to a joint policy, never to an optimizer tolerance."""
+    return isinstance(policy, dict) and policy.get("version") == INDEPENDENT_VERSION
+
+
+def independent_policy(mode, *, tolerance=None, unlimited_iterations=False, monitor=True):
+    """Declare one joint stopping decision separately from the initialization optimizer."""
+    if mode not in INDEPENDENT_MODES or type(monitor) is not bool:
+        raise ConfigurationError("Invalid joint stopping mode or monitoring setting.")
+    if type(unlimited_iterations) is not bool or (
+        unlimited_iterations and mode != MORPHOSPACE_STABILITY
+    ):
+        raise ConfigurationError("Only automatic morphospace stopping can run without a limit.")
+    policy = {
+        "version": INDEPENDENT_VERSION, "mode": mode, "monitor": monitor, **_STABILITY_WINDOWS,
+    }
+    if mode in (DEFORMETRICA_CONVERGENCE, GRADIENT_CONVERGENCE):
+        deformetrica = mode == DEFORMETRICA_CONVERGENCE
+        if tolerance is None:
+            tolerance = DEFORMETRICA_TOLERANCES[0] if deformetrica else DEFAULT_GRADIENT_TOLERANCE
+        if type(tolerance) not in (int, float) or not 0 < tolerance < float("inf"):
+            raise ConfigurationError("A positive finite joint convergence tolerance is required.")
+        if deformetrica and tolerance not in DEFORMETRICA_TOLERANCES:
+            raise ConfigurationError("Choose 1e-4 or 1e-6 for Deformetrica convergence.")
+        try:
+            policy["tolerance"] = float(tolerance)
+        except OverflowError as error:
+            raise ConfigurationError("The joint convergence tolerance is too large.") from error
+    elif tolerance is not None:
+        raise ConfigurationError("This stopping rule does not use a convergence tolerance.")
+    if unlimited_iterations:
+        policy["unlimited_iterations"] = True
+    return policy
+
+
+def validate_independent_policy(policy):
+    """Validate all policy fields on untrusted manifests or continuation requests."""
+    if not independent(policy) or type(policy["version"]) is not int:
+        raise ConfigurationError("Unsupported joint stopping policy version.")
+    validate_stability_windows(policy)
+    if policy != independent_policy(
+        policy.get("mode"), tolerance=policy.get("tolerance"),
+        unlimited_iterations=policy.get("unlimited_iterations", False),
+        monitor=policy.get("monitor"),
+    ):
+        raise ConfigurationError("Invalid joint stopping policy settings.")
 
 
 def project_tolerance(config):
@@ -88,6 +145,18 @@ def atlas_stop_available(config):
     )
 
 
+def independent_available(config):
+    """Limit the new contract to joint production atlases, excluding study arms."""
+    from diffeoforge.reference_atlas_handoff import initialization
+    from diffeoforge.reference_production import active
+
+    provenance = config.get("project", {}).get("parameter_provenance", {})
+    return active(config) and atlas_stop_available(config) and (
+        "recommendation" not in provenance or initialization(config) is not None
+        or "atlas_stop" in config["project"]
+    )
+
+
 def validate_atlas_stop(config, *, subject_count=None):
     if "atlas_stop" not in config["project"]:
         return
@@ -96,33 +165,55 @@ def validate_atlas_stop(config, *, subject_count=None):
             "Atlas stopping choices require a full-cohort GradientAscent atlas with final export."
         )
     policy = config["project"]["atlas_stop"]
+    if "version" in policy:
+        validate_independent_policy(policy)
+        if not independent_available(config):
+            raise ConfigurationError("Independent stopping requires a joint production atlas.")
     if "unlimited_iterations" in policy and (
         policy["unlimited_iterations"] is not True or policy["mode"] != MORPHOSPACE_STABILITY
     ):
         raise ConfigurationError("Only automatic morphospace stopping can run without a limit.")
 
 
-def choose_atlas_stop(config_path, mode, *, unlimited_iterations=False):
+def _linked_choice(config):
+    choice = atlas_stop_choice(config)
+    policy = config["project"].get("atlas_stop")
+    if independent(policy):
+        suffix = f"-{policy['tolerance']!r}" if "tolerance" in policy else ""
+        return f"v{INDEPENDENT_VERSION}-{choice}{suffix}"
+    return choice
+
+
+def choose_atlas_stop(config_path, mode, *, tolerance=None, unlimited_iterations=False):
     """Save a sibling choice and preserve the original project and pilot evidence."""
     from diffeoforge.reference_atlas_handoff import _write_linked_atlas_config
 
     path = Path(config_path).resolve()
     config = load_config(path)
     original = project_tolerance(config)
-    tolerance = NATIVE_PRESETS.get(mode, original)
-    rule = OPTIMIZER_CONVERGENCE if mode in NATIVE_PRESETS else mode
-    policy = stop_policy(rule, unlimited_iterations=unlimited_iterations)
-    if tolerance != original:
-        policy["project_convergence_tolerance"] = original
+    previous = _linked_choice(config)
+    if independent_available(config):
+        policy = independent_policy(
+            mode, tolerance=tolerance, unlimited_iterations=unlimited_iterations,
+        )
+        optimizer_tolerance = original
+    else:
+        if tolerance is not None:
+            raise ConfigurationError("Joint tolerances require a production atlas.")
+        optimizer_tolerance = NATIVE_PRESETS.get(mode, original)
+        rule = OPTIMIZER_CONVERGENCE if mode in NATIVE_PRESETS else mode
+        policy = stop_policy(rule, unlimited_iterations=unlimited_iterations)
+        if optimizer_tolerance != original:
+            policy["project_convergence_tolerance"] = original
     if (config["project"].get("atlas_stop") == policy
-            and config["optimization"]["convergence_tolerance"] == tolerance):
+            and config["optimization"]["convergence_tolerance"] == optimizer_tolerance):
         return path
-    config["optimization"]["convergence_tolerance"] = tolerance
+    config["optimization"]["convergence_tolerance"] = optimizer_tolerance
     config["project"]["atlas_stop"] = policy
     validate_schema(config)
     validate_atlas_stop(config)
-    stem = path.stem
+    stem = path.stem.removesuffix(f"-stop-{previous}") if previous else path.stem
     for other in (*_MODES, *NATIVE_PRESETS, MORPHOSPACE_STABILITY_UNLIMITED):
         stem = stem.removesuffix(f"-stop-{other}")
-    choice = atlas_stop_choice(config)
+    choice = _linked_choice(config)
     return _write_linked_atlas_config(config, path.with_name(f"{stem}-stop-{choice}.yaml"))
