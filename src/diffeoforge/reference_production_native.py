@@ -90,6 +90,52 @@ def target_terms(target, kernel, kind):
     return data, norm
 
 
+def paired_norm(left, right, width):
+    # Rearrange all Gaussian pairs when corresponding faces are close.
+    x, y = left[0].detach().numpy(), right[0].detach().numpy()
+    if x.shape != y.shape:
+        return None
+    delta = (x - y) / width
+    # Keep every change of exponent bounded, including for distant pairs.
+    spread = np.linalg.norm(np.ptp(y, axis=0) / width)
+    if np.max(np.linalg.norm(delta, axis=1)) * max(1., spread) > 0.125:
+        return None
+
+    def features(data):
+        _, normals, areas = data
+        n = normals.detach().numpy()
+        if areas is None:
+            return n
+        return ((n[:, :, None] * n[:, None, :]) *
+                areas.detach().numpy()[:, None, None]).reshape(len(n), 9)
+
+    v = features(right)
+    h = features(left) - v
+    if not np.any(delta) and not np.any(h):
+        return 0.
+    # Relative to K(y_i,y_j), the three other exponents change by
+    # A, B and A+B+C. The mixed kernel difference has no first-order
+    # terms. Use expm1 to avoid recovering it from four large numbers.
+    squares = np.einsum("ij,ij->i", delta, delta)
+    blocks = range(0, len(y), 256)
+
+    def pair(i, j):
+        r = (y[i, None, :] - y[None, j, :]) / width
+        base = np.exp(-np.einsum("ijk,ijk->ij", r, r))
+        a = -2 * np.einsum("ijk,ik->ij", r, delta[i]) - squares[i, None]
+        b = 2 * np.einsum("ijk,jk->ij", r, delta[j]) - squares[None, j]
+        c = 2 * (delta[i] @ delta[j].T)
+        mixed = np.expm1(a) * np.expm1(b) + np.exp(a+b) * np.expm1(c)
+        terms = ((v[i] @ v[j].T) * mixed
+                 + (h[i] @ v[j].T) * np.exp(a) * np.expm1(b+c)
+                 + (v[i] @ h[j].T) * np.exp(b) * np.expm1(a+c)
+                 + (h[i] @ h[j].T) * np.exp(a+b+c))
+        return float(np.sum(base * terms))
+
+    return math.fsum(pair(slice(i, i+256), slice(j, j+256))
+                     for i in blocks for j in blocks)
+
+
 def metric(kind):
     def distance(points, source, target, kernel):
         left = describe(source, points, kind)
@@ -102,6 +148,14 @@ def metric(kind):
         scale = abs(xx.detach()) + abs(yy) + 2 * abs(xy.detach())
         if result.detach() < -max(1., float(scale)) * 1.e-12:
             raise ValueError("Negative squared surface discrepancy outside roundoff")
+        if abs(float(result.detach())) <= 1.e-10 * float(scale):
+            stable = paired_norm(left, right, float(kernel.kernel_width))
+            if stable is not None:
+                # Identical mathematical functional. Keep the dense product
+                # derivatives, including at a rounded or exact zero.
+                if not math.isfinite(stable) or stable < 0:
+                    raise ValueError("Invalid paired squared surface discrepancy")
+                return (result - result.detach()) + stable
         return result
     return distance
 

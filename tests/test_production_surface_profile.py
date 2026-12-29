@@ -176,6 +176,23 @@ for kind in ('current', 'varifold'):
             assert not cache[-1].requires_grad
             grad, = torch.autograd.grad(value, p)
             assert torch.isfinite(grad).all() and grad.dtype == torch.float64
+# Analytic parallel faces. Duplicate the same triangle to cross a tile boundary.
+# Each face has area 1/2. All pair kernels share the same vertical separation.
+for count in (1, 257):
+    triangle = np.array([[0.,0.,1.], [1.,0.,1.], [0.,1.,1.]])
+    connectivity = np.tile([[0,1,2]], (count,1))
+    obj = SurfaceMesh(triangle.copy(), connectivity)
+    kernel = factory('torch', kernel_width=1.)
+    for kind in ('current', 'varifold'):
+        fn = getattr(MultiObjectAttachment, kind + '_distance')
+        for dz in (0., 2.**-30):
+            point = torch.tensor(triangle + [0.,0.,dz], requires_grad=True)
+            value = fn(point, obj, obj, kernel)
+            exact = -0.5 * count**2 * np.expm1(-dz**2)
+            np.testing.assert_allclose(float(value), exact, atol=0., rtol=1.e-12)
+            derivative, = torch.autograd.grad(value, point)
+            np.testing.assert_allclose(float(derivative[:,2].sum()),
+                                       count**2 * dz * np.exp(-dz**2), atol=1e-14, rtol=1e-10)
 atlas.write_2D_array(x, '.', 'atlas__ControlPoints.txt')
 np.testing.assert_array_equal(x, np.loadtxt('atlas__ControlPoints.txt'))
 src.write('.', 'surface.vtk')
