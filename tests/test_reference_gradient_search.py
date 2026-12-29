@@ -149,6 +149,51 @@ def test_resolution_and_budget_exhaustion_are_distinct(native):
         None, "numerical_stagnation")
 
 
+def _surface_model(estimator):
+    def weighted():
+        pass
+
+    estimator.statistical_model = SimpleNamespace(
+        multi_object_attachment=SimpleNamespace(compute_weighted_distance=weighted),
+        objects_noise_variance=[0.01, 0.04],
+    )
+    targets = [[SimpleNamespace(object_list=[
+        SimpleNamespace(_df_target=(2.,)), SimpleNamespace(_df_target=(4.,))
+    ])] for _ in range(2)]
+    estimator.dataset = SimpleNamespace(deformable_objects=targets)
+    return targets, weighted
+
+
+def test_surface_resolution_includes_all_subjects_objects_and_variances(native):
+    est = _ray(1.)
+    targets, weighted = _surface_model(est)
+    old, new = (-4., -1., -5.), (-1., -1., -2.)
+    eps = 64 * np.finfo(float).eps
+    expected = (2 * np.sqrt(600) + 2)**2
+    assert native.floor(est, old, new) == pytest.approx(eps * expected, abs=1.e-24)
+    assert native.floor(est, new, old) == native.floor(est, old, new)
+    targets[1][0].object_list[0]._df_target = None
+    with pytest.raises(RuntimeError, match="surface norm"):
+        native.floor(est, old, new)
+    weighted._df_residual = True
+    assert native.floor(est, old, new) == pytest.approx(eps * (2*np.sqrt(200)+2)**2, abs=1.e-24)
+
+
+@pytest.mark.parametrize("endpoint", [-1.e-13, 8.61e-14])
+def test_cancellation_inside_a_distance_does_not_count_as_progress(native, endpoint):
+    est = _ray(1., lambda _: (endpoint, 0., _scalar(0.)))
+    _surface_model(est)
+    est.current_attachment = -1.e-12
+    # Above the old objective-only floor, with zero final directional derivative.
+    # The actual products are on a much larger scale.
+    assert native.search(est, _scalar(1.e-6), _scalar(1.e-6), lambda: None) == (
+        None, "numerical_stagnation")
+    assert np.array_equal(est.current_parameters["momenta"], [0.])
+    est = _ray(1.)
+    _surface_model(est)
+    assert native.search(est, _scalar(1.), _scalar(1.), lambda: None)[1] is None
+
+
 @pytest.mark.parametrize("tol", [1e-4, 1e-6])
 def test_stationarity_is_inclusive_and_independent_of_a_tiny_gain(native, tol):
     # x=4 and F-F0=2, hence |g| <= tol/2.

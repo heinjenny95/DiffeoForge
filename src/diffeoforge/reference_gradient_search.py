@@ -121,6 +121,41 @@ def _df_sg_trial(estimator, ray, alpha):
     return (candidate, att, reg, raw), terms, _df_sg_slope(raw, ray)
 
 
+def _df_sg_floor(estimator, old, new):
+    scale = max(1., *map(abs, old + new))
+    model = getattr(estimator, "statistical_model", None)
+    variances = getattr(model, "objects_noise_variance", None)
+    if variances is None:
+        # Analytic scalar controls have no surface products.
+        return _df_sg_resolution * scale
+    # Each successful trial has just evaluated the fixed targets, including
+    # after recovery. Reuse those validated self terms, never checkpoint a
+    # second mutable cache. A local residual omits its leading global object.
+    weighted = []
+    residual = getattr(model.multi_object_attachment.compute_weighted_distance,
+                       "_df_residual", False)
+    for visits in estimator.dataset.deformable_objects:
+        objects = visits[0].object_list
+        if len(objects) != len(variances):
+            raise RuntimeError("Target and variance counts disagree")
+        for index in range(int(residual), len(objects)):
+            cached = getattr(objects[index], "_df_target", None)
+            variance = float(variances[index])
+            if cached is None or not _df_sg_math.isfinite(variance) or variance <= 0:
+                raise RuntimeError("Missing surface norm or invalid variance")
+            weighted.append(abs(float(cached[-1])) / variance)
+    target = _df_sg_math.fsum(weighted)
+    if not weighted or not _df_sg_math.isfinite(target):
+        raise FloatingPointError("Invalid weighted target norm")
+    # ||X|| <= ||Y|| + ||X-Y|| in the weighted direct sum. Bound the
+    # magnitudes of XX, YY and twice XY *before* their cancellation.
+    size = 2 * _df_sg_math.sqrt(target) + _df_sg_math.sqrt(max(abs(old[0]), abs(new[0])))
+    bound = size * size
+    if not _df_sg_math.isfinite(bound):
+        raise FloatingPointError("Surface resolution scale overflow")
+    return _df_sg_resolution * max(scale, bound)
+
+
 def _df_sg_search(estimator, gradient, direction, check_interrupt):
     old = _df_sg_terms(estimator.current_attachment, estimator.current_regularity)
     _df_sg_rates(gradient, estimator.step)
@@ -135,11 +170,12 @@ def _df_sg_search(estimator, gradient, direction, check_interrupt):
     # bracket, safeguarding both expansion and contraction. One evaluation
     # per iteration, with the accepted gradient reused for the next search.
     lo, dlo, hi, dhi, alpha = 0., slope, None, None, 1.
-    finite = resolved = False
+    finite = resolved = unresolved_optimum = False
     for attempt in range(1, estimator.max_line_search_iterations + 1):
         check_interrupt()
         try:
             candidate, new, derivative = _df_sg_trial(estimator, ray, alpha)
+            floor = _df_sg_floor(estimator, old, new)
             gain = _df_sg_math.fsum((new[0], new[1], -old[0], -old[1]))
             prediction = alpha * slope
             if not all(map(_df_sg_math.isfinite, (gain, prediction))):
@@ -149,11 +185,12 @@ def _df_sg_search(estimator, gradient, direction, check_interrupt):
         else:
             check_interrupt()
             finite = True
-            floor = _df_sg_resolution * max(1., *map(abs, old + new))
-            reliable = gain > floor and new[2] > old[2]
+            curved = abs(derivative) <= 0.5 * slope
+            unresolved_optimum |= curved and abs(gain) <= floor and 0.1 * prediction <= floor
+            reliable = gain > floor and new[2] > old[2] and new[2] <= 0
             resolved |= abs(gain) > floor
             armijo = reliable and gain >= 0.1 * prediction
-            if armijo and abs(derivative) <= 0.5 * slope:
+            if armijo and curved:
                 growth = float(estimator.line_search_expand) if derivative > 0 else 1.
                 steps = {k: float(v) * alpha * growth for k, v in estimator.step.items()}
                 _df_sg_rates(gradient, steps)
@@ -182,7 +219,9 @@ def _df_sg_search(estimator, gradient, direction, check_interrupt):
             break
     if not finite:
         raise FloatingPointError("No admissible finite line-search trial")
-    return None, "line_search_exhausted" if resolved else "numerical_stagnation"
+    if unresolved_optimum or not resolved:
+        return None, "numerical_stagnation"
+    return None, "line_search_exhausted"
 
 
 def _df_sg_stop(estimator, session, reason):
