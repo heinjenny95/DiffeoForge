@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import pickle
 import sys
 import tempfile
 from pathlib import Path
@@ -212,6 +213,42 @@ def _pilot(preserved, **settings):
     return prepare_run(target, run_id="pilot")
 
 
+@pytest.mark.parametrize("damage", [None, "changed", "nonzero"])
+def test_production_first_derivative_can_restart_only_from_the_verified_seed(
+    preserved, monkeypatch, damage,
+):
+    run = _pilot(preserved, early_review_enabled=False)
+    assert "production_profile" in verify_prepared_run(run)["effective_config"]["runtime"]
+    estimator, _ = _driver(monkeypatch, run)
+
+    def dump_initializer():
+        state = {"current_iteration": 1 if damage == "nonzero" else 0,
+                 "current_parameters": {"momenta": estimator.current_parameters}}
+        Path(estimator.state_file).write_bytes(pickle.dumps(state))
+
+    estimator._dump_state_file = dump_initializer
+    with pytest.raises(Interrupted, match="joint"):
+        estimator.update()
+    checkpoint = Path(estimator.state_file)
+    if damage == "changed":
+        checkpoint.write_bytes(pickle.dumps({"current_iteration": 0}))
+    _seal(run)
+    if damage is not None:
+        with pytest.raises(ConfigurationError, match="Missing production gradient"):
+            inspect_resume_source(run)
+        return
+    assert not inspect_resume_source(run).optimizer_state
+    initial = checkpoint.read_bytes()
+    for i in range(2):
+        run = prepare_resume_run(run, run_id=f"first-gradient-{i}")
+        assert (run / "resume/source-checkpoint.p").read_bytes() == initial
+        plan = initialization(verify_prepared_run(run)["effective_config"])
+        assert len(plan["completed_initialization_indices"]) == len(plan["subject_labels"])
+        if not i:
+            abandon_prepared_run(run, checkpoint=initial)
+            _seal(run)
+
+
 def test_interrupted_screen_must_run_again_before_any_joint_iterations(preserved, monkeypatch):
     run = _pilot(preserved, initial_fit_screen=INITIAL_SCREEN_VERSION)
     for index in range(2):
@@ -232,10 +269,56 @@ def test_interrupted_screen_must_run_again_before_any_joint_iterations(preserved
         assert not plan["early_review_approved"]
 
 
+def test_production_flagged_seed_requires_review_before_its_first_joint_step(
+    preserved, monkeypatch,
+):
+    from test_reference_atlas_handoff import _flagged_starting_fit
+
+    from diffeoforge.reference_atlas_handoff import record_early_review
+
+    run = _pilot(preserved, initial_fit_screen=INITIAL_SCREEN_VERSION)
+    plan = initialization(verify_prepared_run(run)["effective_config"])
+    estimator, ns = _driver(monkeypatch, run)
+    reviewed = []
+
+    def dump_initializer():
+        state = {"current_iteration": 0, "current_parameters": estimator.current_parameters}
+        Path(estimator.state_file).write_bytes(pickle.dumps(state))
+
+    def screen(*args):
+        flagged, _ = _flagged_starting_fit(
+            run / "output", plan, preserved[-1].template.read_bytes(),
+        )
+        reviewed.append(plan["subject_labels"][flagged])
+        raise KeyboardInterrupt
+
+    estimator._dump_state_file = dump_initializer
+    ns["_df_screen_initial_fits"] = screen
+    with pytest.raises(KeyboardInterrupt):
+        estimator.update()
+    _seal(run)
+    initial = Path(estimator.state_file).read_bytes()
+    with pytest.raises(ConfigurationError, match="Review the flagged"):
+        prepare_resume_run(run, run_id="unreviewed")
+    record_early_review(run, approved=True, inspected_subjects=reviewed)
+    for i in range(2):
+        run = prepare_resume_run(run, run_id=f"approved-seed-{i}")
+        assert (run / "resume/source-checkpoint.p").read_bytes() == initial
+        plan = initialization(verify_prepared_run(run)["effective_config"])
+        assert "initial_fit_screen_binding" in plan
+        if not i:
+            abandon_prepared_run(run, checkpoint=initial)
+            _seal(run)
+
+
 @pytest.mark.parametrize("native_stop", [False, True])
 def test_joint_checkpoint_at_review_boundary_keeps_original_before_meshes(
     preserved, monkeypatch, native_stop,
 ):
+    from test_reference_atlas_handoff import _historical_runtime
+
+    # This fixture writes raw momentum bytes without any optimizer dictionary.
+    _historical_runtime(preserved[0])
     run = _pilot(preserved, early_review_enabled=True)
     plan = initialization(verify_prepared_run(run)["effective_config"])
     estimator, ns = _driver(monkeypatch, run)
@@ -297,6 +380,38 @@ def test_joint_checkpoint_at_review_boundary_keeps_original_before_meshes(
     (run / "output" / EARLY_CHECK).unlink()
     with pytest.raises(ConfigurationError, match="Missing"):
         prepare_resume_run(run, run_id="bypass")
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_early_review_preserves_the_optimizer_checkpoint_digest(preserved, monkeypatch, changed):
+    run = _pilot(preserved, early_review_enabled=True)
+    estimator, ns = _driver(monkeypatch, run)
+    plan = initialization(preserved[0])
+    state = Path(estimator.state_file)
+    accepted = b"sealed joint state including gradient and next step"
+
+    def finish(estimator):
+        estimator.current_iteration = plan["early_review_iteration"]
+        state.write_bytes(accepted)
+        estimator._df_ms_session = SimpleNamespace(
+            terminal={"checkpoint_sha256": sha256_file(state)},
+        )
+        if changed:
+            state.write_bytes(b"changed")
+
+    ns["_df_atlas_base_update"] = finish
+    ns["_df_pilot_shapes"] = lambda *args: []
+    review = ns["_df_early_joint_update"]
+    if changed:
+        with pytest.raises(RuntimeError, match="checkpoint changed before early review"):
+            review(estimator, plan["subject_labels"], [])
+        assert not (run / "output" / EARLY_CHECK).exists()
+    else:
+        with pytest.raises(KeyboardInterrupt):
+            review(estimator, plan["subject_labels"], [])
+        receipt = json.loads((run / "output" / EARLY_CHECK).read_bytes())
+        assert receipt["checkpoint_sha256"] == sha256_file(state)
+        assert state.read_bytes() == accepted
 
 
 def test_joint_checkpoint_corruption_cannot_rewind_to_an_initializer(cold_individual, monkeypatch):

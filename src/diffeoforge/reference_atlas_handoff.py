@@ -524,6 +524,9 @@ def verify_prepared_learned_seed(run, manifest):
 
 def verify_prepared_direct_joint_start(run, manifest):
     """Use the protected prepared copies without requiring the original pilot directory."""
+    from diffeoforge.reference_production import default_stop
+    from diffeoforge.reference_quality_continuation import read_continuation_origin
+
     plan = initialization(manifest["effective_config"])
     if not direct_joint_start_enabled(plan):
         return
@@ -533,9 +536,9 @@ def verify_prepared_direct_joint_start(run, manifest):
     if protected.get(source.as_posix()) != receipt["source_config_sha256"]:
         raise ConfigurationError("Prepared direct joint start lost its source configuration.")
     expected = _direct_joint_configuration(load_config(run / source), run / source)
-    prepared = load_config(run / "config/source-config.yaml")
+    prepared = new_run_config(load_config(run / "config/source-config.yaml"))
+    default_stop(prepared, len(plan["subject_labels"]))
     expected_stop = prepared["project"].get("atlas_stop")
-    from diffeoforge.reference_quality_continuation import read_continuation_origin
 
     origin = read_continuation_origin(run, manifest)
     if origin is not None:
@@ -1057,8 +1060,8 @@ def _df_screen_initial_fits(estimator, labels, pilot):
 """
 
 
-# Runs in the pinned reference interpreter. Native likelihood, gradient,
-# integration and optimizer update equations are reused unchanged.
+# Runs in the pinned reference interpreter. Both initialization stages use
+# the estimator and arithmetic installed by the run's numerical profile.
 ADAPTER = NATIVE_GENERATIONS + """
 import copy as _df_copy
 import hashlib as _df_hashlib
@@ -1251,8 +1254,12 @@ def _df_early_joint_update(self, labels, before, *args, **kwargs):
             _df_atlas_base_update(self, *args, **kwargs)
         finally:
             self.callback = previous_callback
-        self.current_parameters = self._get_parameters()
-        self._dump_state_file()
+        terminal = getattr(getattr(self, "_df_ms_session", None), "terminal", None)
+        if terminal is None:
+            self.current_parameters = self._get_parameters()
+            self._dump_state_file()
+        elif terminal["checkpoint_sha256"] != _df_digest(self.state_file):
+            raise RuntimeError("The accepted optimizer checkpoint changed before early review")
     # Native convergence can precede the scheduled review iteration. Seal
     # that stop before starting the potentially slow pilot mesh export.
     _df_json_atomic(_df_os.path.join(self.output_dir, "early-atlas-pending.json"),

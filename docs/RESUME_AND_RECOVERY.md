@@ -101,10 +101,11 @@ verified checkpoint and leaves the interrupted run intact.
 
 | Saved evidence | What happens when fitting resumes |
 | --- | --- |
-| Native Gradient Ascent checkpoint | Deformetrica 4.3 restores the model parameters and iteration. It computes a new gradient and initializes the line-search step sizes. |
-| Compatible compact joint checkpoint with optimizer state | DiffeoForge can also restore the accepted gradient, next step sizes and objective baseline. |
-| Verified joint objective history | An interrupted optimizer-convergence run can retain its original objective reference even if the interruption happened before the next gradient was saved. |
-| Verified morphospace measurements | A compatible joint fit can reuse measurements through the restored iteration. |
+| Historical native Gradient Ascent checkpoint | Deformetrica 4.3 restores the model parameters and iteration. It computes a new gradient and initializes the line-search step sizes. |
+| Compatible compact joint checkpoint with optimizer state | DiffeoForge restores the accepted gradient, next step sizes and objective baseline. Production runs require this state once joint optimization has begun. |
+| Verified initialization before the first joint gradient | An interrupted run can reuse the assembled fields at iteration zero. Required starting-fit reviews still apply. |
+| Verified joint objective history | A historical run can retain its original objective reference even if the interruption happened before the next gradient was saved. |
+| Verified morphospace measurements | Compatible joint fits reuse measurements through the restored iteration. The [200- and 400-iteration comparisons](ATLAS_MORPHOSPACE_STOP.md#how-morphospace-stopping-works) keep the original schedule. |
 
 The objective reference and the next optimizer step are separate. A fit
 can keep its reference from iteration 0 and still follow a different path
@@ -119,6 +120,13 @@ the first checkpoint records the initialized joint fit. Later checkpoints
 contain the accepted parameters, gradient, next step sizes for each
 parameter block and original objective reference together. The backend
 writes and flushes a temporary file before replacing the previous checkpoint.
+
+An interruption between individual fitting and the first joint gradient
+can leave only the assembled starting fields. Recovery checks iteration
+zero and the exact checkpoint digest against the recorded initialization
+or starting-fit review. A successor interrupted again during launch must
+match its protected input checkpoint and receipt. After a joint step, a
+production run with missing optimizer state cannot use this recovery path.
 
 - **Cancel during fitting.** In the standard reference process, the first
   interrupt lets the current model evaluation reach a safe boundary. A

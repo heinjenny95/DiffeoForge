@@ -88,9 +88,11 @@ def test_reopen_native_stop_and_bind_quality_successor(tmp_path, monkeypatch, mo
     assert _run_hashes(source) == hashes
 
 
-def test_quality_continuation_from_capped_direct_pilot_and_then_interruption(request, monkeypatch):
-    pilot = request.getfixturevalue("completed_joint_pilot")
-    setup = choose_direct_joint_start(pilot.final_config_path, enabled=True)
+@pytest.mark.parametrize("completed_joint_pilot", ["historical"], indirect=True)
+def test_quality_continuation_from_capped_direct_pilot_and_then_interruption(
+    completed_joint_pilot, monkeypatch,  # noqa: F811
+):
+    setup = choose_direct_joint_start(completed_joint_pilot.final_config_path, enabled=True)
     source = prepare_run(setup, run_id="direct")
     maximum = verify_prepared_run(source)["effective_config"]["optimization"]["max_iterations"]
     checkpoint = pickle.dumps({"current_iteration": maximum})
@@ -469,4 +471,4 @@ def test_interrupted_history_excludes_fields_newer_than_restored_checkpoint(tmp_
     history = verified_history(run, {"files": []}, checkpoint)
     assert history.report["observations"] == report["observations"][:6]
     assert (history.origin_iteration, history.checkpoint_iteration, history.next_full_check) == (
-        0, 132, 200)
+        0, 132, 400)

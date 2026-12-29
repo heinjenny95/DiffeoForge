@@ -399,12 +399,34 @@ def test_starting_fit_review_opt_in_and_legacy_opt_out_are_linked(preserved):
         choose_initial_fit_screen(target, enabled=1)
 
 
+def _historical_runtime(config):
+    """Recreate a pre-profile project for the opaque checkpoint fixtures."""
+    config["runtime"].pop("production_profile", None)
+    config["runtime"]["precision"] = "float32"
+
+
 @pytest.fixture
-def completed_joint_pilot(tmp_path, monkeypatch):
+def completed_joint_pilot(tmp_path, monkeypatch, request):
     from test_pilot_completion import _approve_preview, _checked
 
     from diffeoforge import reference_adaptive_calibration as adaptive
     from diffeoforge.reference_pilot_completion import finish
+
+    if getattr(request, "param", None) == "historical":
+        # Older handoffs used an opaque checkpoint without the GA extension
+        # and without a mandatory atlas stop report. Build one from its origin.
+        import test_reference_calibration_study as harness
+
+        fresh = harness._project
+
+        def historical_project(root):
+            path = fresh(root)
+            config = load_config(path)
+            _historical_runtime(config)
+            path.write_text(yaml.safe_dump(config), encoding="utf-8")
+            return path
+
+        monkeypatch.setattr(harness, "_project", historical_project)
 
     _, checked, _, identifier = _checked(tmp_path, monkeypatch, capped=True)
     _approve_preview(checked, identifier)
@@ -441,6 +463,7 @@ def completed_joint_pilot(tmp_path, monkeypatch):
     return completed
 
 
+@pytest.mark.parametrize("completed_joint_pilot", ["historical", "production"], indirect=True)
 def test_direct_joint_handoff_preserves_pilot_and_prepares_native_run(
     completed_joint_pilot, monkeypatch
 ):
@@ -484,6 +507,15 @@ def test_direct_joint_handoff_preserves_pilot_and_prepares_native_run(
     interrupted = prepare_run(direct, run_id="direct-interrupted")
     abandon_prepared_run(interrupted, checkpoint=b"opaque interrupted state")
     recover_run(interrupted, reason="Synthetic interruption", confirm_process_stopped=True)
+    if "production_profile" in config["runtime"]:
+        from diffeoforge.reference_atlas_stop import OPTIMIZER_CONVERGENCE, stop_policy
+
+        assert manifest["effective_config"]["project"]["atlas_stop"] == stop_policy(
+            OPTIMIZER_CONVERGENCE)
+        with pytest.raises(ConfigurationError, match="Missing production gradient"):
+            prepare_resume_run(interrupted, run_id="direct-resume")
+        assert all(p.read_bytes() == data for p, data in before.items())
+        return
     resumed = prepare_resume_run(interrupted, run_id="direct-resume")
     assert initialization(verify_prepared_run(resumed)["effective_config"]) == plan
     assert "_df_atlas_update" not in (resumed / "engine/sitecustomize.py").read_text()
@@ -627,27 +659,19 @@ def test_unlimited_stop_setup_is_explicit_and_uses_separate_linked_config(tmp_pa
         validate_schema(config)
 
 
-def test_flagged_initial_fit_requires_its_own_review_and_keeps_pilot_gate(early):
-    config, run, old = early
-    output = run / "output"
-    plan = initialization(config)
-    plan["initial_fit_screen"] = INITIAL_SCREEN_VERSION
-    plan["early_review_enabled"] = True
-    (output / "atlas-initialized-state.p").write_bytes(
-        (output / "deformetrica-state.p").read_bytes()
-    )
+def _flagged_starting_fit(output, plan, mesh_bytes):
     indices = sorted(set(range(len(plan["subject_labels"]))) - set(plan["pilot_indices"]))
     flagged = indices[0]
     fit = output / "initial-fit-review" / f"fit-{flagged:04d}.vtk"
     fit.parent.mkdir()
-    fit.write_bytes((output / old["meshes"][0]["after"]["path"]).read_bytes())
+    fit.write_bytes(mesh_bytes)
     value = {
         "version": INITIAL_SCREEN_VERSION,
         "phase": "initialization",
         "pilot_indices": [flagged],
         "subject_labels": plan["subject_labels"],
         "iteration": 0,
-        "checkpoint_sha256": old["checkpoint_sha256"],
+        "checkpoint_sha256": sha256_file(output / "deformetrica-state.p"),
         "screened": [{"index": index, "distance_threshold": .1,
                       "priority": 2 * .05**.5 if index == flagged else 0.,
                       "patches": [{"direction": "missing_surface", "peak_point": [1, 2, 3],
@@ -657,6 +681,21 @@ def test_flagged_initial_fit_requires_its_own_review_and_keeps_pilot_gate(early)
                     "path": fit.relative_to(output).as_posix(), "sha256": sha256_file(fit)}}],
     }
     (output / EARLY_CHECK).write_text(json.dumps(value), encoding="utf-8")
+    return flagged, fit
+
+
+def test_flagged_initial_fit_requires_its_own_review_and_keeps_pilot_gate(early):
+    config, run, old = early
+    output = run / "output"
+    plan = initialization(config)
+    plan["initial_fit_screen"] = INITIAL_SCREEN_VERSION
+    plan["early_review_enabled"] = True
+    (output / "atlas-initialized-state.p").write_bytes(
+        (output / "deformetrica-state.p").read_bytes()
+    )
+    flagged, fit = _flagged_starting_fit(
+        output, plan, (output / old["meshes"][0]["after"]["path"]).read_bytes(),
+    )
     assert is_initial_fit_review(run)
     with pytest.raises(ConfigurationError, match="Review the flagged"):
         configure_resume(config, run)
@@ -777,6 +816,8 @@ def test_preserved_atlas_capped_resume_accepts_convergence_export_mode(
     preserved, monkeypatch, method, decision
 ):
     config, path, _, _, _ = preserved
+    # Historical v0.1 review evidence and an opaque pre-extension checkpoint.
+    _historical_runtime(config)
     plan = initialization(config)
     plan["method"] = method
     if method == REFINEMENT_METHOD:
@@ -913,6 +954,8 @@ def test_default_off_joint_checkpoint_resumes_after_completed_initialization(
     preserved, monkeypatch
 ):
     config, path, _, _, _ = preserved
+    # This exercises the old v0.1 initializer receipt without optimizer state.
+    _historical_runtime(config)
     config["optimization"]["max_iterations"] = 10
     plan = initialization(config)
     target = path.with_name("no-early-check.yaml")

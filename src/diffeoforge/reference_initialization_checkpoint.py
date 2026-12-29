@@ -118,6 +118,60 @@ def select_generation(run, plan, inventory=None):
     raise ConfigurationError("No complete, verified atlas initialization generation remains.")
 
 
+def verified_joint_seed(run, plan, inventory, checkpoint_hash):
+    """Recognize a verified initializer interrupted before its first joint derivative."""
+    from diffeoforge.reference_atlas_handoff import (
+        EARLY_CHECK,
+        _verify_initial_screen,
+        direct_joint_start_enabled,
+    )
+    from diffeoforge.reference_final_export_recovery import checkpoint_iteration
+    from diffeoforge.runs import _read_manifest
+
+    if direct_joint_start_enabled(plan):
+        return False
+    output = Path(run) / "output"
+    records = {row["path"]: row for row in inventory["files"]}
+    if REVIEW_DUE in records or checkpoint_iteration(output / STATE) != 0:
+        return False
+    if PROGRESS in records or EARLY_CHECK in records:
+        initialized = output / "atlas-initialized-state.p"
+        if _file_digest(output, initialized, records) != checkpoint_hash:
+            return False
+        if EARLY_CHECK in records:
+            # A starting-fit pause occurs before publication of joint progress.
+            path = output / EARLY_CHECK
+            _file_digest(output, path, records)
+            review = load_strict_json_object(path.read_bytes(), path, label="Early atlas check")
+            if review.get("phase") != "initialization" or not review.get("pilot_indices"):
+                return False
+            _verify_initial_screen(run, plan, review)
+            return True
+        path = output / PROGRESS
+        digest = _file_digest(output, path, records)
+    else:
+        # A successor may itself be interrupted before its first local publication.
+        protected = {r["path"]: r["sha256"] for r in _read_manifest(run)["protected_artifacts"]}
+        if protected.get("resume/source-checkpoint.p") != checkpoint_hash:
+            return False
+        path = Path(run) / "resume" / PROGRESS
+        digest = protected.get("resume/" + PROGRESS)
+        if digest is None:
+            approval = plan.get("initial_fit_screen_binding", {})
+            return (approval.get("checkpoint_sha256") == checkpoint_hash
+                    and approval.get("check_sha256") == protected.get("resume/" + EARLY_CHECK)
+                    and "resume/" + EARLY_CHECK in protected)
+    payload = path.read_bytes()
+    if hashlib.sha256(payload).hexdigest() != digest:
+        return False
+    receipt = load_strict_json_object(payload, path, label="Atlas progress")
+    phase = receipt.get("phase")
+    if phase != "joint" and not (path.parent.name == "resume" and phase == "initialization"):
+        return False
+    verify_metadata(receipt, plan, phase)
+    return receipt.get("checkpoint_sha256") == checkpoint_hash
+
+
 def pending_review_meshes(run, progress, plan, inventory, protected):
     """Keep the original comparison baseline when the joint run stops before review."""
     from diffeoforge.reference_atlas_handoff import early_review_enabled
