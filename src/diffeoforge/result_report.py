@@ -58,6 +58,19 @@ class RunReport:
 
     @property
     def stop_interpretation(self) -> str:
+        from diffeoforge.reference_atlas_stop import independent
+
+        policy = self.manifest["effective_config"]["project"].get("atlas_stop")
+        if independent(policy) and self.result["status"] == "completed":
+            from diffeoforge.reference_stopping import read_stopping_report
+
+            ledger = read_stopping_report(self.run_directory)
+            end = ledger["terminal"]
+            return (
+                f"Final atlas at accepted iteration {end['iteration']}. "
+                f"Stop reason {end['reason']}. Primary rule {ledger['primary']}. "
+                "First hits are documented separately in Stopping criteria summary.csv."
+            )
         final_iteration = self.final_iteration
         if final_iteration is None:
             return "No objective history was available; the stopping reason cannot be assessed."
@@ -597,7 +610,10 @@ def render_result_html(report: RunReport) -> str:
     ended_at = escape(str(result.get("ended_at")))
     tolerance = escape(str(config["optimization"]["convergence_tolerance"]))
     mode = config["project"].get("atlas_stop", {}).get("mode")
+    joint = escape(str(config["project"].get("atlas_stop", {}).get("tolerance", "")))
     stopping_rule = {
+        "deformetrica_convergence": f"Deformetrica 4.3 objective rule (tolerance {joint})",
+        "gradient_convergence": f"Scaled raw gradient (tolerance {joint})",
         "iteration_target": "Run to the chosen joint iteration",
         "morphospace_stability": "Morphospace stability (cohort &lt;1%, every specimen &lt;2%)",
     }.get(mode, f"Optimizer convergence (tolerance {tolerance})")

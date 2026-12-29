@@ -706,6 +706,21 @@ def _numerical_methods(engine_route, config):
         "(safeguarded-ascent-v1). "
     )
     mode = config.get("project", {}).get("atlas_stop", {}).get("mode", "optimizer_convergence")
+    policy = config.get("project", {}).get("atlas_stop", {})
+    if policy.get("version") == 3:
+        if policy["monitor"]:
+            text += (
+                "Secondary stopping criteria were evaluated passively. First observed hits "
+                "and their tracking intervals are recorded separately from the final atlas. "
+            )
+        if mode == "gradient_convergence":
+            text += f"The scaled raw gradient tolerance was {policy['tolerance']!r}. "
+        elif mode == "deformetrica_convergence":
+            text += (
+                f"The original Deformetrica 4.3 objective-change rule used a strict tolerance "
+                f"of {policy['tolerance']!r} relative to the cumulative objective gain from "
+                "the joint origin. The production solver retained its own search trajectory. "
+            )
     if mode == "optimizer_convergence":
         tolerance = config["optimization"]["convergence_tolerance"]
         text += f"The scaled raw gradient tolerance was {float(tolerance):g}. "

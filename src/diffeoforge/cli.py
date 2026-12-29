@@ -1249,12 +1249,27 @@ def build_parser() -> argparse.ArgumentParser:
         help="Override the configured run root for this run.",
     )
 
+    snapshot_parser = subparsers.add_parser(
+        "analyse-snapshot", help="Reconstruct and analyse an immutable joint atlas snapshot.",
+    )
+    snapshot_parser.add_argument("run_directory", type=Path)
+    snapshot_parser.add_argument("--iteration", type=int, required=True)
+
     resume_parser = subparsers.add_parser(
         "resume",
         help="Create and execute an immutable successor from an inventoried checkpoint.",
     )
     resume_parser.add_argument("source_run", type=Path)
     resume_parser.add_argument("--run-id", help="Explicit unique successor run identifier.")
+    from diffeoforge.reference_atlas_stop import INDEPENDENT_MODES
+
+    resume_parser.add_argument("--joint-stop", choices=INDEPENDENT_MODES,
+                               help="Select a new primary rule for a completed production atlas.")
+    resume_parser.add_argument("--joint-tolerance", type=float,
+                               help="Tolerance for the selected gradient or Deformetrica rule.")
+    budget = resume_parser.add_mutually_exclusive_group()
+    budget.add_argument("--iteration-limit", type=int, help="Absolute joint iteration limit.")
+    budget.add_argument("--unlimited", action="store_true", help="Uncapped morphospace stop.")
     resume_parser.add_argument(
         "--prepare-only",
         action="store_true",
@@ -3109,9 +3124,34 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 2
         return _execution_outcome(run_directory, return_code)
 
+    if args.command == "analyse-snapshot":
+        from diffeoforge.reference_snapshot_analysis import analyse_snapshot
+
+        try:
+            path = analyse_snapshot(args.run_directory, args.iteration)
+        except (ConfigurationError, RuntimeError, OSError, ValueError) as error:
+            print(f"ERROR: {error}", file=sys.stderr)
+            return 2
+        print(f"Saved joint snapshot analysis (visual review required): {path}")
+        return 0
+
     if args.command == "resume":
         try:
-            run_directory = prepare_resume_run(args.source_run, run_id=args.run_id)
+            options = {}
+            if args.joint_stop:
+                from diffeoforge.reference_atlas_stop import independent_policy
+
+                if args.iteration_limit is None and not args.unlimited:
+                    raise ConfigurationError("Choose --iteration-limit or --unlimited.")
+                options["joint_policy"] = independent_policy(
+                    args.joint_stop, tolerance=args.joint_tolerance,
+                    unlimited_iterations=args.unlimited,
+                )
+                options["iteration_limit"] = args.iteration_limit
+            elif (args.iteration_limit is not None or args.unlimited
+                  or args.joint_tolerance is not None):
+                raise ConfigurationError("Choose --joint-stop for a change of stopping policy.")
+            run_directory = prepare_resume_run(args.source_run, run_id=args.run_id, **options)
             print(f"Prepared resume run: {run_directory}")
             receipt = json.loads((run_directory / RESUME_PROVENANCE_PATH).read_text("utf-8"))
             if receipt["semantics"]["trajectory_continuity"] == "optimizer_state_restored":

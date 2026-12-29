@@ -51,6 +51,16 @@ def detect_reference_stop_evidence(
     if maximum_iterations is not None and maximum_iterations < 1:
         raise ValueError("maximum_iterations must be positive")
     normalized = log_text.casefold()
+    rule = re.search(r"diffeoforge stopping rule met: (deformetrica|gradient)_([0-9.e+-]+)",
+                     normalized)
+    if rule:
+        description = ("Deformetrica objective-change" if rule[1] == "deformetrica"
+                       else "scaled gradient")
+        return ReferenceStopEvidence(
+            "tolerance_threshold",
+            f"The accepted joint state met the {description} rule at tolerance {rule[2]}.",
+            "See Stopping criteria summary.csv for the exact accepted-state measurements.",
+        )
     if "diffeoforge safeguarded-ascent-v1 numerical stagnation" in normalized:
         return ReferenceStopEvidence(
             "numerical_stagnation",
