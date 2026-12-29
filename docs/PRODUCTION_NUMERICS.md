@@ -205,3 +205,46 @@ For CPU/Torch with 2,048 faces, 96 controls and two subjects, caching
 reduced the median Current time from 1,474 to 1,248 ms and Varifold from
 2,008 to 1,724 ms. For the smallest single-subject CPU Current case,
 the overhead instead increased the median from 11.64 to 12.34 ms.
+
+## Verification of the final arithmetic
+
+The regression source snapshot was `9b1f86b`. The two operating environments
+ran all 543 test modules. Windows passed 6,634 tests with 14 conditional
+skips. Ubuntu under WSL passed 6,619 with 29 conditional skips. The native
+CPU and CUDA check passed 170 tests. The two Qt-free checks also passed.
+The union of JUnit class names and test names contained 6,682 distinct
+cases. Each case passed in at least one of the tested environments.
+
+In the additional near-identity validation, the direct binary128 reference
+used the stored vertices, normals recomputed from those vertices, and
+separate all-pair products. The new scalar reduction gave strictly positive
+results for all 32 nonidentical controls on each backend. Maximum relative
+error was below 1.01e-8 against a prespecified 1e-5. Identical inputs gave
+zero. Across 15,552 coordinate derivatives per backend, absolute discrepancies
+against independently differentiated extended-precision sums were below
+5.58e-16 for CPU and 2.95e-16 for CUDA. The scalar correction runs on the
+host. CUDA products and their first derivatives were exercised separately.
+The original absolute tests still apply outside these closely paired cases.
+
+The extra CPU work for these 320-face, nearly coincident controls raised
+median time with gradients from 4.12 to 12.01 ms for Current and 7.01 to
+14.43 ms for Varifold. Peak RSS stayed within 383 to 385 MiB when rounded
+to whole MiB. This check used separate processes in both orders under
+concurrent load. The earlier speed table isolates target caching and dense
+derivatives before the near-identity correction. The stable branch still
+evaluates all pairs, with bounded tile memory and quadratic worst-case time.
+
+All 36 interruption processes, the ten end-to-end runs, the independent
+calibration screen, the individual fit comparisons, and the longer CPU atlas
+and budget controls were repeated on the final numerical profile. None of
+the original 31-step search decisions changed in any of the four paired
+conditions. The synthetic validation does not establish a universal fit
+budget or a stable grid for biological data.
+
+Both paired CUDA atlas controls also first passed the two windows at
+iteration 925. At this check Current had a cohort change over 400 steps of
+0.999940860973% on CPU and 0.999940861006% on CUDA. For Varifold the values
+were 0.985460004124% and 0.985460004128%. Across both metrics, the largest
+absolute discrepancy between observed CPU and CUDA distance matrices was
+below 2.35e-13. Terminal reconstructed coordinates differed by less than
+6.16e-13. These results cover the two particular fields and hardware used.

@@ -144,6 +144,40 @@ zero, retain the analytic derivatives, bound temporary working space by
 tiling and repeat the original derivative checks. Do not clip negative
 values to manufacture a zero or relax the line-search margin.
 
+### Stable near-identity evaluation
+
+For equal-length face lists, let the target centroid and feature be
+`y_i, v_i` and the source `y_i + d_i, v_i + h_i`. The Current feature is
+the oriented area vector. The Varifold feature is the flattened outer
+product of the unit normal weighted by area. This gives exactly the
+squared-dot orientation kernel. For each target kernel value K, moving its
+first, second or both arguments multiplies it by exp(A), exp(B) or
+exp(A+B+C), respectively. In units of kernel width, with r = y_i − y_j,
+
+```text
+A = −2 r·d_i − d_i·d_i
+B =  2 r·d_j − d_j·d_j
+C =  2 d_i·d_j
+(exp(A+B+C) − exp(A) − exp(B) + 1)
+    = expm1(A) expm1(B) + exp(A+B) expm1(C).
+```
+
+Multiplying this mixed difference by the target feature product and
+adding the terms involving the two feature increments avoids recovering
+the result by subtraction of the full surface products. The original
+analytic gradient is retained. The change only affects the scalar
+evaluation. It adds no landmark constraint. Pairing is by array position
+for computation only, with every pair included in both sums.
+
+The host reduction uses 256-by-256 tiles. It is considered at absolute
+discrepancies no larger than 1e-10 times the sum of the magnitudes of
+the three product contributions. The largest centroid offset times the
+larger of one and the target bounding-box diagonal must be at most 1/8,
+with both lengths in kernel-width units. This bounds exponent changes.
+Outside that scope the direct product formula and conservative decision
+guard remain in force. Do not rely on relative accuracy for arbitrary
+near-zero distances, particularly on differently ordered meshes.
+
 ### Reproduction
 
 The generator [synthetic_truth_v1.py](../tests/synthetic_truth_v1.py) contains
