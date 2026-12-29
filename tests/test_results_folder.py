@@ -126,6 +126,30 @@ def test_native_iteration_cap_without_adaptive_stop_is_identified(released):
     assert "iteration 300" not in result.directory.name
 
 
+@pytest.mark.parametrize("name", ["Gradient", "Deformetrica"])
+def test_result_name_and_published_summary_bind_the_joint_rule(released, monkeypatch, name):
+    from diffeoforge.reference_atlas_stop import independent_policy
+
+    policy = independent_policy(f"{name.lower()}_convergence", tolerance=1e-6)
+    manifest = json.loads(released.workflow_manifest_path.read_bytes())
+    manifest["effective_config"] = {
+        "project": {"atlas_stop": policy}, "optimization": {"convergence_tolerance": 1e-4},
+    }
+    released.workflow_manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    released.workflow_manifest_sha256 = hashlib.sha256(
+        released.workflow_manifest_path.read_bytes()
+    ).hexdigest()
+    released.optimizer_termination_reason = "native_tolerance"
+    summary = "Atlas/Stopping criteria summary.csv"
+    monkeypatch.setattr(folders, "result_files", lambda *_: {summary: b"original\n"})
+    result = folders.prepare_results_folder(released)
+    assert f"{name} 1e-06" in result.directory.name
+    assert (result.directory / summary).read_bytes() == b"original\n"
+    binding = (result.directory / "Sources.txt").read_text(encoding="utf-8")
+    assert "Snapshot paths" in binding and "require separate review" in binding
+    assert summary in binding
+
+
 def test_existing_case_variant_does_not_block_republishing_edited_results(tmp_path, released):
     manifest = json.loads(released.workflow_manifest_path.read_bytes())
     label = folders._folder_label(released, manifest)

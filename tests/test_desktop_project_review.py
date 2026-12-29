@@ -72,6 +72,39 @@ def test_reference_review_uses_effective_preflight_parameters(tmp_path: Path) ->
     assert any("exploratory" in warning for warning in review.warnings)
 
 
+def test_joint_review_keeps_base_and_primary_tolerances_separate(tmp_path: Path):
+    from diffeoforge.reference_atlas_stop import (
+        DEFORMETRICA_CONVERGENCE,
+        GRADIENT_CONVERGENCE,
+        OPTIMIZER_CONVERGENCE,
+        choose_atlas_stop,
+        stop_policy,
+    )
+
+    setup = create_project(ProjectSetupRequest(
+        mesh_directory=MESH_DIRECTORY, project_directory=tmp_path / "synthetic",
+        units="millimeter", engine=DesktopEngine.DEFORMETRICA_REFERENCE,
+    ))
+    config = yaml.safe_load(setup.config_path.read_text(encoding="utf-8"))
+    config["project"]["atlas_stop"] = stop_policy(OPTIMIZER_CONVERGENCE)
+    config["optimization"]["convergence_tolerance"] = 1e-4
+    setup.config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
+    previous = review_project(setup.config_path, setup.engine)
+    assert previous.atlas_independent and previous.atlas_rebind
+    assert previous.atlas_stop_mode == GRADIENT_CONVERGENCE
+    assert previous.atlas_joint_tolerance == 1e-4
+    for mode in (DEFORMETRICA_CONVERGENCE, GRADIENT_CONVERGENCE):
+        chosen = choose_atlas_stop(setup.config_path, mode, tolerance=1e-6)
+        review = review_project(chosen, setup.engine)
+        assert review.atlas_independent and not review.atlas_rebind
+        assert review.atlas_stop_mode == mode and review.atlas_joint_tolerance == 1e-6
+        assert review.atlas_project_tolerance == 1e-4
+        values = {item.label: item.value for item in review.parameters}
+        assert "tolerance" not in values["Optimizer safeguards"]
+        assert mode.split("_")[0].capitalize() in values["Atlas stopping rule"]
+        assert "1e-06" in values["Atlas stopping rule"]
+
+
 def test_reference_review_exposes_data_assisted_evidence(tmp_path: Path) -> None:
     cohort = (
         MESH_DIRECTORY / "template.vtk",

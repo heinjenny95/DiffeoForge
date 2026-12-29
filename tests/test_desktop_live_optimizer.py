@@ -232,14 +232,16 @@ def test_live_short_pass_is_visibly_provisional_and_rounding_does_not_hide_limit
     widget = MorphospaceWindows()
     short = dict(window_iterations=200, status="measured",
                  cohort_percent=math.nextafter(1., 0.), max_subject_percent=math.nextafter(2., 0.))
-    widget.show_measurement(dict(short, long_window=short), "Partial")
+    widget.show_measurement(dict(short, iteration=200, long_window=short), "Partial")
+    assert "iteration 200" in widget.title.text()
     assert "provisional" in widget.title.text()
     assert [cell.text() for cell in widget.rows[0][1:]] == [
         "0.9999999999999999%", "1.9999999999999998%", "Within limits",
     ]
     assert widget.rows[1][-1].text() == "Collecting"
     long = dict(short, window_iterations=400, max_subject_percent=2.)
-    widget.show_measurement(dict(short, long_window=long), "Full")
+    widget.show_measurement(dict(short, iteration=400, long_window=long), "Full")
+    assert "iteration 400" in widget.title.text()
     assert "provisional" not in widget.title.text()
     assert widget.rows[1][-1].text() == "At limit"
     widget.close()

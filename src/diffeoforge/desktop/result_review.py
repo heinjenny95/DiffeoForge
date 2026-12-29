@@ -106,6 +106,8 @@ class ModernResultReview:
     optimizer_last_logged_iteration: int | None = None
     anatomy_retention_targets: tuple[str, ...] = ()
     registration_qc_definition: dict | None = None
+    atlas_stop_label: str | None = None
+    stopping_criteria: str | None = None
 
     @property
     def registration_source(self) -> dict[str, str]:

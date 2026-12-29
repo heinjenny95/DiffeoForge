@@ -33,6 +33,7 @@ from diffeoforge.reference_atlas_handoff import (
     direct_joint_start_enabled,
     initialization,
 )
+from diffeoforge.reference_atlas_stop import independent
 from diffeoforge.runs import publish_directory_exclusive
 
 _Source = bytes | ModernResultArtifact | GalleryArtifact
@@ -105,8 +106,13 @@ def _folder_label(review: ModernResultReview, manifest: dict) -> str:
         "maximum_iterations": "Iteration limit",
         "line_search_exhausted": "Line search stopped",
         "numerical_stagnation": "Numerical stagnation",
+        "exact_stationarity": "Zero gradient before primary criterion",
     }.get(reason, "Atlas")
-    if reason in ("native_tolerance", "tolerance_threshold"):
+    policy = config.get("project", {}).get("atlas_stop")
+    if reason == "native_tolerance" and independent(policy):
+        name = policy["mode"].removesuffix("_convergence").capitalize()
+        stop = f"{name} {policy['tolerance']}"
+    elif reason in ("native_tolerance", "tolerance_threshold"):
         tolerance = config.get("optimization", {}).get("convergence_tolerance")
         stop = f"Tolerance {tolerance:g}" if isinstance(tolerance, (float, int)) else "Tolerance"
     if review.optimizer_last_logged_iteration is not None:
@@ -146,6 +152,12 @@ def _publish(
         f"Review SHA-256: {review.pca_review_sha256}",
         "", "SHA-256 of each copy", "",
     ]
+    if "Atlas/Stopping criteria summary.csv" in files:
+        lines[4:4] = [
+            "The atlas, reconstructions, QC and PCA describe the final accepted state.",
+            "Snapshot paths in the stopping summary refer to the original run output.",
+            "Saved intermediate states require separate review.",
+        ]
     for name, item in sorted(files.items()):
         if (not name or "\\" in name or ":" in name or Path(name).is_absolute()
                 or any(part in {"", ".", ".."} for part in name.split("/"))):

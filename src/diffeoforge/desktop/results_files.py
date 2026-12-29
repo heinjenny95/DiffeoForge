@@ -26,6 +26,7 @@ _FILES = {
     "reference-control-points-table": "Atlas/Control points.csv",
     "reference-momenta-table": "Atlas/Momenta.csv",
     "reference-convergence": "Atlas/Convergence.csv",
+    "stopping-criteria-summary": "Atlas/Stopping criteria summary.csv",
     "optimizer-convergence-plot": "Atlas/Convergence.svg",
     "pca-scores": "PCA/Scores.csv",
     "pca-loadings": "PCA/Loadings.csv",

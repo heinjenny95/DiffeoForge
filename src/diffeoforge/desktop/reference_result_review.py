@@ -21,7 +21,15 @@ from diffeoforge.desktop.atlas_qc import (
     metric_definition,
     surface_version,
 )
-from diffeoforge.desktop.atlas_stop_text import TERMINAL_REASONS, change_percent, stability_note
+from diffeoforge.desktop.atlas_stop_text import (
+    RULE_DETAILS,
+    change_percent,
+    criteria_summary,
+    joint_progress,
+    reason_label,
+    rule_text,
+    stability_note,
+)
 from diffeoforge.desktop.result_review import (
     ModernResultArtifact,
     ModernResultReview,
@@ -35,6 +43,7 @@ from diffeoforge.reference_atlas_stop import (
     ITERATION_TARGET,
     MORPHOSPACE_STABILITY,
     OPTIMIZER_CONVERGENCE,
+    independent,
 )
 from diffeoforge.reference_calibration_metrics import (
     AtlasSurfaceMetrics,
@@ -63,6 +72,7 @@ from diffeoforge.reference_pca_deformations import (
     verify_reference_pca_deformation_result,
 )
 from diffeoforge.reference_production import active
+from diffeoforge.reference_stopping import SUMMARY, read_stopping_report
 from diffeoforge.result_report import RunReport
 
 _PCA_DISPLAY_LIMIT = 10
@@ -100,6 +110,8 @@ class AtlasStopReview:
     iteration: int | None
     interpretation: str
     items: tuple[ResultReviewItem, ...]
+    label: str | None = None
+    criteria: str | None = None
 
 
 def _atlas_stop_review(run: Path, report: RunReport) -> AtlasStopReview | None:
@@ -108,9 +120,21 @@ def _atlas_stop_review(run: Path, report: RunReport) -> AtlasStopReview | None:
     policy = config["project"].get("atlas_stop")
     if policy is None:
         return None
+    register = None
     try:
         evidence = read_morphospace_stability(run, verified_run_report=report)
+        if independent(policy):
+            register = read_stopping_report(run)
+            if not register or not evidence or not register["terminal"] or any(
+                register["terminal"][key] != evidence["terminal"][key]
+                for key in ("reason", "iteration", "checkpoint_sha256")
+            ):
+                raise ValueError("The joint stopping records disagree.")
     except (OSError, RuntimeError, TypeError, ValueError, KeyError):
+        if independent(policy):
+            raise ModernResultReviewError(
+                "The saved joint stopping measurements and terminal state could not be verified."
+            ) from None
         evidence = None
     terminal = evidence["terminal"] if evidence is not None else None
     if terminal is None:
@@ -122,7 +146,7 @@ def _atlas_stop_review(run: Path, report: RunReport) -> AtlasStopReview | None:
 
     reason = terminal["reason"]
     iteration = terminal["iteration"]
-    label = TERMINAL_REASONS[reason]
+    label = reason_label(reason, policy["mode"])
     interpretation = f"{label} at accepted joint-atlas iteration {iteration}."
     if policy["mode"] == ITERATION_TARGET:
         target = config["optimization"]["max_iterations"]
@@ -140,6 +164,25 @@ def _atlas_stop_review(run: Path, report: RunReport) -> AtlasStopReview | None:
         "The retained native record identifies the final accepted atlas checkpoint. "
         + (note + " " if note else "") + "Assess the saved surface fits in Visual QC.",
     )]
+    if register is not None:
+        mode = policy["mode"]
+        items.append(ResultReviewItem(
+            "Primary stopping rule", rule_text(policy), RULE_DETAILS[mode],
+        ))
+        if mode != MORPHOSPACE_STABILITY:
+            items.append(ResultReviewItem(
+                "Final joint measurement",
+                joint_progress(mode, policy.get("tolerance"), report.max_iterations,
+                               register["latest"]),
+                "Measured at the final accepted state. First hits are listed separately.",
+            ))
+        interpretation += " Primary rule · " + rule_text(policy) + "."
+    else:
+        items.append(ResultReviewItem(
+            "First hits", "Unknown",
+            "This run predates independent monitoring. The recorded terminal decision still "
+            "applies to its original rule.",
+        ))
     if policy["mode"] == OPTIMIZER_CONVERGENCE:
         items.append(ResultReviewItem(
             "Optimizer convergence tolerance",
@@ -175,7 +218,8 @@ def _atlas_stop_review(run: Path, report: RunReport) -> AtlasStopReview | None:
             f"{row['weighted_fit_error']:.6g}",
             "The native log and its plot retain the recorded fit-error history.",
         ))
-    return AtlasStopReview(reason, iteration, interpretation, tuple(items))
+    summary = criteria_summary(register, completed=True) if register is not None else None
+    return AtlasStopReview(reason, iteration, interpretation, tuple(items), label, summary)
 
 
 def registration_qc_directory(review: ModernResultReview) -> Path:
@@ -802,11 +846,12 @@ def review_reference_result(
     output_directory = run / "output"
     staged_input_directory = run / "input"
 
-    def add_output_vtk_artifact(
+    def add_output_artifact(
         key: str,
         label: str,
         record: Mapping[str, Any],
         description: str,
+        kind: ResultArtifactKind = "vtk",
     ) -> None:
         value = str(record["path"])
         relative = PurePosixPath(value)
@@ -817,7 +862,7 @@ def review_reference_result(
             or not relative.parts
         ):
             raise ModernResultReviewError(
-                f"Displayed Deformetrica VTK has an unsafe inventory path: {value!r}"
+                f"Displayed Deformetrica output has an unsafe inventory path: {value!r}"
             )
         path = output_directory.joinpath(*relative.parts)
         cursor = output_directory
@@ -827,14 +872,14 @@ def review_reference_result(
             symbolic = symbolic or cursor.is_symlink()
         if symbolic or not path.is_file():
             raise ModernResultReviewError(
-                f"Displayed Deformetrica VTK is missing or symbolic: {value}"
+                f"Displayed Deformetrica output is missing or symbolic: {value}"
             )
         size = int(record["bytes"])
         digest = str(record["sha256"])
         if path.stat().st_size != size or sha256_file(path) != digest:
-            raise ModernResultReviewError(f"Displayed Deformetrica VTK changed: {value}")
+            raise ModernResultReviewError(f"Displayed Deformetrica output changed: {value}")
         artifacts.append(
-            ModernResultArtifact(key, label, path.resolve(), "vtk", size, digest, description)
+            ModernResultArtifact(key, label, path.resolve(), kind, size, digest, description)
         )
 
     def add_staged_input_artifact(
@@ -886,6 +931,16 @@ def review_reference_result(
             name = name[:-4]
         return name.replace("_", " ")
 
+    if atlas_stop is not None and atlas_stop.criteria is not None:
+        summary = [item for item in report.inventory if item["path"] == SUMMARY]
+        if len(summary) != 1:
+            raise ModernResultReviewError("Missing or repeated joint stopping summary.")
+        add_output_artifact(
+            "stopping-criteria-summary", "Stopping criteria summary (CSV)", summary[0],
+            "First hits and saved states for this run. Snapshot paths refer to the original "
+            "run output. Each snapshot requires its own anatomical review.", "csv",
+        )
+
     estimated_templates = sorted(
         (
             record
@@ -900,7 +955,7 @@ def review_reference_result(
             str(record["path"]),
             _ESTIMATED_TEMPLATE_MARKER,
         )
-        add_output_vtk_artifact(
+        add_output_artifact(
             "estimated-template" if index == 0 else f"estimated-template-{index + 1}",
             f"Estimated atlas template: {object_name}",
             record,
@@ -921,7 +976,7 @@ def review_reference_result(
         subject_filename = _reconstruction_subject_name(str(record["path"]))
         subject_name = subject_filename.removesuffix(".vtk").replace("_", " ")
         key = f"subject-reconstruction-{index}"
-        add_output_vtk_artifact(
+        add_output_artifact(
             key,
             f"Subject reconstruction: {subject_name}",
             record,
@@ -1015,6 +1070,8 @@ def review_reference_result(
                 ),
             ),
             optimization=atlas_stop.items if atlas_stop is not None else (),
+            atlas_stop_label=atlas_stop.label if atlas_stop else None,
+            stopping_criteria=atlas_stop.criteria if atlas_stop else None,
             pca=(),
             quality=(),
             artifacts=tuple(artifacts),
@@ -1399,6 +1456,8 @@ def review_reference_result(
         optimizer_max_cycles=configured_max,
         overview=overview,
         optimization=optimization,
+        atlas_stop_label=atlas_stop.label if atlas_stop else None,
+        stopping_criteria=atlas_stop.criteria if atlas_stop else None,
         pca=_pca_items(manifest, ratios),
         quality=quality,
         artifacts=tuple(artifacts),

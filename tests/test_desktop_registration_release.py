@@ -965,6 +965,47 @@ def test_atlas_review_dispatches_two_independent_choices(review_window, monkeypa
     assert not window._pilot_atlas_start_pending()
 
 
+@pytest.mark.parametrize("mode", ["deformetrica_convergence", "gradient_convergence"])
+def test_joint_review_binds_tolerance_changes_even_for_an_unchanged_rule(
+    review_window, monkeypatch, mode,
+):
+    from types import SimpleNamespace
+
+    from diffeoforge.desktop.project_review import ProjectReviewResult
+    from diffeoforge.desktop.project_setup import DesktopEngine
+
+    window = review_window
+    path = window._result_review.run_directory / "saved-pilot.yaml"
+    review = ProjectReviewResult(
+        DesktopEngine.DEFORMETRICA_REFERENCE, "Synthetic atlas", path, "a" * 64,
+        path.with_suffix(".html"), "Report", 7, (), (), (), "",
+        preserved_pilot_atlas=True, atlas_stop_available=True, atlas_independent=True,
+        atlas_stop_mode=mode, atlas_joint_tolerance=1e-4, atlas_limit=1500,
+    )
+    window._review_succeeded(review)
+    window._reference_readiness = SimpleNamespace(ready=True)
+    window._run_result = window._result_review = None
+    queued = []
+    monkeypatch.setattr(window, "_thread_pool", SimpleNamespace(start=queued.append))
+    window._sync_ready_state()
+    fields = window.atlas_stop_fields
+    assert not window._pilot_atlas_start_pending()
+    assert fields.limit_value.text() == "1,500"
+    if mode == "gradient_convergence":
+        fields.gradient.setText("nan")
+        assert not window.show_run_button.isEnabled()
+        window._show_run_page()
+        assert not queued
+        fields.gradient.setText("1e-6")
+    else:
+        fields.tolerance.setCurrentIndex(1)
+    assert window._pilot_atlas_start_pending()
+    assert window.show_run_button.isEnabled()
+    window._show_run_page()
+    assert len(queued) == 1
+    assert queued[0].stop_mode == mode and queued[0].stop_tolerance == 1e-6
+
+
 @pytest.mark.parametrize("preserved_pilot", [False, True])
 @pytest.mark.parametrize("mode", ["deformetrica_tolerance", "diffeoforge_tolerance",
                                   "morphospace_stability", "morphospace_stability_unlimited"])

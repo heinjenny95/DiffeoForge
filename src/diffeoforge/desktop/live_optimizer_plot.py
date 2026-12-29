@@ -55,7 +55,7 @@ class MorphospaceWindows(QWidget):
         self.hide()
 
     def show_measurement(self, checkpoint, detail: str) -> None:
-        self.title.setText("Morphospace stability" + (
+        self.title.setText(f"Morphospace stability · iteration {checkpoint['iteration']:,}" + (
             " · provisional" if provisional(checkpoint) else ""
         ))
         for required, row, cells in zip(

@@ -61,6 +61,10 @@ class ProjectReviewResult:
     atlas_stop_available: bool = False
     atlas_stop_mode: str | None = None
     atlas_project_tolerance: float = 1e-6
+    atlas_independent: bool = False
+    atlas_joint_tolerance: float | None = None
+    atlas_rebind: bool = False
+    atlas_limit: int | None = None
 
 
 def _number(value: int | float) -> str:
@@ -185,6 +189,7 @@ def _reference_alignment_items(preflight) -> tuple[ReviewItem, ...]:
 
 def _reference_review(config_path: Path, config_sha256: str) -> ProjectReviewResult:
     from diffeoforge.config import load_config
+    from diffeoforge.desktop.atlas_stop_text import RULE_DETAILS, rule_text
     from diffeoforge.mesh_check_progress import mesh_check
     from diffeoforge.mesh_inspection_cache import desktop_locations
     from diffeoforge.reference_atlas_handoff import (
@@ -196,11 +201,15 @@ def _reference_review(config_path: Path, config_sha256: str) -> ProjectReviewRes
         initialization,
     )
     from diffeoforge.reference_atlas_stop import (
+        GRADIENT_CONVERGENCE,
         ITERATION_TARGET,
         MORPHOSPACE_STABILITY,
         MORPHOSPACE_STABILITY_UNLIMITED,
+        OPTIMIZER_CONVERGENCE,
         atlas_stop_available,
         atlas_stop_choice,
+        independent,
+        independent_available,
         project_tolerance,
     )
     from diffeoforge.reference_production import active
@@ -216,6 +225,13 @@ def _reference_review(config_path: Path, config_sha256: str) -> ProjectReviewRes
     production_readiness = assess_reference_production_readiness(preflight)
     config = preflight.config
     stop_mode = atlas_stop_choice(config)
+    policy = config["project"].get("atlas_stop", {})
+    joint = independent_available(config)
+    tolerance = policy.get("tolerance")
+    if joint and policy.get("mode") == OPTIMIZER_CONVERGENCE:
+        # A production preset from Phase 11 always tested the gradient.
+        stop_mode = GRADIENT_CONVERGENCE
+        tolerance = config["optimization"]["convergence_tolerance"]
     unlimited = stop_mode == MORPHOSPACE_STABILITY_UNLIMITED
     runtime_estimate = None if unlimited else estimate_reference_runtime(preflight)
     model = config["model"]
@@ -468,7 +484,8 @@ def _reference_review(config_path: Path, config_sha256: str) -> ProjectReviewRes
         ),) if cold_individual else ()),
         *((ReviewItem(
             "Atlas stopping rule",
-            {
+            rule_text(policy) if independent(policy) else {
+                GRADIENT_CONVERGENCE: f"Gradient convergence at {tolerance} · previous policy",
                 ITERATION_TARGET: "Run to iteration limit",
                 MORPHOSPACE_STABILITY: "Run until morphospace stabilizes",
                 MORPHOSPACE_STABILITY_UNLIMITED: "Run until morphospace stabilizes · no limit",
@@ -476,7 +493,8 @@ def _reference_review(config_path: Path, config_sha256: str) -> ProjectReviewRes
             (
                 "Joint fitting has no iteration limit. Cancel and technical stops stay available. "
                 if unlimited else "The configured iteration budget applies. "
-            ) + ("Every 25 accepted joint iterations, require less than 1% cohort change "
+            ) + (RULE_DETAILS[policy["mode"]] if independent(policy)
+                 else "Every 25 accepted joint iterations, require less than 1% cohort change "
                  "and less than 2% change per specimen over both 200 and 400 iterations."
                  if stop_mode in (MORPHOSPACE_STABILITY, MORPHOSPACE_STABILITY_UNLIMITED)
                  else "The accepted iteration sets the endpoint." if stop_mode == ITERATION_TARGET
@@ -533,8 +551,8 @@ def _reference_review(config_path: Path, config_sha256: str) -> ProjectReviewRes
         ReviewItem(
             "Optimizer safeguards",
             (
-                f"tolerance {_number(optimization['convergence_tolerance'])} · "
-                f"line search {optimization['max_line_search_iterations']} · "
+                ("" if joint else f"tolerance {_number(optimization['convergence_tolerance'])} · ")
+                + f"line search {optimization['max_line_search_iterations']} · "
                 f"scale step {_setting(optimization['scale_initial_step_size'])}"
             ),
             "Controls stopping and step selection; these settings do not themselves prove "
@@ -687,9 +705,15 @@ def _reference_review(config_path: Path, config_sha256: str) -> ProjectReviewRes
         pilot_initial_fit_review=fit_review,
         pilot_early_review=early_review,
         cold_individual_atlas=cold_individual,
-        atlas_stop_available=len(preflight.subjects) >= 2 and atlas_stop_available(config),
+        atlas_stop_available=len(preflight.subjects) >= 2 and (
+            joint if active(config) else atlas_stop_available(config)
+        ),
         atlas_stop_mode=stop_mode,
         atlas_project_tolerance=project_tolerance(config),
+        atlas_independent=joint,
+        atlas_joint_tolerance=tolerance,
+        atlas_rebind=joint and not independent(policy),
+        atlas_limit=optimization["max_iterations"],
     )
 
 

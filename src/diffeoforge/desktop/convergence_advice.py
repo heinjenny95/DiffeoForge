@@ -6,15 +6,23 @@ from PySide6.QtCore import QObject, Qt, QTimer
 from PySide6.QtWidgets import QHBoxLayout, QLabel
 
 from diffeoforge.convergence_advice import run_advice
-from diffeoforge.desktop.atlas_stop_text import TERMINAL_REASONS, change_percent, stability_note
+from diffeoforge.desktop.atlas_stop_text import (
+    change_percent,
+    reason_label,
+    rule_text,
+    stability_note,
+)
 from diffeoforge.reference_atlas_stop import (
     ITERATION_TARGET,
     MORPHOSPACE_STABILITY,
     OPTIMIZER_CONVERGENCE,
+    independent,
+    independent_available,
 )
 from diffeoforge.reference_morphospace_stopping import read_morphospace_stability
 from diffeoforge.runs import (
     ToleranceContinuation,
+    _read_manifest,
     quality_continuation_preview,
     run_status,
     tolerance_extension_preview,
@@ -81,17 +89,22 @@ def _review_advice(source):
                 "failed": "Backend failed before a terminal optimizer assessment",
             }.get(lifecycle, "No terminal optimizer assessment was saved")
         else:
-            reason = TERMINAL_REASONS[terminal["reason"]]
+            reason = reason_label(terminal["reason"], evidence["policy"]["mode"])
         rows = evidence["observations"]
         stability_stop = evidence["policy"]["mode"] == MORPHOSPACE_STABILITY
-        mode = {
-            MORPHOSPACE_STABILITY: "Run until morphospace stabilizes",
-            OPTIMIZER_CONVERGENCE: "Stop at optimizer convergence and review",
-            ITERATION_TARGET: "Run to iteration number",
-        }[evidence["policy"]["mode"]]
-        if evidence["policy"].get("unlimited_iterations"):
-            mode += " (no iteration limit)"
+        if independent(evidence["policy"]):
+            mode = rule_text(evidence["policy"])
+        else:
+            mode = {
+                MORPHOSPACE_STABILITY: "Run until morphospace stabilizes",
+                OPTIMIZER_CONVERGENCE: "Stop at optimizer convergence and review",
+                ITERATION_TARGET: "Run to iteration number",
+            }[evidence["policy"]["mode"]]
+            if evidence["policy"].get("unlimited_iterations"):
+                mode += " (no iteration limit)"
         lines = [f"{mode} · {reason}"]
+        if not independent(evidence["policy"]):
+            lines.append("First hits are unknown for this historical run.")
         if stability_stop:
             lines.append(
                 morphospace_text(rows[-1], historical=evidence["version"] == 1)
@@ -118,15 +131,24 @@ def _review_advice(source):
                 "not_started": "did not start.",
                 "pending": "has no recorded completion.",
             }[terminal["export"]]
+        if terminal is not None and terminal["reason"] == "exact_stationarity":
+            advice += "\nNo further optimization is possible from this stationary state."
+            return None, advice, None
     try:
         continuation = tolerance_extension_preview(source)
     except (OSError, RuntimeError, TypeError, ValueError, KeyError):
         continuation = None
     try:
         quality = quality_continuation_preview(source, verified_stability=evidence)
+        config = _read_manifest(source)["effective_config"]
+        policy = config["project"].get("atlas_stop") if independent_available(config) else None
+        checkpoint = (quality, policy)
     except (OSError, RuntimeError, TypeError, ValueError, KeyError):
-        quality = None
-    return (continuation if continuation is not None else maximum), advice, quality
+        checkpoint = None
+    shortcut = continuation if continuation is not None else maximum
+    if (evidence and independent(evidence["policy"])) or (checkpoint and checkpoint[1]):
+        shortcut = None
+    return shortcut, advice, checkpoint
 
 
 class ConvergenceAdviceController(QObject):
@@ -182,10 +204,11 @@ class ConvergenceAdviceController(QObject):
             self.future = None
             return
         if checkpoint is not None:
-            self.window._checkpoint_continuation = (self.source, checkpoint)
+            preview, policy = checkpoint
+            self.window._checkpoint_continuation = (self.source, preview, policy)
             for button in self.checkpoint_buttons:
                 button.setToolTip(
-                    f"Continue from accepted iteration {checkpoint.checkpoint_iteration} in a "
+                    f"Continue from accepted iteration {preview.checkpoint_iteration} in a "
                     "separate atlas run. Choose a budget and review before starting."
                 )
                 button.show()

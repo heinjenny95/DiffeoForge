@@ -243,8 +243,9 @@ DEFORMETRICA_PARAMETER_GUIDANCE: dict[str, ParameterGuidance] = {
     ),
     "maximum_iterations": ParameterGuidance(
         summary=(
-            "The hard upper limit on gradient-ascent iterations. Optimization may stop "
-            "earlier because of tolerance or line-search failure."
+            "The iteration budget for gradient ascent. The fixed joint rule runs to this "
+            "limit unless stationarity, cancellation or a technical stop intervenes. "
+            "Morphospace stability also offers an explicit uncapped option."
         ),
         sections=(
             (
@@ -291,8 +292,9 @@ DEFORMETRICA_PARAMETER_GUIDANCE: dict[str, ParameterGuidance] = {
     ),
     "convergence_tolerance": ParameterGuidance(
         summary=(
-            "Controls the relative objective-change stopping test. Deformetrica stops when "
-            "the newest improvement is small relative to the improvement accumulated so far."
+            "Sets the base optimizer threshold. Production GradientAscent tests the scaled "
+            "gradient. Historical Deformetrica fits test relative objective change. "
+            "Choose the joint atlas rule and its own tolerance separately in Review."
         ),
         sections=(
             (
@@ -302,13 +304,13 @@ DEFORMETRICA_PARAMETER_GUIDANCE: dict[str, ParameterGuidance] = {
             ),
             (
                 "Decrease",
-                "Requires smaller relative changes before stopping. Runs may be longer and "
+                "Requires a smaller measure before stopping. Runs may be longer and "
                 "can spend time following numerical noise.",
             ),
             (
                 "Example",
-                "Changing 1e-4 to 1e-6 is a stricter criterion. Compare final shapes and "
-                "objective curves; a stricter number does not prove biological validity.",
+                "Within a single rule, 1e-6 is stricter than 1e-4. The same number has "
+                "different meanings for the gradient and objective-change tests.",
             ),
         ),
     ),

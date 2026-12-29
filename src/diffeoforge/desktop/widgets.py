@@ -217,8 +217,8 @@ from diffeoforge.publication_bundle import (
     write_publication_bundle,
 )
 from diffeoforge.reference_atlas_stop import (
-    DEFORMETRICA_TOLERANCE,
-    DIFFEOFORGE_TOLERANCE,
+    DEFORMETRICA_CONVERGENCE,
+    GRADIENT_CONVERGENCE,
     ITERATION_TARGET,
     MORPHOSPACE_STABILITY,
     MORPHOSPACE_STABILITY_UNLIMITED,
@@ -644,6 +644,7 @@ class _PilotAtlasHandoffWorker(QRunnable):
         self, config_path: Path, *, early_review: bool = False, initial_fit_review: bool = False,
         direct_start: bool = False, choose_initialization: bool = True,
         stop_mode: str | None = None,
+        stop_tolerance: float | None = None,
     ) -> None:
         super().__init__()
         self.config_path = config_path
@@ -652,6 +653,7 @@ class _PilotAtlasHandoffWorker(QRunnable):
         self.direct_start = direct_start
         self.choose_initialization = choose_initialization
         self.stop_mode = stop_mode
+        self.stop_tolerance = stop_tolerance
         self.signals = _WorkerSignals()
 
     @Slot()
@@ -678,7 +680,7 @@ class _PilotAtlasHandoffWorker(QRunnable):
                     unlimited = self.stop_mode == MORPHOSPACE_STABILITY_UNLIMITED
                     path = choose_atlas_stop(
                         path, MORPHOSPACE_STABILITY if unlimited else self.stop_mode,
-                        unlimited_iterations=unlimited,
+                        unlimited_iterations=unlimited, tolerance=self.stop_tolerance,
                     )
                 result = load_existing_reference_project(path)
         except (KeyError, OSError, RuntimeError, TypeError, ValueError) as error:
@@ -1695,7 +1697,8 @@ class _IterationExtensionWorker(QRunnable):
     @Slot()
     def run(self) -> None:
         try:
-            suffix = ("morphospace" if "quality_stop" in self.options else
+            suffix = ("joint" if "joint_policy" in self.options else
+                      "morphospace" if "quality_stop" in self.options else
                       "optimizer" if "optimizer_tolerance" in self.options else
                       "target" if "iteration_limit" in self.options else "plus300")
             request, evidence = bind_reference_resume_launch_request(
@@ -1720,7 +1723,7 @@ class _IterationExtensionWorker(QRunnable):
             )
             plan = getattr(request, "tolerance_continuation", None)
             maximum = None
-            if "quality_stop" not in self.options:
+            if "quality_stop" not in self.options and "joint_policy" not in self.options:
                 maximum = (plan.checkpoint_iteration if plan is not None else
                            evidence.manifest["effective_config"]["optimization"]["max_iterations"])
         except (OSError, RuntimeError, TypeError, ValueError, KeyError) as error:
@@ -2557,20 +2560,6 @@ class DiffeoForgeWindow(QMainWindow):
         stop_title.setObjectName("sectionTitle")
         self.atlas_stop_combo = QComboBox()
         self.atlas_stop_combo.setAccessibleName("Atlas stopping rule")
-        self.atlas_stop_combo.addItem(
-            "Optimizer convergence · 1e-6 (DiffeoForge default)", DIFFEOFORGE_TOLERANCE
-        )
-        self.atlas_stop_combo.addItem(
-            "Optimizer convergence · 1e-4 (Deformetrica 4.3 default)", DEFORMETRICA_TOLERANCE
-        )
-        self.atlas_stop_combo.addItem(
-            "Morphospace stability · with iteration limit", MORPHOSPACE_STABILITY
-        )
-        self.atlas_stop_combo.addItem(
-            "Morphospace stability · no iteration limit",
-            MORPHOSPACE_STABILITY_UNLIMITED,
-        )
-        self.atlas_stop_combo.addItem("Run to iteration limit", ITERATION_TARGET)
         self.atlas_stop_fields = AtlasStopFields(self.atlas_stop_combo)
         self.atlas_stop_detail = QLabel()
         self.atlas_stop_detail.setObjectName("reviewDetail")
@@ -2581,6 +2570,7 @@ class DiffeoForgeWindow(QMainWindow):
         self.atlas_stop_card.hide()
         layout.addWidget(self.atlas_stop_card)
         self.atlas_stop_combo.currentIndexChanged.connect(self._pilot_atlas_start_changed)
+        self.atlas_stop_fields.tolerance_changed.connect(self._pilot_atlas_start_changed)
 
         template_preview = QFrame()
         template_preview.setObjectName("card")
@@ -2960,6 +2950,10 @@ class DiffeoForgeWindow(QMainWindow):
         progress_layout.addWidget(self.run_stop_rule_label)
         self.run_stability_windows = MorphospaceWindows()
         progress_layout.addWidget(self.run_stability_windows)
+        self.run_criteria = InfoDisclosure("Stopping criteria", "")
+        self.run_criteria.content_widget.setTextFormat(Qt.TextFormat.PlainText)
+        self.run_criteria.hide()
+        progress_layout.addWidget(self.run_criteria)
         progress_layout.addWidget(self.run_optimizer_label)
         progress_layout.addWidget(InfoDisclosure("Event log", self.run_event_log))
         layout.addWidget(progress)
@@ -3331,6 +3325,10 @@ class DiffeoForgeWindow(QMainWindow):
         )
         layout.addWidget(overview_card)
         layout.addWidget(optimization_card)
+        self.result_criteria = InfoDisclosure("Stopping criteria", "")
+        self.result_criteria.content_widget.setTextFormat(Qt.TextFormat.PlainText)
+        self.result_criteria.hide()
+        layout.addWidget(self.result_criteria)
 
         convergence_plot_card = QFrame()
         convergence_plot_card.setObjectName("card")
@@ -4021,7 +4019,7 @@ class DiffeoForgeWindow(QMainWindow):
                 "initial_step_size",
             ),
             (
-                "Convergence tolerance",
+                "Base optimizer tolerance",
                 self.reference_tolerance_spin,
                 "convergence_tolerance",
             ),
@@ -7430,6 +7428,7 @@ class DiffeoForgeWindow(QMainWindow):
         self.run_live_optimizer_plot.hide()
         self.run_stop_rule_label.hide()
         self.run_stability_windows.hide()
+        self._reset_stopping_progress()
         self.template_preview_card.hide()
         self.reference_readiness_card.hide()
         self.reference_preparation_status_card.hide()
@@ -8538,8 +8537,8 @@ class DiffeoForgeWindow(QMainWindow):
 
         if self._worker is not None or self._checkpoint_continuation is None:
             return
-        source, preview = self._checkpoint_continuation
-        dialog = AtlasContinuationDialog(preview, parent=self)
+        source, preview, policy = self._checkpoint_continuation
+        dialog = AtlasContinuationDialog(preview, parent=self, source_policy=policy)
         try:
             if dialog.exec() == QDialog.DialogCode.Accepted:
                 self._queue_atlas_continuation(source, dialog.options())
@@ -8580,7 +8579,12 @@ class DiffeoForgeWindow(QMainWindow):
         self, request: DesktopReferenceLaunchRequest, result: ResumableReferenceRun,
         *, extension_maximum: int | None = None,
     ) -> None:
-        from diffeoforge.desktop.atlas_stop_text import TERMINAL_REASONS
+        from diffeoforge.desktop.atlas_stop_text import (
+            RULE_DETAILS,
+            TERMINAL_REASONS,
+            reason_label,
+            rule_text,
+        )
         from diffeoforge.reference_atlas_stop import ITERATION_TARGET
 
         self._refresh_convergence_advice(None)
@@ -8594,7 +8598,10 @@ class DiffeoForgeWindow(QMainWindow):
         self.run_live_optimizer_plot.show()
         self.run_stop_rule_label.hide()
         self.run_stability_windows.hide()
+        self._reset_stopping_progress()
         quality = request.quality_continuation
+        joint = getattr(quality, "joint_policy", None)
+        show_windows = not joint or joint["mode"] == MORPHOSPACE_STABILITY
         origin = result.convergence_origin_iteration
         plan = request.tolerance_continuation
         resume_detail = (
@@ -8618,13 +8625,13 @@ class DiffeoForgeWindow(QMainWindow):
                 "can end the run."
             )
         history = result.morphospace_history
-        if history is not None:
+        if history is not None and show_windows:
             resume_detail += (
                 f" Verified morphospace measurements from iteration {history.origin_iteration} "
                 f"carry forward. Next full comparison at iteration {history.next_full_check} "
                 "over both 200 and 400 joint iterations."
             )
-        elif quality is not None:
+        elif quality is not None and show_windows:
             first = quality.checkpoint_iteration + 400
             resume_detail += f" First full comparison over both windows at iteration {first}."
         self._review = ProjectReviewResult(
@@ -8722,8 +8729,11 @@ class DiffeoForgeWindow(QMainWindow):
             budget = ("No joint iteration limit" if quality.maximum_iterations is None else
                       f"Up to {quality.maximum_iterations - start} more joint iterations "
                       f"(limit {quality.maximum_iterations})")
-            reason = TERMINAL_REASONS[quality.source_reason]
-            self.run_mode_label.setText("Continue atlas until the morphospace stabilizes")
+            reason = reason_label(quality.source_reason, quality.source_mode)
+            self.run_mode_label.setText(
+                f"Continue atlas · {rule_text(joint)}" if joint else
+                "Continue atlas until the morphospace stabilizes"
+            )
             self.run_subtitle_label.setText(
                 "Start from the completed atlas checkpoint and keep both results for comparison."
             )
@@ -8733,8 +8743,9 @@ class DiffeoForgeWindow(QMainWindow):
                 f"{budget}\nNew run: {self._wrappable_path(request.destination)}"
             )
             self.run_boundary_label.setText(
-                resume_detail + " Both the 200- and 400-iteration windows must show less than "
-                "1% change for the cohort and less than 2% for every specimen."
+                resume_detail + " " + (RULE_DETAILS[joint["mode"]] if joint else
+                "Both the 200- and 400-iteration windows must show less than "
+                "1% change for the cohort and less than 2% for every specimen.")
             )
             self.run_progress_bar.setFormat("Continuation not started")
         if request.final_export_only:
@@ -9802,20 +9813,7 @@ class DiffeoForgeWindow(QMainWindow):
         self.pilot_atlas_start_combo.blockSignals(True)
         self.pilot_atlas_start_combo.setCurrentIndex(int(review.direct_pilot_atlas))
         self.pilot_atlas_start_combo.blockSignals(False)
-        self.atlas_stop_combo.blockSignals(True)
-        combo = self.atlas_stop_combo
-        custom_index = combo.findData(OPTIMIZER_CONVERGENCE)
-        if custom_index >= 0:
-            combo.removeItem(custom_index)
-        initial_choice = DIFFEOFORGE_TOLERANCE
-        if review.atlas_project_tolerance not in NATIVE_PRESETS.values():
-            combo.insertItem(
-                2, f"Optimizer convergence · {review.atlas_project_tolerance:g} (project setting)",
-                OPTIMIZER_CONVERGENCE,
-            )
-            initial_choice = OPTIMIZER_CONVERGENCE
-        combo.setCurrentIndex(combo.findData(review.atlas_stop_mode or initial_choice))
-        self.atlas_stop_combo.blockSignals(False)
+        self.atlas_stop_fields.configure(review)
         for control, checked in (
             (self.initial_fit_review_check, review.pilot_initial_fit_review),
             (self.early_atlas_review_check, review.pilot_early_review),
@@ -10607,8 +10605,11 @@ class DiffeoForgeWindow(QMainWindow):
         review = self._review
         if not isinstance(review, ProjectReviewResult):
             return False
-        if (self._atlas_stop_source() is not None
-                and self.atlas_stop_combo.currentData() != review.atlas_stop_mode):
+        if self._atlas_stop_source() is not None and (
+            review.atlas_rebind or not self.atlas_stop_fields.valid()
+            or self.atlas_stop_combo.currentData() != review.atlas_stop_mode
+            or self.atlas_stop_fields.joint_tolerance() != review.atlas_joint_tolerance
+        ):
             return True
         if (review.engine is not DesktopEngine.DEFORMETRICA_REFERENCE
                 or self._pilot_atlas_start_source() is None):
@@ -10651,18 +10652,20 @@ class DiffeoForgeWindow(QMainWindow):
         estimate = (
             self._review.runtime_estimate if isinstance(self._review, ProjectReviewResult) else None
         )
-        self.atlas_stop_fields.set_limit(estimate.maximum_iterations if estimate else None)
+        limit = self._review.atlas_limit if isinstance(self._review, ProjectReviewResult) else None
+        self.atlas_stop_fields.set_limit(
+            limit or (estimate.maximum_iterations if estimate else None)
+        )
         self.atlas_stop_fields.sync()
         stop_choice = self.atlas_stop_combo.currentData()
-        if stop_choice == ITERATION_TARGET:
-            stop_detail = (
-                "Run to the configured joint iteration limit even if optimizer convergence or "
-                "morphospace stability occurs earlier. Cancellation and technical stops apply."
-            )
+        if stop_choice in (DEFORMETRICA_CONVERGENCE, GRADIENT_CONVERGENCE, ITERATION_TARGET):
+            from diffeoforge.desktop.atlas_stop_text import RULE_DETAILS
+
+            stop_detail = RULE_DETAILS[stop_choice]
         elif stop_choice in (*NATIVE_PRESETS, OPTIMIZER_CONVERGENCE):
             stop_detail = (
-                "New production runs test the scaled gradient. Historical runs compare the "
-                "latest objective change with total progress. The 1e-6 threshold is 100 times "
+                "The historical optimizer compares the latest objective change with total "
+                "progress. The 1e-6 threshold is 100 times "
                 "stricter than 1e-4 and can take longer. "
                 "For morphospace studies we recommend Morphospace stability, which checks "
                 "the cohort (<1% change) and every specimen (<2%)."
@@ -10709,7 +10712,10 @@ class DiffeoForgeWindow(QMainWindow):
                 if self._pilot_atlas_start_pending()
                 else "Continue to supervised Deformetrica execution"
             )
-            self.show_run_button.setEnabled(True)
+            valid = not stop_visible or self.atlas_stop_fields.valid()
+            if not valid:
+                self.show_run_button.setText("Enter a positive, finite gradient tolerance")
+            self.show_run_button.setEnabled(valid)
 
     @Slot()
     def _prepare_pilot_holdout(self) -> None:
@@ -10731,6 +10737,8 @@ class DiffeoForgeWindow(QMainWindow):
         path = initializer or stop_source
         if self._worker is not None or path is None or self._run_result is not None:
             return
+        if stop_source and not self.atlas_stop_fields.valid():
+            return
         direct = self.pilot_atlas_start_combo.currentData()
         worker = _PilotAtlasHandoffWorker(
             path,
@@ -10739,6 +10747,7 @@ class DiffeoForgeWindow(QMainWindow):
             direct_start=direct,
             choose_initialization=initializer is not None,
             stop_mode=self.atlas_stop_combo.currentData() if stop_source else None,
+            stop_tolerance=self.atlas_stop_fields.joint_tolerance() if stop_source else None,
         )
         worker.signals.succeeded.connect(self._preserved_atlas_ready)
         worker.signals.failed.connect(self._preserved_atlas_failed)
@@ -11489,6 +11498,7 @@ class DiffeoForgeWindow(QMainWindow):
         self.run_live_optimizer_plot.show()
         self.run_stop_rule_label.hide()
         self.run_stability_windows.hide()
+        self._reset_stopping_progress()
         self.run_result_card.hide()
         self.run_event_log.clear()
         self._reference_cancel_pending = False
@@ -11654,6 +11664,21 @@ class DiffeoForgeWindow(QMainWindow):
         elif event.kind == "resources":
             self._latest_reference_resource_text = self._reference_resource_text(event.payload)
             self.run_optimizer_label.setToolTip(self._latest_reference_resource_text)
+            return
+        elif event.kind == "stopping_progress":
+            from diffeoforge.desktop.atlas_stop_text import criteria_summary, joint_progress
+
+            data = event.payload
+            mode = data["primary"]
+            if mode != MORPHOSPACE_STABILITY:
+                self.run_stability_windows.hide()
+                self.run_stop_rule_label.setText(
+                    joint_progress(mode, data["tolerance"], data["maximum_iterations"], data)
+                )
+                self.run_stop_rule_label.show()
+            if len(data["tracking"]) > 1:
+                self.run_criteria.content_widget.setText(criteria_summary(data))
+                self.run_criteria.show()
             return
         elif event.kind == "morphospace_progress":
             from diffeoforge.desktop.convergence_advice import morphospace_text
@@ -11836,6 +11861,7 @@ class DiffeoForgeWindow(QMainWindow):
             self.run_state_label.setText(message)
         else:
             message = str(event.payload["message"])
+            self._reset_stopping_progress()
             self.run_state_label.setText(
                 "Reference worker reported its terminal outcome; independent parent "
                 "verification is running."
@@ -11845,6 +11871,11 @@ class DiffeoForgeWindow(QMainWindow):
             self.run_state_label.setText(
                 "Cancellation requested — waiting for confirmed backend shutdown."
             )
+
+    def _reset_stopping_progress(self):
+        self.run_criteria.hide()
+        self.run_criteria.toggle_button.setChecked(False)
+        self.run_criteria.content_widget.clear()
 
     @Slot(object)
     def _atlas_succeeded(self, result: ReferenceExecutionControllerResult) -> None:
@@ -11880,9 +11911,8 @@ class DiffeoForgeWindow(QMainWindow):
             self.run_stage_label.setText("Atlas saved")
             self.run_state_label.setObjectName("statusSuccess")
             self.run_state_label.setText(
-                "Deformetrica completed and the result was independently verified. "
-                "Its momenta will now be imported into a source-bound deformation-kernel "
-                "PCA snapshot."
+                "The final atlas is saved and verified. Review the reconstructions in "
+                "Visual QC before interpreting the morphospace."
             )
             if self.run_progress_bar.maximum() == 0:
                 self.run_progress_bar.setRange(0, 1)
@@ -11951,6 +11981,7 @@ class DiffeoForgeWindow(QMainWindow):
 
     @Slot(str)
     def _atlas_failed(self, message: str) -> None:
+        self._reset_stopping_progress()
         self.run_live_preview.clear()
         notify(self, "Atlas needs attention", "Open the run to inspect the failure.", warning=True)
         reference = (
@@ -12080,13 +12111,15 @@ class DiffeoForgeWindow(QMainWindow):
             draft_warning = str(error)
         self._populate_review_rows(self.result_overview_layout, review.overview)
         self._populate_review_rows(self.result_optimization_layout, review.optimization)
+        self.result_criteria.toggle_button.setChecked(False)
+        self.result_criteria.content_widget.setText(review.stopping_criteria or "")
+        self.result_criteria.setVisible(bool(review.stopping_criteria))
         self._populate_review_rows(self.result_pca_layout, review.pca)
         self._populate_review_rows(self.result_quality_layout, review.quality)
         if review.engine_route == "deformetrica_reference":
             self.result_optimizer_convergence_hint.setText(
-                "The upper panel shows Deformetrica's logged objective and attachment; the "
-                "lower panel shows its regularity term. The final accepted step that triggers "
-                "Deformetrica 4.3's tolerance test is not printed in the terminal history."
+                "The upper panel shows the logged objective and attachment. The lower panel "
+                "shows regularity. The final accepted state may follow the last logged point."
             )
         else:
             self.result_optimizer_convergence_hint.setText(
@@ -12179,12 +12212,13 @@ class DiffeoForgeWindow(QMainWindow):
         state = f"last logged iteration {review.optimizer_cycles_completed}"
         if logged is not None:
             state = f"accepted iteration {review.optimizer_cycles_completed}"
-            stop = {
+            stop = review.atlas_stop_label or {
                 "morphospace_stable": "Morphospace thresholds met",
                 "native_tolerance": "Optimizer tolerance reached",
                 "iteration_limit": "Iteration limit reached",
                 "line_search_exhausted": "Line search exhausted",
                 "numerical_stagnation": "Numerical stagnation (changes below resolution)",
+                "exact_stationarity": "Gradient is zero · selected criterion unmet",
             }.get(review.optimizer_termination_reason, stop.capitalize())
             self.result_completion_label.setObjectName(
                 "statusSuccess" if review.optimizer_termination_reason in {
