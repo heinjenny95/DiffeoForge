@@ -311,6 +311,8 @@ def test_reference_result_displays_verified_stop_and_preserves_log(
     by_label = {item.label: item for item in review.optimization}
     assert "accepted iteration 2" in by_label["Verified atlas stop"].value
     if mode == "morphospace_stability":
+        assert "Provisional stability" in review.optimizer_stop_interpretation
+        assert "Provisional stability" in by_label["Verified atlas stop"].explanation
         assert "2/200" in by_label["Morphospace over 200 iterations"].explanation
         assert "2/400" in by_label["Morphospace over 400 iterations"].explanation
         assert "Cohort 3%" in by_label["Morphospace over 400 iterations"].value

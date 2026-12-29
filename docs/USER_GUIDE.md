@@ -215,8 +215,8 @@ subjects to the fixed pilot template before joint optimization.
 
 | Rule | When fitting stops |
 | --- | --- |
-| Optimizer convergence | The latest objective change falls below the selected fraction of the total change since joint fitting began. The DiffeoForge default is `1e-6` and the Deformetrica default is `1e-4`. The iteration limit also applies. |
-| Morphospace stability | Every 25 accepted joint iterations, the software checks changes in distances between specimens. The cohort must change by less than 1% and every specimen by less than 2% over 200 iterations and also over 400 once available. The limit applies unless explicitly disabled. |
+| Optimizer convergence | New production runs test the scaled gradient against the selected tolerance. Historical runs compare the latest objective change with total progress. The DiffeoForge preset is `1e-6` and the Deformetrica preset is `1e-4`. The iteration limit also applies. |
+| Morphospace stability | Every 25 accepted joint iterations the software checks distances between specimens. **Both complete windows of 200 and 400 iterations** must show less than 1% change for the cohort and less than 2% for every specimen. Earlier assessments are provisional. The limit applies unless explicitly disabled. |
 | Iteration limit | Fitting targets the reviewed joint iteration count even if the other criteria are met earlier. |
 
 For comparisons of distances between specimens, use

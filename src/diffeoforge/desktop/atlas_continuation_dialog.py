@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from diffeoforge.desktop.convergence_advice import TERMINAL_REASONS
+from diffeoforge.desktop.atlas_stop_text import TERMINAL_REASONS
 from diffeoforge.reference_atlas_stop import (
     ITERATION_TARGET,
     MORPHOSPACE_STABILITY,
@@ -49,7 +49,7 @@ class AtlasContinuationDialog(QDialog):
         self.tolerance.setEditable(True)
         self.tolerance.addItems(["1e-6", "1e-4"])
         self.tolerance.setCurrentText(str(source.source_tolerance))
-        self.tolerance_label = QLabel("Objective-change tolerance")
+        self.tolerance_label = QLabel("Optimizer tolerance")
         form.addRow(self.tolerance_label, self.tolerance)
         default_limit = previous_limit
         if default_limit is None or default_limit <= source.checkpoint_iteration:
@@ -127,12 +127,13 @@ class AtlasContinuationDialog(QDialog):
         elif quality:
             detail = (
                 "Earlier verified measurements count towards the comparison windows. "
-                "Stop when distance changes are below 1% for the cohort and 2% for every "
-                "specimen. A 400-iteration comparison also applies once available."
+                "Both the 200- and 400-iteration windows must show less than 1% change "
+                "for the cohort and less than 2% for every specimen."
             )
-            if capped and options["quality_iterations"] < 200:
+            if capped and options["quality_iterations"] < 400:
                 detail += (
-                    " Without saved measurements this budget ends before the first full comparison."
+                    " Without saved measurements this budget ends before the first full comparison"
+                    " over both windows."
                 )
         else:
             detail = (

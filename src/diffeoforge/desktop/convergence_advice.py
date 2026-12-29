@@ -6,6 +6,7 @@ from PySide6.QtCore import QObject, Qt, QTimer
 from PySide6.QtWidgets import QHBoxLayout, QLabel
 
 from diffeoforge.convergence_advice import run_advice
+from diffeoforge.desktop.atlas_stop_text import TERMINAL_REASONS, change_percent, stability_note
 from diffeoforge.reference_atlas_stop import (
     ITERATION_TARGET,
     MORPHOSPACE_STABILITY,
@@ -20,17 +21,6 @@ from diffeoforge.runs import (
 )
 
 _POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="convergence-advice")
-
-TERMINAL_REASONS = {
-    "morphospace_stable": "Morphospace stability criterion met",
-    "native_tolerance": "Native objective-change tolerance reached",
-    "iteration_limit": "Iteration limit reached",
-    "line_search_exhausted": "Line search exhausted",
-    "optimizer_callback": "Optimizer stopped by its callback",
-    "numerical_failure": "Numerical failure",
-    "backend_failure": "Backend failure",
-    "cancelled": "Cancelled",
-}
 
 
 def _comparison_text(row, iteration, required):
@@ -50,27 +40,24 @@ def _comparison_text(row, iteration, required):
         cohort_result = "within threshold" if cohort < 1.0 else "above or at threshold"
         specimen_result = "within threshold" if specimen < 2.0 else "above or at threshold"
         metrics = (
-            f"Cohort {cohort:.4g}% (requires <1%; {cohort_result}) · "
-            f"Highest specimen {specimen:.4g}% (requires <2%; {specimen_result}) · {names}"
+            f"Cohort {change_percent(cohort, 1)} (requires <1%; {cohort_result}) · "
+            f"Highest specimen {change_percent(specimen, 2)} (requires <2%; {specimen_result})"
+            f" · {names}"
         )
     else:
         metrics = "Morphospace stability cannot yet be assessed from the saved fields."
     return f"{window}\n{metrics}"
 
 
-def morphospace_text(row):
+def morphospace_text(row, *, historical=False):
     iteration = row["iteration"]
-    long_window = row["long_window"]
-    short = _comparison_text(row, iteration, 200)
-    long = (
-        "400-iteration window is still collecting accepted joint steps."
-        if long_window["window_iterations"] < 400
-        and long_window["previous_iteration"] == row["previous_iteration"]
-        else _comparison_text(long_window, iteration, 400)
-    )
+    lines = [stability_note(row, historical=historical), _comparison_text(row, iteration, 200)]
+    if "long_window" in row:
+        lines.append(_comparison_text(row["long_window"], iteration, 400))
     value = row["weighted_fit_error"]
-    attachment = "" if value is None else f"\nWeighted fit error {value:.6g}"
-    return f"{short}\n{long}{attachment}"
+    if value is not None:
+        lines.append(f"Weighted fit error {value:.6g}")
+    return "\n".join(filter(None, lines))
 
 
 def _review_advice(source):
@@ -107,7 +94,8 @@ def _review_advice(source):
         lines = [f"{mode} · {reason}"]
         if stability_stop:
             lines.append(
-                morphospace_text(rows[-1]) if rows else "No accepted state could be assessed."
+                morphospace_text(rows[-1], historical=evidence["version"] == 1)
+                if rows else "No accepted state could be assessed."
             )
             if rows and rows[-1]["previous_iteration"] is not None:
                 previous = rows[-1]["previous_iteration"]
@@ -116,9 +104,6 @@ def _review_advice(source):
                     f"Weighted fit error over the short comparison window "
                     f"{old['weighted_fit_error']:.6g} → {rows[-1]['weighted_fit_error']:.6g}"
                 )
-            if (terminal is not None and terminal["reason"] == "iteration_limit"
-                    and (not rows or rows[-1]["window_iterations"] < 200)):
-                lines.append("The full 200-iteration window was unavailable at the limit.")
         if len(rows) > 1:
             lines.append(
                 f"Weighted fit error, first to last checkpoint "

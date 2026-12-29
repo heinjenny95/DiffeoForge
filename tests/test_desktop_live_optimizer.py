@@ -149,7 +149,7 @@ def test_run_window_observes_progress_and_clears_engine_bound_history(app, monke
     assert "restores the saved gradient and line-search step sizes" in (
         window.run_boundary_label.text()
     )
-    assert "Next full comparison at iteration 325" in window.run_boundary_label.text()
+    assert "Next full comparison at iteration 400" in window.run_boundary_label.text()
     assert "300 → 600" in window.run_summary_label.text()
     assert "Start +300" in window.start_atlas_button.text()
     window._sync_ready_state()
@@ -203,6 +203,46 @@ def test_reopened_advice_shows_thresholds_only_for_stability(tmp_path, stability
     assert ("requires <1%" in advice) == stability
     assert ("requires <2%" in advice) == stability
     assert ("400/400" in advice) == stability
+
+
+@pytest.mark.parametrize("historical,no_long", [(False, False), (True, False), (True, True)])
+def test_short_window_review_distinguishes_provisional_from_historical(
+    tmp_path, historical, no_long,
+):
+    from test_reference_morphospace_stopping import _retained_report
+
+    from diffeoforge.desktop.convergence_advice import _review_advice
+
+    run, _ = _retained_report(
+        tmp_path, full_window=True, historical=historical, no_long_policy=no_long, short_only=True,
+        reason="morphospace_stable" if historical else "iteration_limit",
+    )
+    _, text, _ = _review_advice(run)
+    assert ("Historical rule v1" in text) == historical
+    assert ("criterion met" in text) == historical
+    assert ("Provisional stability" in text) != historical
+    assert ("200/400" in text) != no_long
+
+
+def test_live_short_pass_is_visibly_provisional_and_rounding_does_not_hide_limits(app):
+    import math
+
+    from diffeoforge.desktop.live_optimizer_plot import MorphospaceWindows
+
+    widget = MorphospaceWindows()
+    short = dict(window_iterations=200, status="measured",
+                 cohort_percent=math.nextafter(1., 0.), max_subject_percent=math.nextafter(2., 0.))
+    widget.show_measurement(dict(short, long_window=short), "Partial")
+    assert "provisional" in widget.title.text()
+    assert [cell.text() for cell in widget.rows[0][1:]] == [
+        "0.9999999999999999%", "1.9999999999999998%", "Within limits",
+    ]
+    assert widget.rows[1][-1].text() == "Collecting"
+    long = dict(short, window_iterations=400, max_subject_percent=2.)
+    widget.show_measurement(dict(short, long_window=long), "Full")
+    assert "provisional" not in widget.title.text()
+    assert widget.rows[1][-1].text() == "At limit"
+    widget.close()
 
 
 def test_atlas_live_checkpoint_shows_outlier_and_available_window(app):
@@ -293,6 +333,11 @@ def test_checkpoint_dialog_validates_limit_and_tolerance(app):
     assert dialog.options() == {"optimizer_tolerance": 3.5e-7, "iteration_limit": 1701}
     dialog.rule.setCurrentIndex(dialog.rule.findData("morphospace_stability"))
     assert "before the first full comparison" in dialog.detail.text()
+    dialog.limit.setText("2099")
+    assert "before the first full comparison" in dialog.detail.text()
+    dialog.limit.setText("2100")
+    assert "before the first full comparison" not in dialog.detail.text()
+    assert "200- and 400-iteration" in dialog.detail.text()
     dialog.close()
 
     source.source_mode = "morphospace_stability"

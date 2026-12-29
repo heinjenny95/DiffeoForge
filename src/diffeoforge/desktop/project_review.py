@@ -203,6 +203,7 @@ def _reference_review(config_path: Path, config_sha256: str) -> ProjectReviewRes
         atlas_stop_choice,
         project_tolerance,
     )
+    from diffeoforge.reference_production import active
 
     shared, sources = desktop_locations()
     preflight = collect_preflight(
@@ -475,10 +476,12 @@ def _reference_review(config_path: Path, config_sha256: str) -> ProjectReviewRes
             (
                 "Joint fitting has no iteration limit. Cancel and technical stops stay available. "
                 if unlimited else "The configured iteration budget applies. "
-            ) + ("Compare the cohort and each specimen over the joint atlas iterations."
+            ) + ("Every 25 accepted joint iterations, require less than 1% cohort change "
+                 "and less than 2% change per specimen over both 200 and 400 iterations."
                  if stop_mode in (MORPHOSPACE_STABILITY, MORPHOSPACE_STABILITY_UNLIMITED)
-                 else "The native optimizer tests the latest change in its objective."
-                 if stop_mode != ITERATION_TARGET else "The accepted iteration sets the endpoint."),
+                 else "The accepted iteration sets the endpoint." if stop_mode == ITERATION_TARGET
+                 else "The optimizer tests the scaled gradient." if active(config)
+                 else "The historical optimizer tests the latest change in its objective."),
         ),) if stop_mode else ()),
         ReviewItem(
             "Coordinate unit",

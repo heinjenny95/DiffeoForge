@@ -10,7 +10,8 @@ policy retain their native behavior.
 **For morphospace studies, we recommend Morphospace stability.**
 This rule tests the quantity used to compare specimens. The cohort distance
 matrix must change by less than 1% and each specimen's distance profile by
-less than 2% over the required windows. Inspect the reconstructed surfaces
+less than 2% over **both 200 and 400 accepted joint iterations**.
+Inspect the reconstructed surfaces
 separately to assess anatomical fit.
 
 **Optimizer convergence** offers two presets for the joint atlas. The
@@ -91,23 +92,26 @@ A successor carries forward the verified joint morphospace observations and
 matching field files up to the selected checkpoint. For example, if measurements
 started at 0 and a tolerance stop occurred at 211, a successor can use the
 measurements at 25 and 225 for its next full 200-iteration comparison. It can
-use 0 and 400 for the first full 400-iteration comparison. When a source
-has no usable earlier measurements, the first full short window requires
-200 new accepted iterations. The quality threshold describes
+use 0 and 400 for the first full 400-iteration comparison. At 400 the
+short comparison is recomputed from iterations 200 and 400. Without usable
+earlier measurements the first possible quality stop requires 400 new
+accepted iterations. The quality threshold describes
 stability of the measured distances over those windows. The final surface fit
 still needs anatomical review.
 
 ## How morphospace stopping works
 
-**Morphospace stability · with iteration limit** compares every 25 accepted joint
-iterations with the state 200 accepted iterations earlier and, once a full
-longer window is available, with the state 400 iterations earlier. Each full
-required window must pass both the cohort threshold (strictly below 1%) and
-each specimen's profile threshold (strictly below 2%). Single-specimen
-initialization steps are excluded. The native GradientAscent stopping test can
-trigger without ending automatic mode. The optimizer continues in the same
-invocation with its original reference and step-size history. This choice
-uses the configured iteration cap.
+**Morphospace stability · with iteration limit** checks every 25 accepted
+joint iterations from the first verified joint observation. At check `k`,
+compare both `k − 200` and `k − 400` with `k`. Automatic stopping requires
+both complete windows to pass at this same check. In each, the cohort change
+must be strictly below 1% and every specimen's change strictly below 2%.
+Equality fails either test. Until both spans are complete, the display marks
+the assessment as provisional. An earlier pass over 200 steps cannot be saved
+as evidence for a later stopping decision. Reaching the limit before a
+qualifying check gives an iteration-limit stop. Single-specimen initialization
+steps, rejected trials and gradient evaluations do not advance these windows.
+The optimizer tolerance does not end this mode.
 
 **Morphospace stability · no iteration limit** uses the same
 stability checks with an open-ended joint optimizer loop. The setup must
@@ -122,13 +126,24 @@ In both morphospace stopping modes, the live display and saved result show
 the stability comparisons. At termination, both report their available spans. A partial
 comparison cannot satisfy a required full window. A successor with retained
 measurements keeps their original cadence, including when the previous stage
-stopped between scheduled measurements.
+stopped between scheduled measurements. A final snapshot between checks
+records the accepted state for inspection. It cannot trigger a quality stop.
+
+The `morphospace-stability.json` report records the decision rule. Version 2
+applies to newly prepared stages, including compatible continuations.
+An observation's `stable` flag refers to the short window and
+`long_window.stable` to the long window. The terminal reason records the
+actual stop. Version 1 reports keep their historical decisions. Some used
+only the short window and others required the longer one only after 400
+iterations. Reopening them does not revise the decision. When a compatible
+successor needs the missing comparisons, it derives them in the successor
+from verified fields using the original numerical profile.
 
 ## The +300 shortcut
 
 When the joint atlas reaches its iteration cap,
 **Continue +300 iterations** restores the accepted parameters and iteration.
-The relative tolerance test uses the exact objective at the start of the
+The optimizer tolerance test uses the exact objective at the start of the
 original joint optimization, normally iteration 0. The source report, origin
 field checkpoint and final native checkpoint are verified before preparation.
 Subsequent capped extensions and interrupted successors carry the same
@@ -162,7 +177,7 @@ measurements. The thresholds describe change over a finite observed window.
 Visual QC still assesses reconstruction anatomy, and paired saved atlases
 support biological sensitivity analysis across initializations.
 
-This workflow uses the pinned Deformetrica 4.3 GradientAscent optimizer for
+This workflow uses the pinned Deformetrica 4.3 GradientAscent interface for
 full-cohort atlases with compact checkpoints and final export. The adapter
-checks the native optimizer source identity before binding the accepted-step
-and final-export hooks.
+checks the native optimizer source identity before binding the profile's
+search procedure, accepted-step observer and final-export hooks.

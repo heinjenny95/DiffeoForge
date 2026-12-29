@@ -21,6 +21,7 @@ from diffeoforge.desktop.atlas_qc import (
     metric_definition,
     uses_surface_qc,
 )
+from diffeoforge.desktop.atlas_stop_text import TERMINAL_REASONS, change_percent, stability_note
 from diffeoforge.desktop.result_review import (
     ModernResultArtifact,
     ModernResultReview,
@@ -61,6 +62,7 @@ from diffeoforge.reference_pca_deformations import (
     ReferencePCADeformationError,
     verify_reference_pca_deformation_result,
 )
+from diffeoforge.reference_production import active
 from diffeoforge.result_report import RunReport
 
 _PCA_DISPLAY_LIMIT = 10
@@ -69,17 +71,6 @@ _RECONSTRUCTION_MARKER = "__Reconstruction__"
 _REGISTRATION_QC_DRAFT = "registration-qc-draft.json"
 _REGISTRATION_QC_FINALIZED = "registration-qc-finalized.json"
 _QC_PCA_WORKFLOW = WORKFLOW
-
-_ATLAS_STOP_LABELS = {
-    "morphospace_stable": "Morphospace stability criterion met",
-    "native_tolerance": "Native objective-change tolerance reached",
-    "iteration_limit": "Iteration limit reached",
-    "line_search_exhausted": "Line search exhausted",
-    "optimizer_callback": "Optimizer stopped by its callback",
-    "numerical_failure": "Numerical failure",
-    "backend_failure": "Backend failure",
-    "cancelled": "Cancelled",
-}
 
 
 @dataclass(frozen=True)
@@ -131,25 +122,31 @@ def _atlas_stop_review(run: Path, report: RunReport) -> AtlasStopReview | None:
 
     reason = terminal["reason"]
     iteration = terminal["iteration"]
-    label = _ATLAS_STOP_LABELS[reason]
+    label = TERMINAL_REASONS[reason]
     interpretation = f"{label} at accepted joint-atlas iteration {iteration}."
     if policy["mode"] == ITERATION_TARGET:
         target = config["optimization"]["max_iterations"]
         interpretation += f" The requested iteration target was {target}."
     if policy.get("unlimited_iterations"):
         interpretation += " The joint atlas had no iteration limit."
+    row = evidence["observations"][-1] if evidence["observations"] else None
+    note = ""
+    if row is not None and policy["mode"] == MORPHOSPACE_STABILITY:
+        note = stability_note(row, historical=evidence["version"] == 1)
+        if note:
+            interpretation += " " + note
     items = [ResultReviewItem(
         "Verified atlas stop", f"{label} · accepted iteration {iteration}",
         "The retained native record identifies the final accepted atlas checkpoint. "
-        "Assess the saved surface fits in Visual QC.",
+        + (note + " " if note else "") + "Assess the saved surface fits in Visual QC.",
     )]
     if policy["mode"] == OPTIMIZER_CONVERGENCE:
         items.append(ResultReviewItem(
             "Optimizer convergence tolerance",
             f"{config['optimization']['convergence_tolerance']:g}",
-            "Relative objective-change tolerance used by the joint atlas optimizer.",
+            ("Scaled gradient tolerance used by the joint atlas optimizer." if active(config)
+             else "Relative objective-change tolerance used by the joint atlas optimizer."),
         ))
-    row = evidence["observations"][-1] if evidence["observations"] else None
     if row is not None and policy["mode"] == MORPHOSPACE_STABILITY:
         windows = [(policy["window_iterations"], row)]
         if policy.get("long_window_iterations") is not None:
@@ -165,7 +162,8 @@ def _atlas_stop_review(run: Path, report: RunReport) -> AtlasStopReview | None:
                 cohort = window["cohort_percent"]
                 specimen = window["max_subject_percent"]
                 highest = ", ".join(window["worst_subjects"])
-                value = f"Cohort {cohort:.4g}% · highest specimen {specimen:.4g}%"
+                value = (f"Cohort {change_percent(cohort, 1)} · "
+                         f"highest specimen {change_percent(specimen, 2)}")
                 detail = f"{comparison} Highest change in {highest}."
             else:
                 value = "Change unavailable"

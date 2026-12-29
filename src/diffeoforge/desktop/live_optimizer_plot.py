@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from diffeoforge.desktop.appearance import canvas_palette
+from diffeoforge.desktop.atlas_stop_text import change_percent, provisional
 
 MAX_LIVE_SAMPLES = 5000
 _OBJECTIVE_COLOR = "#147d70"
@@ -33,9 +34,9 @@ class MorphospaceWindows(QWidget):
         super().__init__()
         layout = QGridLayout(self)
         layout.setContentsMargins(0, 5, 0, 5)
-        title = QLabel("Morphospace stability")
-        title.setObjectName("sectionTitle")
-        layout.addWidget(title, 0, 0, 1, 4)
+        self.title = QLabel("Morphospace stability")
+        self.title.setObjectName("sectionTitle")
+        layout.addWidget(self.title, 0, 0, 1, 4)
         headings = ("Window", "Cohort < 1%", "Highest specimen < 2%", "Status")
         for column, heading in enumerate(headings):
             label = QLabel(heading)
@@ -54,6 +55,9 @@ class MorphospaceWindows(QWidget):
         self.hide()
 
     def show_measurement(self, checkpoint, detail: str) -> None:
+        self.title.setText("Morphospace stability" + (
+            " · provisional" if provisional(checkpoint) else ""
+        ))
         for required, row, cells in zip(
             (200, 400), (checkpoint, checkpoint["long_window"]), self.rows, strict=True,
         ):
@@ -61,9 +65,14 @@ class MorphospaceWindows(QWidget):
             values = [f"{span} / {required}", "—", "—", "Collecting"]
             if row["status"] == "measured":
                 cohort, highest = row["cohort_percent"], row["max_subject_percent"]
-                values[1:3] = [f"{cohort:.4g}%", f"{highest:.4g}%"]
+                values[1:3] = [change_percent(cohort, 1), change_percent(highest, 2)]
                 if span >= required:
-                    values[3] = "Within limits" if cohort < 1.0 and highest < 2.0 else "Above limit"
+                    if cohort > 1.0 or highest > 2.0:
+                        values[3] = "Above limit"
+                    elif cohort == 1.0 or highest == 2.0:
+                        values[3] = "At limit"
+                    else:
+                        values[3] = "Within limits"
             elif span >= required:
                 values[3] = "Unavailable"
             for cell, value in zip(cells, values, strict=True):

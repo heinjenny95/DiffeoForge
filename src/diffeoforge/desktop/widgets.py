@@ -8580,7 +8580,7 @@ class DiffeoForgeWindow(QMainWindow):
         self, request: DesktopReferenceLaunchRequest, result: ResumableReferenceRun,
         *, extension_maximum: int | None = None,
     ) -> None:
-        from diffeoforge.desktop.convergence_advice import TERMINAL_REASONS
+        from diffeoforge.desktop.atlas_stop_text import TERMINAL_REASONS
         from diffeoforge.reference_atlas_stop import ITERATION_TARGET
 
         self._refresh_convergence_advice(None)
@@ -8621,11 +8621,12 @@ class DiffeoForgeWindow(QMainWindow):
         if history is not None:
             resume_detail += (
                 f" Verified morphospace measurements from iteration {history.origin_iteration} "
-                f"carry forward. Next full comparison at iteration {history.next_full_check}."
+                f"carry forward. Next full comparison at iteration {history.next_full_check} "
+                "over both 200 and 400 joint iterations."
             )
         elif quality is not None:
-            first = quality.checkpoint_iteration + 200
-            resume_detail += f" First full comparison at iteration {first}."
+            first = quality.checkpoint_iteration + 400
+            resume_detail += f" First full comparison over both windows at iteration {first}."
         self._review = ProjectReviewResult(
             engine=DesktopEngine.DEFORMETRICA_REFERENCE,
             project_name=result.project_name,
@@ -8732,9 +8733,8 @@ class DiffeoForgeWindow(QMainWindow):
                 f"{budget}\nNew run: {self._wrappable_path(request.destination)}"
             )
             self.run_boundary_label.setText(
-                resume_detail + " Stop when the change in distances is below 1% for the cohort "
-                "and below 2% for every specimen. The 400-iteration window also applies once "
-                "available."
+                resume_detail + " Both the 200- and 400-iteration windows must show less than "
+                "1% change for the cohort and less than 2% for every specimen."
             )
             self.run_progress_bar.setFormat("Continuation not started")
         if request.final_export_only:
@@ -10661,18 +10661,18 @@ class DiffeoForgeWindow(QMainWindow):
             )
         elif stop_choice in (*NATIVE_PRESETS, OPTIMIZER_CONVERGENCE):
             stop_detail = (
-                "Deformetrica compares the latest objective change with the total change since "
-                "joint optimization began. DiffeoForge uses 1e-6 to require a 100× smaller "
-                "relative step than 1e-4 before stopping. This can take longer. "
+                "New production runs test the scaled gradient. Historical runs compare the "
+                "latest objective change with total progress. The 1e-6 threshold is 100 times "
+                "stricter than 1e-4 and can take longer. "
                 "For morphospace studies we recommend Morphospace stability, which checks "
                 "the cohort (<1% change) and every specimen (<2%)."
             )
         else:
             stop_detail = (
                 "Recommended for morphospace studies. Check the distances between specimens "
-                "every 25 accepted joint iterations. Stop when cohort change is below "
-                "1% and every specimen is below 2% over 200 iterations and also over 400 "
-                "once that full window is available. Individual fits are excluded. "
+                "every 25 accepted joint iterations. Both the 200- and 400-iteration windows "
+                "must show less than 1% change for the cohort and less than 2% for every "
+                "specimen. Earlier assessments are provisional. Individual fits are excluded. "
             )
             stop_detail += (
                 "Joint fitting has no iteration limit. Cancel or a technical stop can end "
@@ -12181,9 +12181,10 @@ class DiffeoForgeWindow(QMainWindow):
             state = f"accepted iteration {review.optimizer_cycles_completed}"
             stop = {
                 "morphospace_stable": "Morphospace thresholds met",
-                "native_tolerance": "Native tolerance met",
+                "native_tolerance": "Optimizer tolerance reached",
                 "iteration_limit": "Iteration limit reached",
                 "line_search_exhausted": "Line search exhausted",
+                "numerical_stagnation": "Numerical stagnation (changes below resolution)",
             }.get(review.optimizer_termination_reason, stop.capitalize())
             self.result_completion_label.setObjectName(
                 "statusSuccess" if review.optimizer_termination_reason in {

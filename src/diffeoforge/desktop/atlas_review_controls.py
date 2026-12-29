@@ -71,15 +71,15 @@ class AtlasStopFields(QWidget):
         self.kind.addItem("Iteration limit", ITERATION_TARGET)
         self.form.addRow("Rule", self.kind)
         self.tolerance = QComboBox()
-        self.tolerance.setAccessibleName("Objective-change tolerance")
-        self.form.addRow("Objective-change tolerance", self.tolerance)
+        self.tolerance.setAccessibleName("Optimizer tolerance")
+        self.form.addRow("Optimizer tolerance", self.tolerance)
         quality = stop_policy(MORPHOSPACE_STABILITY)
         self.quality_values = []
         for caption, value in (
             ("Cohort change", f"< {quality['cohort_threshold_percent']:g}%"),
             ("Change in every specimen", f"< {quality['specimen_threshold_percent']:g}%"),
             (
-                "Comparison windows",
+                "Required windows",
                 f"{quality['window_iterations']} and {quality['long_window_iterations']}"
                 " iterations",
             ),
