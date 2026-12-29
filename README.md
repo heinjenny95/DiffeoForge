@@ -102,7 +102,9 @@ checkout can differ from an installed test build.
 - **R handoffs** — Saved atlas scores retain their recorded metric and signs.
   geomorph receives supplied landmark coordinates for a separate analysis.
 
-Read [reference PCA methods](docs/REFERENCE_PCA.md),
+Read [production numerics](docs/PRODUCTION_NUMERICS.md),
+[surface atlas methods](docs/PRODUCTION_METHODS.md),
+[reference PCA methods](docs/REFERENCE_PCA.md),
 [alignment policies](docs/PROCRUSTES_ALIGNMENT.md),
 [scientific reporting](docs/SCIENTIFIC_ATLAS_REPORT.md) and the
 [bibliography](docs/MANUSCRIPT_REFERENCES.md) before interpreting results.

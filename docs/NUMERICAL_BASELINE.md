@@ -1,5 +1,10 @@
 # CPU Current reference experiments
 
+These are historical controls. Newly initialized reference projects use
+[production numerics](PRODUCTION_NUMERICS.md). Prepare a separate historical
+experiment configuration to replay these controls. Combining the experiment
+and production markers in the same configuration is invalid.
+
 Use `current-cpu-baseline-v1` to replay a known synthetic joint atlas
 from its original inputs. The profile keeps Deformetrica 4.3.0's Float32
 arithmetic and historical Euler or RK2 behavior. Passing these checks
