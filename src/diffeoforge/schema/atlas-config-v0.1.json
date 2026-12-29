@@ -34,6 +34,15 @@
       "output": {"properties": {"checkpoint_mode": {"const": "compact_final_export"}}}
     }}
   }, {
+    "if": {"properties": {"runtime": {
+      "required": ["numerical_profile"], "properties": {"numerical_profile": {
+        "properties": {"version": {"enum": ["current-cpu-rk2-v1", "current-cpu-f64-rk2-v1"]}}
+      }}
+    }}},
+    "then": {"properties": {"model": {"properties": {"deformation": {
+      "properties": {"use_rk2": {"const": true}}
+    }}}}}
+  }, {
     "if": {"anyOf": [{"properties": {"project": {
       "required": ["parameter_provenance"], "properties": {"parameter_provenance": {
         "required": ["recommendation"], "properties": {"recommendation": {
@@ -85,7 +94,9 @@
     }},
     "else": {"properties": {"runtime": {
       "if": {"required": ["numerical_profile"], "properties": {
-        "numerical_profile": {"properties": {"version": {"const": "current-cpu-f64-v1"}}}
+        "numerical_profile": {"properties": {
+          "version": {"enum": ["current-cpu-f64-v1", "current-cpu-f64-rk2-v1"]}
+        }}
       }},
       "then": {"properties": {"precision": {"const": "float64"}}},
       "else": {"properties": {"precision": {"const": "float32"}}}
@@ -1499,7 +1510,10 @@
           "additionalProperties": false,
           "required": ["version", "initial_log_likelihood"],
           "properties": {
-            "version": {"enum": ["current-cpu-baseline-v1", "current-cpu-f64-v1"]},
+            "version": {"enum": [
+              "current-cpu-baseline-v1", "current-cpu-f64-v1",
+              "current-cpu-rk2-v1", "current-cpu-f64-rk2-v1"
+            ]},
             "initial_log_likelihood": {"type": "number", "maximum": 0}
           }
         },

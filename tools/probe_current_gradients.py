@@ -96,4 +96,7 @@ if __name__ == "__main__":
     results = {"deformetrica": version("deformetrica")}
     for solver in ("euler", "rk2"):
         results[solver] = evaluate(data, solver == "rk2")
+    # Install the flow correction only after recording both historical controls.
+    runpy.run_path(sys.argv[2])["install"]()
+    results["corrected_rk2"] = evaluate(data, rk2=True)
     json.dump(results, sys.stdout, allow_nan=False)

@@ -1,4 +1,4 @@
-"""Opt-in, fresh CPU experiments with separate historical and Float64 contracts."""
+"""Opt-in, fresh CPU experiments with separate precision and transport contracts."""
 
 from __future__ import annotations
 
@@ -11,9 +11,14 @@ from textwrap import indent
 from diffeoforge.config import ConfigurationError, load_config
 from diffeoforge.mesh import sha256_file, vtk_point_type
 from diffeoforge.reference_current_precision import SOURCE
+from diffeoforge.reference_rk2 import SOURCE as RK2_SOURCE
 
 VERSION = "current-cpu-baseline-v1"
 FLOAT64_VERSION = "current-cpu-f64-v1"
+RK2_VERSION = "current-cpu-rk2-v1"
+FLOAT64_RK2_VERSION = "current-cpu-f64-rk2-v1"
+_DOUBLE = (FLOAT64_VERSION, FLOAT64_RK2_VERSION)
+_CORRECTED_RK2 = (RK2_VERSION, FLOAT64_RK2_VERSION)
 CONTRACT = "engine/numerical-profile.json"
 START = "output/numerical-start.json"
 # SHA-256 of sorted JSON mapping relative *.py names to their file SHA-256.
@@ -39,14 +44,19 @@ def validate(config):
     if (
         not isinstance(profile, dict)
         or set(profile) != {"version", "initial_log_likelihood"}
-        or profile["version"] not in (VERSION, FLOAT64_VERSION)
+        or profile["version"] not in (VERSION, FLOAT64_VERSION, *_CORRECTED_RK2)
     ):
         raise ConfigurationError("Invalid numerical experiment profile")
     initial = profile["initial_log_likelihood"]
-    double = profile["version"] == FLOAT64_VERSION
+    double = profile["version"] in _DOUBLE
     limit = sys.float_info.max if double else 3.4028234663852886e38
     if type(initial) not in (int, float) or not -limit <= initial <= 0:
         raise ConfigurationError("Invalid numerical experiment starting objective")
+    if profile["version"] in _CORRECTED_RK2:
+        deformation = config["model"]["deformation"]
+        grid = deformation.get("timepoints")
+        if deformation.get("use_rk2") is not True or type(grid) is not int or grid < 2:
+            raise ConfigurationError("Corrected RK2 requires RK2 and at least two timepoints")
     optim = config["optimization"]
     provenance = config["project"].get("parameter_provenance", {})
     if (
@@ -79,9 +89,17 @@ def validate(config):
         raise ConfigurationError("Numerical experiment requires the matching joint CPU settings")
 
 
+def reject_experimental_shooting(config, source_run: Path):
+    """A replay may supply its own config independently of the source field."""
+    if "numerical_profile" in config.get("runtime", {}) or any(
+        (source_run / name).exists() for name in (CONTRACT, START)
+    ):
+        raise ConfigurationError("Numerical experiments are limited to fresh estimation")
+
+
 def validate_surfaces(config, paths):
     """VTK rounds ASCII coordinates to the declared type before the backend sees them."""
-    if config["runtime"]["numerical_profile"]["version"] == FLOAT64_VERSION:
+    if config["runtime"]["numerical_profile"]["version"] in _DOUBLE:
         for path in paths:
             if vtk_point_type(path) != "double":
                 raise ConfigurationError(f"Float64 experiments require VTK POINTS double: {path}")
@@ -109,9 +127,13 @@ def contract(config, artifacts):
             if row["path"] != CONTRACT
         ],
     }
-    if runtime["numerical_profile"]["version"] == FLOAT64_VERSION:
+    version = runtime["numerical_profile"]["version"]
+    if version in _DOUBLE:
         record["current_adapter_sha256"] = hashlib.sha256(SOURCE.encode()).hexdigest()
         record["target_cache"] = "recompute_from_coordinates"
+    if version in _CORRECTED_RK2:
+        record["rk2_adapter_sha256"] = hashlib.sha256(RK2_SOURCE.encode()).hexdigest()
+        record["transport"] = "heun_stored_endpoints"
     return (json.dumps(record, sort_keys=True, indent=2, allow_nan=False) + "\n").encode()
 
 
@@ -270,11 +292,17 @@ def observer(config):
     profile = config["runtime"]["numerical_profile"]
     expected = float(profile["initial_log_likelihood"])
     extension = ""
-    if profile["version"] == FLOAT64_VERSION:
+    if profile["version"] in _DOUBLE:
         extension = (
             "_df_current = {}\n"
             f"exec(compile({SOURCE!r}, '<{FLOAT64_VERSION}>', 'exec'), _df_current)\n"
             "_df_current['install']()\n"
+        )
+    if profile["version"] in _CORRECTED_RK2:
+        extension += (
+            "_df_rk2 = {}\n"
+            f"exec(compile({RK2_SOURCE!r}, '<{RK2_VERSION}>', 'exec'), _df_rk2)\n"
+            "_df_rk2['install'](require_rk2=True)\n"
         )
     body = (
         _PROBE
