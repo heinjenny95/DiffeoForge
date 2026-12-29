@@ -86,3 +86,28 @@ Require preservation of the comoving solution to 10⁻¹² and zero field
 exactly. Compare the stored-trajectory transport in isolation and the native
 integrators separately. Never infer the integration accuracy of arbitrary
 fitted fields from a fixed number of timepoints.
+
+### Native multi-surface objectives and gradients
+
+On the frozen CPU backend, evaluate two subjects with shared controls and two
+surface objects per subject. Use different attachment widths and noise scales
+for the two objects. Combine a non-binary asymmetric octahedron and a triangle.
+Include targets with rigid shifts and rotations, a scaled surface, a local
+displacement and a different triangulation. Evaluate both Current and Varifold
+with Euler and corrected RK2 at fixed parameters. Use no Sobolev smoothing.
+
+For each attachment form a single signed measure of the transported template
+and the target. Weight the spatial Gaussian by the scalar product of area
+normals for Current or the squared scalar product divided by both area norms
+for Varifold. Compute the double sum, each negative attachment divided by the
+respective variance, and the negative initial kernel energy once per subject.
+Extend the discrete equations analytically to complex arguments without
+conjugation. Perturb each template, control and momentum coordinate by
+10⁻²⁰ i to obtain independent gradients. Check directional derivatives with
+a centered real difference at steps 2⁻¹⁵ and 2⁻¹⁶ to within 10⁻⁷. Require
+absolute errors ≤ 10⁻¹⁰ in each objective term and ≤ 10⁻⁹ per gradient
+component. Repeating an unchanged CPU evaluation must agree to those same
+bounds. The tolerances allow accumulation over thousands of Float64 face
+products and the extra cancellation in finite differences while keeping
+non-binary inputs sensitive to erroneous single precision. This is a fixed
+state check and cannot establish stationarity of an optimizer.
