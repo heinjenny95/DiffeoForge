@@ -18,9 +18,16 @@ from diffeoforge.config import load_config, validate_schema
 from diffeoforge.mesh import read_vtk_points, sha256_file
 from diffeoforge.reference_adaptive_calibration import apply_seed, bind_learned_seed
 from diffeoforge.reference_calibration import CalibrationCandidate, CalibrationCandidateAssessment
+from diffeoforge.reference_calibration_metrics import CONVERGENCE_SIGNALS
 from diffeoforge.reference_fixed_shooting import movement, shoot
 
 VERSION = "independent-pilot-qualification-v1"
+RECEIPT_VERSION = "independent-pilot-qualification-v2"
+# This exact text is part of the v1 receipt digest, even for an exhausted search.
+_LEGACY_STOP = (
+    "Optimizer check reached its cap: continue the saved checkpoint. "
+    "Its anatomy remains available for review"
+)
 CRITERIA = dict(
     optimizer_geometry_rms=0.005,
     optimizer_objective_relative=0.01,
@@ -300,8 +307,30 @@ def optimizer_check(source_run, checkpoint_run, scales, template_scale):
     )
 
 
+def optimizer_stop_reason(signal):
+    """Describe an unconfirmed fit without inferring the stop from its iteration count."""
+    if signal == "maximum_iterations":
+        return "Iteration limit reached. Review the saved checkpoint before continuing."
+    if signal == "line_search_exhausted":
+        return "Line search exhausted. Inspect the optimization history before retrying."
+    if signal == "pilot_review_request":
+        return "The fit stopped for pilot review."
+    return "Optimizer stop reason unknown. Inspect the native log to verify convergence."
+
+
+def _checkpoint_stop(metrics):
+    signal = metrics.get("optimizer_stop_signal")
+    if signal is None:
+        signal = "unknown"
+    confirmed = signal in CONVERGENCE_SIGNALS
+    if not isinstance(signal, str) or metrics.get("converged") is not confirmed:
+        raise ValueError("Optimizer stop evidence disagrees with checkpoint convergence")
+    return signal
+
+
 def failed_gates(
-    optimizer, integration, roundtrip, *, converged, objective_relative, valid_geometry=True
+    optimizer, integration, roundtrip, *, converged, objective_relative, valid_geometry=True,
+    optimizer_stop_signal=None, legacy=False,
 ):
     failures = []
     values = [
@@ -318,10 +347,7 @@ def failed_gates(
             "Checkpoint geometry or cohort is invalid: inspect the saved result; it cannot qualify"
         )
     if not converged:
-        failures.append(
-            "Optimizer check reached its cap: continue the saved checkpoint. "
-            "Its anatomy remains available for review"
-        )
+        failures.append(_LEGACY_STOP if legacy else optimizer_stop_reason(optimizer_stop_signal))
     if objective_relative > CRITERIA["optimizer_objective_relative"]:
         failures.append(
             "Objective still changes: continue the saved checkpoint before qualifying it"
@@ -360,6 +386,8 @@ def run(runner, *, candidate_id=None, event_callback=None, iterations=100, finer
 
     root = runner.study_directory
     snapshot = study.load_reference_calibration_study(root)
+    if runner._cancel_requested:
+        return snapshot
     existing = declarations(study._load_events(root))
     from diffeoforge.reference_resolution_adoption import superseded_checks
 
@@ -418,6 +446,7 @@ def run(runner, *, candidate_id=None, event_callback=None, iterations=100, finer
             dict(stage_id=snapshot.current_stage.stage_id, refinement_candidate_id=identifier),
         )
         return study.load_reference_calibration_study(root)
+    signal = _checkpoint_stop(checkpoint.metrics)
     folder = checkpoint.config_path.parent
     source_run = study.calibration_candidate_run_directory(source)
     checkpoint_run = study.calibration_candidate_run_directory(checkpoint)
@@ -458,6 +487,8 @@ def run(runner, *, candidate_id=None, event_callback=None, iterations=100, finer
     preview = (preview_callback, root, identifier, design["counts"], seed["subject_labels"])
     publish(*preview, grids)
     for count in design["counts"]:
+        if runner._cancel_requested:
+            return snapshot
         grids[count], _ = shoot(
             config,
             diagnostic,
@@ -467,8 +498,16 @@ def run(runner, *, candidate_id=None, event_callback=None, iterations=100, finer
             cancelled=lambda: runner._cancel_requested,
             event_callback=event_callback,
         )
+        if runner._cancel_requested:
+            return snapshot
+        if grids[count].keys() != scales.keys():
+            raise ValueError("Fixed-model endpoints must cover the complete cohort")
         publish(*preview, grids)
+    if runner._cancel_requested:
+        return snapshot
     _, recons = _reconstructions(checkpoint_run)
+    if recons.keys() != scales.keys():
+        raise ValueError("Checkpoint reconstructions must cover the complete cohort")
     roundtrip = {name: movement(recons[name], grids[n][name], scales[name]) for name in recons}
     integration = {
         f"{a}->{b}": {
@@ -481,13 +520,15 @@ def run(runner, *, candidate_id=None, event_callback=None, iterations=100, finer
         integration,
         roundtrip,
         converged=checkpoint.metrics["converged"],
+        optimizer_stop_signal=signal,
         objective_relative=objective_relative,
         valid_geometry=checkpoint.metrics.get("invalid_face_count") == 0
         and checkpoint.metrics.get("subject_reconstruction_count")
         == snapshot.plan.pilot_subject_count,
     )
     receipt = dict(
-        version=VERSION,
+        version=RECEIPT_VERSION,
+        optimizer_stop_signal=signal,
         candidate_id=identifier,
         declaration_event_hash=pending["event_hash"],
         checkpoint_binding=study._candidate_review_binding(checkpoint),
@@ -516,6 +557,8 @@ def run(runner, *, candidate_id=None, event_callback=None, iterations=100, finer
         ],
     )
     path = folder / ("receipt-" + uuid4().hex + ".json")
+    if runner._cancel_requested:
+        return snapshot
     study._write_json(path, receipt, overwrite=False)
     study._append_event(
         root,
@@ -551,11 +594,17 @@ def verified_receipts(snapshot):
         )
         verify_declaration(root, declaration, events)
         candidate = next(c for c in snapshot.candidates if c.candidate_id == event["candidate_id"])
+        legacy = receipt["version"] == VERSION
         if (
-            receipt["version"] != VERSION
+            receipt["version"] not in (VERSION, RECEIPT_VERSION)
             or receipt["criteria"] != CRITERIA
             or receipt["candidate_id"] != candidate.candidate_id
             or receipt["checkpoint_binding"] != study._candidate_review_binding(candidate)
+            or receipt.get("converged") is not candidate.metrics.get("converged")
+            or (legacy and "optimizer_stop_signal" in receipt)
+            or (not legacy and receipt.get("optimizer_stop_signal") != _checkpoint_stop(
+                candidate.metrics
+            ))
         ):
             raise ValueError("Qualification receipt does not match its checkpoint")
         for relative, digest in receipt["artifacts"].items():
@@ -566,6 +615,8 @@ def verified_receipts(snapshot):
             receipt["integration"],
             receipt["roundtrip"],
             converged=receipt["converged"],
+            optimizer_stop_signal=receipt.get("optimizer_stop_signal"),
+            legacy=legacy,
             objective_relative=receipt["objective_relative"],
             valid_geometry=receipt["valid_geometry"],
         )
@@ -573,7 +624,7 @@ def verified_receipts(snapshot):
         n = int(load_config(candidate.config_path)["model"]["deformation"]["timepoints"])
         if (
             receipt["failed_gates"] != failures
-            or receipt["numerical_pass"] != (not failures)
+            or receipt["numerical_pass"] is not (not failures)
             or set(receipt["roundtrip"]) != expected_subjects
             or set(receipt["optimizer"]["subjects"]) != expected_subjects
             or set(receipt["optimizer"]["velocity_relative"]) != expected_subjects
@@ -618,7 +669,11 @@ def assess(snapshot, base):
     for c in snapshot.candidates:
         receipt = receipts.get(c.candidate_id)
         reasons = (
-            list(receipt["failed_gates"])
+            [
+                optimizer_stop_reason(c.metrics.get("optimizer_stop_signal"))
+                if reason == _LEGACY_STOP else reason
+                for reason in receipt["failed_gates"]
+            ]
             if receipt
             else ["Run the independent saved-model qualification"]
         )

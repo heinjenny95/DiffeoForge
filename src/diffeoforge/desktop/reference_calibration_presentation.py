@@ -277,6 +277,12 @@ def final_stage_check_summary(
         count = metrics.get("maximum_iterations")
         budget = f" ({count} iterations)" if type(count) is int and count > 0 else ""
         optimization = f"limit reached{budget}; convergence unconfirmed"
+    elif metrics.get("optimizer_stop_signal") == "line_search_exhausted":
+        optimization = "line search exhausted, convergence unconfirmed"
+    elif metrics.get("optimizer_stop_signal") == "pilot_review_request":
+        optimization = "stopped for review, convergence unconfirmed"
+    elif metrics.get("optimizer_stop_signal"):
+        optimization = "unknown stop reason, convergence unconfirmed"
     else:
         optimization = "convergence unconfirmed"
     return f"Shape review: {anatomy}\nTime resolution: {resolution}\nOptimization: {optimization}"
@@ -650,7 +656,11 @@ def automatic_check_summary(metrics: Mapping[str, object]) -> tuple[bool, str]:
         )
     problems: list[str] = []
     if not converged:
-        problems.append("the optimizer did not report its normal tolerance stop")
+        problems.append({
+            "line_search_exhausted": "the optimizer exhausted its line search",
+            "pilot_review_request": "the fit stopped for pilot review",
+            "maximum_iterations": "the optimizer reached its iteration limit",
+        }.get(metrics.get("optimizer_stop_signal"), "the optimizer stop reason is unknown"))
     if invalid_faces:
         problems.append(f"{invalid_faces} invalid faces were detected")
     return False, "Automatic warning: " + "; ".join(problems) + "."

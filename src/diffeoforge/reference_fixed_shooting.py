@@ -354,7 +354,18 @@ def _endpoints(destination, seed, count, ordered, point_cloud, transport, cancel
     for index, label in enumerate(labels):
         prefix = "Shooting" if len(labels) == 1 else f"Shooting_{index}"
         grid_file = destination / "output" / (prefix + "__grid.json")
-        grid = json.loads(grid_file.read_text())
+        try:
+            grid = json.loads(grid_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise ValueError(f"Cannot read runtime grid receipt for {prefix}") from error
+        # JSON true/false compare equal to 1/0 in Python. Require the native
+        # integer count and numeric interval before comparing the actual grid.
+        if (
+            not isinstance(grid, dict)
+            or type(grid.get("timepoints")) is not int
+            or any(type(grid.get(key)) not in (int, float) for key in ("tmin", "tmax"))
+        ):
+            raise ValueError("Runtime grid receipt differs from declaration")
         proof = (grid.pop("initial_xyz", None), grid.pop("final_xyz", None)) if ordered else None
         if grid != dict(root=prefix, timepoints=count, tmin=0, tmax=1):
             raise ValueError("Runtime grid receipt differs from declaration")

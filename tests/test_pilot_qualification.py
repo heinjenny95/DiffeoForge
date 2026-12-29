@@ -1,3 +1,5 @@
+import math
+
 import pytest
 from pilot_view_helpers import wait_pilot_view
 from test_reference_integration_check import _fourth
@@ -48,6 +50,34 @@ def test_converged_geometry_does_not_hide_objective_drift():
     a, b, c = _evidence()
     assert qualification.failed_gates(a, b, c, converged=True, objective_relative=0.011)
     assert not qualification.failed_gates(a, b, c, converged=True, objective_relative=0.001)
+
+
+@pytest.mark.parametrize("signal", ["tolerance_threshold", "lbfgs_tolerance"])
+def test_only_explicit_tolerance_can_confirm_new_checkpoint(signal):
+    metrics = dict(converged=True, optimizer_stop_signal=signal)
+    assert qualification._checkpoint_stop(metrics) == signal
+    with pytest.raises(ValueError, match="convergence"):
+        qualification._checkpoint_stop(dict(converged=False, optimizer_stop_signal=signal))
+    with pytest.raises(ValueError, match="convergence"):
+        qualification._checkpoint_stop(dict(converged=True))
+    assert qualification._checkpoint_stop(dict(converged=False)) == "unknown"
+
+
+@pytest.mark.parametrize("term", ["objective", "geometry", "velocity"])
+@pytest.mark.parametrize("direction", [-1, 0, 1])
+def test_optimizer_bounds_are_inclusive_without_rounding(term, direction):
+    optimizer, integration, roundtrip = _evidence()
+    limit = {"objective": 0.01, "geometry": 0.005, "velocity": 0.01}[term]
+    value = math.nextafter(limit, direction) if direction else limit
+    if term == "geometry":
+        optimizer["subjects"]["b"] = dict(rms=value)
+    if term == "velocity":
+        optimizer["velocity_relative"]["b"] = value
+    failures = qualification.failed_gates(
+        optimizer, integration, roundtrip, converged=True,
+        objective_relative=value if term == "objective" else 0.0,
+    )
+    assert len(failures) == int(direction > 0)
 
 
 def _stub(monkeypatch):
@@ -171,8 +201,9 @@ def test_one_checkpoint_needs_human_review_and_cannot_select_legacy_refits(tmp_p
     )
 
 
-def _complete_check(tmp_path, monkeypatch, *, legacy=False):
+def _complete_check(tmp_path, monkeypatch, *, legacy=False, stop=None, cancel_at=None):
     import shutil
+    from dataclasses import replace
 
     from test_reference_calibration_study import _approve_for_test
 
@@ -203,16 +234,106 @@ def _complete_check(tmp_path, monkeypatch, *, legacy=False):
         return paths, {}
 
     monkeypatch.setattr(qualification, "shoot", shoot)
+    if stop is not None:
+        collect = study.collect_reference_calibration_run_metrics
+
+        def stopped(run):
+            metrics = collect(run)
+            return replace(
+                metrics, converged=False, optimizer_stop_signal=stop,
+                final_iteration=metrics.maximum_iterations if stop == "maximum_iterations" else 8,
+            )
+
+        monkeypatch.setattr(study, "collect_reference_calibration_run_metrics", stopped)
     if legacy:
         # Resume the declaration left behind by the old loader failure.
         pending, _ = qualification.prepare(fourth)
         declaration = qualification.declarations(study._load_events(pending.study_directory))[-1]
-    done = qualification.run(runner)
+    def preview(*args):
+        if cancel_at is not None and len(counts) == cancel_at:
+            runner.request_cancel()
+
+    done = qualification.run(runner, preview_callback=preview if cancel_at else None)
     if legacy:
         records = qualification.declarations(study._load_events(done.study_directory))
         assert records == (declaration,)
         assert done.candidates[:-1] == fourth.candidates
     return runner, done, counts, _approve_for_test
+
+
+@pytest.mark.parametrize("stop,phrase", [
+    ("maximum_iterations", "Iteration limit reached"),
+    ("line_search_exhausted", "Line search exhausted"),
+    ("unknown", "stop reason unknown"),
+    ("pilot_review_request", "stopped for pilot review"),
+])
+def test_unconfirmed_checkpoint_binds_its_actual_stop(tmp_path, monkeypatch, stop, phrase):
+    _, done, _, _ = _complete_check(tmp_path, monkeypatch, stop=stop)
+    candidate = done.candidates[-1]
+    receipt = qualification.verified_receipts(done)[candidate.candidate_id]
+    assert receipt["version"] == qualification.RECEIPT_VERSION
+    assert receipt["optimizer_stop_signal"] == stop
+    assert not receipt["numerical_pass"]
+    assert phrase in receipt["failed_gates"][0]
+    assessed = study.assess_reference_calibration_snapshot(done)
+    assert not assessed.candidates[-1].eligible
+    assert phrase in assessed.candidates[-1].rejection_reasons[0]
+    assert ("limit" in receipt["failed_gates"][0]) == (stop == "maximum_iterations")
+
+
+def test_legacy_failed_receipt_reopens_without_rewriting_the_cap_message(tmp_path, monkeypatch):
+    write = study._write_json
+    original = (
+        "Optimizer check reached its cap: continue the saved checkpoint. "
+        "Its anatomy remains available for review"
+    )
+
+    def historical(path, data, **kwargs):
+        if path.name.startswith("receipt-"):
+            data = dict(data, version="independent-pilot-qualification-v1", failed_gates=[original])
+            data.pop("optimizer_stop_signal")
+        return write(path, data, **kwargs)
+
+    monkeypatch.setattr(study, "_write_json", historical)
+    _, done, _, _ = _complete_check(tmp_path, monkeypatch, stop="line_search_exhausted")
+    candidate = done.candidates[-1]
+    receipt = qualification.verified_receipts(done)[candidate.candidate_id]
+    assert receipt["failed_gates"] == [original]
+    path = next(candidate.config_path.parent.glob("receipt-*.json"))
+    digest = sha256_file(path)
+    reopened = study.load_reference_calibration_study(done.study_directory)
+    check = study.assess_reference_calibration_snapshot(reopened).candidates[-1]
+    assert not check.eligible
+    assert "Line search exhausted" in check.rejection_reasons[0]
+    assert original not in check.rejection_reasons
+    assert sha256_file(path) == digest
+
+
+@pytest.mark.parametrize("field,value", [
+    ("optimizer_stop_signal", "maximum_iterations"), ("optimizer_stop_signal", None),
+    ("converged", True),
+])
+def test_receipt_must_agree_with_bound_optimizer_evidence(tmp_path, monkeypatch, field, value):
+    _, done, _, _ = _complete_check(tmp_path, monkeypatch, stop="line_search_exhausted")
+    read = study._read_json
+
+    def inconsistent(path, *args, **kwargs):
+        data = read(path, *args, **kwargs)
+        if path.name.startswith("receipt-"):
+            data[field] = value
+        return data
+
+    monkeypatch.setattr(study, "_read_json", inconsistent)
+    with pytest.raises(ValueError, match="checkpoint"):
+        qualification.verified_receipts(done)
+
+
+@pytest.mark.parametrize("when", [1, 3])
+def test_cancel_after_grid_leaves_check_unfinished(tmp_path, monkeypatch, when):
+    _, done, counts, _ = _complete_check(tmp_path, monkeypatch, cancel_at=when)
+    assert len(counts) == when
+    assert not qualification.verified_receipts(done)
+    assert not list(done.candidates[-1].config_path.parent.glob("receipt-*.json"))
 
 
 @pytest.mark.parametrize("legacy", [False, True])

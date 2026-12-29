@@ -29,16 +29,20 @@ def integration_failures(receipt):
     if receipt.get("valid_geometry") is not True:
         failures.append("Geometry or complete-cohort evidence is invalid")
     for group, rows in (
-        ("roundtrip", receipt["roundtrip"]),
-        ("integration", receipt["integration"]),
+        ("roundtrip", receipt.get("roundtrip")),
+        ("integration", receipt.get("integration")),
     ):
+        if not isinstance(rows, dict) or not rows or (group == "integration" and len(rows) != 2):
+            raise ValueError("Integration requires a roundtrip and both adjacent grids")
         groups = {"source": rows} if group == "roundtrip" else rows
         keys = ("rms", "maximum") if group == "roundtrip" else ("rms", "p95", "maximum")
         for pair, subjects in groups.items():
+            if not isinstance(subjects, dict) or subjects.keys() != receipt["roundtrip"].keys():
+                raise ValueError("Integration requires the complete cohort on every grid")
             for name, values in subjects.items():
                 for key in keys:
-                    value = values[key]
-                    if isinstance(value, bool) or not np.isfinite(value) or value < 0:
+                    value = values.get(key) if isinstance(values, dict) else None
+                    if type(value) not in (float, int) or not np.isfinite(value) or value < 0:
                         raise ValueError("Integration evidence must be finite and nonnegative")
                     if value > receipt["criteria"][group + "_" + key]:
                         failures.append(
@@ -170,7 +174,8 @@ def assess(snapshot, base):
                 if provisional and (c.metrics or {}).get("metric_version")
                 == "fixed-state-resolution-adoption-v1" else
                 "Iteration limit reached: explicit provisional finish is available after QC"
-                if provisional else "Optimizer convergence is not established"
+                if provisional else "Optimizer convergence is not established. "
+                + legacy.optimizer_stop_reason((c.metrics or {}).get("optimizer_stop_signal"))
             )
         if snapshot.visual_reviews.get(c.candidate_id) is not True:
             reasons.append(
@@ -248,6 +253,8 @@ def run(runner, *, candidate_id=None, event_callback=None, preview_callback=None
     snapshot = study.load_reference_calibration_study(runner.study_directory)
     if not snapshot.current_stage or snapshot.current_stage.order != 4:
         raise ValueError("Saved-model integration checks belong to Stage 4")
+    if runner._cancel_requested:
+        return snapshot
     events = study._load_events(snapshot.study_directory)
     from diffeoforge.reference_resolution_adoption import superseded_checks
 
@@ -322,6 +329,8 @@ def run(runner, *, candidate_id=None, event_callback=None, preview_callback=None
                seed["subject_labels"])
     publish(*preview, grids)
     for count in declaration["counts"]:
+        if runner._cancel_requested:
+            return snapshot
         grids[count], _ = shoot(
             config,
             folder,
@@ -331,8 +340,14 @@ def run(runner, *, candidate_id=None, event_callback=None, preview_callback=None
             cancelled=lambda: runner._cancel_requested,
             event_callback=event_callback,
         )
+        if grids[count].keys() != scales.keys():
+            raise ValueError("Fixed-model endpoints must cover the complete cohort")
         publish(*preview, grids)
+    if runner._cancel_requested:
+        return snapshot
     _, recons = legacy._reconstructions(study.calibration_candidate_run_directory(source))
+    if recons.keys() != scales.keys():
+        raise ValueError("Fixed-model reconstructions must cover the complete cohort")
     receipt = dict(
         version=VERSION,
         checkpoint_binding=declaration["binding"],
@@ -352,6 +367,8 @@ def run(runner, *, candidate_id=None, event_callback=None, preview_callback=None
     )
     receipt["integration_pass"] = not integration_failures(receipt)
     path = folder / "receipt.json"
+    if runner._cancel_requested:
+        return snapshot
     study._write_json(path, receipt, overwrite=False)
     study._append_event(
         root,

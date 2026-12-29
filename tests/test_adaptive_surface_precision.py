@@ -4,6 +4,8 @@ import ast
 import copy
 import hashlib
 import json
+import math
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -15,7 +17,7 @@ from test_regional_continuation import case, prepared  # noqa: F401
 from diffeoforge import pilot_adaptive_fit as policy
 from diffeoforge import reference_surface_gather as surface
 from diffeoforge.config import ConfigurationError, load_config, validate_schema
-from diffeoforge.mesh import sha256_file
+from diffeoforge.mesh import read_vtk_polydata, sha256_file, write_vtk_polydata
 from diffeoforge.reference_finite_accepted_guard import clear_runtime_markers
 
 
@@ -81,6 +83,94 @@ def test_guarded_double_precision_survives_real_preparation(tmp_path, monkeypatc
         shooting.shoot(config, tmp_path, seed, tmp_path / "fixed", 37, precision="float64",
                        surface_only=config["model"]["object_id"], material_grid=True)
     assert config == original
+
+
+def test_fixed_check_publishes_only_a_complete_uninterrupted_cohort(tmp_path, monkeypatch):
+    from test_reference_integration_check import _fourth
+
+    from diffeoforge import reference_calibration_study as study
+    from diffeoforge import reference_pilot_completion as completion
+
+    runner, _ = _fourth(tmp_path, monkeypatch)
+    done = runner.run_current_stage()
+    root = done.study_directory
+    candidate = done.candidates[0]
+    identifier = candidate.candidate_id
+    n = load_config(candidate.config_path)["model"]["deformation"]["timepoints"]
+    counts = [n, 2 * n - 1, 4 * n - 3]
+    labels = sorted(s.filename for s in done.plan.selected_pilot_subjects)
+    template = next((root / "inputs/template").glob("*.vtk"))
+    mesh = read_vtk_polydata(template)
+    recons = dict.fromkeys(labels, template)
+    calls = []
+
+    def translate(config, folder, seed, destination, count, **kwargs):
+        calls.append(count)
+        assert seed["subject_labels"] == labels
+        assert config["model"]["deformation"]["timepoints"] == n
+        for bound in seed["files"].values():
+            assert sha256_file(folder / bound["copy"]) == bound["sha256"]
+        # Distinct known displacements for reconstruction -> n, n -> 2n-1,
+        # and 2n-1 -> 4n-3 expose skipped or swapped comparisons.
+        delta = (1e-6, .003001, .004001)[counts.index(count)]
+        endpoints = {}
+        for factor, name in enumerate(labels, start=1):
+            xyz = [(x, y, z + factor * delta) for x, y, z in mesh.vertices]
+            endpoints[name] = write_vtk_polydata(destination / name, xyz, mesh.triangles)
+        return endpoints, {}
+
+    monkeypatch.setattr(completion, "shoot", translate)
+    monkeypatch.setattr(completion.legacy, "_reconstructions", lambda _: (None, recons))
+    for stop in (0, 1, 3):
+        runner = study.ReferenceCalibrationStudyRunner(root)
+
+        def cancel(sample, stop=stop, runner=runner):
+            if len(sample.endpoints) == stop:
+                runner.request_cancel()
+
+        calls.clear()
+        completion.run(runner, candidate_id=identifier, preview_callback=cancel)
+        assert calls == counts[:stop]
+        reopened = study.load_reference_calibration_study(root)
+        assert identifier not in completion.evidence(reopened)
+        with pytest.raises(ValueError, match="integration evidence"):
+            completion.decision(reopened, identifier)
+
+    runner = study.ReferenceCalibrationStudyRunner(root)
+    with monkeypatch.context() as patch:
+        def partial_grid(*args, **kwargs):
+            endpoints, artifacts = translate(*args, **kwargs)
+            endpoints.pop(labels[-1])
+            return endpoints, artifacts
+
+        patch.setattr(completion, "shoot", partial_grid)
+        with pytest.raises(ValueError, match="complete cohort"):
+            completion.run(runner, candidate_id=identifier)
+    missing = recons.pop(labels[-1])
+    with pytest.raises(ValueError, match="complete cohort"):
+        completion.run(runner, candidate_id=identifier)
+    assert not list((root / "integration-checks").glob("*/receipt.json"))
+    recons[labels[-1]] = missing
+    calls.clear()
+    checked = completion.run(runner, candidate_id=identifier)
+    assert calls == counts
+    receipt = completion.evidence(checked)[identifier]["receipt"]
+    assert receipt["integration_pass"] is True
+    comparisons = (
+        (receipt["roundtrip"], 1e-6),
+        (receipt["integration"][f"{counts[0]}->{counts[1]}"], .003),
+        (receipt["integration"][f"{counts[1]}->{counts[2]}"], .001),
+    )
+    for factor, name in enumerate(labels, start=1):
+        target = read_vtk_polydata(root / "inputs/subjects" / name)
+        scale = math.hypot(*(max(axis) - min(axis) for axis in zip(*target.vertices, strict=True)))
+        for rows, delta in comparisons:
+            expected = dict.fromkeys(("rms", "p95", "maximum"), factor * delta / scale)
+            assert rows[name] == pytest.approx(expected, abs=1e-15)
+    assert not checked.visual_reviews
+    for reviews in ({}, {identifier: False}):
+        with pytest.raises(ValueError, match="Review"):
+            completion.decision(replace(checked, visual_reviews=reviews), identifier)
 
 
 def test_old_profile_does_not_change_precision_or_render_new_adapter(tmp_path):
