@@ -81,6 +81,11 @@ _RECONSTRUCTION_MARKER = "__Reconstruction__"
 _REGISTRATION_QC_DRAFT = "registration-qc-draft.json"
 _REGISTRATION_QC_FINALIZED = "registration-qc-finalized.json"
 _QC_PCA_WORKFLOW = WORKFLOW
+_UNKNOWN_HITS = ResultReviewItem(
+    "First hits", "Unknown",
+    "No independent monitoring history is available. The saved stop evidence applies "
+    "to the original run only.",
+)
 
 
 @dataclass(frozen=True)
@@ -178,11 +183,7 @@ def _atlas_stop_review(run: Path, report: RunReport) -> AtlasStopReview | None:
             ))
         interpretation += " Primary rule · " + rule_text(policy) + "."
     else:
-        items.append(ResultReviewItem(
-            "First hits", "Unknown",
-            "This run predates independent monitoring. The recorded terminal decision still "
-            "applies to its original rule.",
-        ))
+        items.append(_UNKNOWN_HITS)
     if policy["mode"] == OPTIMIZER_CONVERGENCE:
         items.append(ResultReviewItem(
             "Optimizer convergence tolerance",
@@ -1069,7 +1070,7 @@ def review_reference_result(
                     "Atlas cohort", str(source_inputs.subject_count), "All registered specimens."
                 ),
             ),
-            optimization=atlas_stop.items if atlas_stop is not None else (),
+            optimization=atlas_stop.items if atlas_stop is not None else (_UNKNOWN_HITS,),
             atlas_stop_label=atlas_stop.label if atlas_stop else None,
             stopping_criteria=atlas_stop.criteria if atlas_stop else None,
             pca=(),
@@ -1342,6 +1343,7 @@ def review_reference_result(
                 str(optimization_evidence["reported_stop_signal"]).replace("_", " "),
                 str(optimization_evidence["stop_interpretation"]),
             ),
+            _UNKNOWN_HITS,
         )),
         ResultReviewItem(
             "Final plotted state",

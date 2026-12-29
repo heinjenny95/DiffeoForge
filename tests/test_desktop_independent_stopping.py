@@ -223,6 +223,20 @@ def test_exact_stationarity_has_no_convergence_claim_or_continuation(tmp_path, m
     assert "No further optimization" in text and "convergence" not in text
 
 
+@pytest.mark.parametrize("qc_only", [True, False])
+def test_unmonitored_archive_never_implies_unrecorded_first_hits(tmp_path, qc_only):
+    from test_reference_pca import _completed_reference_run
+
+    from diffeoforge.desktop.reference_result_review import review_reference_result
+
+    run = _completed_reference_run(tmp_path)
+    review = review_reference_result(run, qc_only=qc_only)
+    assert review.optimizer_termination_reason == "tolerance_threshold"
+    assert [row.value for row in review.optimization if row.label == "First hits"] == ["Unknown"]
+    assert review.stopping_criteria is None
+    assert not (run / "output" / "Stopping criteria summary.csv").exists()
+
+
 def test_verified_report_displays_metric_and_rejects_foreign_terminal(tmp_path, monkeypatch):
     from diffeoforge.desktop import reference_result_review as result
 
