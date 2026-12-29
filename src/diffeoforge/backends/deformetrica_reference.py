@@ -420,9 +420,10 @@ def build_shooting_command(
     thread contract used for atlas estimation.
     """
 
+    from diffeoforge.reference_numerical_profile import reject_experimental_shooting
+
     validate_reference_config(config)
-    if "numerical_profile" in config["runtime"]:
-        raise ConfigurationError("Numerical experiments are limited to fresh estimation")
+    reject_experimental_shooting(config, run_directory)
     if type(verified_grid) is not bool:
         raise TypeError("verified_grid must be a boolean")
     if verified_grid:

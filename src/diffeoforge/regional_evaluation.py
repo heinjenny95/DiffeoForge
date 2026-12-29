@@ -139,13 +139,17 @@ def _shoot(config, inputs, seed, destination, count, prefix, *, point_cloud, cac
     from diffeoforge import _regional_endpoint_cache
     from diffeoforge._qualification_cache import current_cache
     from diffeoforge.reference_fixed_shooting import shoot
+    from diffeoforge.reference_numerical_profile import reject_experimental_shooting
 
     def identity():
         # A prefix replay can take time. Recheck every field after recursion,
         # not only before it, and never trust the memoized endpoint's path alone.
-        field_inputs(Path(seed["source_run_directory"]), cache)
+        run = Path(seed["source_run_directory"])
+        reject_experimental_shooting(config, run)
+        field_inputs(run, cache)
         previous = prefix
         while previous:
+            reject_experimental_shooting(config, Path(previous["source_run"]))
             field_inputs(Path(previous["source_run"]), cache)
             row = previous["endpoint"]
             if sha256_file(Path(row["path"])) != row["sha256"]:

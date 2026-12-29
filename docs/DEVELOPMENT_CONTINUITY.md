@@ -1,12 +1,13 @@
 # Development continuity
 
-## dev300 — opt-in CPU Current precision trial
+## dev300 — opt-in CPU Current and RK2 trials
 
 The [CPU Current experiments](NUMERICAL_BASELINE.md) have separate fresh
-starts for the historical Float32 solver and the Float64 trial. The trial
-rebuilds target geometry and checks the objective and gradients in the
-estimator process. Existing studies retain their original profiles.
-The final RK2 interval and scientific qualification remain open.
+starts for the historical solver, Float64 Current, corrected RK2 and
+the combination. The corrected transport uses the stored final field
+in both estimation and flow export. Existing studies retain their
+original profiles. Whole-fit comparisons across the four variants and
+scientific qualification remain open.
 
 ## dev300 — five review corrections through 7eee4a8
 

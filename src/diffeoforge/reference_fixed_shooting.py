@@ -18,6 +18,7 @@ import numpy as np
 
 from diffeoforge.backends.deformetrica_reference import build_shooting_command
 from diffeoforge.mesh import read_vtk_points, read_vtk_polydata, sha256_file
+from diffeoforge.reference_numerical_profile import reject_experimental_shooting
 from diffeoforge.reference_pca_deformations import _render_shooting_model
 from diffeoforge.runs import _checked_launch_environment
 from diffeoforge.subprocess_policy import hidden_windows_process_kwargs
@@ -159,6 +160,8 @@ def shoot(
 ):
     if type(count) is not int or count < 2:
         raise ValueError("Shooting needs at least two timepoints")
+    run = Path(seed["source_run_directory"])
+    reject_experimental_shooting(config, run)
     if "python_child_isolation" in config.get("project", {}).get("parameter_provenance", {}):
         from copy import deepcopy
 
@@ -183,7 +186,6 @@ def shoot(
         if sha256_file(path) != bound["sha256"]:
             raise ValueError("Fixed Shooting source changed")
         shutil.copyfile(path, source / name)
-    run = Path(seed["source_run_directory"])
     model_bytes = (run / "engine/model.xml").read_bytes()
     transport = None
     ordered = False

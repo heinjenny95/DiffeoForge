@@ -83,22 +83,55 @@ the latest change against the change since the verified first evaluation.
 Euler and the historical RK2 final interval are unchanged. This experiment
 has the same fresh-run and downstream restrictions as the baseline.
 
+## Corrected RK2 endpoint
+
+Select one of these versions for a new RK2 experiment. Use the same
+budget and exact start check as above. Set `model.deformation.use_rk2`
+to `true` with at least two timepoints.
+
+| Version | Runtime precision | Current arithmetic | Landmark transport |
+|---|---|---|---|
+| `current-cpu-baseline-v1` | `float32` | Historical | Historical Euler or RK2 |
+| `current-cpu-f64-v1` | `float64` | Float64 | Historical Euler or RK2 |
+| `current-cpu-rk2-v1` | `float32` | Historical | Corrected RK2 |
+| `current-cpu-f64-rk2-v1` | `float64` | Float64 | Corrected RK2 |
+
+Shooting already stores the control points and momenta at every grid
+time, including the endpoint. The historical landmark flow advances the
+last field once more to `1 + dt`. The two corrected profiles evaluate
+the second Heun velocity at the predicted position using the stored
+field at the end of each interval. Shooting itself stays unchanged.
+The corrected profiles require a fresh initial objective even when the
+inputs match an older trial.
+
+The experiment contract binds the transport adapter by SHA-256. The
+run-local interpreter uses it for the objective, gradients, repeated
+shooting of the same parameters and final flow export. The fresh-run
+restriction also applies to recovery from a checkpoint and independent
+downstream Shooting. A field from an experimental run cannot be replayed
+through a historical solver by selecting a different configuration.
+Compare fixed-state endpoints separately from optimization results.
+Agreement with the discrete equations still permits time discretization
+error relative to a continuous solution.
+
 ## Regression controls
 
 Run the public synthetic tests with the ordinary development environment.
 
 ```sh
 python -m pytest -q tests/test_reference_numerical_profile.py tests/test_numerical_reference_cases.py tests/test_reference_current_precision.py tests/test_reference_current_gradients.py
+python -m pytest -q tests/test_reference_rk2.py tests/test_reference_rk2_profile.py
 ```
 
 Set `DIFFEOFORGE_NUMERICAL_REFERENCE_PYTHON` to the absolute path of the
 tested CPU backend's Python interpreter for additional subprocess tests.
 The small triangle isolates Current cancellation and the translation
 derivative. The co-moving point isolates the historical last RK2 interval
-on five grids. The analytical solution and observed legacy outputs are
+on five grids. Corrected transport also covers a single interval, zero
+momenta and a multi-control field. The analytical solution and observed legacy outputs are
 separate assertions. The two-subject control compares unsmoothed gradients
 with independent complex-step derivatives and central differences for
-both solvers. Native checks also exercise precision changes, in-place
+Euler and both RK2 variants. Native checks also exercise precision changes, in-place
 geometry edits, orientation, multiple variances and optimizer boundaries.
 Keep larger validation inputs, reference
 vectors, checkpoints and run logs in private storage.

@@ -21,6 +21,7 @@ from diffeoforge.backends.deformetrica_reference import (
     ensure_launcher_available,
 )
 from diffeoforge.mesh import MeshMetadata, read_vtk_topology, sha256_file
+from diffeoforge.reference_numerical_profile import reject_experimental_shooting
 from diffeoforge.reference_pca import (
     DEFAULT_REFERENCE_PCA_DIRECTORY,
     REFERENCE_PCA_MANIFEST,
@@ -643,6 +644,7 @@ def execute_reference_pca_deformation_design(
     ).expanduser().resolve()
     inputs = load_reference_momenta(run)
     config = inputs.run_report.manifest["effective_config"]
+    reject_experimental_shooting(config, run)
     ensure_launcher_available(config)
 
     target = (
