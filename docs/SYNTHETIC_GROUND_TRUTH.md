@@ -111,3 +111,17 @@ bounds. The tolerances allow accumulation over thousands of Float64 face
 products and the extra cancellation in finite differences while keeping
 non-binary inputs sensitive to erroneous single precision. This is a fixed
 state check and cannot establish stationarity of an optimizer.
+
+### Follow-up audit of point-to-surface precision
+
+The original v1 MeshLab distance worker failed the prespecified 10⁻¹⁰ length
+criterion on nonuniform distances. For the replacement compare every queried
+point on independently sampled, rotated and perturbed synthetic surfaces with
+a plane and closed-edge enumeration. Keep the 10⁻¹⁰ length threshold and the
+original P95 and replication criteria. Include translated coordinates,
+degenerate edges, extreme aspect ratios and a face permutation. Compare
+deterministic point batches against individual calls exactly. For engineering
+context time an in-process query of 8,192 points against 512 and 8,192 faces,
+before and after replacement, with warmed imports and identical points. Record
+wall time, memory and maximum errors separately. The existing worker timeout
+remains unchanged. Runtime cannot justify accepting a less accurate answer.
