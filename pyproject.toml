@@ -57,7 +57,7 @@ dev = [
   "ruff>=0.9,<1",
 ]
 sbom-builder = [
-  "cyclonedx-python-lib==11.11.0",
+  "cyclonedx-python-lib==11.12.0",
 ]
 
 [project.scripts]
