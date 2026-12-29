@@ -6,8 +6,12 @@ The [CPU Current experiments](NUMERICAL_BASELINE.md) have separate fresh
 starts for the historical solver, Float64 Current, corrected RK2 and
 the combination. The corrected transport uses the stored final field
 in both estimation and flow export. Existing studies retain their
-original profiles. Whole-fit comparisons across the four variants and
-scientific qualification remain open.
+original profiles. Synthetic whole-fit comparisons found grid-sensitive
+step decisions even with both corrections. The read-only nested-grid
+diagnostic and versioned optimizer stop receipts are described in the
+[numerical notes](NUMERICAL_BASELINE.md). Scientific qualification remains
+open. Recovery preserves interrupted experimental output for inspection.
+Restart an experiment from its original inputs.
 
 ## dev300 — five review corrections through 7eee4a8
 

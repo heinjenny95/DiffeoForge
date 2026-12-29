@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 from test_numerical_reference_cases import RK2_ENDPOINT
 
+from diffeoforge.analysis.reference_grid_sensitivity import compare_step
 from diffeoforge.mesh import read_vtk_points
 from diffeoforge.reference_rk2 import DOUBLE_EXPORT, SOURCE
 from diffeoforge.subprocess_policy import hidden_windows_process_kwargs
@@ -128,6 +129,66 @@ def test_same_parameter_step_can_reverse_sign_on_a_finer_euler_grid(flow, grid):
     rk2 = objective(0.401, True) - objective(0.4, True)
     assert euler > 0 if grid == 20 else euler < 0
     assert rk2 < 0
+
+
+@pytest.mark.parametrize("grid,target,decisions", [
+    (30, 0.76012482, ("tolerance_threshold", "reject", "reject")),
+    (20, 0.76012429, ("continue", "continue", "tolerance_threshold")),
+    (10, 0.7602, ("reject", "reject", "reject")),
+])
+def test_nested_rk2_grids_can_reverse_a_step_or_only_the_stop(flow, grid, target, decisions):
+    # One comoving control translates a triangle of area 1/4. The squared Current
+    # distance and initial energy nearly cancel in the change of log likelihood.
+    def objective(speed, count):
+        exp = comoving(count, speed)
+        exp.initial_template_points["landmark_points"] = np.array(
+            [[0.5, 0.5, 0], [0.5, 0, 0.5], [0.5, -0.5, 0]]
+        )
+        flow(exp)
+        offset = float(exp.template_points_t["landmark_points"][-1][:, 0].mean()) - target
+        return 2 * 0.25**2 * math.expm1(-(offset**2)) / 0.01**2 - speed**2
+
+    check = compare_step(
+        grid, objective, initial=0.399, previous=0.401, proposal=0.4, tolerance=0.0001,
+    )
+    assert tuple(row.decision for row in check.evaluations) == decisions
+    assert check.decision_changed == (len(set(decisions)) > 1)
+
+
+@pytest.mark.parametrize("gain,decision", [
+    (0.0, "reject"),
+    (math.nextafter(0.125, 0), "tolerance_threshold"),
+    (0.125, "continue"),
+    (math.nextafter(0.125, 1), "continue"),
+])
+def test_grid_probe_uses_each_grid_start_and_strict_boundaries(gain, decision):
+    calls = []
+
+    def evaluate(state, n):
+        calls.append((state, n))
+        return {"start": -float(n), "previous": -gain, "proposal": 0.0}[state]
+
+    result = compare_step(
+        2, evaluate, initial="start", previous="previous", proposal="proposal", tolerance=1/16,
+    )
+    assert calls == [(s, n) for n in (2, 3, 5) for s in ("start", "previous", "proposal")]
+    assert [r.threshold for r in result.evaluations] == [2/16, 3/16, 5/16]
+    assert result.evaluations[0].decision == decision
+
+
+@pytest.mark.parametrize("grid,tolerance,bad", [
+    (1, 1e-4, 0), (2.5, 1e-4, 0), (2, 0, 0), (2, math.nan, 0),
+    (2, 1e-4, False), (2, 1e-4, math.inf), (2, 1e-4, math.nan), (2, 1e-4, 1e308),
+])
+def test_grid_probe_rejects_invalid_or_incomplete_evidence(grid, tolerance, bad):
+    def evaluate(state, n):
+        return bad if n == 5 and state == "proposal" else -1e308
+
+    with pytest.raises(ValueError):
+        compare_step(
+            grid, evaluate, initial="start", previous="previous", proposal="proposal",
+            tolerance=tolerance,
+        )
 
 
 def _multifield(case):

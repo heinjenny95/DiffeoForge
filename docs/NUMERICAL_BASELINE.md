@@ -119,6 +119,34 @@ Compare fixed-state endpoints separately from optimization results.
 Agreement with the discrete equations still permits time discretization
 error relative to a continuous solution.
 
+## Diagnose a grid-sensitive GradientAscent step
+
+Use `analysis.reference_grid_sensitivity.compare_step` with the original
+initial state, the actual predecessor and one proposed state. Pass a pure
+log-likelihood evaluator taking a state and a timepoint count. Keep the
+input meshes, model, solver, precision and parameter arrays fixed. Supply
+unrounded values, including the initial value on each grid. Printed native
+history can omit the last accepted step and cannot supply those values.
+
+The diagnostic uses n, 2n−1 and 4n−3 timepoints. It rejects a nonpositive
+gain. A strictly positive gain triggers the tolerance stop only when it is
+strictly smaller than the configured tolerance times the absolute difference
+between the proposed and initial objectives. Equality means continue.
+The synthetic controls cover a reversal of the gain and a change of decision
+only on the third grid. Agreement on a few grids cannot certify convergence.
+The diagnostic never changes the native decision, budget or pilot criteria.
+
+## Read qualification evidence
+
+Independent qualification receipts in version 2 record the checkpoint's
+optimizer stop signal. Only an explicit native tolerance confirms the
+optimizer check. A limit, exhausted line search, requested review and
+unknown stop have distinct explanations. Verification preserves the exact
+failure text of version 1 receipts. The current assessment derives the
+stop explanation from the bound checkpoint metrics even for those receipts.
+Fixed-state integration, agreement between separate fits and visual review
+remain independent requirements in their respective protocols.
+
 ## Regression controls
 
 Run the public synthetic tests with the ordinary development environment.
