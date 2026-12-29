@@ -509,10 +509,10 @@ def test_direct_joint_handoff_preserves_pilot_and_prepares_native_run(
     abandon_prepared_run(interrupted, checkpoint=b"opaque interrupted state")
     recover_run(interrupted, reason="Synthetic interruption", confirm_process_stopped=True)
     if "production_profile" in config["runtime"]:
-        from diffeoforge.reference_atlas_stop import OPTIMIZER_CONVERGENCE, stop_policy
+        from diffeoforge.reference_atlas_stop import GRADIENT_CONVERGENCE, independent_policy
 
-        assert manifest["effective_config"]["project"]["atlas_stop"] == stop_policy(
-            OPTIMIZER_CONVERGENCE)
+        assert manifest["effective_config"]["project"]["atlas_stop"] == independent_policy(
+            GRADIENT_CONVERGENCE)
         with pytest.raises(ConfigurationError, match="Missing production gradient"):
             prepare_resume_run(interrupted, run_id="direct-resume")
         assert all(p.read_bytes() == data for p, data in before.items())
