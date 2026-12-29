@@ -216,6 +216,14 @@ at the requested spacing and zero initial momenta. Reusing the learned grid
 would override the spacing under test, and full-cohort momentum rows need
 not correspond to the pilot subset.
 
+When the pilot keeps an earlier fit from the same study, it verifies the
+selection, visual review and run files inside the current bundle. This also
+applies to older local references that recorded the original directory.
+After a move or copy, a missing local result must be restored from a verified
+backup of that attempt. Leaving the original bundle in place cannot supply
+a missing result in the copy. A fit explicitly imported from a parent study
+still requires that verified parent.
+
 The bundle's `width-refinement.json` records the plan at creation. Use
 `reference-calibration-study-status <bundle>/study --json` or `--yaml` for
 the current `width_refinement` status. The pilot window and final report

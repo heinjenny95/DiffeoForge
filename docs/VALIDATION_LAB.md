@@ -187,6 +187,19 @@ After you request cancellation, leave the dialog open until the current
 operation stops. A cancellation at the start notification prevents launch.
 Cancellation during a run asks its controller to stop and blocks the next run.
 
+When you reopen a training or holdout study, DiffeoForge checks the order
+and identity of attempts against the frozen design. The configuration, iteration
+budget, cohort, local backend receipt and inventoried outputs must agree.
+New completions also record the digests of the run manifest, result and inventory.
+Older completions without those digests still require verifiable local artifacts.
+
+The first check measures the results from the local files, including residuals
+for each subject. This can take time on large meshes. Later checks in the same
+process can reuse measurements after verifying the same inputs, outputs and logs.
+A conflict with a recorded measurement prevents reuse and report generation.
+Keep all attempt files and preserve the original journal when investigating
+a mismatch. Verification does not restart the optimizer.
+
 Training, holdout and template robustness each allow one writer per study.
 If another writer owns the journal, wait for it to finish. A process exit
 releases its journal lock. Keep older desktop versions closed while resuming.
