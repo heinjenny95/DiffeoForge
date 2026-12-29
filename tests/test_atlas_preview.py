@@ -198,6 +198,24 @@ def test_joint_selected_subject_and_moving_template_come_from_same_accepted_fit(
     assert read_frame(old_id, -1) is None
 
 
+def test_safeguarded_trials_publish_only_the_committed_derivative(tmp_path):
+    vertices, runtime, publisher = _joint_run(tmp_path)
+    binding = prepare(tmp_path, "d" * 32, subject_index=1)
+    estimator, _, copies = _fake_estimator(vertices, runtime, publisher)
+    estimator._df_sg_pending = True
+    for accepted in (False, True):
+        publisher._load()
+        trial = dict(estimator.current_parameters)
+        estimator._evaluate_model_fit(trial, with_grad=True)
+        assert not copies
+        if accepted:
+            estimator.current_iteration += 1
+            estimator.current_parameters = trial
+        estimator._df_sg_preview()
+        _wait(publisher)
+    assert read_frame(binding, 8).iteration == 9
+
+
 @pytest.mark.parametrize("defect", [None, "marker", "subject", "template", "controls"])
 def test_initializer_requires_exact_fixed_subject_then_joint_resets_counter(tmp_path, defect):
     vertices, runtime, publisher = _joint_run(tmp_path)

@@ -175,9 +175,8 @@ _ATLAS_SHA256 = '03f3cd24a9bf42ed25ece7cf50757c089043ec2a514930fc1791c57f0568f7c
 
 
 def _attach(publisher, gradient_ascent, atlas):
-    # The last line-search endpoint can be a rejected proposal. Only the
-    # next *gradient* at the estimator's own accepted parameter object is
-    # eligible. This also covers compact checkpoints and resumed gradients.
+    # Production may compute a derivative before committing the proposal.
+    # Defer its publication until the optimizer verifies that same object.
     evaluate = gradient_ascent._evaluate_model_fit
     deform = atlas._deform_and_compute_attachment_and_regularity
     local = threading.local()
@@ -187,8 +186,9 @@ def _attach(publisher, gradient_ascent, atlas):
         if not with_grad:
             return evaluate(estimator, parameters, with_grad)
         active = None
+        pending = getattr(estimator, '_df_sg_pending', False)
         try:
-            if parameters is estimator.current_parameters:
+            if pending or parameters is estimator.current_parameters:
                 active = publisher.begin(estimator)
         except Exception:
             pass
@@ -198,10 +198,17 @@ def _attach(publisher, gradient_ascent, atlas):
         finally:
             local.active = None
         if active is not None:
-            try:
-                publisher.finish(active, result)
-            except Exception:
-                pass
+            def publish():
+                try:
+                    if parameters is estimator.current_parameters:
+                        active['iteration'] = int(estimator.current_iteration)
+                        publisher.finish(active, result)
+                except Exception:
+                    pass
+            if pending:
+                estimator._df_sg_preview = publish
+            else:
+                publish()
         return result
 
     @functools.wraps(deform)

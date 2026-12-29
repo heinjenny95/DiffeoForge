@@ -17,6 +17,7 @@ ReferenceStopSignal = Literal[
     "lbfgs_tolerance",
     "maximum_iterations",
     "line_search_exhausted",
+    "numerical_stagnation",
     "pilot_review_request",
     "unknown",
 ]
@@ -50,7 +51,21 @@ def detect_reference_stop_evidence(
     if maximum_iterations is not None and maximum_iterations < 1:
         raise ValueError("maximum_iterations must be positive")
     normalized = log_text.casefold()
+    if "diffeoforge safeguarded-ascent-v1 numerical stagnation" in normalized:
+        return ReferenceStopEvidence(
+            "numerical_stagnation",
+            "No resolvable objective change or usable ascent direction remained. "
+            "Optimizer convergence is unconfirmed.",
+            "The curve contains the accepted states recorded in convergence.csv.",
+        )
     if maximum_iterations is not None and "tolerance threshold met" in normalized:
+        if "diffeoforge safeguarded-ascent-v1 scaled gradient tolerance satisfied" in normalized:
+            return ReferenceStopEvidence(
+                "tolerance_threshold",
+                "The scaled raw gradient met the configured first-order tolerance. "
+                "Surface fit and morphospace stability require separate verification.",
+                "The final accepted state is logged at the optimizer tolerance stop.",
+            )
         return ReferenceStopEvidence(
             "tolerance_threshold",
             (

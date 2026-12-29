@@ -139,6 +139,26 @@ _df_exp.write_flow = _df_flow
 '''
 
 
+# Preserve the legacy logger-only adapter verbatim. Production decisions are
+# available even when a high log threshold suppresses the native INFO marker.
+_PRODUCTION_STOP = '''
+_df_sg_scheduled_update = _df_ga.update
+
+
+def _df_sg_capture_stop(self, *args, **kwargs):
+    result = _df_sg_scheduled_update(self, *args, **kwargs)
+    reason = getattr(getattr(self, "_df_ms_session", None), "reason", None)
+    if reason == "native_tolerance":
+        self._df_native_stop = "tolerance_threshold"
+    elif reason in ("line_search_exhausted", "numerical_stagnation"):
+        self._df_native_stop = reason
+    return result
+
+
+_df_ga.update = _df_sg_capture_stop
+'''
+
+
 def render_adapter(
     singleton_source="", atlas_source="", *, convergence_only=False,
     convergence_reference=None, require_saved_reference=False, morphospace_source="",
@@ -147,6 +167,9 @@ def render_adapter(
     if morphospace_source and (convergence_only or convergence_reference is not None):
         raise ValueError("Atlas stopping evidence requires compact final export.")
     policy = "\n_df_export_on_convergence = True\n" if convergence_only else ""
+    safeguarded = "_df_sg_install(" in singleton_source
+    if convergence_only and safeguarded:
+        policy += _PRODUCTION_STOP
     reference_source = ""
     if convergence_reference is not None:
         if not convergence_only:
@@ -155,6 +178,7 @@ def render_adapter(
 
         reference_source = adapter_source(
             convergence_reference, require_saved=require_saved_reference,
+            safeguarded=safeguarded,
         )
     export_evidence = "\n_df_ms_install_export(_df_ga)\n" if morphospace_source else ""
     body = (

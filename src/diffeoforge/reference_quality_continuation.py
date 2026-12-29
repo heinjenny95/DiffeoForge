@@ -23,6 +23,7 @@ COMPLETED_STAGE_REASONS = (
     "iteration_limit",
     "morphospace_stable",
     "line_search_exhausted",
+    "numerical_stagnation",
     "optimizer_callback",
 )
 ORIGIN_PATH = Path("config/atlas-continuation-origin.json")
@@ -180,7 +181,7 @@ def completed_atlas_checkpoint(source, manifest, checkpoint, digest, *, verified
                 "A verified terminal joint checkpoint and final export are required."
             )
         reason = terminal["reason"]
-        if reason in ("line_search_exhausted", "optimizer_callback"):
+        if reason in ("line_search_exhausted", "numerical_stagnation", "optimizer_callback"):
             # The native callback has no dedicated stop message. Its accepted state is
             # logged by the atlas adapter and sealed with the reason after final export.
             line = next((line for line in reversed(text.splitlines()) if LIVE_PREFIX in line), "")
@@ -199,6 +200,7 @@ def completed_atlas_checkpoint(source, manifest, checkpoint, digest, *, verified
                 or row["iteration"] != iteration
                 or not max(0, iteration - print_interval + 1) <= last_print <= iteration
                 or failed_search != (reason == "line_search_exhausted")
+                or (stop.signal == "numerical_stagnation") != (reason == "numerical_stagnation")
                 or stop.signal in ("tolerance_threshold", "pilot_review_request")
             ):
                 raise ConfigurationError(
@@ -217,7 +219,11 @@ def completed_atlas_checkpoint(source, manifest, checkpoint, digest, *, verified
             and "tolerance threshold met. stopping the optimization process." in last
             and "number of line search loops exceeded" not in last
             and ">> stop: pilot review request" not in last
-            and previous < iteration <= min(maximum, next_print)
+            and (previous < iteration or (
+                previous == iteration
+                and "diffeoforge safeguarded-ascent-v1 scaled gradient tolerance satisfied" in last
+            ))
+            and iteration <= min(maximum, next_print)
         ):
             if (
                 schedule != "compact_final_export"

@@ -162,8 +162,13 @@ def _df_install_reference(context, expected_sha256, require_saved):
 '''
 
 
-def adapter_source(context, *, require_saved=False):
+def adapter_source(context, *, require_saved=False, safeguarded=False):
     validated = validate_context(context, context.get("convergence_tolerance"))
+    if safeguarded:
+        return ADAPTER_SOURCE + (
+            f"\n_df_sg_bind(_df_reference_ga.update, {UPDATE_SHA256!r}, False, "
+            f"{validated!r}, {require_saved!r})\n_df_install_reference_dump()\n"
+        )
     return ADAPTER_SOURCE + (
         f"\n_df_install_reference({validated!r}, {UPDATE_SHA256!r}, {require_saved!r})\n"
     )

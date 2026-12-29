@@ -104,6 +104,7 @@ def _folder_label(review: ModernResultReview, manifest: dict) -> str:
         "iteration_limit": "Iteration limit",
         "maximum_iterations": "Iteration limit",
         "line_search_exhausted": "Line search stopped",
+        "numerical_stagnation": "Numerical stagnation",
     }.get(reason, "Atlas")
     if reason in ("native_tolerance", "tolerance_threshold"):
         tolerance = config.get("optimization", {}).get("convergence_tolerance")

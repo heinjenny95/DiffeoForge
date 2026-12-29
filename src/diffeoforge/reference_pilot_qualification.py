@@ -313,6 +313,8 @@ def optimizer_stop_reason(signal):
         return "Iteration limit reached. Review the saved checkpoint before continuing."
     if signal == "line_search_exhausted":
         return "Line search exhausted. Inspect the optimization history before retrying."
+    if signal == "numerical_stagnation":
+        return "Numerical stagnation. The optimizer could not resolve further progress."
     if signal == "pilot_review_request":
         return "The fit stopped for pilot review."
     return "Optimizer stop reason unknown. Inspect the native log to verify convergence."

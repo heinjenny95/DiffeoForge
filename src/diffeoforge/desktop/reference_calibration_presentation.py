@@ -279,6 +279,8 @@ def final_stage_check_summary(
         optimization = f"limit reached{budget}; convergence unconfirmed"
     elif metrics.get("optimizer_stop_signal") == "line_search_exhausted":
         optimization = "line search exhausted, convergence unconfirmed"
+    elif metrics.get("optimizer_stop_signal") == "numerical_stagnation":
+        optimization = "numerical stagnation, convergence unconfirmed"
     elif metrics.get("optimizer_stop_signal") == "pilot_review_request":
         optimization = "stopped for review, convergence unconfirmed"
     elif metrics.get("optimizer_stop_signal"):
@@ -646,7 +648,7 @@ def automatic_check_summary(metrics: Mapping[str, object]) -> tuple[bool, str]:
     if converged and invalid_faces == 0:
         return (
             True,
-            "Objective-change tolerance reached; no invalid faces detected. "
+            "Optimizer tolerance reached; no invalid faces detected. "
             "Fit needs visual review.",
         )
     if metrics.get("optimizer_stop_signal") == "maximum_iterations" and not invalid_faces:
@@ -658,6 +660,7 @@ def automatic_check_summary(metrics: Mapping[str, object]) -> tuple[bool, str]:
     if not converged:
         problems.append({
             "line_search_exhausted": "the optimizer exhausted its line search",
+            "numerical_stagnation": "the optimizer could not resolve further progress",
             "pilot_review_request": "the fit stopped for pilot review",
             "maximum_iterations": "the optimizer reached its iteration limit",
         }.get(metrics.get("optimizer_stop_signal"), "the optimizer stop reason is unknown"))

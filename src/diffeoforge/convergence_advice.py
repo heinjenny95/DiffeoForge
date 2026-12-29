@@ -188,6 +188,8 @@ def run_advice(source: Path) -> tuple[int | None, str]:
         summary = "The retained log could not support a reliable window comparison."
     if capped:
         heading = f"Native stop · Iteration limit reached ({maximum})"
+    elif "diffeoforge safeguarded-ascent-v1 scaled gradient tolerance satisfied" in terminal_log:
+        heading = "Optimizer stop · Scaled gradient tolerance reached at the last logged state"
     else:
         heading = (
             "Native stop · Deformetrica met its objective-change tolerance\n"

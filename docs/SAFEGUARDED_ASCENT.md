@@ -39,3 +39,116 @@ analytic quadratic optimum. Use only synthetic inputs.
    on a fixed deterministic execution path. Check the actual guarded
    native installation as well as profile isolation for old configurations.
    A failed predeclared check is a finding, not grounds for widening a bound.
+
+## Method and interpretation
+
+The protected production adapter verifies the pinned native GradientAscent
+entry point before installing its update. The objective remains the native
+attachment plus regularity with the production arithmetic and time grid.
+Collect the raw Euclidean derivative `g` before smoothing. For a free template
+with Sobolev smoothing, use the configured Gaussian convolution `K(x,x)g`
+only to construct the search direction. This operation is linear at a fixed
+state and can be applied once to the summed derivative. Control-point and
+momentum directions use their own raw derivatives. Fixed blocks are omitted.
+
+Initialize the per-block rates as in the pinned implementation, using those
+directions. Call the concatenated rate-scaled direction `d`. For
+`phi(a) = F(x + a d)` the true initial derivative is `s = g^T d`.
+Using a squared norm of the smoothed direction in its place would change
+the derivative. Require `s > 0` and a finite positive trial length `a`.
+
+**Acceptance.** Use the strong Wolfe conditions for maximization,
+
+```text
+phi(a) - phi(0) >= 0.1 a s
+abs(phi'(a))    <= 0.5 s
+```
+
+Sum the two new and two negated original terms with `math.fsum` to avoid
+an extra loss of significance when the two changes nearly cancel. Require
+the gain to exceed the stated roundoff floor and the recorded total to
+increase. Reject inadmissible proposals and nonfinite gradients before
+installing any state. A backend failure such as a device error propagates.
+
+The first inequality is Armijo sufficient increase. On a concave quadratic
+`phi(a) = phi(0) + s a - b a²/2` with `s,b > 0`, a positive step can
+approach `2s/b` and deliver arbitrarily little progress. Armijo alone
+permits arbitrarily short steps. The slope test puts `a/(s/b)` between
+0.5 and 1.5, where the fraction of possible gain is
+`1 - (1 - a/(s/b))² >= 0.75`. For a general nonconvex objective this
+bound need not hold. The method does not promise a global maximum or
+continuous-time accuracy.
+
+**Search and work.** Start at `a=1`. A resolved sufficient increase with
+a still-large positive slope moves the lower bracket up. A change below
+resolution with an equally small prediction can also trigger expansion.
+Use a slope secant to extrapolate by a factor in [2, 1024], or 16 for a
+nondecreasing slope. With a bracket, interpolate a zero of the slope away
+from its endpoints by at least 1/64 of the interval. Use a midpoint for a
+finite upper endpoint without a negative slope and an eighth of the interval
+for an invalid endpoint. Respect the configured trial limit. Each trial
+computes its objective and derivative together. This avoids another backward
+pass at the accepted point but pays for derivatives on rejected trials. The
+new search evaluates a single ray. The historical method could evaluate a
+joint proposal and several block variants in each round.
+
+After acceptance multiply each rate by the accepted length and, for a
+positive endpoint slope, by the configured expansion factor 1.5. Rates
+remain specific to each free block. No curvature pairs or consecutive
+progress counters are needed. Rejected proposals restore the accepted
+model and do not increment its iteration. Compact checkpoints hold
+parameters, raw gradient, rates, accepted terms, original reference and
+profile-bound model signature. Restored states recheck the first-order
+condition before proceeding, including after a tolerance change.
+
+**Stopping.** The scaled raw gradient is a componentwise first-order test.
+It bounds the absolute first-order response to a relative perturbation
+of each individual coordinate, with unit floors near zero and normalization
+by the accumulated objective gain. Coordinate units and model scaling still
+matter. A first-order stop cannot distinguish a saddle from a maximum or
+certify any particular registration accuracy. The unchanged historical
+token `native_tolerance` identifies an optimizer tolerance stop in the atlas
+report. The production profile and an explicit log message identify its
+new interpretation. See [the two presets](ATLAS_MORPHOSPACE_STOP.md).
+
+A zero directional slope without an enabled tolerance stop, or no
+resolvable change in the finite trials, produces `numerical_stagnation`.
+Resolved trials that fail acceptance produce `line_search_exhausted`.
+An invalid starting derivative, a downhill direction or no finite trial
+causes numerical failure. The accepted-iteration cap remains distinct.
+Quality and iteration-target runs still respect technical stops.
+Historical configurations retain their original solver and decision rule.
+
+## Synthetic comparison
+
+For `F(x) = -(1-x)²/2` starting at zero, entries show gain divided by
+the exact ray optimum gain, with trial count in parentheses. Both
+backtracking baselines halve the rejected length up to ten trials.
+Armijo here uses a conventional small coefficient of 1e-4. These counts
+measure proposals, not elapsed time.
+
+| First proposed x | First positive | Armijo only | Production strong Wolfe |
+| ---: | ---: | ---: | ---: |
+| 1e-12 | 2e-12 (1) | 2e-12 (1) | 1 (5) |
+| 0.125 | 0.234375 (1) | 0.234375 (1) | 1 (2) |
+| 0.5 | 0.75 (1) | 0.75 (1) | 0.75 (1) |
+| 1 | 1 (1) | 1 (1) | 1 (1) |
+| 1.5 | 0.75 (1) | 0.75 (1) | 0.75 (1) |
+| 1.99 | 0.0199 (1) | 0.0199 (1) | 1 (2) |
+| 1.99999999 | 2e-8 (1) | 1 (2) | 1 (2) |
+| 1e6 | exhausted (10) | exhausted (10) | 1 (5) |
+
+At the archived synthetic 30-point Current crossing, the original
+proposal gained 2.524e-9 and the half length gained 4.96914980e-5.
+The safeguarded CPU update gained 4.96914979e-5 (99.99999974% of the
+half-length gain). Independent continuous DOP853 integration gave
++4.9630584e-5. A separately implemented discrete adjoint agreed at the
+predecessor to 1.61e-13 maximum absolute raw derivative error. The new
+objective at the selected point agreed to 3.34e-14. Neither the old nor
+the selected endpoint met the first-order tolerance. This tests that
+specific failure mechanism, independent of global fit quality.
+
+The public regression cases are in `tests/test_reference_gradient_search.py`
+and `tests/test_reference_morphospace_native.py`. They exercise exact
+quadratics, invalid proposals, checkpoint restoration, independent stop
+modes and a long trajectory interrupted between measurement points.

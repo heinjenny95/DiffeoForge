@@ -68,14 +68,15 @@ def adapter_source(config, subject_labels, *, reference=None, require_saved=Fals
         + f"_df_opt_restore = {optimizer_state!r}\n"
         + f"_df_opt_objective_origin = {objective_origin!r}\n"
         + "_df_opt_install_dump(_df_ms_ga)\n"
+        + ("_df_ms_rebind = _df_sg_bind\n" if active(config) else "")
         + f"\n_df_ms_install_update({policy!r}, {labels!r}, {width!r}, {UPDATE_SHA256!r}, "
         f"{reference!r}, {require_saved!r})\n"
     )
 
 
 # Standalone Python 3.8 source runs inside the pinned native interpreter. The
-# injected hooks observe installed parameters and preserve the native line search,
-# step-size evolution, objective, integration and callback within one invocation.
+# historical hook observes the pinned native update. A production run binds
+# its safeguarded update to the same accepted-state and cancellation hooks.
 NATIVE_SOURCE = '''
 import ast as _df_ms_ast
 import hashlib as _df_ms_hashlib
@@ -235,7 +236,8 @@ class _df_ms_Session:
                                _df_ms_json_bytes(self.observations[-1]).decode("ascii").strip())
 
     def publish(self):
-        payload = dict(version=_df_ms_report_version, policy=self.policy, subject_labels=self.labels,
+        payload = dict(version=_df_ms_report_version, policy=self.policy,
+                       subject_labels=self.labels,
                        deformation_kernel_width=self.width, joint_origin_iteration=self.origin,
                        observations=self.observations, terminal=self.terminal)
         _df_ms_atomic(self.report, lambda stream: stream.write(_df_ms_json_bytes(payload)))
@@ -349,9 +351,11 @@ class _df_ms_Session:
 
     def finish(self, reason, export):
         checkpoint_sha256 = None
-        if self.observations and getattr(self, "opt_accepted_state", None) is None:
-            # A restoration failure before local acceptance leaves only the
-            # imported observations. No locally verified terminal point exists.
+        state = getattr(self, "opt_accepted_state", None)
+        if self.observations and (state is None or (
+                getattr(self.estimator, "_df_sg_v1", False) and state[-1] is None)):
+            # A failed restore or origin check may have observed the field
+            # before verifying its rates. Preserve the staged checkpoint.
             self.publish()
             return
         if self.observations:

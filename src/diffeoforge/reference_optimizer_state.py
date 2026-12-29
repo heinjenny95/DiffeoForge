@@ -32,6 +32,8 @@ def has_optimizer_state(checkpoint_path):
 
 def optimizer_model_signature(config, labels):
     """Identify the model and numerical settings across a change of stopping rule."""
+    from diffeoforge.reference_production import active, implementation
+
     optimization = dict(config["optimization"])
     for name in ("convergence_tolerance", "max_iterations", "save_every_n_iterations",
                  "print_every_n_iterations"):
@@ -40,6 +42,8 @@ def optimizer_model_signature(config, labels):
     for name in ("verbosity", "launcher"):
         runtime.pop(name, None)
     identity = [labels, config["model"], optimization, runtime]
+    if active(config):
+        identity.append(implementation(config))
     return hashlib.sha256(json.dumps(identity, sort_keys=True).encode("utf-8")).hexdigest()
 
 
@@ -111,8 +115,11 @@ def _df_opt_initial_steps(estimator, gradient):
     _df_opt_remember_accepted(estimator, steps)
     session.opt_gradient = (int(estimator.current_iteration), gradient)
     session.opt_complete = (session.opt_accepted_state, session.opt_gradient)
-    if not _df_ms_os.path.exists(estimator.state_file):
-        # Cover the first interval before the first periodic save.
+    if (not _df_ms_os.path.exists(estimator.state_file)
+            or (not _df_opt_restore and estimator.current_iteration == 0
+                and getattr(estimator, "_df_sg_v1", False))):
+        # A production initializer may already have written the assembled
+        # fields alone. Replace them atomically with the first complete state.
         estimator._dump_state_file()
     session.check_interrupt()
     return steps
