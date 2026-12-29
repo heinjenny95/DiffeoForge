@@ -83,10 +83,13 @@ def _protocol(snapshot, identifier, *, use_direct=True):
         raise ValueError("Choose a saved single-form original-basis protocol")
     basis_candidate = next(c for c in parent.candidates if c.candidate_id == ref["candidate_id"])
     basis_config = load_config(basis_candidate.config_path)
+    from diffeoforge.reference_production import check_transfer, field_profile
+
+    check_transfer(basis_config, config["runtime"])
     if not all(basis_config["optimization"][k]
                for k in ("freeze_template", "freeze_control_points")):
         raise ValueError("The original-basis protocol must keep template and controls fixed")
-    result = dict(reference=ref,
+    result = dict(reference=ref, **field_profile(config),
         integration={k: config["model"]["deformation"][k] for k in ("timepoints", "use_rk2")},
         precision=(basis_config if double_surface(config) else config)["runtime"]["precision"],
         tolerance=config["optimization"]["convergence_tolerance"])
@@ -127,6 +130,7 @@ def compatible(row, protocol):
         and all(config["model"]["deformation"][k] == v
                 for k, v in protocol["integration"].items())
         and config["runtime"]["precision"] == protocol["precision"]
+        and config["runtime"].get("production_profile") == protocol.get("production_profile")
         and config["optimization"]["convergence_tolerance"] == protocol["tolerance"])
 
 
@@ -439,7 +443,9 @@ def preview(snapshot, identifier, context, *, starting_fit=False, defer_common=F
 
 def configure(config, value, cohort_method):
     from diffeoforge.reference_finite_accepted_guard import clear_runtime_markers
+    from diffeoforge.reference_production import check_transfer
 
+    check_transfer(config, value["protocol"])
     config["project"]["parameter_provenance"].pop("regional_fit", None)
     clear_runtime_markers(config)
     config["optimization"]["method"] = cohort_method
@@ -471,6 +477,7 @@ def verify(info, record, manifest, root):
             or info["strategy"].get("control_basis") != protocol["reference"]
             or manifest["plan"]["baseline_effective_values"] != protocol["reference"]["values"]
             or config["runtime"]["precision"] != protocol["precision"]
+            or config["runtime"].get("production_profile") != protocol.get("production_profile")
             or config["optimization"]["convergence_tolerance"] != protocol["tolerance"]
             or any(config["model"]["deformation"][k] != v
                    for k, v in protocol["integration"].items())):

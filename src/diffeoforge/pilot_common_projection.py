@@ -11,6 +11,7 @@ from diffeoforge.guided_density import controls_for
 from diffeoforge.guided_feedback import reference, verify_reference
 from diffeoforge.mesh import sha256_file
 from diffeoforge.reference_calibration import _canonical_hash
+from diffeoforge.reference_production import matching_controls
 
 VERSION = "approved-common-surface-transfer-v1"
 BUDGET = 120
@@ -193,7 +194,7 @@ def _sources(choice):
             if (
                 f.subject_labels != (a["target"],)
                 or f.control_points.shape != fixed.shape
-                or not np.allclose(f.control_points, fixed, atol=5.000001e-7, rtol=0)
+                or not matching_controls(f, fixed)
                 or not np.isfinite(f.momenta).all()
             ):
                 raise ValueError("The proposed warm start does not preserve the frozen common grid")
@@ -466,7 +467,7 @@ def _evidence(root, run, stage, d, *, budget=BUDGET):
         inputs != {"template": d["assets"]["template"]["sha256"], "subject": force_sha}
         or field.subject_labels != (name,)
         or field.control_points.shape != grid.shape
-        or not np.allclose(field.control_points, grid, atol=5.000001e-7, rtol=0)
+        or not matching_controls(field, grid)
         or field.momenta.shape != (1, len(grid), 3)
         or not np.isfinite(field.momenta).all()
         or report.max_iterations != budget

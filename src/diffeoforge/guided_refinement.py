@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 
 from diffeoforge.mesh import sha256_file
+from diffeoforge.reference_production import matching_controls
 
 VERSION = "guided-refinement-v1"
 
@@ -96,10 +97,13 @@ def bind(root, manifest, record):
                    "trial cannot reuse that residual alone on the original template. "
                    "Use protected regional refinement to retain the full field chain."))
     requested = load_config(root / manifest["source_config"]["copy"])
+    from diffeoforge.reference_production import active, check_transfer
+
+    check_transfer(config, requested["runtime"])
     # The source document still represents the cohort. The stable singleton
     # is prepared separately in Double and checked again before reservation.
     expected_precision = requested["runtime"]["precision"]
-    if double_surface(config):
+    if double_surface(config) and not active(config):
         if not (stable_profile(record) and recipe):
             raise ValueError("This higher-precision fit requires an approved-shape transfer "
                              "or another protected adaptive fit.")
@@ -130,7 +134,7 @@ def bind(root, manifest, record):
         or config["model"]["deformation"]["kernel_width"] != values["deformation_kernel_width"]
         or config["runtime"]["precision"] != expected_precision
         or inputs.control_points.shape != original.shape
-        or not np.allclose(inputs.control_points, original, rtol=0, atol=5.000001e-7)
+        or not matching_controls(inputs, original)
         or inputs.momenta.shape != (1, len(original), 3)
         or not np.isfinite(inputs.momenta).all()
     ):

@@ -45,7 +45,7 @@ def _basis(config, values=None, method=None):
         model["noise_std"] = values["noise_std"]
         deformation.update(kernel_width=values["deformation_kernel_width"],
                            initial_control_point_spacing=values["initial_control_point_spacing"])
-    return model, config["runtime"]["precision"]
+    return model, config["runtime"]["precision"], config["runtime"].get("production_profile")
 
 
 def bind(root, manifest, record):

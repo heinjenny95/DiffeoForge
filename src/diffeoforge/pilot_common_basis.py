@@ -42,7 +42,7 @@ def transferable_direct_field(config):
     from diffeoforge.reference_surface_gather import double_surface
     from diffeoforge.regional_fit import read_plan
 
-    if double_surface(config):
+    if double_surface(config) and "production_profile" not in config["runtime"]:
         return False  # The cohort must independently reproduce the approved endpoint.
     plan = read_plan(config) or {}
     return bool(config["optimization"]["freeze_template"]

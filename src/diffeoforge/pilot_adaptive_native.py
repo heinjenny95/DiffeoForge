@@ -31,6 +31,7 @@ from diffeoforge.pilot_adaptive_fit import (
     validate_weights,
     wide_probes,
 )
+from diffeoforge.reference_production import matching_controls
 
 PROBES = {"baseline_probe", "cp_probe", "motion_probe", *EXTRA_PROBES}
 
@@ -167,7 +168,7 @@ def inspect_start(snapshot, identifier, recipe):
     points = np.loadtxt(path, ndmin=2)
     if (sha256_file(path) != controls["sha256"] or points.shape != data.control_points.shape
             or not 1 <= len(points) <= 2000
-            or not np.allclose(points, data.control_points, rtol=0, atol=5.000001e-7)):
+            or not matching_controls(data, points)):
         raise ValueError("The saved ordinary field differs from its declared frozen control grid")
     full = _field_identity(run, inputs=data)
     seals = {name: sha256_file(run / name) for name in

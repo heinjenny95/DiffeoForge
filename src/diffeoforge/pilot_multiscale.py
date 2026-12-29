@@ -23,12 +23,12 @@ def specification(values, *, precision, tolerance, required_controls, controls=N
     """One declared two-objective experiment, never an unchanged continuation."""
     if (
         version not in {VERSION, LEGACY_VERSION}
-        or precision != "float32"
+        or precision not in ({"float32", "float64"} if version == VERSION else {"float32"})
         or type(required_controls) is not int
         or not 1 <= required_controls <= MAX_CONTROLS
     ):
         raise ValueError(
-            "This qualified shared hypothesis requires Float32 and at most 2,000 controls"
+            "This shared hypothesis requires a supported precision and at most 2,000 controls"
         )
     selected = MAX_CONTROLS if version == LEGACY_VERSION else (
         required_controls if controls is None else controls)

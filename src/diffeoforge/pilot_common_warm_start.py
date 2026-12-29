@@ -82,6 +82,8 @@ def seed_evidence(value, target, *, legacy=False):
             return None
     if (warnings is None or not transferable_direct_field(config)
             or config["runtime"]["precision"] != value["protocol"]["precision"]
+            or config["runtime"].get("production_profile")
+            != value["protocol"].get("production_profile")
             or any(deformation[k] != v for k, v in value["protocol"]["integration"].items())
             or any(ref["values"][k] != value["protocol"]["reference"]["values"][k]
                    for k in ("deformation_kernel_width", "initial_control_point_spacing"))
@@ -249,6 +251,7 @@ def verify(info, record, manifest, root):
             or record["controls"]["sha256"] != controls_for(
                 source.attachment_comparison, seed["candidate_id"])["sha256"]
             or config["runtime"]["precision"] != protocol["precision"]
+            or config["runtime"].get("production_profile") != protocol.get("production_profile")
             or config["optimization"]["convergence_tolerance"] != protocol["tolerance"]
             or any(config["model"]["deformation"][k] != v
                    for k, v in protocol["integration"].items())

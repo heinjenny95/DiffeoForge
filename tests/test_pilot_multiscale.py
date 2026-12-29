@@ -31,12 +31,19 @@ def test_prospective_two_stages_keep_one_basis_and_do_not_relax_tolerance():
     assert not result["automatic_recovery"] and BASE == before
 
 
-@pytest.mark.parametrize("precision,required", [("float64", 602), ("float32", 2001)])
+@pytest.mark.parametrize(
+    "precision,required", [("float16", 602), ("float32", 2001), ("float64", 2001)]
+)
 def test_resource_or_precision_limits_do_not_silently_lower_the_requested_model(
     precision, required
 ):
     with pytest.raises(ValueError):
         specification(BASE, precision=precision, tolerance=1e-6, required_controls=required)
+
+
+def test_shared_support_preserves_production_precision():
+    spec = specification(BASE, precision="float64", tolerance=1e-6, required_controls=602)
+    assert spec["precision"] == "float64"
 
 
 def test_site_union_keeps_original_bits_and_cannot_sum_fields():

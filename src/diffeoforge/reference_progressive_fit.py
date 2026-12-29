@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 
 from diffeoforge.mesh import sha256_file
+from diffeoforge.reference_production import matching_controls
 
 VERSION = "progressive-singleton-v1"
 BRANCHES = 4
@@ -115,7 +116,7 @@ def seed_request(snapshot, candidate_id, parent, values):
         or config["model"]["deformation"]["kernel_width"] != values["deformation_kernel_width"]
         or manifest["fit_search"]["controls"]["sha256"] != bound["fit_search"]["controls"]["sha256"]
         or inputs.control_points.shape != controls.shape
-        or not np.allclose(inputs.control_points, controls, rtol=0, atol=5.000001e-7)
+        or not matching_controls(inputs, controls)
         or inputs.momenta.shape != (1, len(controls), 3)
         or not np.isfinite(inputs.momenta).all()
     ):

@@ -20,7 +20,9 @@ def declaration(snapshot, identifier):
     guided._approved_record(snapshot, identifier)
     candidate = next(c for c in snapshot.candidates if c.candidate_id == identifier)
     config = load_config(candidate.config_path)
-    if double_surface(config):
+    from diffeoforge.reference_production import active, field_profile
+
+    if double_surface(config) and not active(config):
         raise ValueError("This local fit uses higher precision. Check the approved shape "
                          "on the shared model before fitting the original specimen.")
     regional = read_plan(config)
@@ -31,6 +33,7 @@ def declaration(snapshot, identifier):
                for key in ("freeze_template", "freeze_control_points")):
         raise ValueError("This check requires a saved field on the original fixed basis")
     return dict(version=VERSION, reference=_reference(snapshot, identifier),
+                **field_profile(config),
                 integration={k: config["model"]["deformation"][k]
                              for k in ("timepoints", "use_rk2")},
                 precision=config["runtime"]["precision"], initialization_only=True,
@@ -48,7 +51,9 @@ def preview(snapshot, identifier):
 def configure(config, marker, cohort_method):
     """Retain the declared numerical model; use the ordinary cohort objective."""
     from diffeoforge.reference_finite_accepted_guard import clear_runtime_markers
+    from diffeoforge.reference_production import check_transfer
 
+    check_transfer(config, marker)
     config["project"]["parameter_provenance"].pop("regional_fit", None)
     clear_runtime_markers(config)
     config["optimization"]["method"] = cohort_method
@@ -60,7 +65,8 @@ def compatible(marker, candidate):
     config = load_config(candidate.config_path)
     return (all(config["model"]["deformation"][k] == v
                 for k, v in marker["integration"].items())
-            and config["runtime"]["precision"] == marker["precision"])
+            and config["runtime"]["precision"] == marker["precision"]
+            and config["runtime"].get("production_profile") == marker.get("production_profile"))
 
 
 def verify(info, record, manifest, root):
@@ -80,7 +86,8 @@ def verify(info, record, manifest, root):
     config = load_config(study._safe_study_path(root, manifest["source_config"]["copy"]))
     if (any(config["model"]["deformation"][k] != v
             for k, v in marker["integration"].items())
-            or config["runtime"]["precision"] != marker["precision"]):
+            or config["runtime"]["precision"] != marker["precision"]
+            or config["runtime"].get("production_profile") != marker.get("production_profile")):
         raise ValueError("Shared check must preserve the saved field's numerical model")
     if info.get("goal") == "shared_check":
         from diffeoforge.reference_attachment_comparison import ITERATIONS

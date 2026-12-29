@@ -19,6 +19,7 @@ from diffeoforge.mesh import sha256_file
 from diffeoforge.pilot_common_basis import direct_field_physics
 from diffeoforge.pilot_projection_worker import _native_run, previous_projection, stage_lock
 from diffeoforge.reference_calibration import _canonical_hash
+from diffeoforge.reference_production import matching_controls
 
 BUDGET = 12
 VERSION = "shared-original-probe-v1"
@@ -90,7 +91,7 @@ def _momenta(seed, approved, config, assets):
             or direct_field_physics(manifest["effective_config"]) != direct_field_physics(config)
             or field.subject_labels != (approved["target"],)
             or field.control_points.shape != grid.shape
-            or not np.allclose(field.control_points, grid, rtol=0, atol=5.000001e-7)
+            or not matching_controls(field, grid)
             or field.momenta.shape != (1, len(grid), 3)
             or not np.isfinite(field.momenta).all()):
         raise ValueError("The diagnostic starting field changed grid, specimen or physics")

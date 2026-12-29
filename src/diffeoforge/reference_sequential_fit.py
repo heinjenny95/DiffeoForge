@@ -14,6 +14,7 @@ from diffeoforge import reference_fit_search as search
 from diffeoforge.config import load_config
 from diffeoforge.mesh import sha256_file
 from diffeoforge.reference_calibration import CalibrationCandidate, _canonical_hash
+from diffeoforge.reference_production import matching_controls
 
 STATE = "specimen-sequence.json"
 VERSION = "specimen-fit-checkpoints-v1"
@@ -419,8 +420,8 @@ def _joint_seed(root, state):
             or child_manifest["fit_search"]["controls"]["sha256"]
             != parent["fit_search"]["controls"]["sha256"]
             or inputs.control_points.shape != controls.shape
-            # Deformetrica 4.3 serializes fixed controls with six decimal places.
-            or not np.allclose(inputs.control_points, controls, rtol=0, atol=5.000001e-7)
+            # Only historical runs allow six-decimal control exports.
+            or not matching_controls(inputs, controls)
         ):
             raise ValueError("Individual fields do not share the fixed template/control basis")
         fields[inputs.subject_labels[0]] = inputs.momenta[0]
