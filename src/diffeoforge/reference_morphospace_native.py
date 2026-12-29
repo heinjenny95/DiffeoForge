@@ -74,6 +74,7 @@ def adapter_source(config, subject_labels, *, reference=None, require_saved=Fals
 NATIVE_SOURCE = '''
 import ast as _df_ms_ast
 import hashlib as _df_ms_hashlib
+import contextlib as _df_ms_contextlib
 import inspect as _df_ms_inspect
 import json as _df_ms_json
 import logging as _df_ms_logging
@@ -81,8 +82,10 @@ import math as _df_ms_math
 import os as _df_ms_os
 import pathlib as _df_ms_pathlib
 import shutil as _df_ms_shutil
+import signal as _df_ms_signal
 import tempfile as _df_ms_tempfile
 import textwrap as _df_ms_textwrap
+import threading as _df_ms_threading
 import time as _df_ms_time
 import types as _df_ms_types
 import numpy as _df_ms_np
@@ -147,8 +150,38 @@ class _df_ms_Session:
         self.reason = None
         self.candidate = False
         self.finite_trial = False
+        self.stop_requested = False
+        self.continuable = self.accepted
         if _df_ms_history_sha256 is not None:
             self.restore_history()
+
+    @_df_ms_contextlib.contextmanager
+    def interruptible_update(self):
+        # Raising inside torch.autograd can turn SIGINT into an unrelated
+        # RuntimeError and leave the derivative unfinished. Honor the first
+        # request at a solver boundary. Never replace a custom signal handler.
+        sig = _df_ms_signal.SIGINT
+        prior = _df_ms_signal.getsignal(sig)
+        if (prior is not _df_ms_signal.default_int_handler or
+                _df_ms_threading.current_thread() is not _df_ms_threading.main_thread()):
+            yield
+            return
+
+        def request(signum, frame):
+            if self.stop_requested:
+                prior(signum, frame)
+            self.stop_requested = True
+
+        try:
+            _df_ms_signal.signal(sig, request)
+            yield
+            self.check_interrupt()
+        finally:
+            _df_ms_signal.signal(sig, prior)
+
+    def check_interrupt(self):
+        if self.stop_requested:
+            raise KeyboardInterrupt
 
     def restore_history(self):
         stage = self.root.parent / "resume"
@@ -256,7 +289,7 @@ class _df_ms_Session:
         window = self.policy["window_iterations"]
         long_window = self.policy.get("long_window_iterations")
         self.cache = {index: values for index, values in self.cache.items()
-                      if index >= self.accepted - (long_window or window)}
+                      if index >= self.accepted - (long_window or window) - 1}
         row = dict(iteration=self.accepted, checkpoint=checkpoint,
                    objective=float(estimator.current_log_likelihood),
                    weighted_fit_error=-float(estimator.current_attachment),
@@ -270,6 +303,45 @@ class _df_ms_Session:
                            _df_ms_json_bytes(row).decode("ascii").strip())
         return row
 
+    def select_accepted(self, state, gradient):
+        self.opt_accepted_state = state
+        self.opt_gradient = gradient
+        (self.accepted, self.estimator.current_parameters, self.estimator.current_attachment,
+         self.estimator.current_regularity, self.estimator.current_log_likelihood, _) = state
+        self.estimator.current_iteration = self.accepted
+        self.estimator._set_parameters(self.estimator.current_parameters)
+
+    def cancel(self):
+        self.stop_requested = False
+        state = getattr(self, "opt_accepted_state", None)
+        if state is None or state[-1] is None:
+            # Interrupted during initialization. Never overwrite the staged checkpoint.
+            self.publish()
+            return
+        ready = self.opt_gradient
+        if ready is None or ready[0] != state[0]:
+            # The next derivative may outlast the supervisor's shutdown grace period.
+            # Commit the complete predecessor first, without adding an observation.
+            previous = getattr(self, "opt_complete", None)
+            if previous is not None:
+                self.select_accepted(*previous)
+                self.estimator._dump_state_file()
+            # If the stop decision is pending or already positive, replay it
+            # from the predecessor instead of advancing past a stopping point.
+            if self.continuable == state[0]:
+                self.select_accepted(state, None)
+                _df_opt_prepare_terminal(self.estimator)
+            if self.continuable != state[0] or self.opt_gradient is None:
+                if previous is None:
+                    return
+                self.select_accepted(*previous)
+                self.observations = [row for row in self.observations
+                                     if row["iteration"] <= self.accepted]
+                self.cache = {i: item for i, item in self.cache.items() if i <= self.accepted}
+                _df_ms_logger.warning("Cancellation retained complete optimizer at iteration %d",
+                                      self.accepted)
+        self.finish("cancelled", "not_started")
+
     def finish(self, reason, export):
         checkpoint_sha256 = None
         if self.observations and getattr(self, "opt_accepted_state", None) is None:
@@ -278,11 +350,7 @@ class _df_ms_Session:
             self.publish()
             return
         if self.observations:
-            (self.accepted, self.estimator.current_parameters, self.estimator.current_attachment,
-             self.estimator.current_regularity, self.estimator.current_log_likelihood,
-             _) = self.opt_accepted_state
-            self.estimator.current_iteration = self.accepted
-            self.estimator._set_parameters(self.estimator.current_parameters)
+            self.select_accepted(self.opt_accepted_state, self.opt_gradient)
             row = self.snapshot()
             if reason == "iteration_limit" and self.can_stop(row):
                 reason = "morphospace_stable"
@@ -309,6 +377,7 @@ def _df_ms_finite_objective(attachment, regularity):
 
 
 def _df_ms_trial(estimator, objective):
+    estimator._df_ms_session.check_interrupt()
     if _df_ms_finite_objective(*objective):
         estimator._df_ms_session.finite_trial = True
     return objective
@@ -344,6 +413,8 @@ def _df_ms_tolerance(estimator, hit):
     if hit and session.policy["mode"] == "optimizer_convergence":
         session.reason = "native_tolerance"
         return True
+    if not session.candidate:
+        session.continuable = session.accepted
     return False
 
 
@@ -487,10 +558,12 @@ def _df_ms_install_update(policy, labels, width, expected_sha256,
             raise RuntimeError("Atlas stopping policy subject identities differ from staged inputs")
         session = estimator._df_ms_session = _df_ms_Session(estimator, policy, labels, width)
         try:
-            result = replacement(estimator, *args, **kwargs)
-            _df_opt_prepare_terminal(estimator)
+            with session.interruptible_update():
+                result = replacement(estimator, *args, **kwargs)
+                session.check_interrupt()
+                _df_opt_prepare_terminal(estimator)
         except KeyboardInterrupt:
-            session.finish("cancelled", "not_started")
+            session.cancel()
             raise
         except (_df_ms_NumericalError, FloatingPointError, _df_ms_np.linalg.LinAlgError):
             session.finish("numerical_failure", "not_started")

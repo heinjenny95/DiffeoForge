@@ -5,6 +5,7 @@ import inspect
 import json
 import math
 import pickle
+import signal
 import sys
 import textwrap
 from pathlib import Path
@@ -315,6 +316,206 @@ def test_periodic_state_tracks_accepted_gradient_and_steps(monkeypatch, tmp_path
     np.testing.assert_array_equal(second.current_parameters["momenta"],
                                   first.current_parameters["momenta"])
     assert 40 not in second.gradient_iterations
+
+
+@pytest.mark.parametrize(("phase", "boundary"), [
+    ("callback", 13), ("gradient", 13), ("invalid_retry", 24), ("forced_exit", 24),
+    ("periodic_write", 40),
+])
+def test_cancel_preserves_next_step_across_acceptance_and_write(
+    monkeypatch, tmp_path, phase, boundary,
+):
+    class ForcedExit(BaseException):
+        pass
+
+    folder = tmp_path / "first"
+    first = _staged_optimizer(monkeypatch, folder, "iteration_target", 83)
+    checkpoint = Path(first.state_file)
+    evaluate = first._evaluate_model_fit
+    attempts = []
+
+    def interrupt_callback():
+        if first.current_iteration == 13:
+            raise KeyboardInterrupt
+        return True
+
+    def interrupt_gradient(parameters, with_grad=False):
+        index = parameters["iteration"]
+        if with_grad and index == (13 if phase == "gradient" else 25):
+            attempts.append(index)
+            if len(attempts) == 1:
+                raise KeyboardInterrupt
+            # The supervisor may kill the process without another Python callback.
+            backup = pickle.loads(checkpoint.read_bytes())
+            assert backup["current_iteration"] == backup[OPTIMIZER_KEY]["iteration"] == index - 1
+            assert backup[OPTIMIZER_KEY]["gradient"]["momenta"][0] == 0.01 / index
+            if phase == "forced_exit":
+                raise ForcedExit
+            if phase == "invalid_retry":
+                first.numerical_failure = index
+        return evaluate(parameters, with_grad=with_grad)
+
+    if phase == "callback":
+        first.callback = interrupt_callback
+    elif phase == "periodic_write":
+        dump = pickle.dump
+
+        def interrupt_write(state, stream, **kwargs):
+            if state["current_iteration"] == 40 and not attempts:
+                attempts.append(40)
+                stream.write(b"partial")
+                raise KeyboardInterrupt
+            dump(state, stream, **kwargs)
+
+        monkeypatch.setattr(pickle, "dump", interrupt_write)
+    else:
+        first._evaluate_model_fit = interrupt_gradient
+
+    with pytest.raises(ForcedExit if phase == "forced_exit" else KeyboardInterrupt):
+        first.update()
+    assert Path(first.state_file) == checkpoint
+    assert has_optimizer_state(checkpoint)
+    assert not list(folder.glob(".df-checkpoint-*"))
+    report = _report(folder)
+    if phase == "forced_exit":
+        assert report["terminal"] is None
+        assert report["observations"][-1]["iteration"] == 25
+    else:
+        assert report["terminal"]["reason"] == "cancelled"
+        assert report["terminal"]["iteration"] == boundary
+        assert report["observations"][-1]["iteration"] == boundary
+        assert report["terminal"]["checkpoint_sha256"] == hashlib.sha256(
+            checkpoint.read_bytes()).hexdigest()
+
+    second = _staged_optimizer(monkeypatch, tmp_path / "second", "iteration_target", 83,
+                               checkpoint=checkpoint.read_bytes())
+    assert second.current_iteration == boundary
+    second.update()
+    assert second.step_initializations == 0
+    assert second.gradient_iterations == list(range(boundary + 1, 84))
+    direct = _staged_optimizer(monkeypatch, tmp_path / "direct", "iteration_target", 83)
+    direct.update()
+    expected = pickle.loads(Path(direct.state_file).read_bytes())
+    actual = pickle.loads(Path(second.state_file).read_bytes())
+    np.testing.assert_equal(actual, expected)
+
+
+def test_cancel_before_step_restoration_leaves_staged_checkpoint_intact(monkeypatch, tmp_path):
+    first = _staged_optimizer(monkeypatch, tmp_path / "first", "iteration_target", 13)
+    first.update()
+    checkpoint = Path(first.state_file).read_bytes()
+    second = _staged_optimizer(monkeypatch, tmp_path / "second", "iteration_target", 83,
+                               checkpoint=checkpoint)
+
+    def interrupt():
+        raise KeyboardInterrupt
+
+    second.print = interrupt
+    with pytest.raises(KeyboardInterrupt):
+        second.update()
+    assert Path(second.state_file).read_bytes() == checkpoint
+    assert second.step_initializations == 0
+    assert second.gradient_iterations == []
+
+
+@pytest.mark.parametrize("with_grad", [False, True])
+def test_sigint_waits_for_model_boundary_and_restores_handler(monkeypatch, tmp_path, with_grad):
+    estimator = _staged_optimizer(monkeypatch, tmp_path / "first", "iteration_target", 83)
+    checkpoint = Path(estimator.state_file)
+    evaluate = estimator._evaluate_model_fit
+    handlers = {signal.SIGINT: signal.default_int_handler}
+    monkeypatch.setattr(signal, "getsignal", handlers.get)
+    monkeypatch.setattr(signal, "signal", handlers.__setitem__)
+    completed = []
+
+    def interrupt_inside_model(parameters, with_grad=False):
+        index = parameters["iteration"]
+        if index == 1 and not with_grad:
+            assert pickle.loads(checkpoint.read_bytes())[OPTIMIZER_KEY]["iteration"] == 0
+        if (index, with_grad) == interrupt_at:
+            try:
+                handlers[signal.SIGINT](signal.SIGINT, None)
+            except KeyboardInterrupt as exc:
+                # The pinned torch backward pass can mask an asynchronous exception.
+                raise RuntimeError("python_error") from exc
+            completed.append(index)
+        return evaluate(parameters, with_grad)
+
+    interrupt_at = (13, with_grad)
+    estimator._evaluate_model_fit = interrupt_inside_model
+    with pytest.raises(KeyboardInterrupt):
+        estimator.update()
+    assert handlers[signal.SIGINT] is signal.default_int_handler
+    assert completed == [13]
+    saved = pickle.loads(checkpoint.read_bytes())[OPTIMIZER_KEY]
+    assert saved["iteration"] == (13 if with_grad else 12)
+    assert estimator.gradient_iterations == list(range(saved["iteration"] + 1))
+
+
+@pytest.mark.parametrize(("mode", "stop"), [
+    ("optimizer_convergence", 2), ("morphospace_stability", 200),
+])
+def test_interrupt_at_terminal_gradient_replays_stop_decision(monkeypatch, tmp_path, mode, stop):
+    from diffeoforge.mesh import sha256_file
+    from diffeoforge.reference_morphospace_history import MorphospaceHistory, stage_history
+
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    (second / "resume").mkdir(parents=True)
+    one = _staged_optimizer(monkeypatch, first / "output", mode, 450)
+    evaluate = one._evaluate_model_fit
+
+    def interrupt_terminal(parameters, with_grad=False):
+        if with_grad and parameters["iteration"] == stop:
+            raise KeyboardInterrupt
+        return evaluate(parameters, with_grad)
+
+    one._evaluate_model_fit = interrupt_terminal
+    with pytest.raises(KeyboardInterrupt):
+        one.update()
+    report = _report(first / "output")
+    assert report["terminal"]["iteration"] == stop - 1
+    checkpoint = Path(one.state_file)
+    digest = stage_history(MorphospaceHistory(0, stop - 1, report), first, second,
+                           report["policy"], sha256_file(checkpoint), [])
+    two = _staged_optimizer(monkeypatch, second / "output", mode, 450,
+                            checkpoint=checkpoint.read_bytes(), history_sha256=digest)
+    two.update()
+    assert two.current_iteration == stop
+    assert two.step_initializations == 0
+    assert _report(second / "output")["terminal"]["reason"] == (
+        "native_tolerance" if stop == 2 else "morphospace_stable")
+
+
+def test_rollback_retains_off_grid_long_window_anchor(monkeypatch, tmp_path):
+    from diffeoforge.mesh import sha256_file
+    from diffeoforge.reference_morphospace_history import MorphospaceHistory, stage_history
+
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    (second / "resume").mkdir(parents=True)
+    one = _staged_optimizer(monkeypatch, first / "output", "iteration_target", 24)
+    one.update()
+    checkpoint = Path(one.state_file)
+    report = _report(first / "output")
+    digest = stage_history(MorphospaceHistory(0, 24, report), first, second, report["policy"],
+                           sha256_file(checkpoint), [])
+    two = _staged_optimizer(monkeypatch, second / "output", "iteration_target", 450,
+                            checkpoint=checkpoint.read_bytes(), history_sha256=digest)
+
+    def interrupt():
+        if two.current_iteration == 425:
+            raise KeyboardInterrupt
+        return True
+
+    two.callback = interrupt
+    two.numerical_failure = 425
+    with pytest.raises(KeyboardInterrupt):
+        two.update()
+    last = _report(second / "output")["observations"][-1]
+    assert last["iteration"] == 424
+    assert last["long_window"]["previous_iteration"] == 24
+    assert last["long_window"]["window_iterations"] == 400
 
 
 def test_terminal_derivative_failure_preserves_fit_without_stale_optimizer(monkeypatch, tmp_path):

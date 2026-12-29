@@ -6,6 +6,29 @@ and a clean application profile for each route. Keep the example inputs
 unchanged. Record the source commit, package hash, operating system,
 backend version and whether the run used CPU or GPU.
 
+## Joint optimizer recovery after the interruption fix
+
+The follow-up used five synthetic surfaces, Deformetrica 4.3.0 under WSL,
+one CPU thread, Float32, a tolerance of 10⁻⁴ and a save interval of five.
+Each comparison used an uninterrupted control with the same attachment.
+
+| Attachment and event | Restored iteration | Tolerance stop in both runs |
+| --- | ---: | ---: |
+| Current, cancel at 13 | 13 | 47 |
+| Current, force-kill the worker at 13 | 10 | 47 |
+| Current, recover a frozen copy of an unfinished run | 10 | 47 |
+| Varifold, cancel at 13 | 13 | 39 |
+| Varifold, force-kill the worker at 13 | 10 | 39 |
+
+Across these five comparisons the nine scientific exports matched their
+controls byte for byte. All 810 corresponding vertices agreed exactly.
+The checkpoint files had different hashes, but every stored parameter,
+gradient, next step size and objective term agreed. The forced termination
+tests killed only their disposable workers. The separate recovery test used
+a frozen copy with the matching launch's shutdown record. These tests
+cover the CPU teaching example. They leave GPU reproducibility, physical
+power loss and previous research runs untested.
+
 ## Stress checks on dev299
 
 These are internal development checks with disposable projects. They

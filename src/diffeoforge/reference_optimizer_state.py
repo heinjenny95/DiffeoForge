@@ -14,10 +14,20 @@ def has_optimizer_state(checkpoint_path):
     data = checkpoint_path.read_bytes()
     if OPTIMIZER_KEY.encode("ascii") not in data:
         return False
+    # A crash can leave the marker intact but truncate its payload. genops
+    # stops at the first STOP even if more bytes follow it.
+    found = False
     try:
-        return any(value == OPTIMIZER_KEY for _, value, _ in pickletools.genops(data))
-    except (ValueError, TypeError) as exc:
+        for opcode, value, position in pickletools.genops(data):
+            if opcode.name == "FRAME" and position + 9 + value > len(data):
+                raise ValueError("Incomplete checkpoint frame")
+            if value == OPTIMIZER_KEY:
+                found = True
+            if opcode.name == "STOP" and position != len(data) - 1:
+                raise ValueError("Trailing checkpoint bytes")
+    except (ValueError, TypeError, OverflowError) as exc:
         raise ConfigurationError("Invalid native optimizer-state checkpoint.") from exc
+    return found
 
 
 def optimizer_model_signature(config, labels):
@@ -100,6 +110,11 @@ def _df_opt_initial_steps(estimator, gradient):
     session.opt_restored = None
     _df_opt_remember_accepted(estimator, steps)
     session.opt_gradient = (int(estimator.current_iteration), gradient)
+    session.opt_complete = (session.opt_accepted_state, session.opt_gradient)
+    if not _df_ms_os.path.exists(estimator.state_file):
+        # Cover the first interval before the first periodic save.
+        estimator._dump_state_file()
+    session.check_interrupt()
     return steps
 
 
@@ -130,7 +145,14 @@ def _df_opt_remember_accepted(estimator, steps):
 
 def _df_opt_next_gradient(estimator, gradient):
     _df_ms_check_gradient(gradient)
-    estimator._df_ms_session.opt_gradient = (int(estimator.current_iteration), gradient)
+    session = estimator._df_ms_session
+    if session.continuable != session.accepted:
+        session.check_interrupt()
+    session.opt_gradient = (int(estimator.current_iteration), gradient)
+    # Keep one coherent predecessor until the next accepted derivative is ready.
+    # Native proposals allocate new parameter arrays. Step sizes are copied above.
+    session.opt_complete = (session.opt_accepted_state, session.opt_gradient)
+    session.check_interrupt()
 
 
 def _df_opt_prepare_terminal(estimator):

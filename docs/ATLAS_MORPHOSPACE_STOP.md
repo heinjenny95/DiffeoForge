@@ -68,6 +68,10 @@ uses them for its first update. This applies when switching stopping rules
 as well as when extending an iteration limit. At a terminal step, preparing
 the checkpoint can require one additional gradient evaluation.
 
+After an interruption, check the last saved iteration in the resume
+review. A forced shutdown can require replaying steps since the last
+complete checkpoint. See [interruption during a joint step](RESUME_AND_RECOVERY.md#what-happens-if-the-joint-atlas-stops-during-a-step).
+
 Staged numerical continuations carry forward the earliest verified objective
 reference available in the chain, including through changes of stopping rule.
 For legacy data without a recoverable reference, review identifies the saved

@@ -58,8 +58,8 @@ def _df_install(estimator_type):
         parent = _df_os.path.dirname(target)
         fd, temporary = _df_tempfile.mkstemp(prefix=".df-checkpoint-", dir=parent)
         _df_os.close(fd)
-        self.state_file = temporary
         try:
+            self.state_file = temporary
             original_dump(self, *args, **kwargs)
             with open(temporary, "r+b") as stream:
                 _df_os.fsync(stream.fileno())

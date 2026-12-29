@@ -112,12 +112,38 @@ after a restart. Read the resume review and the successor's
 `resume/resume.json` for the state actually available. Without a verified
 reference, the native optimizer uses a new baseline.
 
+### What happens if the joint atlas stops during a step?
+
+For a new compact Gradient Ascent atlas with an atlas stopping policy,
+the first checkpoint records the initialized joint fit. Later checkpoints
+contain the accepted parameters, gradient, next step sizes for each
+parameter block and original objective reference together. The backend
+writes and flushes a temporary file before replacing the previous checkpoint.
+
+- **Cancel during fitting.** In the standard reference process, the first
+  interrupt lets the current model evaluation reach a safe boundary. A
+  trial step that has not been accepted is discarded. If a derivative is
+  interrupted, DiffeoForge can save the preceding complete state while it
+  prepares the latest gradient. A pending convergence decision may need
+  to be replayed from the preceding step.
+- **Force quit, power loss or shutdown timeout.** The last complete
+  checkpoint on disk determines where fitting resumes. With a save
+  interval of five, a crash at iteration 13 can restore iteration 10 and
+  repeat steps 11–13. A line in the progress log alone cannot restore a
+  step. Verified morphospace measurements through the saved iteration
+  keep their original comparison schedule.
+
+Check for `optimizer_state_restored` in the successor's `resume/resume.json`.
+This indicates which state the run uses. Numerical reproducibility still
+depends on the backend, device and execution settings. Existing runs
+keep their original adapter and checkpoint contents.
+
 ## When resume is unavailable
 
-Deformetrica writes `deformetrica-state.p` at its configured save interval and
-at normal completion. If a process stops before the first
-`save_every_n_iterations` boundary, no checkpoint may exist. DiffeoForge records
-that fact and refuses resume rather than restarting while claiming continuity.
+A stop before the first successful write of `deformetrica-state.p` can
+leave no checkpoint. This includes interruptions during initialization.
+Older runs can also lack a checkpoint until the first configured save
+interval. DiffeoForge records the missing checkpoint and refuses resume.
 
 For a completed atlas, open the result and use
 [Continue from this checkpoint](ATLAS_MORPHOSPACE_STOP.md#continue-a-saved-atlas-in-stages)
