@@ -13,6 +13,13 @@ import pytest
 from diffeoforge.reference_checkpoint_schedule import SITECUSTOMIZE, new_run_config, render_adapter
 
 
+@pytest.fixture(autouse=True)
+def native_log_level(caplog):
+    # setLevel invalidates isEnabledFor decisions cached by earlier adapters.
+    # caplog also restores the original level and cache on teardown.
+    caplog.set_level(logging.INFO, logger="deformetrica.core.estimators.gradient_ascent")
+
+
 def _adapter(monkeypatch, tmp_path, *, convergence_only=False, stop=None, atlas_source=""):
     class Exponential:
         def write_flow(self):
@@ -74,8 +81,6 @@ def _adapter(monkeypatch, tmp_path, *, convergence_only=False, stop=None, atlas_
         module = ModuleType(name)
         setattr(module, attribute, cls)
         monkeypatch.setitem(sys.modules, name, module)
-    logger = logging.getLogger("deformetrica.core.estimators.gradient_ascent")
-    monkeypatch.setattr(logger, "level", logging.INFO)
     exec(
         render_adapter(atlas_source=atlas_source, convergence_only=convergence_only)
         if convergence_only or atlas_source else SITECUSTOMIZE,
