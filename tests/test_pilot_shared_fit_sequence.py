@@ -1,9 +1,10 @@
 """One explicit start, two guarded fits and a separate scientific review."""
 
 import time
+from types import SimpleNamespace
 
 import pytest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QLabel, QWidget
 
 from diffeoforge import pilot_common_projection as transfer
 from diffeoforge.desktop import common_projection_dialog as ui
@@ -59,6 +60,37 @@ def test_unverified_second_fit_never_offers_restart(shared):
     assert calls == ["status", "status"]
 
 
+def test_transfer_captions_bind_approval_and_control_counts_to_verified_inputs(shared):
+    parent = QWidget()
+    snapshot = object()
+    approved = {"target": "sample.vtk", "candidate_id": "individual"}
+    basis = {"target": "sample.vtk", "candidate_id": "basis"}
+    parent._prepared_view = SimpleNamespace(
+        snapshot=snapshot,
+        guidance=dict(
+            shared_test_numbers=[(basis, 5), (approved, 8)],
+            cases=[dict(fit=approved, control_count=240), dict(fit=basis, control_count=263)],
+        ),
+    )
+    parent._shared_counts = (4, 2, 4)
+    parent._shared_controls = 175
+    choice = dict(target="sample.vtk", approved_reference=approved, basis_reference=basis)
+    page = ui.CommonProjectionDialog(parent, snapshot, choice)
+    page._loaded("status", PREPARED)
+    assert "Test 8" in page.stage.text() and "Test 5" not in page.stage.text()
+    counts = page.details_pane.findChild(QLabel, "pilotStep-shared").text()
+    assert "2/4" in counts and "175" in counts and "263" in counts and "240" not in counts
+    page.primary.click()
+    page._progress(dict(worker_event=dict(kind="phase", payload=dict(phase="execute"))))
+    assert "Test 8" in page.stage.text() and "automatically" in page.status.text()
+    captured = []
+    page.live.set_run = lambda *_, **kw: captured.append(kw["approved"])
+    page._progress(dict(event="preview_started", run=page.directory, request_id="first"))
+    assert captured[0].approved_test == 8 and captured[0].start_test is None
+    page.close()
+    parent.close()
+
+
 def test_one_start_runs_only_two_steps_then_waits_for_review(shared):
     page, calls = shared
     page._loaded("status", {})
@@ -70,10 +102,25 @@ def test_one_start_runs_only_two_steps_then_waits_for_review(shared):
     page._loaded("status", PREPARED)
     assert page.operation == "projection"
     first = page.runner
+    step = dict(worker_event=dict(kind="progress", payload=dict(iteration=113)))
+    page._progress(step)
+    assert "Step 1" in page.progress_bar.text() and "113 of 120" in page.progress_bar.text()
+    assert "approved individual fit" in page.stage.text() and "automatically" in page.status.text()
+    page._progress(dict(worker_event=dict(kind="activity", payload=dict(state="exporting"))))
+    assert "Saving" in page.status.text() and page.progress_bar.maximum() == 0
+    page._progress(dict(event="qualification_phase", message="Checking saved areas"))
+    assert "Checking the match" in page.stage.text() and "saved areas" in page.status.text()
+    assert page.progress_bar.maximum() == 0
     page._loaded("projection", None)
     page._loaded("status", PASSED)
     assert page.operation == "original" and page.runner is not first
     assert "2 of 2" in page.stage.text()
+    page._progress(dict(worker_event=dict(kind="progress", payload=dict(iteration=3))))
+    assert "Step 2" in page.progress_bar.text() and "3 of 120" in page.progress_bar.text()
+    assert "original specimen" in page.stage.text() and "result of step 1" in page.status.text()
+    page._progress(dict(event="qualification_progress", phase="fixed_shooting", timepoints=11))
+    assert "Checking the fit to the original" in page.stage.text()
+    assert "11 time points" in page.status.text() and page.progress_bar.maximum() == 0
     # A queued duplicate status and a second click cannot start or detach a fit.
     page._loaded("status", PASSED)
     page._dispatch()
@@ -83,6 +130,7 @@ def test_one_start_runs_only_two_steps_then_waits_for_review(shared):
                                 original_retention={"status": "comparable"},
                                 original_numerical={"passed": True}))
     assert page.next_action == "review" and page.successor is None
+    assert "Waiting for your review" in page.stage.text()
     assert page.operation is None and page.runner is None
     assert calls == ["status", "prepare", "status", "projection", "status", "original", "status"]
 
@@ -143,6 +191,11 @@ def test_verification_and_retry_never_imply_a_second_start(shared, state):
     page, calls = shared
     page._loaded("status", dict(PREPARED, projection=state))
     page.primary.click()
+    if state == "verify_saved":
+        assert "without refitting" in page.status.text()
+    else:
+        page._progress(dict(worker_event=dict(kind="progress", payload=dict(iteration=1))))
+        assert "automatically" not in page.status.text() and "you can start" in page.status.text()
     page._loaded("projection", None)
     page._loaded("status", PASSED)
     assert calls == ["status", "projection", "status"]

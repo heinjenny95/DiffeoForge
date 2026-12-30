@@ -83,3 +83,67 @@ def test_never_infer_control_counts_from_the_latest_trial(revision, problem):
     assert "2/4 approved" in text and "1/4 approved" in text
     assert "control points" not in text
     assert not revision.invoked
+
+
+def test_trial_and_model_approvals_stay_separate_until_revision(revision):
+    from PySide6.QtWidgets import QLabel
+
+    window, guidance, snapshot = revision.window, revision.guidance, revision.snapshot
+    active = guidance["form_progress_summary"]
+    trial = snapshot.attachment_comparison["controls"]
+    trial["count"] = 263
+    revision.info["strategy"]["common_capacity_request"]["target_count"] = 263
+    revised = guidance["common_revision"][revision.candidate.candidate_id]
+    new = revised["marker"]
+    origin = dict(filename="first.vtk", binding="new")
+    new.update(origin_review=origin, reviews=[dict(filename="first.vtk", binding="individual")])
+    guidance["cases"][1].update(control_count=263, individual=False, approval=origin)
+    before = deepcopy(guidance)
+
+    steps.show_steps(window, revision.info, active, shared=True, guidance=guidance,
+                     snapshot=snapshot)
+    label = window._steps_widget.findChild(QLabel, "pilotStep-shared")
+    assert "2/4 specimens approved" in label.text()
+    assert "Active · 175 control points" in label.text()
+    assert "Trial · 263 control points" in label.text()
+    assert "263 control points" in label.accessibleName()
+    assert window._shared_controls == 175
+    assert "You decide" in window._steps_widget.findChild(QLabel, "sharedModelScope").text()
+    steps.reset_steps(window)
+    assert window._shared_controls is None
+
+    # Re-opening the next specimen must explain why fewer approvals count,
+    # even with no previous page retained in memory.
+    revision.info["strategy"] = dict(form_progress=deepcopy(new))
+    revision.info.update(goal="form_model_check", target="next.vtk")
+    steps.show_steps(window, revision.info, revised, shared=True, guidance=guidance,
+                     snapshot=snapshot)
+    label = window._steps_widget.findChild(QLabel, "pilotStep-shared")
+    assert "1/4 specimens approved" in label.text()
+    assert "Active · 263 control points" in label.text() and "Trial" not in label.text()
+    assert window._shared_controls == 263
+    assert "4/4" in window._steps_widget.findChild(QLabel, "pilotStep-individual").text()
+    note = window._steps_widget.findChild(QLabel, "sharedModelScope")
+    assert "Only approvals under the new settings count" in note.text()
+    assert guidance == before and not revision.invoked
+
+
+@pytest.mark.parametrize("problem", ["regional", "other_specimen", "missing", "ambiguous"])
+def test_trial_count_requires_single_prepared_common_fit(revision, problem):
+    from PySide6.QtWidgets import QLabel
+
+    snapshot = revision.snapshot
+    record = snapshot.attachment_comparison
+    if problem == "regional":
+        record["regional_objective"] = {"version": "bound-local-objective"}
+    elif problem == "other_specimen":
+        record["guided"] = dict(revision.info, target="other.vtk")
+    elif problem == "missing":
+        record.pop("controls")
+    else:
+        snapshot.candidates *= 2
+    steps.show_steps(revision.window, revision.info, revision.guidance["form_progress_summary"],
+                     shared=True, guidance=revision.guidance, snapshot=snapshot)
+    label = revision.window._steps_widget.findChild(QLabel, "pilotStep-shared")
+    assert "Active · 175 control points" in label.text()
+    assert "Trial" not in label.text()

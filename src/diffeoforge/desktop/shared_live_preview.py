@@ -13,9 +13,64 @@ class SharedApproval:
     directory: Path | None = None
     choice: dict | None = None
     transfer: bool = False
+    approved_test: int | None = None
+    start_test: int | None = None
 
 
-def common_approval(snapshot, directory, candidate_id):
+def test_number(guidance, reference):
+    """Only use a number bound to the exact fit in this pilot's prepared view."""
+    if reference:
+        for ref, number in (guidance or {}).get("shared_test_numbers", ()):
+            if ref == reference:
+                return number
+    return None
+
+
+def prepare_shared_tests(snapshot, info, guidance):
+    """Resolve labels on the view worker, within its existing verification scope."""
+    from diffeoforge.pilot_common_review import common_seed_source, starting_reference
+    from diffeoforge.reference_guided_pilot import record
+
+    def remember(ref, *, approved=False):
+        if not ref or not info.get("origin"):
+            return None
+        try:
+            parent = common_seed_source(ref)
+            source = record(parent) or {}
+            number = source.get("screen_trials_spent")
+            if (source.get("origin") == info["origin"] and source.get("target") == ref["target"]
+                    and type(number) is int and number > 0
+                    and (not approved or parent.visual_reviews.get(ref["candidate_id"]) is True)):
+                guidance.setdefault("shared_test_numbers", []).append((ref, number))
+                return number
+        except (OSError, KeyError, ValueError, RuntimeError, StopIteration):
+            # A missing optional caption must not block a fit or substitute a different test.
+            return None
+        return None
+
+    choices = [guidance.get("common_recovery")]
+    choices.extend((row or {}).get("common_reuse")
+                   for row in (guidance.get("next_forms") or {}).values())
+    for choice in choices:
+        if choice and choice.get("mode") == "project_approved":
+            remember(choice.get("approved_reference"), approved=True)
+    if len(snapshot.candidates) != 1:
+        return
+    identifier = snapshot.candidates[0].candidate_id
+    approval = common_approval(snapshot, snapshot.study_directory, identifier)
+    if not approval or not remember(approval.reference, approved=True):
+        return
+    try:
+        seed = starting_reference(snapshot, identifier)
+    except (OSError, KeyError, ValueError, RuntimeError, StopIteration):
+        return
+    if seed and seed.get("target") == info["target"]:
+        number = test_number(guidance, seed) or remember(seed)
+        if number:
+            guidance["shared_start_test"] = number
+
+
+def common_approval(snapshot, directory, candidate_id, guidance=None):
     """Read only the active study's individual ledger on the GUI thread."""
     from diffeoforge.pilot_common_diagnosis import accepted_reference
     from diffeoforge.pilot_form_progress import is_common_check
@@ -33,7 +88,10 @@ def common_approval(snapshot, directory, candidate_id):
     if names.count(target) != 1 or None in names:
         return None
     ref = accepted_reference(ledger, target)
-    return SharedApproval(ref, origin=info["origin"]) if ref else None
+    if ref:
+        return SharedApproval(ref, origin=info["origin"], approved_test=test_number(guidance, ref),
+                              start_test=(guidance or {}).get("shared_start_test"))
+    return None
 
 
 def _individual_pair(approval):

@@ -467,18 +467,41 @@ class PilotLivePreviewPanel(QFrame):
         self.canvas.show()
         self.frame_visible.emit(True)
 
+    def set_shared_labels(self, study_directory, approval):
+        """A verified view may arrive after the worker has sent its first frame."""
+        attempt = self._attempt
+        if (approval is None or attempt is None or attempt.approved is None
+                or not attempt.run.is_relative_to(study_directory)
+                or attempt.approved.reference != approval.reference
+                or attempt.approved.origin != approval.origin or attempt.approved.transfer):
+            return
+        attempt.approved = approval
+        if self._displayed_attempt is attempt and attempt.comparison is not None:
+            left, right = self._shared_labels(approval)
+            self.left_label.setText(left)
+            self.right_label.setText(right)
+            self.reference.setAccessibleName(left)
+            self.canvas.setAccessibleName(right)
+
+    @staticmethod
+    def _shared_labels(approved):
+        number = approved.approved_test
+        start = approved.start_test
+        left = f"Approved fit · Test {number}" if number else "Approved fit"
+        right = "Shared fit" + (f" from Test {start}" if start else "")
+        return (left + " · original in orange",
+                "Transfer · approved fit in orange" if approved.transfer
+                else right + " · original in orange")
+
     def _show_comparison(self, attempt, frame):
         template = getattr(frame, "template", None)
-        transfer = getattr(attempt.approved, "transfer", False)
         if template is not None:
             left = (template, template)
             labels = ("Fixed template" if getattr(frame, "phase", None) == "initialization"
                       else "Atlas template", "Reconstruction · original in orange")
         elif attempt.comparison is not None:
             left = attempt.comparison
-            labels = ("Approved fit · original in orange",
-                      "Transfer · approved fit in orange" if transfer
-                      else "Shared fit · original in orange")
+            labels = self._shared_labels(attempt.approved)
         else:
             self.reference.hide()
             self.reference_pane.hide()
@@ -486,8 +509,7 @@ class PilotLivePreviewPanel(QFrame):
             self.canvas.setAccessibleName("Reduced overlay of the current fit and its target")
             if attempt.approved is not None:
                 self.right_label.setText(
-                    ("Transfer · approved fit in orange" if transfer
-                     else "Shared fit · original in orange") + " · comparison unavailable"
+                    self._shared_labels(attempt.approved)[1] + " · comparison unavailable"
                 )
                 self.right_label.show()
             return
@@ -523,8 +545,11 @@ class PilotLivePreviewPanel(QFrame):
             iteration = self._attempt.iteration_offset + self._frame.iteration
             prefix = ("Individual fit · " if getattr(self._frame, "phase", None)
                       == "initialization" else "")
+            step = f"{prefix}Accepted iteration {iteration}"
+            if self._attempt.approved and self._attempt.iteration_offset:
+                step = f"Snapshot at iteration {self._frame.iteration} · {iteration} total"
             self.status.setText(
-                f"{prefix}Accepted iteration {iteration} · "
+                f"{step} · "
                 f"{len(self._frame.fit.triangles):,} / {len(self._frame.target.triangles):,} "
                 "triangles (fit / target)"
             )

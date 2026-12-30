@@ -21,9 +21,9 @@ from diffeoforge.desktop.calibration_comparison_widget import CalibrationCompari
 from diffeoforge.desktop.notifications import notify
 from diffeoforge.desktop.pilot_live_preview import PilotLivePreviewPanel
 from diffeoforge.desktop.pilot_preview import load_pilot_preview
-from diffeoforge.desktop.pilot_shared_steps import progress_widget
+from diffeoforge.desktop.pilot_shared_steps import progress_widget, verified_controls
 from diffeoforge.desktop.preview_mesh_loader import PreviewMeshLoader
-from diffeoforge.desktop.shared_live_preview import SharedApproval
+from diffeoforge.desktop.shared_live_preview import SharedApproval, test_number
 
 
 def _saved_steps(directory, choice):
@@ -92,6 +92,10 @@ class CommonProjectionDialog(QWidget):
 
         self.snapshot = snapshot
         self.choice = choice
+        view = getattr(parent, "_prepared_view", None)
+        guidance = (view.guidance or {}) if view and view.snapshot is snapshot else {}
+        self.approved_test = test_number(guidance, choice.get("approved_reference"))
+        self.approved_suffix = f" · Test {self.approved_test}" if self.approved_test else ""
         self.directory = transfer.default_directory(snapshot, choice)
         self.runner = None
         self.operation = None
@@ -104,6 +108,7 @@ class CommonProjectionDialog(QWidget):
         self._both_on_click = False
         self._continue_check = False
         self.recovery_run = None
+        self.saved_projection_check = False
         self.saved_original_check = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -201,7 +206,10 @@ class CommonProjectionDialog(QWidget):
         self.details_pane.setFixedWidth(220)
         detail = QVBoxLayout(self.details_pane)
         counts = getattr(parent, "_shared_counts", None) or ()
-        detail.addWidget(progress_widget("shared", *counts))
+        detail.addWidget(progress_widget(
+            "shared", *counts, controls=getattr(parent, "_shared_controls", None),
+            trial_controls=verified_controls(guidance, choice.get("basis_reference")),
+        ))
         count = choice.get("approved_region_count", 0)
         area_note = f" and {count} saved {'area' if count == 1 else 'areas'}" if count else ""
         detail.addWidget(QLabel("Scope", objectName="sectionTitle"))
@@ -264,7 +272,7 @@ class CommonProjectionDialog(QWidget):
             return
         self.original.setChecked(True)
         self.reconstruction.setChecked(True)
-        self.reconstruction.setText({
+        self.reconstruction.setText("Saved · " + {
             "approved": "Approved individual fit (blue)",
             "projection": "Shared starting shape (blue)",
             "original": "Shared fit (blue)",
@@ -365,6 +373,7 @@ class CommonProjectionDialog(QWidget):
         finished, self._finished_operation = self._finished_operation, None
         follow, self._continue_check = self._continue_check, False
         projection, original = value.get("projection"), value.get("original")
+        self.saved_projection_check = projection == "verify_saved"
         self.saved_original_check = value.get("original_check")
         self.recovery_run = Path(value["previous_run"]) if projection == "recovery" else None
         self.refresh_status.setVisible(self.recovery_run is not None)
@@ -374,7 +383,7 @@ class CommonProjectionDialog(QWidget):
         self.stage.setText(
             "Review the shared fit" if original == "completed" else
             "2 of 2 · Fit the original specimen" if ready and value.get("can_fit_original") else
-            "1 of 2 · Match the approved shape"
+            "1 of 2 · Match the approved individual fit" + self.approved_suffix
         )
         self.inspect.setVisible(ready)
         self.inspect.setEnabled(ready)
@@ -384,7 +393,7 @@ class CommonProjectionDialog(QWidget):
             self._show_action(
                 "projection" if value else "prepare",
                 "Run shared check",
-                "Step 2 fits the original specimen. It starts automatically only if step 1 "
+                "Step 2 fits the original specimen automatically only if step 1 "
                 f"passes its checks. Up to {transfer.BUDGET} iterations per step.",
                 run_both=True,
             )
@@ -395,16 +404,18 @@ class CommonProjectionDialog(QWidget):
             if original_check.get("status") != "comparable" or not numerical or approved is False:
                 self._blocked(value, "original")
             elif value.get("can_attach") is True:
+                self.stage.setText("Shared fit approved")
                 self._show_action(
                     "attach",
                     "Use reviewed common fit",
                     "You approved this fit. Use it to continue with the same shared settings.",
                 )
             else:
+                self.stage.setText("Waiting for your review")
                 self._show_action(
                     "review",
                     "Review fit to original",
-                    "Check that the shared fit preserves the features you approved.",
+                    "Checks passed. Compare the shared fit with the original specimen.",
                 )
         elif "running" in (projection, original):
             self.progress_bar.setRange(0, 0)
@@ -423,6 +434,7 @@ class CommonProjectionDialog(QWidget):
                 f"before recovering the saved run.\n{self.recovery_run}",
             )
         elif projection == "verify_saved":
+            self.stage.setText("1 of 2 · Check the saved fit")
             self._show_action(
                 "projection",
                 "Check saved shape",
@@ -456,7 +468,7 @@ class CommonProjectionDialog(QWidget):
             self._show_action(
                 "original",
                 f"Run fit to original · up to {transfer.BUDGET} iterations",
-                "The shared shape passed the first check. Continue with the original specimen.",
+                "Step 1 passed. Use its result as the starting fit for the original specimen.",
             )
         else:
             self._show_action(
@@ -543,21 +555,23 @@ class CommonProjectionDialog(QWidget):
             operation = (
                 self.runner.run_original if action == "original" else self.runner.run_projection
             )
-            checking = action == "original" and self.saved_original_check is not None
-            if checking:
+            checking = (self.saved_projection_check if action == "projection"
+                        else self.saved_original_check is not None)
+            if checking and action == "original":
                 operation = partial(operation, saved_check=self.saved_original_check)
 
             def event(row):
-                if isinstance(row, dict) and ("worker_event" in row
-                                              or row.get("event") == "qualification_phase"):
+                if isinstance(row, dict) and (
+                    "worker_event" in row or row.get("event") in {
+                        "qualification_phase", "qualification_progress",
+                    }
+                ):
                     self.progress.emit(dict(row, token=token))
 
             self._start(
                 action,
-                "Checking the saved fit…" if checking else
-                "Fitting the original specimen…"
-                if action == "original"
-                else "Matching the approved shape…",
+                "Checking the saved fit without refitting…" if checking else
+                "Preparing the shared model…",
                 lambda: operation(event_callback=event),
             )
         elif action == "review":
@@ -651,21 +665,48 @@ class CommonProjectionDialog(QWidget):
                 approved=SharedApproval(
                     ref, directory=self.directory, choice=self.choice,
                     transfer=self.operation == "projection",
+                    approved_test=self.approved_test,
                 ),
             )
             return
         event = row.get("worker_event") or {}
         payload = event.get("payload") or {}
         iteration = payload.get("iteration")
-        if event.get("kind") == "progress" and type(iteration) is int:
-            self.progress_bar.setRange(0, BUDGET)
-            self.progress_bar.setValue(iteration)
-            self.progress_bar.setFormat("Iteration %v of up to %m")
-            self.status.setText("Matching the approved shape…" if self.operation == "projection"
-                                else "Fitting the original specimen…")
-        elif row.get("event") == "qualification_phase":
+        step = 1 if self.operation == "projection" else 2
+        phase = payload.get("phase") if event.get("kind") == "phase" else None
+        if row.get("event") in {"qualification_phase", "qualification_progress"}:
+            from diffeoforge.desktop.reference_calibration_dialog import _qualification_labels
+
+            self.stage.setText("1 of 2 · Checking the match to the approved fit"
+                               if step == 1 else "2 of 2 · Checking the fit to the original")
             self.progress_bar.setRange(0, 0)
-            self.status.setText(row.get("message") or "Checking the saved common fit…")
+            if row["event"] == "qualification_progress":
+                activity, detail = _qualification_labels(row)
+                self.status.setText(" · ".join(filter(None, (activity, detail))))
+            else:
+                self.status.setText(row.get("message") or "Checking the shared fit…")
+        elif phase in {"finalize", "verify_result"} or payload.get("state") == "exporting":
+            self.progress_bar.setRange(0, 0)
+            self.status.setText("Saving and verifying the fit before quality checks…")
+        elif phase in {"verify_request", "prepare", "preflight"}:
+            self.status.setText("Checking the inputs and preparing the shared model…")
+        elif phase == "execute" or (event.get("kind") == "progress" and type(iteration) is int):
+            if step == 1:
+                self.stage.setText("1 of 2 · Matching the approved individual fit"
+                                   + self.approved_suffix)
+                self.status.setText(
+                    "If checks pass, the fit to the original starts automatically."
+                    if self._continue_check else
+                    "If checks pass, you can start the fit to the original."
+                )
+            else:
+                self.stage.setText("2 of 2 · Fitting the original specimen")
+                self.status.setText("Using the result of step 1. Review the fit if checks pass.")
+            if type(iteration) is int:
+                # The two fits have different targets and separate iteration budgets.
+                self.progress_bar.setRange(0, BUDGET)
+                self.progress_bar.setValue(iteration)
+                self.progress_bar.setFormat(f"Step {step} · %v of %m iterations")
         elif self.progress_bar.maximum() == 0 and payload.get("message"):
             self.status.setText(str(payload["message"]))
 

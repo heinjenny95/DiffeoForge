@@ -278,6 +278,9 @@ def _guidance(snapshot, manifest, *, local_worker=False):
                     result["paired_screen"] = plan
             if verified_batches and (comparison := compare_cohort(snapshot, verified_batches)):
                 result["cohort_comparison"] = comparison
+        from diffeoforge.desktop.shared_live_preview import prepare_shared_tests
+
+        prepare_shared_tests(snapshot, info, result)
         return result
     return None
 

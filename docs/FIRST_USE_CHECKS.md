@@ -29,6 +29,24 @@ run can test the remaining steps. It cannot establish guided completion.
 Use a disposable project for interruption checks and preserve the original
 run when comparing a resumed run.
 
+### Shared fit and model changes
+
+Use a separate four-specimen pilot for this exercise. Ask the reviewer
+to identify the current specimen, the target of the fit and the next
+decision without opening technical details.
+
+- During transfer, distinguish the approved individual shape from the
+  original specimen used in the second step. Check that the progress bar
+  follows the current step and gives way to surface checks before review.
+- When a denser model starts from an earlier fit, identify the starting
+  test and the approved comparison in the preview. For example, 113 of
+  120 new iterations after 120 previous iterations gives 233 total.
+- With 2/4 specimens approved on the active model, test a denser model.
+  The active count stays at 2/4 during the trial. If the reviewer adopts
+  settings with only one matching approval, reopen the next specimen.
+  Ask why the count now reads 1/4 and verify that the four individual
+  approvals remain saved.
+
 ## Internal rehearsal on the v300 review branch
 
 The Windows source check at `c82937a` used an isolated Qt profile and

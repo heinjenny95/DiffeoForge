@@ -51,6 +51,7 @@ from diffeoforge.desktop.pilot_adaptive_display import (
     progress_description,
 )
 from diffeoforge.desktop.pilot_inspection import finish_inspection, request_inspection
+from diffeoforge.desktop.pilot_shared_progress import SharedProgress
 from diffeoforge.desktop.pilot_view_preparation import prepare_pilot_view
 from diffeoforge.desktop.preview_mesh_loader import PreviewMeshLoader
 from diffeoforge.desktop.reference_calibration_presentation import (
@@ -2026,6 +2027,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self._notification_keys = set()
         self._notice_after_view = None
         self._progress_context = {}
+        self._shared_progress = None
         self._assessment = None
         self._thread_pool = ActivityPool(self)
         for loader, label in (
@@ -2825,6 +2827,15 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                         == self._snapshot.study_directory):
                     progress["inherited_detection"] = True
             render(self, prepared)
+            shared = self._shared_progress
+            if (running and shared and shared.directory == self.study_directory
+                    and not self._pilot_review_panel.waiting):
+                from diffeoforge.desktop.shared_live_preview import common_approval
+
+                self._live_fit_preview.set_shared_labels(
+                    self.study_directory, common_approval(
+                        self._snapshot, self.study_directory, shared.candidate, prepared.guidance))
+                shared.display(self)
             stopped = getattr(self, "_shared_stop", None)
             if stopped and stopped[0] is self._snapshot:
                 self.status.setText(stopped[1])
@@ -4945,6 +4956,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         worker.signals.failed.connect(self._failed)
         worker.signals.finished.connect(self._worker_finished)
         self._worker = worker
+        self._shared_progress = None
         if self._time_preview is not None:
             self._time_preview.clear()
         self.content.setEnabled(False)
@@ -5123,6 +5135,12 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             return
         if event["event"] in {"qualification_phase", "qualification_progress"}:
             activity, detail = _qualification_labels(event)
+            shared = getattr(self, "_shared_progress", None)
+            if (shared and shared.directory == self.study_directory
+                    and event.get("candidate_id", shared.candidate) == shared.candidate):
+                shared.qualify(activity, detail)
+                shared.display(self)
+                return
             self._thread_pool.indicator.label.setText(activity)
             self.status.setText(detail)
             self.status.show()
@@ -5260,6 +5278,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                         approved = common_approval(
                             progress.get("snapshot") or getattr(self, "_snapshot", None),
                             self.study_directory, candidate_id,
+                            view.guidance if view and view.snapshot is self._snapshot else None,
                         )
                         self._live_fit_preview.set_run(
                             review_run, request, iteration_offset=event.get("iteration_offset", 0),
@@ -5275,9 +5294,19 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             label = self._candidate_state_labels.get(candidate_id)
             if label is not None:
                 label.setText("Running — see live progress above.")
+            self._shared_progress = SharedProgress.begin(getattr(self, "_snapshot", None), event)
+            if self._shared_progress:
+                self._shared_progress.display(self)
         elif kind == "candidate_worker_event":
             worker = event["worker_event"]
             payload = worker["payload"]
+            shared = getattr(self, "_shared_progress", None)
+            if (shared and shared.directory == self.study_directory
+                    and shared.candidate == candidate_id and not self._pilot_review_panel.waiting
+                    and worker["kind"] in {"progress", "phase", "activity"}):
+                shared.update(worker["kind"], payload)
+                shared.display(self)
+                return
             if worker["kind"] == "progress":
                 offset = self._progress_context.get("iteration_offset", 0)
                 self._progress_context.update(
@@ -5323,6 +5352,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 )
             self._thread_pool.indicator.label.setText(self.status.text())
         elif kind == "candidate_completed":
+            self._shared_progress = None
             self._pilot_review_panel.clear()
             self._live_fit_preview.clear()
             self._render(event.get("snapshot"))
@@ -5363,6 +5393,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 "evidence. Running only the new outward candidates now."
             )
         elif kind in {"candidate_failed", "candidate_interrupted"}:
+            self._shared_progress = None
             self._live_fit_preview.clear()
             self.status.setText(
                 f"{candidate_id}: fit saved; checks incomplete. "
@@ -5395,6 +5426,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             and snapshot.status != "completed"
         )
         self._worker = None
+        self._shared_progress = None
         self._live_fit_preview.clear()
         self.study_directory = snapshot.study_directory
         if snapshot.status == "completed":
@@ -5457,6 +5489,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         if getattr(self, "_time_preview", None) is not None:
             self._time_preview.clear()
         self._worker = None
+        self._shared_progress = None
         self._live_fit_preview.clear()
         self._pending_specimen_review = None
         self._pending_screen_review = False

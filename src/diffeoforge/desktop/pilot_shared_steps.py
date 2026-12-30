@@ -8,18 +8,43 @@ from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 from diffeoforge.pilot_form_progress import is_common_check
 
 
-def _controls(guidance, marker):
-    """Use only the verified case for this protocol, never the latest trial or its seed."""
-    ref = ((marker or {}).get("protocol") or {}).get("reference")
-    if not ref:
+def verified_controls(guidance, reference):
+    """Use only the verified case for this reference, never a later trial or its seed."""
+    if not reference:
         return None
     counts = {case.get("control_count") for case in guidance.get("cases", ())
-              if case.get("fit") == ref}
+              if case.get("fit") == reference}
     if len(counts) == 1:
         count = counts.pop()
         if type(count) is int and count > 0:
             return count
     return None
+
+
+def _controls(guidance, marker):
+    return verified_controls(guidance, ((marker or {}).get("protocol") or {}).get("reference"))
+
+
+def _trial_controls(snapshot, info):
+    """A proposed next action is not the prepared specimen's trial."""
+    if not snapshot or not is_common_check(info) or len(snapshot.candidates) != 1:
+        return None
+    record = snapshot.attachment_comparison or {}
+    if (record.get("guided") != info or record.get("regional_objective")
+            or record.get("early_density_comparison") or snapshot.plan.pilot_subject_count != 1):
+        return None
+    count = (record.get("controls") or {}).get("count")
+    if type(count) is int and count > 0:
+        return count
+    return None
+
+
+def _revised_model(marker, guidance):
+    """An approved shared fit became the active basis, distinct from individual reviews."""
+    origin = (marker or {}).get("origin_review")
+    return bool(origin and origin not in marker.get("reviews", ()) and any(
+        case.get("approval") == origin and case.get("individual") is False
+        for case in guidance.get("cases", ())))
 
 
 def _revision_summary(info, guidance, identifier):
@@ -43,7 +68,8 @@ def _revision_summary(info, guidance, identifier):
             f"{hint}Your individual fits stay saved.")
 
 
-def progress_widget(stage, shapes=None, checked=None, total=None, *, controls=None):
+def progress_widget(stage, shapes=None, checked=None, total=None, *, controls=None,
+                    trial_controls=None, revised=False):
     """Report anatomical decisions for the active protocol, never trial completion."""
     panel = QWidget(objectName="pilotSteps")
     layout = QVBoxLayout(panel)
@@ -59,10 +85,18 @@ def progress_widget(stage, shapes=None, checked=None, total=None, *, controls=No
         done = known and count == total and not active
         icon = "✓" if done else "›" if active else str(index)
         text = f"{icon}   {name}"
-        if known:
+        active_shared = active and key == "shared"
+        distinct_trial = controls and trial_controls and trial_controls != controls
+        if active_shared:
+            if known:
+                noun = "specimen" if total == 1 else "specimens"
+                text += f"\n    {count}/{total} {noun} approved"
+            if controls:
+                text += f"\n    Active · {controls:,} control points"
+            if distinct_trial:
+                text += f"\n    Trial · {trial_controls:,} control points"
+        elif known:
             text += f"   {count}/{total}"
-            if key == "shared" and controls:
-                text += f"\n    {controls:,} control points"
         label = QLabel(text)
         label.setObjectName("pilotStep-" + key)
         label.setWordWrap(True)
@@ -73,6 +107,15 @@ def progress_widget(stage, shapes=None, checked=None, total=None, *, controls=No
         font.setBold(active)
         label.setFont(font)
         layout.addWidget(label)
+        if active_shared and (distinct_trial or (revised and known and count < total)):
+            note = QLabel(
+                "You decide whether to use the trial settings."
+                if distinct_trial else
+                "Only approvals under the new settings count.",
+                objectName="sharedModelScope",
+            )
+            note.setWordWrap(True)
+            layout.addWidget(note)
     return panel
 
 
@@ -83,10 +126,11 @@ def reset_steps(window):
         old.deleteLater()
         window._steps_widget = None
     window._shared_counts = (None, None, None)
+    window._shared_controls = None
     window.pilot_details.show()
 
 
-def show_steps(window, info, summary, *, shared, guidance):
+def show_steps(window, info, summary, *, shared, guidance, snapshot=None):
     """The details pane survives successive renderings, unlike the trial cards."""
     if not hasattr(window, "details_pane"):
         return
@@ -96,8 +140,12 @@ def show_steps(window, info, summary, *, shared, guidance):
     summary = summary or {}
     window._shared_counts = tuple(summary.get(k) for k in ("shapes", "checked", "total"))
     marker = summary.get("marker", (info.get("strategy") or {}).get("form_progress"))
-    controls = _controls(guidance, marker) if stage == "shared" else None
-    widget = progress_widget(stage, *window._shared_counts, controls=controls)
+    window._shared_controls = _controls(guidance, marker) if stage == "shared" else None
+    widget = progress_widget(
+        stage, *window._shared_counts, controls=window._shared_controls,
+        trial_controls=_trial_controls(snapshot, info) if stage == "shared" else None,
+        revised=stage == "shared" and _revised_model(marker, guidance),
+    )
     window._steps_widget = widget
     window.details_pane.layout().insertWidget(1, widget)
     if stage != "individual":

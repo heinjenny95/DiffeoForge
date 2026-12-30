@@ -579,7 +579,16 @@ def _render(window, prepared):
     # A pending revision is an offer. Keep the sidebar on the active protocol until adoption.
     active_progress = (guidance.get("form_progress_summary") if approved_common_revision
                        else progress_summary)
-    show_steps(window, info, active_progress, shared=shared, guidance=guidance)
+    show_steps(window, info, active_progress, shared=shared, guidance=guidance, snapshot=snapshot)
+    from diffeoforge.desktop.pilot_shared_progress import shared_specimen, trial_purpose
+    from diffeoforge.desktop.shared_live_preview import common_approval
+
+    specimen = shared_specimen(snapshot)
+    doing_shared = bool(specimen and running and not (common_failure or guard_failures)
+                        and snapshot.candidates[0].status not in {"completed", "failed"})
+    approval = (common_approval(snapshot, snapshot.study_directory,
+                                snapshot.candidates[0].candidate_id, guidance)
+                if specimen else None)
     capacity = reuse.get("capacity_request") if next_shared else None
     prepared_controls = strategy.get("common_capacity_request")
     accepted_to_common = bool(regional_accepted and valid_next
@@ -592,7 +601,8 @@ def _render(window, prepared):
                        else "Prepare the common fit.")
     saved_seed = (guidance.get("completed_review") or {}).get("initial_source")
     title = QLabel(
-        "Check all pilot specimens together" if (valid_next or {}).get("joint")
+        trial_purpose(info) if doing_shared and not checks_pending
+        else "Check all pilot specimens together" if (valid_next or {}).get("joint")
         else "Deferred shared fit" if revisiting
         else "Try a denser shared model" if capacity and reuse.get("available")
         else "Review the shared fit" if next_shared and reuse.get("mode") in {"review", "feedback"}
@@ -600,7 +610,7 @@ def _render(window, prepared):
         else "Shared fit needs attention" if next_shared and not valid_next
         else "Review the shared fit" if shared and review and review["pending"] and not running
         and not (guard_failures or common_failure or checks_pending or info["phase"] == "joint")
-        else f"Shared fit · {prepared_controls['target_count']:,} controls"
+        else f"Trial model · {prepared_controls['target_count']:,} control points"
         if prepared_controls and not (approved_common_revision or common_failure or checks_pending
                                       or guard_failures or starting_choice)
         else "Which method fit this specimen better?" if method_choice
@@ -664,6 +674,13 @@ def _render(window, prepared):
         f"{info['screen_trials_spent']} tests prepared so far."
     )
     explanation.setObjectName("pilotScope")
+    if approval and not (next_shared or (valid_next or {}).get("joint") or revisiting):
+        labels = [str(info["target"])]
+        if approval.start_test:
+            labels.append(f"Starting fit · Test {approval.start_test}")
+        if approval.approved_test:
+            labels.append(f"Approved fit · Test {approval.approved_test}")
+        explanation.setText("   |   ".join(labels))
     explanation.setTextFormat(Qt.TextFormat.PlainText)
     explanation.setWordWrap(True)
     window.content_layout.addWidget(explanation)
@@ -949,7 +966,7 @@ def _render(window, prepared):
     resume_checks = (not bounded_action and bool(pending)
                      and all(c.candidate_id in checks_pending for c in pending))
     retry_blocked = any(c.candidate_id in guard_failures for c in pending)
-    window.progress.setVisible(running or (bool(completed) and not shared))
+    window.progress.setVisible((running and not doing_shared) or (bool(completed) and not shared))
     window.progress.setRange(0, len(snapshot.candidates))
     window.progress.setValue(len(completed))
     window.progress.setFormat(f"{len(completed)} of {len(snapshot.candidates)} trials completed")
@@ -1009,7 +1026,7 @@ def _render(window, prepared):
         effort.setObjectName("preparedTrialEffort")
         effort.setWordWrap(True)
         window.content_layout.addWidget(effort)
-    window.start_button.setVisible(can_run and not retry_blocked)
+    window.start_button.setVisible(can_run and not retry_blocked and not doing_shared)
     window.start_button.setEnabled(can_run and not running and not retry_blocked)
     window.start_button.setToolTip(
         common_failure["message"]
@@ -1027,8 +1044,8 @@ def _render(window, prepared):
         for value in guidance.get("feedback", {}).values()
     )
     window.status.setText(
-        "Fitting the original with shared settings…"
-        if running and (info.get("strategy") or {}).get("common_capacity_request")
+        "Checking the saved shared fit…" if doing_shared and checks_pending
+        else "Fitting the original with shared settings…" if doing_shared
         else "Computing the confirmed batch…"
         if running
         else common_failure["message"]
@@ -1058,6 +1075,8 @@ def _render(window, prepared):
         if regional_accepted
         else "Feedback saved."
         if completed and inspected_feedback
+        else "Waiting for your review. Compare the shared fit with the approved shape."
+        if specimen and approval and completed and review and review["pending"]
         else "Result ready for review."
         if completed
         else "Continuation prepared. Select Run to continue from the saved fit."
@@ -1607,8 +1626,12 @@ def _render(window, prepared):
             state += " · iteration limit, provisional"
         elif (candidate.metrics or {}).get("optimizer_stop_signal") == "pilot_review_request":
             state += " · ended at intermediate review, not converged"
+        # The live header also follows export and checks. A static "Computing"
+        # label here would outlive the optimizer.
         label = QLabel(state)
         label.setWordWrap(True)
+        if doing_shared:
+            label.hide()
         layout.addWidget(label)
         subjects = (candidate.metrics or {}).get("attachment_comparison", {}).get("subjects", {})
         ordinary = next((r["ordinary_quality"] for r in subjects.values()
@@ -1675,7 +1698,10 @@ def _render(window, prepared):
         if guidance.get("common_capacity_start"):
             starting = QLabel(guidance["common_capacity_start"])
             starting.setWordWrap(True)
-            (correction_details if bounded_action else layout).addWidget(starting)
+            if approval and approval.start_test and approval.approved_test:
+                layout.addWidget(InfoDisclosure("Why this starting fit?", starting))
+            else:
+                (correction_details if bounded_action else layout).addWidget(starting)
         elif (initialization and not start_note and candidate.candidate_id not in guard_failures
               and not (local_trial and initialization.get("initialization") == "residual")):
             starting = QLabel(
