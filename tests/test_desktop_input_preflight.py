@@ -50,6 +50,32 @@ def _ready_window(tmp_path: Path, monkeypatch):
     return application, window, paths, signature
 
 
+def test_validation_explains_file_pattern_errors_and_allows_retry(tmp_path, monkeypatch):
+    application, window, paths, _signature = _ready_window(tmp_path, monkeypatch)
+    window._thread_pool = pool = _QueuedPool()
+    try:
+        for pattern, reason in (
+            (str(paths[0].parent / "*.vtk"), "relative to the mesh folder"),
+            ("missing-*.vtk", "No subjects match"),
+            ("subject-01.vtk", "Only one subject matches"),
+        ):
+            window.pattern_edit.setText(pattern)
+            window.validate_meshes_button.click()
+            application.processEvents()
+            assert reason in window.input_preflight_status_label.text()
+            assert not window.continue_parameter_button.isEnabled()
+            assert not pool.workers
+        window.pattern_edit.setText("subject-*.vtk")
+        window.validate_meshes_button.click()
+        assert len(pool.workers) == 1
+        report = assess_mesh_input_metadata(tuple(_metadata(p, diagonal=1) for p in paths))
+        pool.workers[0].signals.succeeded.emit(report)
+        application.processEvents()
+        assert window._input_preflight is report
+    finally:
+        window.close()
+
+
 class _QueuedPool:
     def __init__(self):
         self.workers = []
@@ -340,6 +366,39 @@ def _existing_alignment_cohort(window, tmp_path):
     window.mesh_edit.setText(str(directory))
     window.template_edit.setText(str(template))
     return surfaces
+
+
+def test_reopening_gpa_releases_dismissed_viewers(tmp_path, monkeypatch):
+    application, window, _paths, _signature = _ready_window(tmp_path, monkeypatch)
+    from PySide6.QtCore import QEvent
+    from PySide6.QtWidgets import QDialog
+
+    from diffeoforge.desktop.gpa_review_dialog import GpaAlignmentReviewDialog
+
+    window._thread_pool = pool = _QueuedPool()
+    opened = []
+
+    def dismiss(dialog):
+        opened.append(dialog.visual.fingerprint)
+        return QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(GpaAlignmentReviewDialog, "exec", dismiss)
+    try:
+        window.landmarks_edit.setText(str(ROOT / "examples/synthetic/landmarks.csv"))
+        window.procrustes_apply_check.setChecked(True)
+        for button in (window.validate_meshes_button, window.preview_procrustes_button,
+                       window.review_procrustes_visual_button):
+            button.click()
+            pool.workers.pop().run()
+            application.processEvents()
+        window.review_procrustes_visual_button.click()
+        application.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        assert opened == [window._procrustes_preview.fingerprint] * 2
+        assert not window.findChildren(GpaAlignmentReviewDialog)
+        assert window._procrustes_visual_reviewed_fingerprint is None
+        assert not window.approve_procrustes_check.isChecked()
+    finally:
+        window.close()
 
 
 def test_existing_alignment_opens_read_only_gpa_viewer_before_confirmation(

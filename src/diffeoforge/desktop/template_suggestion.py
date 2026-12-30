@@ -85,6 +85,7 @@ class TemplateSuggestionPanel(QWidget):
         row.addStretch()
         layout.addLayout(row)
         self.status = QLabel()
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
         self.alternatives = QComboBox()
@@ -109,31 +110,27 @@ class TemplateSuggestionPanel(QWidget):
                 edit.textChanged.connect(self.invalidate)
 
     def _paths(self):
-        from diffeoforge.surface_io import is_supported_surface_path
+        from diffeoforge.surface_io import surface_subjects
 
-        directory = Path(self._owner.mesh_edit.text().strip()).expanduser().resolve()
+        folder = self._owner.mesh_edit.text().strip()
+        if not folder:
+            raise ValueError("Choose a mesh folder first.")
+        try:
+            directory = Path(folder).expanduser().resolve()
+        except RuntimeError as error:
+            raise ValueError("Choose an existing mesh folder.") from error
         if not directory.is_dir():
-            raise ValueError("Select an existing mesh folder first")
-        # A recommendation may precede selecting a template/format. Inspect supported
-        # direct children; the explicit pattern remains authoritative for the project.
+            raise ValueError("Choose an existing mesh folder.")
         pattern = self._owner.pattern_edit.text().strip()
-        paths = tuple(
-            sorted(
-                p.resolve()
-                for p in directory.glob(pattern)
-                if p.is_file() and is_supported_surface_path(p)
-            )
-        )
+        if not pattern or Path(pattern).anchor or ".." in Path(pattern).parts:
+            raise ValueError("Use a file pattern relative to the mesh folder, e.g. *.vtk.")
+        # Use the same cohort boundary as validation, with no template excluded yet.
+        paths = surface_subjects(directory, pattern, None)
         if not paths and pattern in {"*.vtk", "*.ply", "*.obj", "*.stl"}:
-            paths = tuple(
-                sorted(
-                    p.resolve()
-                    for p in directory.iterdir()
-                    if p.is_file() and is_supported_surface_path(p)
-                )
-            )
+            # A recommendation can precede choosing the input format.
+            paths = surface_subjects(directory, "*", None)
         if not paths:
-            raise ValueError("No surfaces match the selected file pattern")
+            raise ValueError("No matching surfaces. Check the mesh folder and file pattern.")
         return paths
 
     def invalidate(self, *_args):
@@ -283,9 +280,13 @@ class TemplateSuggestionPanel(QWidget):
             return
         try:
             current = self._paths()
-        except (OSError, ValueError):
+        except (OSError, ValueError) as error:
+            self._failed(str(error))
             return
-        if paths != current or self.cancelled.is_set():
+        if self.cancelled.is_set():
+            return
+        if paths != current:
+            self._failed("The mesh list changed. Select Suggest template again.")
             return
         self.result = result
         self._set_busy(False)

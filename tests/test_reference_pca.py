@@ -2400,6 +2400,21 @@ def test_desktop_reference_review_rechecks_output_atlas_before_internal_render(
         verify_result_artifact(review, atlas.key)
 
 
+@pytest.mark.parametrize(
+    ("command", "directory"),
+    [
+        ("reference-pca", reference_pca_module.DEFAULT_REFERENCE_PCA_DIRECTORY),
+        ("reference-pca-deformation-design", reference_pca_module.DEFAULT_REFERENCE_PCA_DIRECTORY),
+        ("reference-pca-deformation-run", DEFAULT_RESULT_DIRECTORY),
+    ],
+)
+def test_pca_cli_help_matches_actual_default_directories(command, directory, capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        main([command, "--help"])
+    assert exit_info.value.code == 0
+    assert directory.as_posix() in "".join(capsys.readouterr().out.split())
+
+
 def test_reference_pca_cli_creates_and_strictly_verifies_bundle(
     capsys: pytest.CaptureFixture[str],
     tmp_path: Path,

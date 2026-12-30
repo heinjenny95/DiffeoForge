@@ -70,6 +70,55 @@ def test_template_acceptance_checks_changed_non_candidate_mesh(qapp, tmp_path):
     owner.close()
 
 
+@pytest.mark.parametrize("invalid", ["blank folder", "blank pattern", "absolute", "parent"])
+def test_suggest_rejects_missing_or_misplaced_input_before_reading_meshes(
+    qapp, tmp_path, monkeypatch, invalid,
+):
+    owner, panel = template_panel(tmp_path)
+    folder = Path(owner.mesh_edit.text())
+    owner.template_edit.setText("manual.vtk")
+    if invalid == "blank folder":
+        monkeypatch.chdir(folder)
+        owner.mesh_edit.clear()
+    else:
+        owner.pattern_edit.setText({
+            "blank pattern": " ",
+            "absolute": str(folder / "*.vtk"),
+            "parent": "../meshes/*.vtk",
+        }[invalid])
+    panel._suggest()
+    assert "mesh folder" in panel.status.text().lower()
+    assert panel.loader._active is None and not panel._busy
+    assert panel.suggest.isEnabled() and not panel.use.isEnabled()
+    assert owner.template_edit.text() == "manual.vtk"
+    panel.close()
+    owner.close()
+
+
+@pytest.mark.parametrize("change", ["added", "removed"])
+def test_template_analysis_can_retry_after_input_list_changes(
+    qapp, tmp_path, monkeypatch, change,
+):
+    owner, panel = template_panel(tmp_path)
+    paths, ranked = panel._paths(), panel.result
+    # Hold the queued completion until the input list has changed on disk.
+    pending = []
+    monkeypatch.setattr(panel.loader, "request_operation", lambda key, fn: pending.append(key))
+    panel.suggest.click()
+    assert pending == [paths] and panel._busy
+    if change == "added":
+        shutil.copyfile(paths[0], tmp_path / "meshes" / "new.vtk")
+    else:
+        (tmp_path / "meshes").rename(tmp_path / "moved")
+    panel.loader.loaded.emit(paths, ranked)
+    assert not panel._busy and panel.suggest.isEnabled() and panel.cancel.isHidden()
+    assert panel.result is None and not panel.use.isEnabled()
+    assert "changed" in panel.status.text() or "folder" in panel.status.text()
+    assert owner.template_edit.text() == ""
+    panel.close()
+    owner.close()
+
+
 @pytest.mark.parametrize("field,value", [("pattern_edit", "*.ply"),
                                         ("project_edit", "another-project")])
 def test_template_context_change_retires_old_recommendation(qapp, tmp_path, field, value):

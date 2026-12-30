@@ -15,6 +15,10 @@ ZIP entries are byte-verified before exclusive publication. Existing destination
 are preserved; changed source bindings stop publication. The manifest records
 source hashes, specimen order, representation and output checksums.
 
+Before sharing the ZIP, inspect the specimen identifiers in the tables
+and manifest and check permission to release scores or coordinates.
+Keep an unchanged copy for verification.
+
 ## Saved atlas PCA for base R
 
 A reviewed result exports its actual saved method, without substituting a fresh

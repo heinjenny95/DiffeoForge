@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import pickle
+import plistlib
 import runpy
 import sys
 from pathlib import Path
@@ -9,7 +10,177 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
+from diffeoforge._macos_version import mac_version
+
 ROOT = Path(__file__).resolve().parents[1] / "distribution/macos"
+
+
+@pytest.mark.parametrize("filename", [
+    "build-package.py", "verify-downloaded-package.py", "reference-probe.py",
+])
+def test_qualification_rejects_stripped_assertions(filename):
+    script = ROOT / filename
+    compiled = compile(script.read_bytes(), str(script), "exec", optimize=1)
+    with pytest.raises(RuntimeError, match="requires assertions"):
+        exec(compiled, {"__name__": "probe", "__file__": str(script)})
+
+
+def _qualification_script(filename):
+    spec = importlib.util.spec_from_file_location("mac_probe", ROOT / filename)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("host", ["x86_64", "arm64"])
+def test_mac_bundle_matches_host_despite_rosetta(tmp_path, host, monkeypatch):
+    checker = _qualification_script("build-package.py")
+    identity = mac_version("1.0.0")
+    (tmp_path / "Contents").mkdir()
+    plist = tmp_path / "Contents/Info.plist"
+    fields = dict(CFBundleIdentifier="org.diffeoforge.desktop", CFBundleExecutable="DiffeoForge",
+                  CFBundleShortVersionString="1.0.0", CFBundleVersion="1.0.0",
+                  LSMinimumSystemVersion="15.0")
+    plist.write_bytes(plistlib.dumps(fields))
+    binaries = {"python3.8": "x86_64"}
+    checked = []
+
+    def lipo(command, **kwargs):
+        assert command[:2] == ["/usr/bin/lipo", "-archs"]
+        checked.append(command[-1].name)
+        return SimpleNamespace(stdout=binaries.get(command[-1].name, host))
+
+    monkeypatch.setattr(checker, "run", lipo)
+    checker.verify_bundle_identity(tmp_path, identity, host)
+    assert len(set(checked)) == 6 and "python3.8" in checked
+    for name in checked.copy():
+        original = binaries.get(name, host)
+        binaries[name] = "arm64" if original == "x86_64" else "x86_64"
+        with pytest.raises(RuntimeError, match="architecture"):
+            checker.verify_bundle_identity(tmp_path, identity, host)
+        binaries[name] = original
+    for key in fields:
+        plist.write_bytes(plistlib.dumps({**fields, key: "stale"}))
+        with pytest.raises(RuntimeError, match=key):
+            checker.verify_bundle_identity(tmp_path, identity, host)
+
+
+@pytest.mark.parametrize(("host", "label"), [
+    ("x86_64", "Intel"), ("arm64", "AppleSilicon"),
+])
+def test_only_the_expected_local_mac_image_is_accepted(tmp_path, host, label, monkeypatch):
+    builder = _qualification_script("build-package.py")
+    verifier = _qualification_script("verify-downloaded-package.py")
+    monkeypatch.setattr(verifier, "__version__", "1.0.0")
+    commit = "a" * 40
+    image = tmp_path / f"DiffeoForge-v1.0.0-macOS-{label}.dmg"
+    image.write_bytes(b"fixture")
+    native = dict(status="passed", private_inputs_used=False, source_commit=commit,
+                  public_native_runs={key: dict(status="completed", return_code=0)
+                                      for key in ("torch", "keops")},
+                  host_architecture=host, native_architecture="x86_64")
+    proof = dict(status="macos_test_package_verified", build_commit=commit,
+                 application_feature_baseline=commit, version="1.0.0", host_architecture=host,
+                 reference_architecture="x86_64", native_reference_probe=native,
+                 package=dict(name=image.name, bytes=7, sha256=builder.digest(image)))
+
+    def check(**updates):
+        (tmp_path / "verification.json").write_text(json.dumps({**proof, **updates}))
+        return verifier.verify_candidate(builder, tmp_path, commit, host)
+
+    assert check() == (proof, image)
+    for update in (dict(version="1.0.1"), dict(build_commit="b" * 40),
+                   dict(host_architecture="unknown"), dict(reference_architecture="arm64")):
+        with pytest.raises(ValueError, match="checkout"):
+            check(**update)
+    for update in (dict(status="failed"), dict(source_commit="c" * 40),
+                   dict(public_native_runs={"torch": native["public_native_runs"]["torch"]}),
+                   dict(private_inputs_used=True), dict(host_architecture="unknown")):
+        with pytest.raises(ValueError, match="Native reference"):
+            check(native_reference_probe={**native, **update})
+    for update in (dict(name="../" + image.name), dict(bytes=7.0), dict(sha256="0" * 64)):
+        with pytest.raises(ValueError, match="Mac image"):
+            check(package={**proof["package"], **update})
+    image.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="Mac image"):
+        check()
+    with pytest.raises(ValueError, match="Unsupported"):
+        builder.package_identity(mac_version("1.0.0"), "unknown")
+
+
+@pytest.mark.parametrize("accepted, interrupted", [(False, False), (True, False), (True, True)])
+def test_mac_live_cancel_requires_request_and_interruption(tmp_path, monkeypatch, accepted,
+                                                         interrupted):
+    checker = SimpleNamespace(reference_request=lambda *args: None)
+    verifier = _qualification_script("verify-downloaded-package.py")
+    calls = []
+
+    class Controller:
+        def __init__(self, request, worker_command):
+            pass
+
+        def request_cancel(self):
+            calls.append("cancel")
+            return accepted
+
+        def run(self, event_callback):
+            event_callback(SimpleNamespace(kind="progress"))
+            return SimpleNamespace(interrupted=interrupted, stderr="",
+                                   outcome="interrupted" if interrupted else "completed")
+
+    monkeypatch.setattr(verifier, "ReferenceExecutionController", Controller)
+
+    def probe():
+        return verifier.live_cancellation(checker, ROOT.parents[1], tmp_path / "test", "x", "y")
+
+    if not accepted:
+        with pytest.raises(RuntimeError, match="rejected live cancellation"):
+            probe()
+    elif not interrupted:
+        with pytest.raises(AssertionError, match="completed"):
+            probe()
+    else:
+        assert probe()["cancelled_after_progress"] is True
+    assert calls == ["cancel"]
+
+
+@pytest.mark.parametrize(("version", "label", "short", "build"), [
+    ("0.0.0.dev300", "v300", "0.0.300", "300"),
+    ("1.0.0", "v1.0.0", "1.0.0", "1.0.0"),
+    ("1.0.1", "v1.0.1", "1.0.1", "1.0.1"),
+])
+def test_mac_bundle_identity(version, label, short, build, tmp_path, monkeypatch):
+    assert mac_version(version) == (label, short, build)
+    # Execute the real spec with a stand-in for the shared native freezer.
+    stub = tmp_path / "distribution/windows/DiffeoForge.spec"
+    stub.parent.mkdir(parents=True)
+    stub.write_text("bundle = object()\n", encoding="utf-8")
+    package = tmp_path / "src/diffeoforge"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text(f"__version__ = {version!r}", encoding="utf-8")
+    (package / "_macos_version.py").write_bytes(
+        (ROOT.parents[1] / "src/diffeoforge/_macos_version.py").read_bytes()
+    )
+    monkeypatch.setattr("diffeoforge.__version__", "9.9.9")
+    monkeypatch.setenv("DIFFEOFORGE_BUILD_ENTRYPOINT_PLATFORM", "test")
+    result = runpy.run_path(str(ROOT / "DiffeoForge.spec"), init_globals={
+        "SPEC": str(tmp_path / "distribution/macos/DiffeoForge.spec"),
+        "asset_directory": tmp_path,
+        "BUNDLE": lambda _, **kw: SimpleNamespace(**kw),
+        "mesh_bundle": {"install_mac_filters": lambda *_: None},
+        "mesh_package": None,
+    })["application"]
+    assert result.version == build
+    assert result.info_plist["CFBundleVersion"] == build
+    assert result.info_plist["CFBundleShortVersionString"] == short
+
+
+@pytest.mark.parametrize("version", [
+    "300", "0.0.0.dev", "0.0.0.dev01", "1.0.0rc1", "1.0.0+local", "1.0", "1.0.０",
+])
+def test_mac_package_rejects_ambiguous_labels(version):
+    with pytest.raises(ValueError, match="Unsupported macOS"):
+        mac_version(version)
 
 
 @pytest.mark.parametrize("entry,module,method", [

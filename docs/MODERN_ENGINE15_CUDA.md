@@ -16,7 +16,7 @@ objective can use the development RTX 4080 effectively before any GPU-specific
 mathematical approximation or kernel rewrite is considered.
 
 The official development environment is isolated at
-`C:\Users\js7541\Documents\DiffeoForge-Runtimes\cuda-pytorch-2.11-cu128` and
+`<runtimes>\cuda-pytorch-2.11-cu128` and
 currently contains PyTorch 2.11.0 with CUDA 12.8. The ordinary project virtual
 environment remains CPU-only.
 
@@ -54,9 +54,9 @@ cross-device identity.
 
 Evidence directories:
 
-- `C:\Users\js7541\Desktop\DiffeoForge CUDA Smoke Engine15`
-- `C:\Users\js7541\Desktop\DiffeoForge CUDA Optimizer Benchmark Engine15`
-- `C:\Users\js7541\Desktop\DiffeoForge CPU Optimizer Benchmark Engine15`
+- `<archive>\DiffeoForge CUDA Smoke Engine15`
+- `<archive>\DiffeoForge CUDA Optimizer Benchmark Engine15`
+- `<archive>\DiffeoForge CPU Optimizer Benchmark Engine15`
 
 ## Real-mesh tile screen
 
@@ -66,7 +66,7 @@ no completed benchmark repeat after more than twelve minutes; the unpublished
 benchmark was cancelled and left no output or private state. The immutable
 no-results design remains at:
 
-`C:\Users\js7541\Desktop\DiffeoForge Weevil Tests 2026-08-17\modern-reference-qualification-v1.2-5-subject-engine15-cuda-screen`
+`<archive>\DiffeoForge Weevil Tests 2026-08-17\modern-reference-qualification-v1.2-5-subject-engine15-cuda-screen`
 
 One-subject full-resolution objective+gradient screens then measured:
 
@@ -98,8 +98,8 @@ objective and attachment differences were `8.53e-14`; regularity differed by
 
 Verified reports:
 
-- `C:\Users\js7541\Desktop\DiffeoForge Weevil Tests 2026-08-17\modern-reference-qualification-v1.3-5-subject-engine15-cuda-tile2048-file-controls-optimizer-benchmark`
-- `C:\Users\js7541\Desktop\DiffeoForge Weevil Tests 2026-08-17\modern-reference-qualification-v1.3-5-subject-engine15-cpu-tile2048-file-controls-optimizer-benchmark`
+- `<archive>\DiffeoForge Weevil Tests 2026-08-17\modern-reference-qualification-v1.3-5-subject-engine15-cuda-tile2048-file-controls-optimizer-benchmark`
+- `<archive>\DiffeoForge Weevil Tests 2026-08-17\modern-reference-qualification-v1.3-5-subject-engine15-cpu-tile2048-file-controls-optimizer-benchmark`
 
 ## Passing fixed-reference workflow gate
 
@@ -124,7 +124,7 @@ gate:
 The CUDA final objective differs from the earlier converged CPU qualification
 by `1.38e-11`. The verified assessment is:
 
-`C:\Users\js7541\Desktop\DiffeoForge Weevil Tests 2026-08-17\modern-reference-qualification-v1.4-5-subject-engine15-cuda-continuation-100-cycles-assessment`
+`<archive>\DiffeoForge Weevil Tests 2026-08-17\modern-reference-qualification-v1.4-5-subject-engine15-cuda-continuation-100-cycles-assessment`
 
 This five-subject gate established:
 
@@ -168,9 +168,9 @@ The independent fixed-reference assessment passed every predeclared gate:
 All 16 individual subjects passed their external-residual gate, including the
 morphologically unusual *Euparius* specimen. Verified evidence directories:
 
-- `C:\Users\js7541\Desktop\DiffeoForge Weevil Tests 2026-08-17\modern-reference-qualification-v1.5-16-subject-engine15-cuda-tile2048-optimizer-benchmark`
-- `C:\Users\js7541\Desktop\DiffeoForge Weevil Tests 2026-08-17\modern-reference-qualification-v1.6-16-subject-engine15-cuda-continuation-100-cycles-modern-run`
-- `C:\Users\js7541\Desktop\DiffeoForge Weevil Tests 2026-08-17\modern-reference-qualification-v1.6-16-subject-engine15-cuda-continuation-100-cycles-assessment`
+- `<archive>\DiffeoForge Weevil Tests 2026-08-17\modern-reference-qualification-v1.5-16-subject-engine15-cuda-tile2048-optimizer-benchmark`
+- `<archive>\DiffeoForge Weevil Tests 2026-08-17\modern-reference-qualification-v1.6-16-subject-engine15-cuda-continuation-100-cycles-modern-run`
+- `<archive>\DiffeoForge Weevil Tests 2026-08-17\modern-reference-qualification-v1.6-16-subject-engine15-cuda-continuation-100-cycles-assessment`
 
 This gate establishes correct CUDA checkpoint continuation and reference
 non-inferiority at 16 full-resolution subjects. It authorizes a separately
@@ -209,9 +209,9 @@ The independent fixed-reference assessment passed every predeclared gate:
 
 Verified evidence directories:
 
-- `C:\Users\js7541\Desktop\DiffeoForge Weevil Tests 2026-08-17\modern-reference-qualification-v1.7-54-of-67-subject-engine15-cuda-tile2048-optimizer-benchmark`
-- `C:\Users\js7541\Desktop\DiffeoForge Weevil Tests 2026-08-17\modern-reference-qualification-v1.8-54-of-67-subject-engine15-cuda-continuation-100-cycles-modern-run`
-- `C:\Users\js7541\Desktop\DiffeoForge Weevil Tests 2026-08-17\modern-reference-qualification-v1.8-54-of-67-subject-engine15-cuda-continuation-100-cycles-assessment`
+- `<archive>\DiffeoForge Weevil Tests 2026-08-17\modern-reference-qualification-v1.7-54-of-67-subject-engine15-cuda-tile2048-optimizer-benchmark`
+- `<archive>\DiffeoForge Weevil Tests 2026-08-17\modern-reference-qualification-v1.8-54-of-67-subject-engine15-cuda-continuation-100-cycles-modern-run`
+- `<archive>\DiffeoForge Weevil Tests 2026-08-17\modern-reference-qualification-v1.8-54-of-67-subject-engine15-cuda-continuation-100-cycles-assessment`
 
 This gate establishes verified CUDA execution, continuation, convergence, and
 reference non-inferiority for every quality-eligible subject in the protected
@@ -256,11 +256,11 @@ establish biological validity or mathematical atlas equivalence.
 
 Verified evidence directories:
 
-- `C:\Users\js7541\Desktop\DiffeoForge Modern Engine 5k Scaling 2026-08-23\engine15-cuda-fixed-reference-qualification-v0.1-236-subject-modern-run`
-- `C:\Users\js7541\Desktop\DiffeoForge Modern Engine 5k Scaling 2026-08-23\engine15-cuda-fixed-reference-qualification-v0.1-236-subject-assessment`
-- `C:\Users\js7541\Desktop\DiffeoForge Modern Engine 5k Scaling 2026-08-23\engine15-cuda-fixed-reference-qualification-v0.2-236-subject-continuation-100-cycles`
-- `C:\Users\js7541\Desktop\DiffeoForge Modern Engine 5k Scaling 2026-08-23\engine15-cuda-fixed-reference-qualification-v0.2-236-subject-continuation-100-cycles-modern-run`
-- `C:\Users\js7541\Desktop\DiffeoForge Modern Engine 5k Scaling 2026-08-23\engine15-cuda-fixed-reference-qualification-v0.2-236-subject-continuation-100-cycles-assessment`
+- `<archive>\DiffeoForge Modern Engine 5k Scaling 2026-08-23\engine15-cuda-fixed-reference-qualification-v0.1-236-subject-modern-run`
+- `<archive>\DiffeoForge Modern Engine 5k Scaling 2026-08-23\engine15-cuda-fixed-reference-qualification-v0.1-236-subject-assessment`
+- `<archive>\DiffeoForge Modern Engine 5k Scaling 2026-08-23\engine15-cuda-fixed-reference-qualification-v0.2-236-subject-continuation-100-cycles`
+- `<archive>\DiffeoForge Modern Engine 5k Scaling 2026-08-23\engine15-cuda-fixed-reference-qualification-v0.2-236-subject-continuation-100-cycles-modern-run`
+- `<archive>\DiffeoForge Modern Engine 5k Scaling 2026-08-23\engine15-cuda-fixed-reference-qualification-v0.2-236-subject-continuation-100-cycles-assessment`
 
 This gate establishes verified CUDA execution, exact-state continuation,
 convergence, and Deformetrica-reference engineering non-inferiority at the full
@@ -300,8 +300,8 @@ not post-hoc exclusion of that subject. The largest passing ratio was
 
 Verified evidence directories:
 
-- `C:\Users\js7541\Desktop\DiffeoForge Modern Engine 5k Scaling 2026-08-23\engine15-cuda-full-atlas-qualification-v0.1-236-subject-modern-run`
-- `C:\Users\js7541\Desktop\DiffeoForge Modern Engine 5k Scaling 2026-08-23\engine15-cuda-full-atlas-qualification-v0.1-236-subject-assessment`
+- `<archive>\DiffeoForge Modern Engine 5k Scaling 2026-08-23\engine15-cuda-full-atlas-qualification-v0.1-236-subject-modern-run`
+- `<archive>\DiffeoForge Modern Engine 5k Scaling 2026-08-23\engine15-cuda-full-atlas-qualification-v0.1-236-subject-assessment`
 
 This is the prospectively frozen Euclidean baseline for the Engine 1.6 Sobolev
 comparison. It is engineering non-inferiority evidence for one cohort,

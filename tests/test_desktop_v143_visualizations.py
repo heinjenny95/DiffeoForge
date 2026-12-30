@@ -389,6 +389,40 @@ def test_single_movie_plays_pauses_seeks_and_loops_without_audio(qapp, tmp_path)
         panel.close()
 
 
+def test_switch_from_playing_comparison_releases_movies_and_resets_seek(qapp, tmp_path):
+    import imageio.v2 as imageio
+
+    panel = VisualizationPanel()
+    combo = panel.video_combo
+    comparison = panel.video_comparison
+    try:
+        for i in (1, 2):
+            path = tmp_path / f"PC{i}.mp4"
+            with imageio.get_writer(path, fps=12, codec="libx264", macro_block_size=1) as writer:
+                for _ in range(12):
+                    writer.append_data(np.full((48, 64, 3), 80 * i, dtype=np.uint8))
+            combo.addItem(path.stem, path)
+        combo.addItem("All components", "all")
+        combo.setCurrentIndex(2)
+        assert len(comparison.players) == 2
+        wait_for(qapp, lambda: all(player.duration() > 0 for player in comparison.players))
+        panel.slider.sliderMoved.emit(500)
+        wait_for(qapp, lambda: panel.slider.value() == 500)
+        panel.play.click()
+        assert comparison.clock.isActive()
+
+        combo.setCurrentIndex(1)
+        assert not comparison.players and not comparison.clock.isActive()
+        wait_for(qapp, lambda: panel.player.duration() > 0 and not panel.video._source.isNull())
+        assert panel.slider.value() == panel.player.position() == 0
+        assert panel.slider.maximum() == panel.player.duration()
+        assert panel.play.text() == "Play"
+        (tmp_path / "PC1.mp4").rename(tmp_path / "released.mp4")
+    finally:
+        panel.clear()
+        panel.close()
+
+
 def test_combined_video_export_has_shared_frames_and_preserves_verified_sources(qapp, tmp_path):
     import imageio.v2 as imageio
 

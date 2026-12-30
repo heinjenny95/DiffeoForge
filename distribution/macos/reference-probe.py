@@ -14,6 +14,9 @@ from pathlib import Path
 
 from diffeoforge import __version__
 
+if not __debug__:
+    raise RuntimeError("Mac qualification requires assertions. Disable -O and PYTHONOPTIMIZE.")
+
 PYTHON_URL = (
     "https://github.com/astral-sh/python-build-standalone/releases/download/20241002/"
     "cpython-3.8.20%2B20241002-x86_64-apple-darwin-install_only_stripped.tar.gz"

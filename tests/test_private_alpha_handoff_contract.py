@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import platform
+import re
 import subprocess
 from pathlib import Path
 
@@ -11,10 +12,20 @@ import pytest
 from diffeoforge import __version__
 
 ROOT = Path(__file__).resolve().parents[1]
-SETUP_NAME = f"DiffeoForge-v{__version__.rsplit('dev', 1)[1]}-Windows-CPU-x86_64-Setup.exe"
+# The private handoff is a separate, historical contract on release checkouts.
+_WRAPPER = (ROOT / "tools/package_private_alpha.ps1").read_text(encoding="utf-8")
+_SETUP = re.search(
+    r'(?m)^\$SetupName = "(DiffeoForge-v[1-9][0-9]*-Windows-CPU-x86_64-Setup\.exe)"$',
+    _WRAPPER,
+)
+assert _SETUP is not None
+SETUP_NAME = _SETUP.group(1)
 
 
 def test_private_alpha_contract_is_same_owner_nonrelease_and_exact() -> None:
+    if __version__.startswith("0.0.0.dev"):
+        number = __version__.removeprefix("0.0.0.dev")
+        assert SETUP_NAME == f"DiffeoForge-v{number}-Windows-CPU-x86_64-Setup.exe"
     contract = json.loads(
         (
             ROOT

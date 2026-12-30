@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -94,10 +97,63 @@ def test_contract_schema_wrapper_and_package_boundaries() -> None:
     assert "verify-retained" in wrapper
     assert "setup upload" not in wrapper.lower()
     assert "DiffeoForge 0.0.0.dev0" not in wrapper
+    assert wrapper.index("Assert-CleanInstallerProfile -Registration") < wrapper.index(
+        "Start-Process -FilePath $setup"
+    )
+    assert "Test-RegisteredUninstaller -CommandLine $registration.UninstallString" in wrapper
     assert "$registration.DisplayName -cne $preflight.expected_registration.display_name" in wrapper
     assert (
         "$registration.DisplayVersion -cne $preflight.expected_registration.display_version"
         in wrapper
+    )
+
+
+@pytest.mark.skipif(not shutil.which("pwsh"), reason="PowerShell is required")
+def test_observer_guards_on_disposable_files_only(tmp_path):
+    # Evaluate only the two guard functions, never the installer or registry commands.
+    wrapper = ROOT / "tools" / evidence.WRAPPER_NAME
+    script = r"""
+    $ErrorActionPreference = 'Stop'
+    $tokens = $errors = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile(
+        $env:OBSERVER, [ref]$tokens, [ref]$errors)
+    if ($errors) { throw $errors[0] }
+    foreach ($name in @("Assert-CleanInstallerProfile", "Test-RegisteredUninstaller")) {
+        $fn = $ast.Find({
+            param($node)
+            $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
+                $node.Name -eq $name
+        }, $true)
+        . ([scriptblock]::Create($fn.Extent.Text))
+    }
+    $group = Join-Path $PWD 'Menu'
+    $entry = Join-Path $PWD 'Existing'
+    Assert-CleanInstallerProfile $entry $group
+    foreach ($path in @($entry, $group)) {
+        Set-Content -LiteralPath $path -Value "keep"
+        $rejected = $false
+        try { Assert-CleanInstallerProfile $entry $group }
+        catch {
+            if ($_.Exception.Message -notlike "A clean runner*") { throw }
+            $rejected = $true
+        }
+        if (-not $rejected -or (Get-Content -LiteralPath $path) -ne "keep") {
+            throw "profile guard"
+        }
+        Remove-Item -LiteralPath $path
+    }
+    $exe = 'C:\Käfer 1\unins000.exe'
+    $quoted = '"' + $exe + '"'
+    foreach ($valid in @($exe, $quoted, $exe.ToLowerInvariant())) {
+        if (-not (Test-RegisteredUninstaller $valid $exe)) { throw "rejected $valid" }
+    }
+    foreach ($wrong in @(("$exe.bak"), ("other $exe"), ("$quoted /extra"), ('"' + $exe))) {
+        if (Test-RegisteredUninstaller $wrong $exe) { throw "accepted $wrong" }
+    }
+    """
+    subprocess.run(
+        ["pwsh", "-NoProfile", "-NonInteractive", "-Command", script],
+        cwd=tmp_path, env={**os.environ, "OBSERVER": str(wrapper)}, check=True, timeout=30,
     )
 
 

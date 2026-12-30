@@ -81,7 +81,7 @@ Matching numbered momenta coordinates therefore are not treated as homologous
 features.
 
 The immutable evidence directory is
-`C:\Users\js7541\Desktop\DiffeoForge Modern Engine 5k Scaling 2026-08-23\engine15-euclidean-vs-engine16-sobolev-pca-stability-v0.1-236-subject`.
+`<archive>\DiffeoForge Modern Engine 5k Scaling 2026-08-23\engine15-euclidean-vs-engine16-sobolev-pca-stability-v0.1-236-subject`.
 Its manifest SHA-256 is
 `285ebb6419424e156b06f391d60110faa39f53f423e7e08b68d35df7e069e97c`.
 This retrospective numerical comparison was not a gate in either already

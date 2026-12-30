@@ -1,6 +1,6 @@
 # Deformetrica reference backend
 
-Status: **experimental contract 0.2**
+Status: **experimental contract 0.5**
 
 DiffeoForge runs Deformetrica 4.3.0 through a separate numerical environment.
 The adapter records its inputs, launch settings, outputs and termination
@@ -18,7 +18,7 @@ evidence. Independent scientific validation remains open.
 - one native executable or a Windows-to-WSL launcher;
 - one offline, read-only Docker launcher using the frozen CPU image;
 - Deformetrica version exactly 4.3.0;
-- one process, configurable OpenMP thread count, and Float32 precision;
+- one process, configurable OpenMP thread count, and Float32 precision by default;
 - explicit initial template, control-point spacing, random seed, time
   discretization, optimizer stopping and logging parameters;
 - retained flow meshes and a complete output inventory.
@@ -27,7 +27,9 @@ evidence. Independent scientific validation remains open.
 
 Full-model CUDA execution, LBFGS, cross-version checkpoint portability,
 automatic Docker installation, and scientific production claims are outside
-contract 0.2.
+contract 0.5. Keep opt-in CPU numerical experiments separate from default
+runs. Record the numerical profile when comparing outputs and check its
+eligibility before attempting to reuse a checkpoint.
 
 ## Separation of responsibilities
 

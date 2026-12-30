@@ -11,6 +11,44 @@ the exact file pattern. To bring your own data, start below and use the
 below assume the `diffeoforge` command is installed in your environment.
 Desktop users can skip those commands.
 
+### Try the CLI with the public example
+
+Copy the `examples/synthetic` folder from the source archive into an empty
+working directory and name the copy `example`. From the working directory,
+run the following commands. The five subjects are synthetic and unitless.
+
+```powershell
+diffeoforge doctor --json
+diffeoforge init example/meshes --units unitless --subject-pattern "subject-*.vtk" --threads 1 --device cpu --random-seed 20260715
+diffeoforge validate atlas.yaml --report reports/input-review.html
+diffeoforge reference-plan atlas.yaml --run-id pilot-001
+diffeoforge prepare atlas.yaml --run-id pilot-001
+diffeoforge status runs/pilot-001
+```
+
+Inspect the HTML report and the planned paths before preparing the run.
+Preparation does not start the optimizer. If `doctor` reports a Docker
+failure, check which launcher you intend to use. The example can still be
+prepared locally. Execution requires a working [reference backend](REFERENCE_BACKEND.md).
+
+For a separate CPU trial with a configured WSL backend, copy `atlas.yaml`
+to `cpu.yaml`. Set `runtime.launcher` to your WSL launcher, with its own
+`distribution` and absolute Linux `executable` path. Set `runtime.kernel_backend`
+to `torch`, `optimization.max_iterations` to `100` and
+`optimization.convergence_tolerance` to `0.0001`. Leave the original run intact.
+
+```powershell
+diffeoforge validate cpu.yaml
+diffeoforge reference-plan cpu.yaml --run-id cpu-001
+diffeoforge prepare cpu.yaml --run-id cpu-001
+diffeoforge execute runs/cpu-001
+diffeoforge status runs/cpu-001
+diffeoforge report runs/cpu-001
+```
+
+These settings exercise the workflow on a small example. Choose a new run
+ID for another attempt. Use the same ID in the plan, preparation and paths.
+
 ## Desktop intake before landmarks exist
 
 1. Preserve the received archive and extracted originals. If repairs are

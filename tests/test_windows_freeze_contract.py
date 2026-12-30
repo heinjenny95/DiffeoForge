@@ -1,12 +1,53 @@
 from __future__ import annotations
 
+import runpy
+import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).parents[1]
 WINDOWS = ROOT / "distribution" / "windows"
 WORKFLOW = ROOT / ".github" / "workflows" / "windows-freeze-evidence.yml"
+
+
+def test_setup_uses_the_desktop_executable_version() -> None:
+    config = (WINDOWS / "DiffeoForge.iss").read_text(encoding="utf-8")
+    assert "GetFileProductVersionString(DesktopExecutable) != AppVersion" in config
+    assert "VersionInfoVersion={#GetVersionNumbersString(DesktopExecutable)}" in config
+    assert "VersionInfoProductVersion={#GetVersionNumbersString(DesktopExecutable)}" in config
+    spec = (WINDOWS / "DiffeoForge.spec").read_text(encoding="utf-8")
+    assert spec.count("_executable = executable(") == 5
+    assert 'runpy.run_path(str(source / "diffeoforge" / "__init__.py"))' in spec
+    assert 'name, metadata["__version__"], metadata["display_version"]()' in spec
+
+
+def test_windows_version_fields_reject_ambiguous_or_truncated_numbers() -> None:
+    numbers = runpy.run_path(str(WINDOWS / "version_info.py"))["version_numbers"]
+    assert numbers("0.0.0.dev300") == (0, 0, 0, 300)
+    assert numbers("1.0.0") == (1, 0, 0, 0)
+    for version in ("1.0.0+local", "1.0", "0.0.0.dev65536", "65536.0.0"):
+        with pytest.raises(ValueError):
+            numbers(version)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows PE version resource")
+@pytest.mark.parametrize("version,private", [("1.0.0", False), ("0.0.0.dev300", True)])
+def test_frozen_executable_version_resource(version: str, private: bool) -> None:
+    win = pytest.importorskip("PyInstaller.utils.win32.versioninfo")
+    build = runpy.run_path(str(WINDOWS / "version_info.py"))["executable_version"]
+    metadata = runpy.run_path(str(ROOT / "src/diffeoforge/__init__.py"))
+    for name in ("DiffeoForge", "DiffeoForgeWorker"):
+        info = win.VSVersionInfo()
+        info.fromRaw(build(name, version, metadata["display_version"](version)).toRaw())
+        fields = {item.name: item.val for item in info.kids[0].kids[0].kids}
+        assert fields["FileVersion"] == fields["ProductVersion"] == version
+        assert fields["OriginalFilename"] == name + ".exe"
+        assert ("Private Alpha" in fields["FileDescription"]) == private
+        assert bool(info.ffi.fileFlags & 2) == private
+        assert info.ffi.fileVersionMS == info.ffi.productVersionMS == (0 if private else 65536)
+        assert info.ffi.fileVersionLS == info.ffi.productVersionLS == (300 if private else 0)
 
 
 def test_windows_builder_scripts_have_checkout_stable_line_endings() -> None:

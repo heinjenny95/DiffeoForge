@@ -5,9 +5,11 @@ from __future__ import annotations
 import argparse
 import configparser
 import sys
+import tomllib
 import zipfile
 from collections.abc import Sequence
 from dataclasses import dataclass
+from email.parser import BytesParser
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -15,7 +17,10 @@ SCHEMA_ROOT = ROOT / "src" / "diffeoforge" / "schema"
 CONSOLE_ENTRY_POINT = "diffeoforge.cli:main"
 GUI_ENTRY_POINT = "diffeoforge.desktop.app:main"
 REQUIRED_MODULES = {
+    "diffeoforge/__init__.py",
     "diffeoforge/__main__.py",
+    "diffeoforge/cli.py",
+    "diffeoforge/desktop/app.py",
     "diffeoforge/desktop/inno_portable_toolchain_evidence.py",
     "diffeoforge/desktop/inno_signature_evidence.py",
     "diffeoforge/desktop/inno_toolchain_evidence.py",
@@ -88,12 +93,24 @@ def verify_wheel(path: Path | str) -> WheelEvidence:
             )
             if len(dist_info) != 1:
                 raise WheelContractError("Wheel must contain exactly one .dist-info directory")
+            metadata_name = f"{dist_info[0]}/METADATA"
+            if metadata_name not in observed:
+                raise WheelContractError("Wheel is missing .dist-info/METADATA")
+            metadata = BytesParser().parsebytes(archive.read(metadata_name), headersonly=True)
+            with (ROOT / "pyproject.toml").open("rb") as stream:
+                project = tomllib.load(stream)["project"]
+            if (
+                metadata.get_all("Name") != [project["name"]]
+                or metadata.get_all("Version") != [project["version"]]
+                or dist_info[0] != f"{project['name']}-{project['version']}.dist-info"
+            ):
+                raise WheelContractError("Wheel name or version differs from the project")
             entry_points_name = f"{dist_info[0]}/entry_points.txt"
             if entry_points_name not in observed:
                 raise WheelContractError("Wheel is missing .dist-info/entry_points.txt")
             parser = configparser.ConfigParser(interpolation=None)
             parser.read_string(archive.read(entry_points_name).decode("utf-8"))
-    except (OSError, UnicodeError, zipfile.BadZipFile) as error:
+    except (OSError, UnicodeError, zipfile.BadZipFile, configparser.Error) as error:
         raise WheelContractError(f"Could not inspect wheel: {error}") from error
     if not parser.has_section("console_scripts"):
         raise WheelContractError("Wheel has no [console_scripts] entry-point section")

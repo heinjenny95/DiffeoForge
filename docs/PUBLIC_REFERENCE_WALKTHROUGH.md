@@ -10,8 +10,13 @@ compares Current with Varifold. The separate atlas example uses Current,
 direct initialization and a tolerance of `1e-4`. Its plots illustrate how
 to read the output. Your scores and flagged specimens can differ.
 
+To practise the full pilot, follow the guided steps. To go straight from
+input checks to atlas preparation, use the manual route in step 2. If you
+try both, use a different empty project folder for each run.
+
 ## Before starting
 
+Follow the [desktop setup checks for Windows or macOS](DESKTOP_INSTALLATION.md).
 Download or extract the whole `examples/synthetic` folder. Make a separate,
 empty local project folder, for example `Ellipsoid trial`. Choose somewhere
 writable outside the input folder.
@@ -106,10 +111,11 @@ choose **Skip pilot with current settings**, select **Current**, then
 
 Choose **Apply completed pilot calibration** if prompted, then **Continue
 to review parameters**.
-Check the subject count, settings and joint iteration limit. With a
-completed pilot, choose **Direct start** for this exercise. Without a
-pilot, check the start method in **Details**. Select **Optimizer convergence**.
-The short example uses the Deformetrica tolerance of `1e-4`. DiffeoForge
+Check the five subjects, settings and joint iteration limit. The short
+manual example used a limit of 100. With a completed pilot, choose
+**Direct start** for this exercise. Without a
+pilot, check the start method in **Details**. Select **Optimizer convergence**
+with **1e-4 (Deformetrica 4.3 default)** for the short example. DiffeoForge
 defaults to `1e-6`. If prompted, select **Review atlas
 choices** to apply your changes. Choose **Continue to supervised
 Deformetrica execution**.
@@ -144,7 +150,10 @@ and at least two subjects remain included.
 
 Check the included subjects and the scores from the default LDDMM-metric
 tangent PCA. Choose **Open results folder** and compare the IDs in
-`Quality control.csv` with the files in `Reconstructions`. Keep the whole
+`Quality control.csv` with the files in `Reconstructions`. Match
+**Specimen** to **subject_label** in `PCA/Scores.csv` for rows marked
+**Yes** under **Included in PCA**. The two tables can list specimens in
+different orders. Keep the whole
 project for [reopening or continuing the run](USER_GUIDE.md#existing-results).
 
 ![Five example subjects in the PC1 and PC2 score plot with one subject selected](images/first-use-results.png)
@@ -158,6 +167,21 @@ all media (ZIP)** for a copy of the gallery when ready.
 
 ![PC1 shapes at minus two standard deviations, the mean and plus two standard deviations](images/first-use-visualization.png)
 
+## Reopen the example
+
+After saving, note the run ID. In **Data & engine**, choose **Open results**
+and select the same run. If it is missing, add the project folder that
+contains `runs`. Match one specimen ID in the QC table to its
+reconstruction and, if included, its PCA score. Use identifiers even if
+the rows appear in the same order. Keep the whole project for reopening.
+Use `Results` for inspection and [check what you share](PUBLICATION_BUNDLE.md#before-sharing-files).
+
+If you cancelled a run and have a saved checkpoint, use **Resume interrupted
+run**. Check the last saved iteration. If the optimizer has to rebuild its
+gradient or step sizes, the result can differ from an uninterrupted fit.
+For a known crash, first verify that the backend has stopped. See
+[existing results](USER_GUIDE.md#existing-results) for recovery choices.
+
 ## A reviewer should record
 
 - Platform, desktop version or commit, verified backend and settings.
@@ -166,6 +190,7 @@ all media (ZIP)** for a copy of the gallery when ready.
 - Run ID, stopping reason, actual visual decisions and any differences
   between the review, PCA and exported files.
 
-See the [earlier engineering observation](PUBLIC_REFERENCE_OBSERVATION.md)
+Use the [first-use record](FIRST_USE_CHECKS.md#independent-first-use-session)
+to report the session. See the [earlier engineering observation](PUBLIC_REFERENCE_OBSERVATION.md)
 for one worked example. Independent first-use review and scientific
 validation remain separate checks.

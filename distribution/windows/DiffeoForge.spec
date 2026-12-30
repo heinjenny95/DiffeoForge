@@ -17,8 +17,20 @@ asset_destination = "diffeoforge/desktop/assets"
 desktop_data = [(str(asset_directory / "app-icon.png"), asset_destination)]
 desktop_icon = None
 if entrypoint_platform == "windows":
+    metadata = runpy.run_path(str(source / "diffeoforge" / "__init__.py"))
+    executable_version = runpy.run_path(str(entrypoints / "version_info.py"))["executable_version"]
     desktop_icon = str(asset_directory / "app-icon.ico")
     desktop_data.append((desktop_icon, asset_destination))
+
+
+def executable(*args, name, **options):
+    if entrypoint_platform == "windows":
+        options["version"] = executable_version(
+            name, metadata["__version__"], metadata["display_version"]()
+        )
+    return EXE(*args, name=name, **options)
+
+
 schema_directory = source / "diffeoforge" / "schema"
 schema_data = [
     (str(path), "diffeoforge/schema")
@@ -121,7 +133,7 @@ desktop_analysis = Analysis(
 )
 assert_builder_only_modules_absent(desktop_analysis, "DiffeoForge")
 desktop_pyz = PYZ(desktop_analysis.pure)
-desktop_executable = EXE(
+desktop_executable = executable(
     desktop_pyz,
     desktop_analysis.scripts,
     [],
@@ -155,7 +167,7 @@ assert_builder_only_modules_absent(worker_analysis, "DiffeoForgeWorker")
 if any(name.startswith("pyi_rth_pyside") for name, *_ in worker_analysis.scripts):
     raise RuntimeError("The mesh worker must not initialize PySide")
 worker_pyz = PYZ(worker_analysis.pure, mesh_modules)
-worker_executable = EXE(
+worker_executable = executable(
     worker_pyz,
     worker_analysis.scripts,
     [],
@@ -186,7 +198,7 @@ assert_builder_only_modules_absent(
     reference_worker_analysis, "DiffeoForgeReferenceWorker"
 )
 reference_worker_pyz = PYZ(reference_worker_analysis.pure)
-reference_worker_executable = EXE(
+reference_worker_executable = executable(
     reference_worker_pyz,
     reference_worker_analysis.scripts,
     [],
@@ -218,7 +230,7 @@ assert_builder_only_modules_absent(
     "DiffeoForgeReferencePreparationWorker",
 )
 reference_preparation_worker_pyz = PYZ(reference_preparation_worker_analysis.pure)
-reference_preparation_worker_executable = EXE(
+reference_preparation_worker_executable = executable(
     reference_preparation_worker_pyz,
     reference_preparation_worker_analysis.scripts,
     [],
@@ -260,7 +272,7 @@ if entrypoint_platform == "windows" and any(
 ):
     raise RuntimeError("Windows reference execution must not run the setuptools startup hook")
 reference_execution_worker_pyz = PYZ(reference_execution_worker_analysis.pure)
-reference_execution_worker_executable = EXE(
+reference_execution_worker_executable = executable(
     reference_execution_worker_pyz,
     reference_execution_worker_analysis.scripts,
     [],

@@ -10,6 +10,10 @@ Start on **Data & engine**. Keep the original project, including its inputs,
 manifests and run folders. The readable copies in `Results` lack the
 checkpoints and verification records needed for recovery.
 
+Only resume checkpoints from a trusted source. The numerical backend can
+load Python pickle data when it restores a run. File checks can identify a
+change since the files were recorded but cannot establish who created them.
+
 | What you want to do | Where to start |
 | --- | --- |
 | Return to a pilot | Select the project from **Recent projects** or set **Project folder** to the existing project. Use **Resume existing project**, then **Open saved pilot**. |

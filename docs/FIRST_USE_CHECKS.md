@@ -6,7 +6,63 @@ and a clean application profile for each route. Keep the example inputs
 unchanged. Record the source commit, package hash, operating system,
 backend version and whether the run used CPU or GPU.
 
-## Joint optimizer recovery after the interruption fix
+## Independent first-use session
+
+Give the reviewer the installer, the example and the walkthrough. Have them
+work unaided. Use one copy of this record per route. An observer can take
+notes. If anyone intervenes, record the help and the last step completed
+independently. Keep private paths and personal details out of shared logs.
+
+| Record | What to capture |
+| --- | --- |
+| Session | Date, reviewer, platform, build, commit, package SHA-256, backend and device |
+| Route | Guided pilot or manual Current, example folder, fresh project label |
+| Setup | Five subjects, separate template, four landmarks per surface. Record any mismatch before fitting. |
+| Review | First unclear step, expected action, actual message and any help needed |
+| Atlas | Run ID, start method, iteration limit, stopping rule, last accepted iteration and reported stop reason |
+| Results | QC decisions, IDs included in PCA, location of the per-run results and any export discrepancies |
+| Reopening | Run ID after reopening, saved decisions, any missing files or unexpected recomputation |
+| Outcome | Completed unaided, completed with help, blocked or untested. Link evidence and assign follow-up. |
+
+If the guided pilot stalls, retain that project's record. A separate manual
+run can test the remaining steps. It cannot establish guided completion.
+Use a disposable project for interruption checks and preserve the original
+run when comparing a resumed run.
+
+## Internal rehearsal on the v300 review branch
+
+The Windows source check at `c82937a` used an isolated Qt profile and
+disposable copies of the teaching example. These were separate exercises.
+
+- A fresh project recognised four landmarks and displayed all six surfaces.
+  Closing the alignment dialog without confirming left approval pending.
+- A CPU run of the previously prepared Current example under WSL rejected
+  a duplicate run ID. After interruption at iteration 13, the successor
+  retained the iteration-zero objective and rebuilt its gradient and step
+  sizes. It reached tolerance at 39 and produced five reconstructions for
+  review. The 32 original run files and 16 project inputs retained their
+  hashes.
+- With the same settings, the uninterrupted control reached tolerance at
+  iteration 47. The five reconstructions differed from the resumed results
+  by an RMS distance of 0.00202 across 810 corresponding vertices in the
+  aligned coordinates.
+- A planned limit at 13 produced a compact checkpoint. Continuing to a
+  total limit of 100 at the same tolerance restored the gradient, next step
+  sizes and original objective reference. The fit stopped at 47. All nine
+  scientific exports matched the uninterrupted control byte for byte,
+  including the five reconstructions. The checkpoint files themselves
+  differed. This comparison covers one CPU Current example.
+  [Check which optimizer state was saved](RESUME_AND_RECOVERY.md#which-parts-of-the-fit-continue)
+  before comparing other resumed runs with uninterrupted controls.
+- A relocated, previously reviewed example opened all five visualization
+  tabs in both themes. Verification covered 200 media files and 17 local
+  sources. The original 416 files were unchanged. Reopening can add a
+  separate media cache for the new path.
+
+The session left the guided route, independent human review and a clean
+installation of the final candidate open.
+
+### Joint optimizer recovery after the interruption fix
 
 The follow-up used five synthetic surfaces, Deformetrica 4.3.0 under WSL,
 one CPU thread, Float32, a tolerance of 10⁻⁴ and a save interval of five.

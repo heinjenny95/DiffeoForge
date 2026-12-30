@@ -2109,7 +2109,7 @@ class DiffeoForgeWindow(QMainWindow):
             layout.addWidget(button)
             self.rail_steps.append(button)
         layout.addStretch()
-        boundary = QLabel("PRE-ALPHA\nNo scientific validation")
+        boundary = QLabel(f"{display_version()}\nNo scientific validation")
         boundary.setObjectName("railCaption")
         boundary.setWordWrap(True)
         layout.addWidget(boundary)
@@ -5593,11 +5593,14 @@ class DiffeoForgeWindow(QMainWindow):
         pattern = self.pattern_edit.text().strip()
         if not pattern:
             raise ValueError("Enter a subject file pattern.")
+        if Path(pattern).anchor:
+            raise ValueError("Use a file pattern relative to the mesh folder, e.g. *.vtk.")
         subjects = surface_subjects(directory, pattern, template)
         if len(subjects) < 2:
+            count = "Only one subject matches" if subjects else "No subjects match"
             raise ValueError(
-                "Parameter guidance requires at least two subject meshes in addition "
-                "to the template."
+                f"{count} after excluding the template. Check the mesh folder and file "
+                "pattern. At least two subjects are required."
             )
         return (template, *subjects)
 
@@ -6680,17 +6683,22 @@ class DiffeoForgeWindow(QMainWindow):
             self._procrustes_visual_failed(str(error))
             return
         dialog.previewInvalidated.connect(self._procrustes_visual_invalidated)
-        result = dialog.exec()
+        try:
+            result = dialog.exec()
+            reviewed = dialog.reviewed_fingerprint
+            viewed_count = dialog.viewed_mesh_count
+        finally:
+            dialog.deleteLater()
         if (
             result == QDialog.DialogCode.Accepted
-            and dialog.reviewed_fingerprint == preview.fingerprint
+            and reviewed == preview.fingerprint
             and self._preview_matches_current_procrustes_inputs()
         ):
             self._procrustes_visual_reviewed_fingerprint = preview.fingerprint
             self.procrustes_preview_details.setText(
                 self.procrustes_preview_details.text()
                 + "\nVisual review completed; "
-                + f"{dialog.viewed_mesh_count} individual meshes opened, all meshes in overlay."
+                + f"{viewed_count} individual meshes opened, all meshes in overlay."
             )
             self.procrustes_preview_status_label.setText(
                 "Visual review complete. Confirm the alignment below."

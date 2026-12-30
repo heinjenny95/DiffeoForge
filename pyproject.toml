@@ -75,6 +75,22 @@ Issues = "https://github.com/heinjenny95/DiffeoForge/issues"
 packages = ["src/diffeoforge"]
 
 [tool.hatch.build.targets.sdist]
+# Only the frozen, checksummed logs of the public CPU fixtures belong in
+# the source archive. Keep ordinary working logs excluded.
+artifacts = [
+  "/reference/reference-cpu-audit-v1/ci-amd-34829353422/examples/runs/container-ci/logs/deformetrica.log",
+  "/reference/reference-cpu-audit-v1/ci-intel-34831998568/reference-cpu-evidence/examples/runs/container-ci/logs/deformetrica.log",
+  "/reference/reference-cpu-full-pair-v1/amd-epyc-7763/auto-r1/logs/deformetrica.log",
+  "/reference/reference-cpu-full-pair-v1/amd-epyc-7763/auto-r2/logs/deformetrica.log",
+  "/reference/reference-cpu-full-pair-v1/amd-epyc-7763/compatible-r1/logs/deformetrica.log",
+  "/reference/reference-cpu-full-pair-v1/amd-epyc-7763/compatible-r2/logs/deformetrica.log",
+  "/reference/reference-cpu-full-pair-v1/intel-xeon-8573c/auto-r1/logs/deformetrica.log",
+  "/reference/reference-cpu-full-pair-v1/intel-xeon-8573c/auto-r2/logs/deformetrica.log",
+  "/reference/reference-cpu-full-pair-v1/intel-xeon-8573c/compatible-r1/logs/deformetrica.log",
+  "/reference/reference-cpu-full-pair-v1/intel-xeon-8573c/compatible-r2/logs/deformetrica.log",
+  "/reference/reference-cpu-policy-v1/ubuntu-22.04/logs/deformetrica.log",
+  "/reference/reference-cpu-policy-v1/ubuntu-24.04/logs/deformetrica.log",
+]
 include = [
   "/src",
   "/tests",
@@ -84,6 +100,19 @@ include = [
   "/tools",
   "/distribution",
   "/container",
+  "/.gitattributes",
+  "/.github/ISSUE_TEMPLATE",
+  "/.github/PULL_REQUEST_TEMPLATE.md",
+  "/.github/scripts",
+  "/.github/workflows",
+  "/website/build.py",
+  "/website/README.md",
+  "/website/templates/*.html",
+  "/website/templates/icons.svg",
+  "/website/static/*.js",
+  "/website/static/style.css",
+  "/website/static/assets/*-license.txt",
+  "/website/static/assets/*.woff2",
   "/.dockerignore",
   "/README.md",
   "/CITATION.cff",

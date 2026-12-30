@@ -42,6 +42,9 @@ def setup_window(tmp_path, monkeypatch):
     monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.Yes)
 
     class Review:
+        def deleteLater(self):
+            pass
+
         def __init__(self, preview, visual, parent):
             assert visual.fingerprint == preview.fingerprint
             self.previewInvalidated = SimpleNamespace(connect=lambda fn: None)

@@ -100,6 +100,8 @@ def test_publication_bundle_packages_verified_open_artifacts(tmp_path: Path) -> 
     assert (artifact.directory / PUBLICATION_INDEX).is_file()
     assert (artifact.directory / PUBLICATION_CAPTIONS).is_file()
     readme = (artifact.directory / PUBLICATION_README).read_text(encoding="utf-8")
+    assert "check local paths" in readme
+    assert "specimen identifiers" in readme
     assert "not synthesized from endpoint meshes" in readme
 
 

@@ -87,8 +87,8 @@ superiority of either arm, and no choice was made from PCA appearance.
 
 Verified evidence directories:
 
-- `C:\Users\js7541\Desktop\DiffeoForge Modern Engine 5k Scaling 2026-08-23\engine16-cuda-sobolev-full-atlas-qualification-v0.1-236-subject-modern-run`
-- `C:\Users\js7541\Desktop\DiffeoForge Modern Engine 5k Scaling 2026-08-23\engine16-cuda-sobolev-full-atlas-qualification-v0.1-236-subject-assessment`
+- `<archive>\DiffeoForge Modern Engine 5k Scaling 2026-08-23\engine16-cuda-sobolev-full-atlas-qualification-v0.1-236-subject-modern-run`
+- `<archive>\DiffeoForge Modern Engine 5k Scaling 2026-08-23\engine16-cuda-sobolev-full-atlas-qualification-v0.1-236-subject-assessment`
 
 This establishes prospective engineering non-inferiority for the declared
 236-subject cohort and protocol. It does not establish biological validity,

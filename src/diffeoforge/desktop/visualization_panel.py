@@ -1097,7 +1097,7 @@ class VisualizationPanel(QWidget):
         all_videos = path == "all"
         self.video.setVisible(not all_videos)
         self.video_comparison.setVisible(all_videos)
-        self.video_comparison.pause()
+        self.slider.setValue(0)
         if all_videos:
             self.player.setSource(QUrl())
             self.video_comparison.load(
@@ -1108,6 +1108,8 @@ class VisualizationPanel(QWidget):
             )
             self._update_export_state()
             return
+        # A paused comparison still holds the old files open on Windows.
+        self.video_comparison.clear()
         self.player.setSource(QUrl.fromLocalFile(str(path)) if path else QUrl())
         if path:
             self.player.pause()

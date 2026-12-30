@@ -1,4 +1,6 @@
-* text=auto
+# Use the same source bytes on Windows, Linux and macOS. The immutable
+# reference artifacts below explicitly preserve native line endings.
+* text=auto eol=lf
 
 *.cff text eol=lf
 *.csv text eol=lf

@@ -32,6 +32,7 @@ MANIFEST
 *.manifest
 *.spec
 !distribution/windows/DiffeoForge.spec
+!distribution/macos/DiffeoForge.spec
 
 # Installer logs
 pip-log.txt

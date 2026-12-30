@@ -35,6 +35,25 @@ and researcher-decision evidence can be supplied with the same paths accepted by
 `scientific-report`. The nested report binds those sources by hash and marks
 missing evidence as unassessed.
 
+## Before sharing files
+
+Keep the verified bundle with the study. It contains local paths used to
+locate the original evidence. Check these files in particular.
+
+- `publication-manifest.json`
+- `scientific-report/scientific-report-manifest.json`
+- `scientific-report/scientific-report.json`
+
+The preflight and terminal HTML reports can also show account names in
+absolute paths and the saved configuration. Offline reports can still
+contain private information.
+
+Copy only the files cleared for distribution into a separate directory.
+Check project and specimen names in tables, plots, mesh headers, filenames
+and supplementary material. Confirm data permissions separately. Editing
+the evidence in place invalidates its hashes. A selection of files cannot
+be verified as the complete original bundle.
+
 ## Why SVG remains canonical
 
 The verified plots are copied byte-for-byte as open, resolution-independent SVG.

@@ -15,11 +15,36 @@ from pathlib import Path
 import yaml
 
 from diffeoforge import __version__
+from diffeoforge._macos_version import mac_version
 from diffeoforge.config import load_config
 from diffeoforge.desktop.mesh_filter_evidence import run_mesh_filter_probe
 from diffeoforge.desktop.reference_execution_controller import ReferenceExecutionController
 from diffeoforge.desktop.reference_prelaunch import DesktopReferenceLaunchRequest
 from diffeoforge.runs import execute_run, prepare_resume_run, prepare_run
+
+if not __debug__:
+    raise RuntimeError("Mac qualification requires assertions. Disable -O and PYTHONOPTIMIZE.")
+
+
+def package_identity(identity, host):
+    """Derive the only supported image name from the local checkout and runner."""
+    label = identity.label
+    architecture = {"arm64": "AppleSilicon", "x86_64": "Intel"}.get(host)
+    if architecture is None:
+        raise ValueError(f"Unsupported macOS host architecture {host!r}")
+    return f"DiffeoForge-{label}-macOS-{architecture}.dmg", f"DiffeoForge {label} {architecture}"
+
+
+def check_native_proof(proof, commit, host):
+    if (proof["source_commit"] != commit or proof["status"] != "passed"
+            or proof["private_inputs_used"] is not False or proof["host_architecture"] != host
+            or proof["native_architecture"] != "x86_64"):
+        raise ValueError("Native reference proof does not match the public Mac build")
+    for kernel in ("torch", "keops"):
+        result = proof["public_native_runs"].get(kernel, {})
+        if (result.get("status") != "completed" or type(result.get("return_code")) is not int
+                or result["return_code"] != 0):
+            raise ValueError(f"Native reference proof lacks a completed {kernel} run")
 
 MACHO_MAGICS = {b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe",
                 b"\xbe\xba\xfe\xca", b"\xca\xfe\xba\xbf", b"\xbf\xba\xfe\xca"}
@@ -57,6 +82,34 @@ def checked_source_commit(repository):
 def inventory(root):
     return {p.relative_to(root).as_posix(): {"bytes": p.stat().st_size, "sha256": digest(p)}
             for p in sorted(root.rglob("*")) if p.is_file() and not p.is_symlink()}
+
+
+def verify_bundle_identity(application, identity, host):
+    """Rosetta can launch Intel-only binaries on an arm64 runner."""
+    contents = application / "Contents"
+    info = plistlib.loads((contents / "Info.plist").read_bytes())
+    expected = {
+        "CFBundleIdentifier": "org.diffeoforge.desktop",
+        "CFBundleExecutable": "DiffeoForge",
+        "CFBundleShortVersionString": identity.short,
+        "CFBundleVersion": identity.build,
+        "LSMinimumSystemVersion": "15.0",
+    }
+    for key, value in expected.items():
+        if info.get(key) != value:
+            raise RuntimeError(f"Mac bundle {key} differs from the package identity")
+    binaries = {
+        contents / "MacOS" / name: host
+        for name in (
+            "DiffeoForge", "DiffeoForgeWorker", "DiffeoForgeReferenceWorker",
+            "DiffeoForgeReferencePreparationWorker", "DiffeoForgeReferenceExecutionWorker",
+        )
+    }
+    binaries[contents / "Resources/ReferenceRuntime/bin/python3.8"] = "x86_64"
+    for path, required in binaries.items():
+        archs = run(["/usr/bin/lipo", "-archs", path], capture_output=True, text=True)
+        if required not in archs.stdout.split():
+            raise RuntimeError(f"Mac binary {path.name} lacks the {required} architecture")
 
 
 def verify_app_icon(repository, application):
@@ -111,14 +164,16 @@ def reference_check(repository, root, native, worker):
             results["production_worker"] = dict(outcome=result.outcome, exit_code=result.exit_code)
         else:
             prepared = prepare_run(path, run_id=name)
-            assert execute_run(prepared) == 0
+            if execute_run(prepared) != 0:
+                raise RuntimeError(f"Mac qualification failed during {name}")
         saved = json.loads((destination / "result.json").read_text())
         assert saved["status"] == "completed" and saved["return_code"] == 0
         results[name] = {"status": saved["status"], "return_code": saved["return_code"]}
     parent = root / "runs/checkpoint"
     before = inventory(parent)
     continued = prepare_resume_run(parent, run_id="checkpoint-plus300", additional_iterations=300)
-    assert execute_run(continued) == 0
+    if execute_run(continued) != 0:
+        raise RuntimeError("Mac qualification failed during continuation")
     successor = json.loads((continued / "manifest.json").read_text())
     assert successor["effective_config"]["optimization"]["max_iterations"] == 302
     assert inventory(parent) == before
@@ -127,7 +182,8 @@ def reference_check(repository, root, native, worker):
     path = root / "worker-keops.yaml"
     request = reference_request(path, root / "runs/cancelled", native, "cancelled")
     controller = ReferenceExecutionController(request, worker_command=(str(worker),))
-    assert controller.request_cancel()
+    if not controller.request_cancel():
+        raise RuntimeError("The controller rejected queued cancellation")
     cancelled = controller.run()
     assert cancelled.outcome == "stopped_before_prepare" and not request.destination.exists()
     results["safe_cancellation"] = cancelled.outcome
@@ -140,15 +196,13 @@ def main():
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     assert platform.system() == "Darwin"
-    build_number = __version__.removeprefix("0.0.0.dev")
-    assert build_number.isascii() and build_number.isdecimal()
-    label = f"v{build_number}"
+    identity = mac_version(__version__)
+    package_name, volume_name = package_identity(identity, platform.machine())
     repository = Path(__file__).resolve().parents[2]
     build_commit = checked_source_commit(repository)
     native_root = args.native_root.resolve()
     proof = json.loads((native_root / "mac-reference-probe.json").read_text())
-    assert proof["status"] == "passed" and not proof["private_inputs_used"]
-    assert proof["source_commit"] == build_commit
+    check_native_proof(proof, build_commit, platform.machine())
     root = args.output.resolve()
     root.mkdir(parents=True, exist_ok=False)
     env = dict(os.environ, QT_QPA_PLATFORM="offscreen", MPLBACKEND="Agg", OMP_NUM_THREADS="1")
@@ -183,12 +237,10 @@ def main():
                 signed.append(str(path.relative_to(app)))
     run(["codesign", "--force", "--deep", "--sign", "-", app], capture_output=True)
     run(["codesign", "--verify", "--deep", "--strict", app], capture_output=True)
+    verify_bundle_identity(app, identity, platform.machine())
     reported_version = run([executable, "--version"], env=env, capture_output=True,
                            text=True).stdout.split()[-1]
     assert reported_version == __version__
-    info = plistlib.loads((contents / "Info.plist").read_bytes())
-    assert info["CFBundleShortVersionString"] == f"0.0.{build_number}"
-    assert info["CFBundleVersion"] == build_number
     icon = verify_app_icon(repository, app)
     run([executable, "--smoke"], env=env)
     run([executable, "--smoke-media"], env=env)
@@ -214,11 +266,10 @@ def main():
     )
     example["runtime"]["threads"] = 1
     (staging / "Example/atlas.yaml").write_text(yaml.safe_dump(example, sort_keys=False))
-    architecture = "AppleSilicon" if platform.machine() == "arm64" else "Intel"
     output = root / "delivery"
     output.mkdir()
-    package = output / f"DiffeoForge-{label}-macOS-{architecture}.dmg"
-    run(["hdiutil", "create", "-volname", f"DiffeoForge {label} {architecture}", "-srcfolder",
+    package = output / package_name
+    run(["hdiutil", "create", "-volname", volume_name, "-srcfolder",
          staging, "-ov", "-format", "UDZO", package], capture_output=True)
     run(["hdiutil", "verify", package], capture_output=True)
     # Mount, copy out of the image into a second path and run the actual copied app.
@@ -228,11 +279,12 @@ def main():
     mount = next(Path(row["mount-point"]) for row in mounted["system-entities"]
                  if row.get("mount-point"))
     installed = root / "Clean Install Käfer/DiffeoForge.app"
-    installed.parent.mkdir()
     try:
+        installed.parent.mkdir()
         run(["ditto", mount / "DiffeoForge.app", installed])
     finally:
         run(["hdiutil", "detach", mount], capture_output=True)
+    verify_bundle_identity(installed, identity, platform.machine())
     run([installed / "Contents/MacOS/DiffeoForge", "--smoke"], env=cocoa)
     installed_mesh_probe = mesh_filter_check(installed, cocoa)
     if installed_mesh_probe != mesh_probe:

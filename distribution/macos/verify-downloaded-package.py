@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import importlib.util
 import json
 import os
@@ -16,6 +15,7 @@ from threading import Timer
 import yaml
 
 from diffeoforge import __version__
+from diffeoforge._macos_version import mac_version
 from diffeoforge.config import load_config
 from diffeoforge.desktop.mesh_filter_evidence import validate_mesh_filter_probe
 from diffeoforge.desktop.reference_execution_controller import ReferenceExecutionController
@@ -25,6 +25,9 @@ from diffeoforge.reference_final_export_recovery import checkpoint_iteration
 from diffeoforge.reference_morphospace_stopping import read_morphospace_stability
 from diffeoforge.result_report import collect_run_report
 from diffeoforge.runs import EXECUTION_CHECKPOINT_PATH
+
+if not __debug__:
+    raise RuntimeError("Mac qualification requires assertions. Disable -O and PYTHONOPTIMIZE.")
 
 
 def run(arguments, **kwargs):
@@ -68,7 +71,8 @@ def live_cancellation(checker, repository, root, native, worker):
 
     def observe(event):
         if event.kind == "progress" and not sent:
-            assert controller.request_cancel()
+            if not controller.request_cancel():
+                raise RuntimeError("The controller rejected live cancellation")
             sent.append(time.monotonic())
 
     result = controller.run(event_callback=observe)
@@ -134,7 +138,8 @@ def open_ended_cancellation(checker, repository, root, native, worker):
         assert event.payload["eta_to_iteration_cap_seconds"] is None
         iteration = event.payload["iteration"]
         if iteration > limit + 1 and sent_at is None:
-            assert controller.request_cancel()
+            if not controller.request_cancel():
+                raise RuntimeError("The controller rejected open-ended cancellation")
             observed_iteration, sent_at = iteration, time.monotonic()
 
     # The test must bound its own wall time even though the reviewed optimizer
@@ -165,6 +170,29 @@ def verify_mesh_filter_probes(checker, installed, env, proof):
     return live
 
 
+def verify_candidate(checker, candidate, build_commit, host):
+    """Reject mismatched inputs before mounting an image or starting an application."""
+    name, _ = checker.package_identity(mac_version(__version__), host)
+    record = candidate / "verification.json"
+    if record.is_symlink() or not record.is_file():
+        raise ValueError("Expected a regular verification.json")
+    proof = json.loads(record.read_text(encoding="utf-8"))
+    if (proof["status"] != "macos_test_package_verified" or proof["version"] != __version__
+            or proof["build_commit"] != build_commit
+            or proof["application_feature_baseline"] != build_commit
+            or proof["host_architecture"] != host or proof["reference_architecture"] != "x86_64"):
+        raise ValueError("Mac package does not match the checkout and runner")
+    checker.check_native_proof(proof["native_reference_probe"], build_commit, host)
+    image = proof["package"]
+    package = candidate / name
+    if (image["name"] != name or package.is_symlink() or not package.is_file()
+            or type(image["bytes"]) is not int or image["bytes"] <= 0
+            or package.stat().st_size != image["bytes"]
+            or checker.digest(package) != image["sha256"]):
+        raise ValueError("Mac image name, size or digest does not match")
+    return proof, package
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("candidate", type=Path)
@@ -179,17 +207,8 @@ def main():
     spec.loader.exec_module(checker)
     build_commit = checker.checked_source_commit(repository)
     candidate, output = args.candidate.resolve(), args.output.resolve()
+    proof, package = verify_candidate(checker, candidate, build_commit, platform.machine())
     output.mkdir(parents=True, exist_ok=False)
-    proof = json.loads((candidate / "verification.json").read_text())
-    assert proof["status"] == "macos_test_package_verified"
-    assert proof["version"] == __version__
-    assert proof["build_commit"] == build_commit
-    assert proof["application_feature_baseline"] == build_commit
-    assert proof["native_reference_probe"]["source_commit"] == build_commit
-    assert proof["host_architecture"] == platform.machine()
-    package = candidate / proof["package"]["name"]
-    assert package.is_file() and package.stat().st_size == proof["package"]["bytes"]
-    assert hashlib.sha256(package.read_bytes()).hexdigest() == proof["package"]["sha256"]
     run(["hdiutil", "verify", package], capture_output=True)
     attached = run(["hdiutil", "attach", "-readonly", "-nobrowse", "-plist", package],
                    capture_output=True)
@@ -197,12 +216,13 @@ def main():
     mount = next(Path(row["mount-point"]) for row in mounted["system-entities"]
                  if row.get("mount-point"))
     installed = output / "Applications Käfer/DiffeoForge.app"
-    installed.parent.mkdir()
     try:
+        installed.parent.mkdir()
         run(["ditto", mount / "DiffeoForge.app", installed])
     finally:
         run(["hdiutil", "detach", mount], capture_output=True)
     assert checker.inventory(installed) == proof["application_files"]
+    checker.verify_bundle_identity(installed, mac_version(__version__), platform.machine())
     icon = checker.verify_app_icon(repository, installed)
     assert icon == proof["application_icon"]
     if platform.machine() == "arm64":

@@ -64,6 +64,23 @@ function Test-IsWithin {
         $candidateFull.StartsWith($rootFull + '\', [StringComparison]::OrdinalIgnoreCase)
 }
 
+function Assert-CleanInstallerProfile {
+    param([string]$Registration, [string]$StartMenuGroup)
+    # Setup can replace both the current shortcut and an older Demo shortcut.
+    foreach ($path in @($Registration, $StartMenuGroup)) {
+        if (Test-Path -LiteralPath $path) {
+            throw "A clean runner is required. Existing installation state at $path"
+        }
+    }
+}
+
+function Test-RegisteredUninstaller {
+    param([string]$CommandLine, [string]$Executable)
+    # Inno Setup may quote the path. Do not accept substrings or extra arguments.
+    return $CommandLine.Equals($Executable, [StringComparison]::OrdinalIgnoreCase) -or
+        $CommandLine.Equals(('"' + $Executable + '"'), [StringComparison]::OrdinalIgnoreCase)
+}
+
 function Get-FileRecord {
     param([string]$Path)
     $resolved = Resolve-RealFile -Path $Path -Label "Recorded file"
@@ -175,8 +192,11 @@ $runner = [ordered]@{
 $sentinelBefore = Get-SentinelRecord -Path $sentinelPath
 $installLog = Join-Path $evidenceFull "install.log"
 $uninstallLog = Join-Path $evidenceFull "uninstall.log"
-$shortcut = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\DiffeoForge\DiffeoForge.lnk"
+$startMenuGroup = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\DiffeoForge"
+$shortcut = Join-Path $startMenuGroup "DiffeoForge.lnk"
 $registryPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\DiffeoForge.WindowsCPU.x86_64_is1"
+Assert-NoReparseChain -Path $startMenuGroup -Label "Start Menu group"
+Assert-CleanInstallerProfile -Registration $registryPath -StartMenuGroup $startMenuGroup
 $completed = $false
 
 try {
@@ -215,7 +235,7 @@ try {
     }
     $uninstallers = @(Get-ChildItem -LiteralPath $installedRoot -Filter "unins*.exe" -File)
     if ($uninstallers.Count -ne 1 -or
-        $registration.UninstallString.IndexOf($uninstallers[0].FullName, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
+        -not (Test-RegisteredUninstaller -CommandLine $registration.UninstallString -Executable $uninstallers[0].FullName)) {
         throw "Uninstall registration does not bind the exact installed uninstaller."
     }
     $sentinelAfterInstall = Get-SentinelRecord -Path $sentinelPath

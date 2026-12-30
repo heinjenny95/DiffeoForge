@@ -28,6 +28,7 @@ You can inspect the meshes and alignment before setting up the backend.
 
 | Your goal | Where to go |
 | --- | --- |
+| Install and check the desktop | [Windows and macOS](docs/DESKTOP_INSTALLATION.md) |
 | Learn the desktop workflow | [User guide](docs/USER_GUIDE.md) |
 | Compare stopping times on one atlas trajectory | [Joint stopping rules](docs/INDEPENDENT_STOPPING.md) · [Analyse a saved state](docs/SNAPSHOT_ANALYSIS.md) |
 | Set up the desktop from a checkout | [Run from source](#run-from-source) |
@@ -37,6 +38,7 @@ You can inspect the meshes and alignment before setting up the backend.
 | Find saved files or reopen a run | [Results folder](docs/USER_GUIDE.md#find-your-results) · [Existing results](docs/USER_GUIDE.md#existing-results) |
 | Choose a shape-space method | [Short method guide](docs/USER_GUIDE.md#understand-shape-space-methods) |
 | Analyze exported data in R | [R and geomorph handoffs](docs/R_EXPORT.md) |
+| Select files for a paper | [Before sharing](docs/PUBLICATION_BUNDLE.md#before-sharing-files) |
 | Check implementation and qualification | [Continuity](docs/DEVELOPMENT_CONTINUITY.md) · [Roadmap](ROADMAP.md) |
 | Report a problem or propose an improvement | [Issue chooser](https://github.com/heinjenny95/DiffeoForge/issues/new/choose) |
 
@@ -121,6 +123,11 @@ Use the [software citation](CITATION.cff) and report the exact version you
 ran. For a source checkout, also record the commit with `git rev-parse HEAD`
 and describe any local changes. Cite the Deformetrica version used for
 fitting separately.
+
+Use the citation file from the version you ran. A regenerated HTML
+report identifies its own generator, which may be newer than the fit.
+Keep the [original packages and receipts](docs/RELEASE_ARTIFACTS.md)
+with the study record.
 
 ## Contribute
 

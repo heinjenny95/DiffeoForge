@@ -25,6 +25,7 @@ def test_default_site_uses_only_public_example_assets(tmp_path):
     assert 'class="button pending"' in page and "disabled" in page
     assert "Coming with v1.0.0" in page
     assert "PUBLIC_REFERENCE_WALKTHROUGH.md" in page
+    assert "DESKTOP_INSTALLATION.md" in page
     assert "data-scores=" not in page
     assert "tutorial.html" not in page
     assert not list(out.rglob("*.zip"))
@@ -35,6 +36,9 @@ def test_default_site_uses_only_public_example_assets(tmp_path):
     for target in re.findall(r'(?:src|href|poster)="([^"]+)"', page):
         if target.startswith("#"):
             assert target[1:] in ids
+        elif target.startswith("https://github.com/heinjenny95/DiffeoForge/blob/main/"):
+            path = target.split("/blob/main/", 1)[1].split("#", 1)[0]
+            assert (BUILD.parents[1] / path).is_file(), path
         elif not target.startswith("https://"):
             assert (out / target).is_file()
     for image in (out / "assets").glob("first-use-*.png"):

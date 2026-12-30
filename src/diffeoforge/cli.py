@@ -474,7 +474,7 @@ def build_parser() -> argparse.ArgumentParser:
     reference_pca_deformation_design_parser.add_argument(
         "--pca-bundle",
         type=Path,
-        help="Verified reference PCA bundle (default: the run's v0.2 bundle).",
+        help="Verified PCA bundle (default: RUN/analysis/reference-result-analysis-v0.3).",
     )
     reference_pca_deformation_design_parser.add_argument(
         "--output",
@@ -522,7 +522,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help=(
             "New immutable Shooting result directory (default: the source run's "
-            "analysis/reference-pca-deformations-v0.1-result)."
+            "analysis/reference-pca-deformations-v0.2-result)."
         ),
     )
     reference_pca_deformation_run_parser.add_argument(

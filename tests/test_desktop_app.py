@@ -1234,6 +1234,9 @@ def test_desktop_requires_exact_procrustes_preview_approval_and_rejects_drift(
             return None
 
     class FakeVisualReviewDialog:
+        def deleteLater(self):
+            pass
+
         def __init__(self, preview, visual, parent) -> None:
             assert visual.fingerprint == preview.fingerprint
             assert parent is window

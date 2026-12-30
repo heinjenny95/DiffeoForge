@@ -1,5 +1,18 @@
 # Development continuity
 
+## Release preparation after the private dev300 build
+
+The [source and wheel procedure](RELEASE_ARTIFACTS.md) checks both packages
+against the same commit. Run the [installer checks](PLATFORM_REHEARSAL.md)
+on fresh hosts and [reconcile the frozen files](DESKTOP_NOTICE_RECONCILIATION.md)
+while the build environment is still available. These tasks remain separate
+from scientific qualification. The movie viewer now releases comparison
+sources when returning to a single movie.
+
+The [recovery guide](RESUME_AND_RECOVERY.md) describes the joint optimizer
+state captured after dev300. Check which state was actually restored on
+each route before comparing a recovered run with a continuous run.
+
 ## dev300 — opt-in CPU Current and RK2 trials
 
 The [CPU Current experiments](NUMERICAL_BASELINE.md) have separate fresh

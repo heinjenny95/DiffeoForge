@@ -7,6 +7,10 @@ journal submission. Record the commit and artifact hashes at the freeze.
 Repeat the [first-use checks](FIRST_USE_CHECKS.md) on the integrated
 candidate and document any later fixes and affected re-tests.
 
+Use the [draft release notes](RELEASE_NOTES_DRAFT.md) to record changes
+since the private build. Verify the supported routes on the final artifacts
+before publishing those notes.
+
 For the scoped manuscript priorities, see [Preprint readiness](PREPRINT_READINESS.md).
 A preprint and a public binary release are different decisions; a manuscript does
 not waive the applicable distribution gates below.
@@ -44,6 +48,8 @@ applicable only with a written justification.
 - [ ] `python -m build` produces both source and wheel distributions.
 - [ ] `python tools/verify_wheel.py dist/<wheel>.whl` confirms all versioned
   schemas, CLI entry points, package metadata, and safe unique archive names.
+- [ ] The [source and wheel receipt](RELEASE_ARTIFACTS.md) matches the Git
+  commit and both retained files. Recheck it before journal submission.
 - [ ] A clean environment can install the built artifact and display CLI help.
 - [ ] GitHub Actions checks pass without ignored or manually skipped failures.
 
@@ -89,6 +95,12 @@ decision and reviewer:
 
 ## 5. Data, privacy, licensing, and security
 
+- [ ] Run a synthetic export under a distinctive local directory name.
+  Inspect the HTML reports, the extracted R ZIP and the
+  [publication bundle](PUBLICATION_BUNDLE.md#before-sharing-files).
+  Check all files selected for public distribution for account paths and
+  specimen identifiers. Keep the unmodified verification set separately.
+
 - [ ] Repository and release artifacts contain no unpublished meshes, manuscript results, or identifiers.
 - [ ] Test and example data have recorded provenance and redistribution-compatible licenses.
 - [ ] Logs, examples, and screenshots contain no credentials, usernames, or sensitive absolute paths.
@@ -121,6 +133,9 @@ decision and reviewer:
 ## 7. Distribution and platform claims
 
 - [ ] Each advertised operating system and installation route has clean-machine evidence.
+- [ ] The [platform rehearsal](PLATFORM_REHEARSAL.md) covers the exact installers.
+- [ ] [Reconcile desktop components](DESKTOP_NOTICE_RECONCILIATION.md) with the
+  SBOM and resolve missing or partial notice matches before distribution.
 - [ ] A desktop artifact installs, launches, runs the public CC0 smoke, and uninstalls offline on a clean machine without Python.
 - [ ] Installer and uninstaller logs show that user-selected projects are preserved.
 - [ ] Executables/installers have verified signatures, SHA-256 hashes, an SBOM, and a third-party license inventory.

@@ -30,6 +30,56 @@ def dark_window(tmp_path, monkeypatch):
     app.processEvents()
 
 
+def test_light_mode_does_not_inherit_dark_system_button_background(dark_window):
+    from PySide6.QtGui import QColor, QPalette
+
+    from diffeoforge.desktop.appearance import _contrast
+
+    app, window, appearance = dark_window
+    original = app.palette()
+    system = QPalette(original)
+    system.setColor(QPalette.ColorRole.Button, QColor("#151515"))
+    system.setColor(QPalette.ColorRole.ToolTipBase, QColor("#151515"))
+    try:
+        app.setPalette(system)
+        appearance.apply(Appearance("light"))
+        palette = window.property("workflowCanvasPalette")
+        for background, text in (
+            (palette.button(), palette.buttonText()),
+            (palette.toolTipBase(), palette.toolTipText()),
+        ):
+            assert background.color().lightness() > 200
+            assert _contrast(background.color(), text.color()) >= 4.5
+    finally:
+        app.setPalette(original)
+
+
+def test_appearance_dialog_released_after_preview_and_save(dark_window):
+    from functools import partial
+
+    from PySide6.QtCore import QEvent, QTimer
+    from PySide6.QtWidgets import QComboBox, QDialog
+
+    app, window, appearance = dark_window
+
+    def preview_light(result):
+        dialog = app.activeModalWidget()
+        try:
+            dialog.findChild(QComboBox).setCurrentIndex(0)
+        finally:
+            dialog.done(result)
+
+    for result, expected in (
+        (QDialog.DialogCode.Rejected, "dark"),
+        (QDialog.DialogCode.Accepted, "light"),
+    ):
+        QTimer.singleShot(0, partial(preview_light, result))
+        appearance.show_dialog()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        assert appearance.current.mode == appearance.load().mode == expected
+        assert not window.findChildren(QDialog)
+
+
 def test_atlas_and_settled_pilot_frame_follow_owner_theme(dark_window, tmp_path):
     app, window, appearance = dark_window
     plot = LiveOptimizerPlot(run_metrics=True)

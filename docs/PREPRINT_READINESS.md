@@ -1,5 +1,8 @@
 # Preprint readiness: priority checklist
 
+This page records the September planning scope. Use the
+[release checklist](RELEASE_CHECKLIST.md) for current software sign-off.
+
 Agreed planning scope: 2026-09-16. Status: **four existing workflow applications;
 remaining acceptance and manuscript-preparation tasks below**. This is not a
 claim of universal scientific or release qualification.

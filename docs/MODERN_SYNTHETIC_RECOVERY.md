@@ -139,10 +139,10 @@ resulting Current surface study is reported below.
 
 Verified evidence directories:
 
-- `C:\Users\js7541\Desktop\DiffeoForge Modern Synthetic Recovery 2026-08-27\engine16-paired-template-gradient-recovery-design-v0.1`
-- `C:\Users\js7541\Desktop\DiffeoForge Modern Synthetic Recovery 2026-08-27\engine16-paired-template-gradient-recovery-design-v0.1-euclidean-run`
-- `C:\Users\js7541\Desktop\DiffeoForge Modern Synthetic Recovery 2026-08-27\engine16-paired-template-gradient-recovery-design-v0.1-sobolev-run`
-- `C:\Users\js7541\Desktop\DiffeoForge Modern Synthetic Recovery 2026-08-27\engine16-paired-template-gradient-recovery-assessment-v0.1`
+- `<archive>\DiffeoForge Modern Synthetic Recovery 2026-08-27\engine16-paired-template-gradient-recovery-design-v0.1`
+- `<archive>\DiffeoForge Modern Synthetic Recovery 2026-08-27\engine16-paired-template-gradient-recovery-design-v0.1-euclidean-run`
+- `<archive>\DiffeoForge Modern Synthetic Recovery 2026-08-27\engine16-paired-template-gradient-recovery-design-v0.1-sobolev-run`
+- `<archive>\DiffeoForge Modern Synthetic Recovery 2026-08-27\engine16-paired-template-gradient-recovery-assessment-v0.1`
 
 ## Prospective Engine 1.7 Current surface result
 
@@ -170,10 +170,10 @@ assessment JSON has SHA-256
 
 Verified evidence directories:
 
-- `C:\Users\js7541\Desktop\DiffeoForge Modern Synthetic Recovery 2026-08-27\engine17-paired-current-surface-recovery-design-v0.1`
-- `C:\Users\js7541\Desktop\DiffeoForge Modern Synthetic Recovery 2026-08-27\engine17-paired-current-surface-recovery-design-v0.1-euclidean-run`
-- `C:\Users\js7541\Desktop\DiffeoForge Modern Synthetic Recovery 2026-08-27\engine17-paired-current-surface-recovery-design-v0.1-sobolev-run`
-- `C:\Users\js7541\Desktop\DiffeoForge Modern Synthetic Recovery 2026-08-27\engine17-paired-current-surface-recovery-assessment-v0.1`
+- `<archive>\DiffeoForge Modern Synthetic Recovery 2026-08-27\engine17-paired-current-surface-recovery-design-v0.1`
+- `<archive>\DiffeoForge Modern Synthetic Recovery 2026-08-27\engine17-paired-current-surface-recovery-design-v0.1-euclidean-run`
+- `<archive>\DiffeoForge Modern Synthetic Recovery 2026-08-27\engine17-paired-current-surface-recovery-design-v0.1-sobolev-run`
+- `<archive>\DiffeoForge Modern Synthetic Recovery 2026-08-27\engine17-paired-current-surface-recovery-assessment-v0.1`
 
 ## Scientific boundary
 

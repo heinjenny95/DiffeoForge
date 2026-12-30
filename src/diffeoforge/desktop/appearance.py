@@ -359,11 +359,14 @@ class AppearanceController(QObject):
                 palette.setColor(QPalette.ColorRole.Window, QColor("#ffffff"))
                 palette.setColor(QPalette.ColorRole.Base, QColor("#ffffff"))
                 palette.setColor(QPalette.ColorRole.AlternateBase, QColor("#f1f5f9"))
+                palette.setColor(QPalette.ColorRole.Button, QColor("#eef3f4"))
                 palette.setColor(QPalette.ColorRole.Mid, QColor("#ccd4dd"))
                 palette.setColor(QPalette.ColorRole.Text, QColor("#17252a"))
                 palette.setColor(QPalette.ColorRole.WindowText, QColor("#17252a"))
                 palette.setColor(QPalette.ColorRole.ButtonText, QColor("#17252a"))
                 palette.setColor(QPalette.ColorRole.PlaceholderText, QColor("#526b70"))
+                palette.setColor(QPalette.ColorRole.ToolTipBase, QColor("#ffffff"))
+                palette.setColor(QPalette.ColorRole.ToolTipText, QColor("#17252a"))
             palette.setColor(QPalette.ColorRole.Highlight, QColor(value.accent))
             palette.setColor(
                 QPalette.ColorRole.HighlightedText, QColor(contrast_text(QColor(value.accent)))
@@ -433,7 +436,10 @@ class AppearanceController(QObject):
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
         layout.addWidget(buttons)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            self.apply(self.current, save=True)
-        else:
-            self.apply(original)
+        try:
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                self.apply(self.current, save=True)
+            else:
+                self.apply(original)
+        finally:
+            dialog.deleteLater()

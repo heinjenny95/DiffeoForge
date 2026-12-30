@@ -34,10 +34,19 @@
   #endif
 #endif
 
+#define DesktopExecutable BundleDir + "\DiffeoForge.exe"
+#if GetFileProductVersionString(DesktopExecutable) != AppVersion
+  #error Desktop executable version differs from AppVersion
+#endif
+
 [Setup]
 AppId=DiffeoForge.WindowsCPU.x86_64
 AppName=DiffeoForge
 AppVersion={#AppVersion}
+VersionInfoVersion={#GetVersionNumbersString(DesktopExecutable)}
+VersionInfoProductVersion={#GetVersionNumbersString(DesktopExecutable)}
+VersionInfoTextVersion={#AppVersion}
+VersionInfoProductTextVersion={#AppVersion}
 AppVerName=DiffeoForge {#AppDisplayVersion} (Windows CPU x86-64)
 AppPublisher=DiffeoForge contributors
 AppPublisherURL=https://github.com/heinjenny95/DiffeoForge

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -24,7 +25,8 @@ expected_package_members = WHEEL_VERIFIER.expected_package_members
 main = WHEEL_VERIFIER.main
 verify_wheel = WHEEL_VERIFIER.verify_wheel
 
-DIST_INFO = "diffeoforge-0.0.0.dev0.dist-info"
+VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+DIST_INFO = f"diffeoforge-{VERSION}.dist-info"
 
 
 def _write_wheel(
@@ -33,12 +35,17 @@ def _write_wheel(
     omitted: str | None = None,
     console_entry: str = CONSOLE_ENTRY_POINT,
     gui_entry: str = GUI_ENTRY_POINT,
+    metadata_version: str | None = VERSION,
     extra_members: tuple[str, ...] = (),
 ) -> Path:
     with zipfile.ZipFile(path, "w") as archive:
         for member in sorted(expected_package_members() - {omitted}):
             archive.writestr(member, "{}\n" if member.endswith(".json") else "# module\n")
-        archive.writestr(f"{DIST_INFO}/METADATA", "Metadata-Version: 2.4\n")
+        if metadata_version is not None:
+            archive.writestr(
+                f"{DIST_INFO}/METADATA",
+                f"Metadata-Version: 2.4\nName: diffeoforge\nVersion: {metadata_version}\n",
+            )
         archive.writestr(
             f"{DIST_INFO}/entry_points.txt",
             f"[console_scripts]\ndiffeoforge = {console_entry}\n"
@@ -86,6 +93,20 @@ def test_verifier_rejects_wrong_console_entry_point(tmp_path: Path) -> None:
     )
 
     with pytest.raises(WheelContractError, match="console entry point differs"):
+        verify_wheel(wheel)
+
+
+@pytest.mark.parametrize("version", [None, "0.0.0.dev1", "1.0.0\nVersion: 1.0.1"])
+def test_verifier_rejects_missing_stale_or_ambiguous_metadata(tmp_path: Path, version) -> None:
+    wheel = _write_wheel(tmp_path / "metadata.whl", metadata_version=version)
+    with pytest.raises(WheelContractError, match="METADATA|version differs"):
+        verify_wheel(wheel)
+
+
+@pytest.mark.parametrize("module", ["diffeoforge/cli.py", "diffeoforge/desktop/app.py"])
+def test_verifier_requires_the_modules_of_both_entry_points(tmp_path: Path, module: str) -> None:
+    wheel = _write_wheel(tmp_path / "missing.whl", omitted=module)
+    with pytest.raises(WheelContractError, match="missing required"):
         verify_wheel(wheel)
 
 

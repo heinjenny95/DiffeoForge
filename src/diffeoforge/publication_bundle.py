@@ -220,6 +220,9 @@ def _readme(*, include_reconstructions: bool) -> str:
     )
     return (
         "DiffeoForge publication bundle\n\n"
+        "Before sharing, check local paths in the manifests and scientific report, "
+        "specimen identifiers and permission to redistribute each file. "
+        "Keep this verified directory intact. Select files for public use in a separate copy.\n\n"
         "This directory contains exact copies of verified atlas figures, open tables, "
         "the estimated template, available PCA endpoint meshes, and a scientific report.\n\n"
         f"{reconstruction_text}\n\n"
