@@ -163,15 +163,14 @@ def test_modal_decision_notifies_once_and_waits_for_user(app, monkeypatch, signa
     box.reject()
 
 
-@pytest.mark.parametrize(("outcome", "early", "title", "announced"), [
-    ("completed", False, "Atlas finished", True),
-    ("completed", False, "Atlas finished", False),
-    ("interrupted", True, "Atlas review needed", True),
-    ("interrupted", False, "Atlas interrupted", True),
-    ("prepared_not_executed", False, "Atlas start cancelled", True),
+@pytest.mark.parametrize(("outcome", "early", "title"), [
+    ("completed", False, None),
+    ("interrupted", True, "Atlas review needed"),
+    ("interrupted", False, "Atlas interrupted"),
+    ("prepared_not_executed", False, "Atlas start cancelled"),
 ])
 def test_reference_atlas_waits_for_controller_outcome(app, monkeypatch, tmp_path,
-                                                     outcome, early, title, announced):
+                                                     outcome, early, title):
     from diffeoforge.desktop.reference_execution_controller import (
         ReferenceExecutionControllerResult,
     )
@@ -183,7 +182,7 @@ def test_reference_atlas_waits_for_controller_outcome(app, monkeypatch, tmp_path
 
     def request_notice(_w, title, _msg, **kw):
         notices.append(title)
-        return announced
+        return True
 
     monkeypatch.setattr(widgets, "notify", request_notice)
     monkeypatch.setattr(window, "_refresh_convergence_advice", lambda _source: None)
@@ -206,8 +205,8 @@ def test_reference_atlas_waits_for_controller_outcome(app, monkeypatch, tmp_path
         events=(terminal,), stderr="",
     )
     window._atlas_succeeded(result)
-    assert notices == [title]
-    assert imports == ([{"announce_result": not announced}] if outcome == "completed" else [])
+    assert notices == ([title] if title else [])
+    assert imports == ([{"announce_result": True}] if outcome == "completed" else [])
     window._atlas_failed("Synthetic verification failure")
     assert notices[-1] == "Atlas needs attention"
     window.close()

@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from diffeoforge.desktop.atlas_stop_text import incomplete_atlas_warning
 from diffeoforge.desktop.registration_release import (
     load_visual_review_draft,
     require_registration_release,
@@ -117,6 +118,8 @@ def _folder_label(review: ModernResultReview, manifest: dict) -> str:
         stop = f"Tolerance {tolerance:g}" if isinstance(tolerance, (float, int)) else "Tolerance"
     if review.optimizer_last_logged_iteration is not None:
         stop += f" - iteration {review.optimizer_cycles_completed}"
+    if incomplete_atlas_warning(review):
+        stop = f"Incomplete - {stop}"
     return f"{label} - {stop}"
 
 
@@ -158,6 +161,9 @@ def _publish(
             "Snapshot paths in the stopping summary refer to the original run output.",
             "Saved intermediate states require separate review.",
         ]
+    warning = incomplete_atlas_warning(review)
+    if warning:
+        lines[:0] = [warning, ""]
     for name, item in sorted(files.items()):
         if (not name or "\\" in name or ":" in name or Path(name).is_absolute()
                 or any(part in {"", ".", ".."} for part in name.split("/"))):

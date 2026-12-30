@@ -705,6 +705,11 @@ def _numerical_methods(engine_route, config):
         "Gradient ascent used a safeguarded strong Wolfe line search "
         "(safeguarded-ascent-v1). "
     )
+    if config["optimization"].get("line_search_profile"):
+        text += (
+            "The joint search used objective-scaled proposals and safeguarded "
+            "quadratic interpolation for losing upper endpoints (bounded-proposals-v1). "
+        )
     mode = config.get("project", {}).get("atlas_stop", {}).get("mode", "optimizer_convergence")
     policy = config.get("project", {}).get("atlas_stop", {})
     if policy.get("version") == 3:

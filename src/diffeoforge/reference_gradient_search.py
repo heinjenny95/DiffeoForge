@@ -3,10 +3,11 @@
 from diffeoforge.reference_convergence_context import UPDATE_SHA256
 
 PROFILE = "safeguarded-ascent-v1"
+JOINT_SEARCH = "bounded-proposals-v1"
 
 # The generated engine executes this code in the pinned Python 3.8 runtime.
 # Do not depend on the desktop Python environment or an installed DiffeoForge.
-SOURCE = r'''
+_START = r'''
 import ast as _df_sg_ast
 import hashlib as _df_sg_hash
 import inspect as _df_sg_inspect
@@ -170,6 +171,24 @@ def _df_sg_search(estimator, gradient, direction, check_interrupt):
     # bracket, safeguarding both expansion and contraction. One evaluation
     # per iteration, with the accepted gradient reused for the next search.
     lo, dlo, hi, dhi, alpha = 0., slope, None, None, 1.
+'''
+
+# The v302 adapter is part of the optimizer identity. Keep its exact bytes
+# on replay. Only newly prepared joint fits opt into the bounded proposals.
+_BOUND_FIRST = r'''
+    # F = attachment + regularity <= 0. A unit step requiring MORE than
+    # the entire available improvement cannot pass sufficient increase.
+    # Restart the scalar search at a prediction of 10% of the remaining
+    # gap. Do not change the ray, accepted rates, or the acceptance tests.
+    if old[2] < 0 and 0.1 * slope > -old[2]:
+        alpha = (0.1 * -old[2]) / slope
+        if alpha <= 0.:
+            return None, "numerical_stagnation"
+    gain_lo = 0.
+    gain_hi = None
+'''
+
+_EVALUATE = r'''
     finite = resolved = unresolved_optimum = False
     for attempt in range(1, estimator.max_line_search_iterations + 1):
         check_interrupt()
@@ -205,6 +224,16 @@ def _df_sg_search(estimator, gradient, direction, check_interrupt):
                 lo, dlo = alpha, derivative
             else:
                 hi, dhi = alpha, derivative
+'''
+
+_TRACK = r'''
+            if lo == alpha:
+                gain_lo = gain
+            else:
+                gain_hi = gain
+'''
+
+_BRACKET = r'''
         check_interrupt()
         if hi is None:
             # Extrapolate a decreasing derivative, otherwise grow geometrically.
@@ -214,6 +243,19 @@ def _df_sg_search(estimator, gradient, direction, check_interrupt):
             # An invalid evaluation supplies no derivative. Contract aggressively.
             fraction = (0.125 if dhi is None else
                         max(1./64., min(63./64., dlo / (dlo - dhi))) if dhi < 0 else 0.5)
+'''
+
+_BOUND_ZOOM = r'''
+            # A poor, nearly flat upper endpoint attracts slope secants
+            # even if it is far worse than the lower endpoint. Interpolate
+            # the two values and the lower slope instead. Its quadratic
+            # maximum is in the first half of the interval for a loss.
+            if dhi is not None and gain_hi <= gain_lo:
+                loss_rate = (gain_lo - gain_hi) / (hi - lo)
+                fraction = max(1./64., 0.5 / (1. + loss_rate / dlo))
+'''
+
+_FINISH = r'''
             alpha = lo + fraction * (hi - lo)
         if not _df_sg_math.isfinite(alpha) or alpha <= lo or (hi is not None and alpha >= hi):
             break
@@ -374,6 +416,29 @@ def _df_sg_install(expected_sha256):
 '''
 
 
+SOURCE = _START + _EVALUATE[1:] + _BRACKET[1:] + _FINISH[1:]
+BOUNDED_SOURCE = (_START + _BOUND_FIRST + _EVALUATE + _TRACK + _BRACKET + _BOUND_ZOOM + _FINISH)
+
+
+def solver_source(config):
+    profile = config["optimization"].get("line_search_profile")
+    if profile is None:
+        return SOURCE
+    if profile != JOINT_SEARCH:
+        raise ValueError("Unsupported gradient line search")
+    return BOUNDED_SOURCE
+
+
+def bind_joint_search(config):
+    """Pin proposals only when preparing a fresh production atlas, never on resume."""
+    from diffeoforge.reference_atlas_stop import independent
+    from diffeoforge.reference_production import active
+
+    if (active(config) and independent(config["project"].get("atlas_stop"))
+            and config["optimization"]["method"] == "gradient_ascent"):
+        config["optimization"]["line_search_profile"] = JOINT_SEARCH
+
+
 # Compact GA runs without an atlas quality policy (including pilot fits)
 # use the same optimizer checkpoint codec and next-step state as joint fits.
 PLAIN_SOURCE = r'''
@@ -411,7 +476,7 @@ def adapter_source(config, labels=(), *, restore_optimizer=False):
 
     if not active(config) or config["optimization"]["method"] != "gradient_ascent":
         return ""
-    body = SOURCE + f"\n_df_sg_install({UPDATE_SHA256!r})\n"
+    body = solver_source(config) + f"\n_df_sg_install({UPDATE_SHA256!r})\n"
     if not config.get("project", {}).get("atlas_stop"):
         body += (
             PLAIN_SOURCE + OPTIMIZER_SOURCE

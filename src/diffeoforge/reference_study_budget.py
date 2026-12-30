@@ -26,6 +26,7 @@ from diffeoforge.runs import (
 def set_study_iteration_budget(config: dict[str, Any], maximum_iterations: int) -> None:
     """Keep the optimizer's tolerance but remove the parent atlas's joint stop rule."""
     config["project"].pop("atlas_stop", None)
+    config["optimization"].pop("line_search_profile", None)
     config["optimization"]["max_iterations"] = maximum_iterations
 
 

@@ -40,6 +40,10 @@ RULE_DETAILS = {
     ),
 }
 
+OLDER_SEARCH_ADVICE = (
+    "For runs before v303, start a new atlas from the saved pilot to use the updated search."
+)
+
 TERMINAL_REASONS = {
     "morphospace_stable": "Morphospace stability criterion met",
     "native_tolerance": "Optimizer tolerance reached",
@@ -55,11 +59,41 @@ TERMINAL_REASONS = {
 
 
 def reason_label(reason, mode):
+    if reason == "line_search_exhausted" and mode == MORPHOSPACE_STABILITY:
+        return "Line search exhausted · morphospace stability unconfirmed"
     if reason == "iteration_limit" and mode == MORPHOSPACE_STABILITY:
         return "Iteration limit reached · stability criterion unmet"
     if reason == "native_tolerance" and mode in (DEFORMETRICA_CONVERGENCE, GRADIENT_CONVERGENCE):
         return RULE_LABELS[mode] + " criterion met"
     return TERMINAL_REASONS[reason]
+
+
+def incomplete_atlas_warning(review):
+    """Keep unmet stopping criteria visible after export, visual review and PCA."""
+    if review is None or review.engine_route != "deformetrica_reference":
+        return ""
+    reason = getattr(review, "optimizer_termination_reason", None)
+    stability_cap = (
+        reason == "iteration_limit" and review.atlas_stop_mode == MORPHOSPACE_STABILITY
+    )
+    if not stability_cap and reason not in {
+        "line_search_exhausted", "numerical_stagnation", "exact_stationarity",
+        "optimizer_callback", "unverified_stop", "numerical_failure", "backend_failure",
+    }:
+        return ""
+    if reason == "unverified_stop":
+        return "Atlas stop unverified. Check the original run before interpreting any results."
+    label = review.atlas_stop_label or TERMINAL_REASONS[reason]
+    state = "accepted" if review.optimizer_last_logged_iteration is not None else "last logged"
+    advice = "Check the stop details before using these results."
+    if reason == "line_search_exhausted":
+        advice = "The optimizer found no acceptable step. " + OLDER_SEARCH_ADVICE
+    elif stability_cap:
+        advice = "Continue from the saved checkpoint to check morphospace stability."
+    return (
+        f"Atlas incomplete · {state} iteration {review.optimizer_cycles_completed:,}. "
+        f"{label}. {advice} Reconstructions and PCA are for diagnosis only."
+    )
 
 
 def rule_text(policy):

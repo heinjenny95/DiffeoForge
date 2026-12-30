@@ -116,7 +116,7 @@ permits arbitrarily short steps. The slope test puts `a/(s/b)` between
 bound need not hold. The method does not promise a global maximum or
 continuous-time accuracy.
 
-**Search and work.** Start at `a=1`. A resolved sufficient increase with
+**Search and work.** The original profile starts at `a=1`. A resolved sufficient increase with
 a still-large positive slope moves the lower bracket up. A change below
 resolution with an equally small prediction can also trigger expansion.
 Use a slope secant to extrapolate by a factor in [2, 1024], or 16 for a
@@ -128,6 +128,25 @@ computes its objective and derivative together. This avoids another backward
 pass at the accepted point but pays for derivatives on rejected trials. The
 new search evaluates a single ray. The historical method could evaluate a
 joint proposal and several block variants in each round.
+
+**Bounded proposals in v303.** Fresh production joint atlases with a version 3
+stop policy record `optimization.line_search_profile = bounded-proposals-v1`
+in the effective configuration. The step rates inherited from the preceding
+accepted update can propose excessive motion when a block's gradient grows.
+The nonpositive objective leaves at most `-F` available gain. If the unit
+trial would require `0.1 s > -F` at a negative objective, start instead at
+`a = 0.1 (-F) / s`. This is a starting guess. The search can still expand.
+
+When a finite upper bracket endpoint has no larger value than the lower one,
+a derivative close to zero at the upper end can keep the slope secant near
+that losing endpoint. Fit a quadratic using both values and the positive lower
+slope `d`. For interval width `w` and loss `L = F(lo) - F(hi)`, its maximizer
+lies at fraction `0.5 / (1 + (L / w) / d)` of the interval. Clip from below
+at 1/64. This contracts by at least half. Both proposal changes leave the
+acceptance tests above and the trial budget intact. Exhaustion remains a
+technical stop. The implementation and optimizer signatures bind these rules.
+Old configurations without the marker retain the original search on replay
+and resume. A new prepared atlas can follow a different trajectory.
 
 After acceptance multiply each rate by the accepted length and, for a
 positive endpoint slope, by the configured expansion factor 1.5. Rates

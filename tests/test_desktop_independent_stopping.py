@@ -91,6 +91,22 @@ def test_joint_review_preserves_values_when_switching_rule_and_hides_irrelevant_
     fields.close()
 
 
+def test_exhausted_checkpoint_warns_that_repeating_the_search_may_fail(app):
+    source = SimpleNamespace(
+        checkpoint_iteration=1, source_reason="line_search_exhausted", source_tolerance=1e-4,
+        source_mode=MORPHOSPACE_STABILITY, source_maximum_iterations=500,
+    )
+    dialog = AtlasContinuationDialog(
+        source, source_policy=independent_policy(MORPHOSPACE_STABILITY),
+    )
+    warning = dialog.layout().itemAt(0).widget()
+    assert warning.objectName() == "statusWarning"
+    assert "morphospace stability unconfirmed" in warning.text()
+    assert "repeat the failed search" in warning.text()
+    assert "before v303, start a new atlas" in warning.text()
+    dialog.close()
+
+
 @pytest.mark.parametrize("old_mode", (*INDEPENDENT_MODES, OPTIMIZER_CONVERGENCE))
 def test_continuation_binds_each_successor_rule_and_absolute_budget(app, old_mode):
     historical = old_mode == OPTIMIZER_CONVERGENCE

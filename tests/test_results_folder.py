@@ -82,6 +82,116 @@ def test_desktop_publishes_only_released_files_at_guided_project_root(tmp_path, 
     app.processEvents()
 
 
+def test_exhausted_search_stays_incomplete_after_review_export_and_reopen(tmp_path, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication
+
+    from diffeoforge.desktop import widgets
+    from diffeoforge.desktop.atlas_stop_text import reason_label
+    from diffeoforge.reference_atlas_stop import ITERATION_TARGET, MORPHOSPACE_STABILITY
+
+    app = QApplication.instance() or QApplication(["desktop-incomplete-atlas"])
+    (tmp_path / "atlas.yaml").write_text("project: {}")
+    runs = tmp_path / "runs"
+    runs.mkdir()
+    run = _completed_reference_run(runs, run_id="desktop-ref-stopped")
+    pending = review_desktop_reference_result(run)
+    _manual_release(pending)
+    released = review_desktop_reference_result(run)
+    assert not released.pca_pending
+    reason = "line_search_exhausted"
+    stop = dict(
+        optimizer_termination_reason=reason,
+        optimizer_cycles_completed=1,
+        optimizer_last_logged_iteration=1,
+        atlas_stop_mode=MORPHOSPACE_STABILITY,
+        atlas_stop_label=reason_label(reason, MORPHOSPACE_STABILITY),
+    )
+    notices = []
+    monkeypatch.setattr(widgets, "save_library_preference", lambda **kw: None)
+    monkeypatch.setattr(
+        widgets, "notify",
+        lambda _w, title, text, **kw: notices.append((title, text, kw.get("warning"))),
+    )
+    window = widgets.DiffeoForgeWindow()
+    monkeypatch.setattr(window, "_refresh_convergence_advice", lambda _source: None)
+    tasks = []
+    monkeypatch.setattr(window._thread_pool, "start", tasks.append)
+    try:
+        # A successfully written checkpoint must never announce a converged atlas.
+        window._worker = widgets._ResultReviewWorker(run, reference=True, announce_result=True)
+        window._result_review_succeeded(replace(pending, **stop))
+        assert window.page_stack.currentIndex() == 4
+        assert not window.atlas_stop_warning.isHidden()
+        warning = window.atlas_stop_warning.text()
+        assert "Atlas incomplete" in warning and "accepted iteration 1" in warning
+        assert "morphospace stability unconfirmed" in warning
+        assert "diagnosis only" in warning
+        assert "saved pilot" in warning
+        assert len(notices) == 1 and notices[0][0] == "Atlas incomplete"
+        assert notices[0][2] and "Line search exhausted" in notices[0][1]
+        assert "diagnostic" in window.result_qc_finalize_button.text()
+        assert window.run_state_label.objectName() == "statusWarning"
+        assert window.run_progress_bar.format() == "Optimization stopped"
+
+        # Reopening an already released PCA must remain quiet and retain the warning.
+        diagnostic = replace(released, **stop)
+        window._worker = widgets._ResultReviewWorker(run, reference=True)
+        window._result_review_succeeded(diagnostic)
+        assert window.page_stack.currentIndex() == 5
+        assert window.run_stage_label.text() == "Atlas incomplete"
+        assert window.result_status_label.objectName() == "statusWarning"
+        assert window.result_completion_label.objectName() == "statusWarning"
+        assert window.registration_release_status_label.objectName() == "statusWarning"
+        assert len(notices) == 1
+        for index in (6, 4, 5):
+            window.page_stack.setCurrentIndex(index)
+            assert window.atlas_stop_warning.text() == warning
+            assert not window.atlas_stop_warning.isHidden()
+        window.show()
+        app.processEvents()
+        assert not tasks and window._worker is None
+        window.page_stack.setCurrentIndex(6)
+        assert window.visualization_panel.retry.isVisible()
+        window.visualization_panel.retry.click()
+        assert len(tasks) == 1
+        assert isinstance(tasks[0], widgets._ReferencePCADeformationWorker)
+        window._reference_pca_deformation_failed("test cancellation")
+        window.hide()
+        folder = folders.prepare_results_folder(diagnostic)
+        assert folder.directory is not None, folder.warning
+        assert "Incomplete" in folder.directory.name
+        for name in ("Read me.txt", "Sources.txt"):
+            assert (folder.directory / name).read_text(encoding="utf-8").startswith(warning)
+        assert (folder.directory / "PCA/Scores.csv").read_bytes() == (
+            released.artifact("pca-scores").path.read_bytes()
+        )
+        # A cap reached before the stability rule differs from an explicit fixed target.
+        capped = replace(
+            released, optimizer_termination_reason="iteration_limit",
+            optimizer_last_logged_iteration=300, optimizer_cycles_completed=300,
+            atlas_stop_mode=MORPHOSPACE_STABILITY,
+            atlas_stop_label=reason_label("iteration_limit", MORPHOSPACE_STABILITY),
+        )
+        window._result_review_succeeded(capped)
+        assert window.run_stage_label.text() == "Atlas incomplete"
+        assert "stability criterion unmet" in window.atlas_stop_warning.text()
+        assert "saved checkpoint" in window.atlas_stop_warning.text()
+        assert "saved pilot" not in window.atlas_stop_warning.text()
+        window._result_review_succeeded(replace(
+            capped, atlas_stop_mode=ITERATION_TARGET,
+            atlas_stop_label=reason_label("iteration_limit", ITERATION_TARGET),
+        ))
+        assert window.atlas_stop_warning.isHidden()
+        assert window.visualization_panel.retry.isHidden()
+        assert window.run_stage_label.text() == "Atlas ready"
+    finally:
+        window.close()
+        window.deleteLater()
+        app.processEvents()
+
+
 @pytest.fixture
 def released(tmp_path, monkeypatch):
     (tmp_path / "atlas.yaml").write_text("project: {}")

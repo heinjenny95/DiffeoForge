@@ -123,7 +123,13 @@ def _review_advice(source):
                 f"{rows[0]['weighted_fit_error']:.6g} → {rows[-1]['weighted_fit_error']:.6g}"
             )
         advice = "\n".join(lines)
-        if terminal is not None and terminal["export"] == "complete":
+        if (terminal is not None and terminal["export"] == "complete"
+                and terminal["reason"] == "line_search_exhausted"):
+            advice += (
+                "\nOnly the last accepted state was exported. Increasing the overall iteration "
+                "limit alone cannot fix a failed line search."
+            )
+        elif terminal is not None and terminal["export"] == "complete":
             advice += "\nReview the saved reconstructions in Visual QC for anatomical plausibility."
         elif terminal is not None:
             advice += "\nFinal reconstruction export " + {

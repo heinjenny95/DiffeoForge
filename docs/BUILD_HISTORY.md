@@ -1,5 +1,18 @@
 # Private-alpha build numbering
 
+## v303 • joint atlas search and incomplete results
+
+New production atlases with a version 3 stopping policy scale a trial that
+would require an impossible objective gain. The search also moves away from
+flat, losing trial steps. This changes possible optimization trajectories
+while preserving the model, gradients, acceptance conditions, search budget
+and stopping rules. The effective configuration records the proposal policy.
+Previously prepared fits and their continuations retain their original search.
+
+An exhausted line search now leaves an **Atlas incomplete** warning in the
+desktop and new Results exports. Diagnostic surfaces and scores remain
+available. Use a completed pilot to prepare a new atlas to use the fix.
+
 ## v302 • pilot review and progress
 
 The final pilot screen offers **Finish pilot → atlas setup** after the selected

@@ -18,7 +18,12 @@ from diffeoforge.desktop.atlas_review_controls import (
     add_deformetrica_tolerances,
     add_joint_rules,
 )
-from diffeoforge.desktop.atlas_stop_text import RULE_DETAILS, STABILITY_CHECK, reason_label
+from diffeoforge.desktop.atlas_stop_text import (
+    OLDER_SEARCH_ADVICE,
+    RULE_DETAILS,
+    STABILITY_CHECK,
+    reason_label,
+)
 from diffeoforge.reference_atlas_stop import (
     DEFAULT_GRADIENT_TOLERANCE,
     DEFORMETRICA_CONVERGENCE,
@@ -50,6 +55,13 @@ class AtlasContinuationDialog(QDialog):
             + (f" Previous iteration limit {previous_limit}." if previous_limit else "")
         )
         summary.setWordWrap(True)
+        if source.source_reason == "line_search_exhausted":
+            summary.setObjectName("statusWarning")
+            summary.setText(
+                summary.text()
+                + " Continuing from this checkpoint can repeat the failed search. "
+                + OLDER_SEARCH_ADVICE
+            )
         layout.addWidget(summary)
 
         form = QFormLayout()

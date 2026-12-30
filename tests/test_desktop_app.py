@@ -3057,8 +3057,9 @@ def test_desktop_accepts_only_parent_verified_deformetrica_terminal_result(
     monkeypatch.setattr("diffeoforge.desktop.widgets.notify", background_notice)
     window._atlas_succeeded(result)
 
-    assert notices == ["Atlas finished"]
-    assert not window._worker.announce_result
+    # A successful export may still be a failed optimization. Notify after review.
+    assert notices == []
+    assert window._worker.announce_result
     assert window._run_result is result
     assert window.run_result_card.isHidden() is False
     assert "Importing results" in window.run_state_label.text()

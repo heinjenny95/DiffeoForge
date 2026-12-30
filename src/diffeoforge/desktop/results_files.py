@@ -7,6 +7,7 @@ import re
 import unicodedata
 
 from diffeoforge.analysis.pca_artifacts import legacy_pca_csv, pca_csv_label
+from diffeoforge.desktop.atlas_stop_text import incomplete_atlas_warning
 from diffeoforge.desktop.result_review import (
     ModernResultArtifact,
     ModernResultReview,
@@ -163,7 +164,10 @@ def result_files(
         if review.optimizer_last_logged_iteration is not None
         else "Last logged iteration"
     )
+    warning = incomplete_atlas_warning(review)
+    notice = f"{warning}\n\n" if warning else ""
     files["Read me.txt"] = (
+        f"{notice}"
         f"DiffeoForge — {review.project_name}\n"
         f"Reported stop — {review.optimizer_termination_reason.replace('_', ' ')}\n"
         f"{iteration} {review.optimizer_cycles_completed}\n\n"

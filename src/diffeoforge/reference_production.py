@@ -114,12 +114,13 @@ def implementation(config):
     """Bind the deployed arithmetic, including the GA decision procedure."""
     source = native_source(config)
     if config.get("optimization", {}).get("method") == "gradient_ascent":
-        from diffeoforge.reference_gradient_search import SOURCE
+        from diffeoforge.reference_gradient_search import solver_source
         from diffeoforge.reference_morphospace_native import NATIVE_SOURCE, REPORT_VERSION
         from diffeoforge.reference_morphospace_stopping import metric_source
         from diffeoforge.reference_optimizer_state import OPTIMIZER_SOURCE
 
-        source += SOURCE + OPTIMIZER_SOURCE + metric_source() + NATIVE_SOURCE + str(REPORT_VERSION)
+        source += solver_source(config) + OPTIMIZER_SOURCE + metric_source()
+        source += NATIVE_SOURCE + str(REPORT_VERSION)
     source += "atlas-point-to-surface-v2"
     return hashlib.sha256(source.encode()).hexdigest()
 

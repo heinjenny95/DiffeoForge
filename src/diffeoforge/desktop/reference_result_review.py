@@ -760,6 +760,10 @@ def review_reference_result(
         ) from error
 
     atlas_stop = _atlas_stop_review(run, report)
+    stop_mode = (
+        report.manifest["effective_config"]["project"]["atlas_stop"]["mode"]
+        if atlas_stop is not None else None
+    )
     accepted_iteration = atlas_stop.iteration if atlas_stop is not None else None
     manifest = {} if verified is None else dict(verified.manifest)
     cohort = manifest.get("qc_cohort")
@@ -1072,6 +1076,7 @@ def review_reference_result(
             ),
             optimization=atlas_stop.items if atlas_stop is not None else (_UNKNOWN_HITS,),
             atlas_stop_label=atlas_stop.label if atlas_stop else None,
+            atlas_stop_mode=stop_mode,
             stopping_criteria=atlas_stop.criteria if atlas_stop else None,
             pca=(),
             quality=(),
@@ -1459,6 +1464,7 @@ def review_reference_result(
         overview=overview,
         optimization=optimization,
         atlas_stop_label=atlas_stop.label if atlas_stop else None,
+        atlas_stop_mode=stop_mode,
         stopping_criteria=atlas_stop.criteria if atlas_stop else None,
         pca=_pca_items(manifest, ratios),
         quality=quality,

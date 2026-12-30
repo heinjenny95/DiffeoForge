@@ -31,11 +31,11 @@ def isolate_native_logging(monkeypatch, caplog):
     caplog.set_level(logging.INFO, logger=logger.name)
 
 
-@pytest.fixture
-def native():
+@pytest.fixture(params=[solver.SOURCE, solver.BOUNDED_SOURCE], ids=["legacy", "bounded"])
+def native(request):
     scope = {}
-    ast.parse(solver.SOURCE, feature_version=(3, 8))
-    exec(solver.SOURCE, scope)
+    ast.parse(request.param, feature_version=(3, 8))
+    exec(request.param, scope)
     return SimpleNamespace(**{k[7:]: v for k, v in scope.items() if k.startswith("_df_sg_")})
 
 
@@ -98,9 +98,12 @@ def test_preconditioned_direction_is_distinct_from_raw_slope(native):
 
 @pytest.mark.parametrize("bad", ["gradient", "attachment", "regularity", "value_error"])
 def test_invalid_trials_do_not_commit(native, bad):
+    # Leave enough objective headroom for the initial proposal to reach the
+    # model in both profiles. The constant changes neither derivative nor gain.
     def evaluate(x):
         if x < 2:
-            return _quadratic(x)
+            attachment, _, gradient = _quadratic(x)
+            return attachment, -1., gradient
         if bad == "value_error":
             raise RuntimeError("Failure of the gradient_ascent algorithm: invalid geometry")
         return (np.nan if bad == "attachment" else -0.1,
@@ -108,6 +111,7 @@ def test_invalid_trials_do_not_commit(native, bad):
                 _scalar(np.nan if bad == "gradient" else 0.))
 
     est = _ray(8., evaluate)
+    est.current_regularity = -1.
     answer, stop = native.search(est, _scalar(1), _scalar(1), lambda: None)
     assert stop is None and answer[0]["momenta"][0] == 1.
     assert est.calls == [8., 1.]
@@ -230,7 +234,7 @@ def test_production_code_and_signature_are_bound_only_to_new_ga(monkeypatch):
 
 
 def _install(monkeypatch, path, mode, *, resume=None, initial=0., maximum=3,
-             convergence_only=False):
+             convergence_only=False, bounded=False):
     class Base:
         def update(self):
             self.calls = 0
@@ -286,6 +290,8 @@ def _install(monkeypatch, path, mode, *, resume=None, initial=0., maximum=3,
     monkeypatch.setattr(solver, "UPDATE_SHA256", digest)
     monkeypatch.setattr(atlas, "UPDATE_SHA256", digest)
     cfg = _config(mode)
+    if bounded:
+        cfg["optimization"]["line_search_profile"] = solver.JOINT_SEARCH
     labels = ("a", "b")
     src = render_adapter(
         solver.adapter_source(cfg, labels, restore_optimizer=resume is not None),
@@ -350,8 +356,9 @@ def test_other_modes_ignore_stationarity(monkeypatch, tmp_path, mode):
     assert flat._df_ms_session.reason == "numerical_stagnation"
 
 
-def test_rejected_proposal_rolls_back_model_and_checkpoint(monkeypatch, tmp_path):
-    est, _ = _install(monkeypatch, tmp_path / "est", "optimizer_convergence")
+@pytest.mark.parametrize("bounded", [False, True])
+def test_rejected_proposal_rolls_back_model_and_checkpoint(monkeypatch, tmp_path, bounded):
+    est, _ = _install(monkeypatch, tmp_path / "est", "optimizer_convergence", bounded=bounded)
     est.max_line_search_iterations = 1
     est.update()
     assert est._df_ms_session.reason == "line_search_exhausted"

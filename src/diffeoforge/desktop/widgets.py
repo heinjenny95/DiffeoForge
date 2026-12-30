@@ -52,6 +52,7 @@ from diffeoforge.config import load_config
 from diffeoforge.desktop.activity import ActivityPool
 from diffeoforge.desktop.aspect_svg_widget import AspectRatioSvgWidget
 from diffeoforge.desktop.atlas_review_controls import AtlasStartButtons, AtlasStopFields
+from diffeoforge.desktop.atlas_stop_text import incomplete_atlas_warning
 from diffeoforge.desktop.calibration_comparison_widget import (
     CalibrationComparisonCanvas3D,
 )
@@ -2048,7 +2049,19 @@ class DiffeoForgeWindow(QMainWindow):
         self.page_stack.addWidget(self.visualization_panel)
         self._pca_auto_attempted = set()
         self._visualization_media_by_run = {}
-        root_layout.addWidget(self.page_stack, 1)
+        # Keep the stop reason above QC, PCA and visualization, even when a
+        # page is scrolled or a later media export changes its own status.
+        self.atlas_stop_warning = QLabel()
+        self.atlas_stop_warning.setTextFormat(Qt.TextFormat.PlainText)
+        self.atlas_stop_warning.setObjectName("statusWarning")
+        self.atlas_stop_warning.setWordWrap(True)
+        self.atlas_stop_warning.hide()
+        self.page_stack.currentChanged.connect(self._sync_atlas_stop_warning)
+        pages = QVBoxLayout()
+        pages.setSpacing(0)
+        pages.addWidget(self.atlas_stop_warning)
+        pages.addWidget(self.page_stack, 1)
+        root_layout.addLayout(pages, 1)
         detail = getattr(self.visualization_panel, "workflow_details", None)
         if detail is not None:
             self._workflow_detail_widgets[6] = detail
@@ -8785,6 +8798,11 @@ class DiffeoForgeWindow(QMainWindow):
                 return candidate
         raise RuntimeError("Could not locate the DiffeoForge project folder containing atlas.yaml")
 
+    def _sync_atlas_stop_warning(self) -> None:
+        warning = incomplete_atlas_warning(self._result_review)
+        self.atlas_stop_warning.setText(warning)
+        self.atlas_stop_warning.setVisible(bool(warning) and self.page_stack.currentIndex() >= 4)
+
     def _replace_result_review(self, review: ModernResultReview | None) -> None:
         """Retire the outgoing view's job even when reopening the same atlas."""
         worker = self._shape_space_comparison_worker
@@ -8793,6 +8811,7 @@ class DiffeoForgeWindow(QMainWindow):
             self._retired_comparison_signals.add(worker.signals)
             self._shape_space_comparison_worker = None
         self._result_review = review
+        self._sync_atlas_stop_warning()
         self._results_folder = ResultsFolder()
         self.open_results_folder_button.hide()
         self.results_copy_warning.hide()
@@ -9070,6 +9089,8 @@ class DiffeoForgeWindow(QMainWindow):
             self._navigate_to_step(6)
             return
         self._pca_auto_attempted.add(identity)
+        self.visualization_panel.retry.hide()
+        self.visualization_panel.retry.setText("Retry media preparation")
         worker = _ReferencePCADeformationWorker(
             review.run_directory, bundle_directory=review.bundle_directory,
         )
@@ -9140,7 +9161,10 @@ class DiffeoForgeWindow(QMainWindow):
             return
         self._visualization_media_by_run[self._pca_media_source_identity] = _result
         self._pca_media_finalizing = True
-        worker = _ResultReviewWorker(review.run_directory, reference=True, announce_result=True)
+        worker = _ResultReviewWorker(
+            review.run_directory, reference=True,
+            announce_result=not incomplete_atlas_warning(review),
+        )
         worker.signals.succeeded.connect(self._result_review_succeeded)
         worker.signals.failed.connect(self._reference_pca_deformation_reload_failed)
         self._worker = worker
@@ -9244,6 +9268,19 @@ class DiffeoForgeWindow(QMainWindow):
                     label = ResponsiveMediaImage(path, records=self.visualization_panel._records)
                     previews.addWidget(label)
                 self.reference_pca_sd_previews.setProperty("media", str(media))
+        elif (incomplete_atlas_warning(review) and self._worker is None
+              and self._registration_results_released()):
+            # Keep diagnostics available, but don't launch native shooting on a failed fit.
+            self.generate_reference_pca_deformations_button.setText("Prepare diagnostic views")
+            self.reference_pca_deformation_status_label.setText(
+                "Prepare diagnostic views only if needed."
+            )
+            if identity not in self._pca_auto_attempted:
+                self.visualization_panel.status.setText(
+                    "Automatic media preparation skipped because the atlas is incomplete."
+                )
+                self.visualization_panel.retry.setText("Prepare diagnostic views")
+            self.visualization_panel.retry.show()
         elif (self._worker is None and self._registration_results_released()
               and identity not in self._pca_auto_attempted):
             self._pca_auto_attempted.add(identity)
@@ -9254,6 +9291,7 @@ class DiffeoForgeWindow(QMainWindow):
                 current = self._result_review
                 if (current is not None
                     and (current.run_directory, current.bundle_manifest_sha256) == identity
+                    and not incomplete_atlas_warning(current)
                     and self.isVisible() and not self._close_after_worker
                     and self._reference_calibration_dialog is None and self._worker is None):
                     self._start_reference_pca_deformations()
@@ -9343,7 +9381,7 @@ class DiffeoForgeWindow(QMainWindow):
     def _dispatch_result_review(self, worker: _ResultReviewWorker, failed) -> None:
         """Connect real progress and make dispatch failures visible on every route."""
         worker.signals.progress.connect(self._result_review_progress)
-        self.run_stage_label.setText("Atlas saved · preparing QC and PCA; no atlas rerun")
+        self.run_stage_label.setText("Checking saved run and stopping evidence")
         self.run_optimizer_label.setText(
             "Atlas execution has finished. Previous backend resource readings are no longer live."
         )
@@ -11902,19 +11940,11 @@ class DiffeoForgeWindow(QMainWindow):
             self.run_result_card.hide()
 
         if result.completed:
-            announced = notify(
-                self, "Atlas finished", "The atlas is saved and verified. Preparing results."
-            )
-            self.run_stage_label.setText("Atlas saved")
-            self.run_state_label.setObjectName("statusSuccess")
-            self.run_state_label.setText(
-                "The final atlas is saved and verified. Review the reconstructions in "
-                "Visual QC before interpreting the morphospace."
-            )
-            if self.run_progress_bar.maximum() == 0:
-                self.run_progress_bar.setRange(0, 1)
-                self.run_progress_bar.setFormat("Atlas saved")
-            self.run_progress_bar.setValue(self.run_progress_bar.maximum())
+            # A clean process exit also covers an exhausted search that only
+            # exported the last accepted step. Wait for the verified stop.
+            self.run_stage_label.setText("Atlas files saved")
+            self.run_state_label.setObjectName("status")
+            self.run_state_label.setText("Checking how the optimizer stopped.")
         elif result.interrupted:
             from diffeoforge.reference_atlas_handoff import EARLY_CHECK, is_initial_fit_review
 
@@ -11974,7 +12004,7 @@ class DiffeoForgeWindow(QMainWindow):
             self._close_after_worker = False
             self.close()
         elif result.completed:
-            self._review_run_result(announce_result=not announced)
+            self._review_run_result(announce_result=True)
 
     @Slot(str)
     def _atlas_failed(self, message: str) -> None:
@@ -12033,11 +12063,14 @@ class DiffeoForgeWindow(QMainWindow):
         identity = review.run_directory, review.bundle_manifest_sha256
         if identity not in self._visualization_media_by_run:
             self.visualization_panel.clear()
+            self.visualization_panel.retry.hide()
+            self.visualization_panel.retry.setText("Retry media preparation")
             previews = self.reference_pca_sd_previews.layout()
             while previews.count():
                 previews.takeAt(0).widget().deleteLater()
             self.reference_pca_sd_previews.setProperty("media", None)
         self._replace_result_review(review)
+        warning = incomplete_atlas_warning(review)
         if self._run_result is not None:
             previous = self._run_result.terminal_event.payload.get("destination")
             if not previous or Path(previous) != review.run_directory:
@@ -12246,8 +12279,13 @@ class DiffeoForgeWindow(QMainWindow):
         budget = (" · no iteration limit" if review.optimizer_max_cycles is None
                   else f" / {review.optimizer_max_cycles}")
         self.result_completion_label.setText(
-            f"Stop: {stop} · {state}{budget}{duration}. Review atlas fit next."
+            f"Stop: {stop} · {state}{budget}{duration}."
+            + ("" if warning else " Review atlas fit next.")
         )
+        if warning:
+            self.result_completion_label.setObjectName("statusWarning")
+            self.result_completion_label.setStyleSheet("")
+            self.result_completion_label.setToolTip(warning)
         self._populate_result_artifacts(review)
         self.open_validation_lab_button.setEnabled(review.engine_route == "deformetrica_reference")
         self.create_scientific_report_button.setEnabled(True)
@@ -12293,10 +12331,10 @@ class DiffeoForgeWindow(QMainWindow):
                 )
             )
         self._sync_reference_pca_deformation_action(review)
-        self.result_status_label.setObjectName("statusSuccess")
+        self.result_status_label.setObjectName("statusWarning" if warning else "statusSuccess")
         self.result_status_label.setStyleSheet("")
         self.result_status_label.setText(
-            'Results loaded.'
+            ("Diagnostic results loaded." if warning else "Results loaded.")
             + (
                 f" Existing registration-QC autosave was ignored: {draft_warning}"
                 if draft_warning is not None
@@ -12309,15 +12347,29 @@ class DiffeoForgeWindow(QMainWindow):
         self._sync_ready_state()
         released = self._registration_results_released()
         step = 5 if released else 4
-        if announce:
-            notify(self, "Results ready" if released else "Visual review needed",
-                   "Open the verified results." if released else
-                   "Open Visual quality review to record your decisions.")
-        self.run_stage_label.setText("Atlas ready" if released else "Awaiting visual review")
-        self.run_state_label.setText(
-            "Atlas results are available."
-            if released else "Check the flagged specimen fits in Visual quality review."
-        )
+        if warning:
+            if announce:
+                notify(self, "Atlas incomplete",
+                       f"{review.atlas_stop_label or stop}. Review the stop before using results.",
+                       warning=True)
+            self.run_stage_label.setText("Atlas incomplete")
+            self.run_state_label.setObjectName("statusWarning")
+            self.run_state_label.setText(warning)
+            self.run_progress_bar.setRange(0, 1)
+            self.run_progress_bar.setValue(0)
+            self.run_progress_bar.setFormat("Optimization stopped")
+        else:
+            if announce:
+                notify(self, "Results ready" if released else "Visual review needed",
+                       "Open the verified results." if released else
+                       "Open Visual quality review to record your decisions.")
+            self.run_stage_label.setText("Atlas ready" if released else "Awaiting visual review")
+            self.run_state_label.setObjectName("status")
+            self.run_state_label.setText(
+                "Atlas results are available."
+                if released else "Check the flagged specimen fits in Visual quality review."
+            )
+        self.run_state_label.setStyleSheet("")
         if getattr(self, "_pca_media_finalizing", False) and self._active_step in (5, 6):
             step = self._active_step
         self._pca_media_finalizing = False
@@ -12505,6 +12557,8 @@ class DiffeoForgeWindow(QMainWindow):
                 "No specimen mesh matches the current search."
                 if query
                 else (
+                    "No outliers were flagged. Select All specimens to inspect the stopped fit."
+                    if group == "flagged" and incomplete_atlas_warning(review) else
                     "No flagged cases require review. You may inspect All specimens (optional), "
                     "or explicitly release results. No specimen has been visually "
                     "approved automatically."
@@ -13066,7 +13120,12 @@ class DiffeoForgeWindow(QMainWindow):
             release_hint = "PCA needs at least two included specimens. The QC decisions are saved."
         elif eligible and matches_snapshot and review.pca_pending and review.pca_blocked_reason:
             release_hint = review.pca_blocked_reason
+        diagnostic = bool(incomplete_atlas_warning(review))
         self.result_qc_finalize_button.setText(
+            "Finish review && compute diagnostic PCA"
+            if diagnostic and review.registration_manifest_path is not None
+            else "Finish review && view diagnostics"
+            if diagnostic else
             "Finish review && compute PCA"
             if review.registration_manifest_path is not None
             else "Finish review && view with QC warnings"
@@ -13079,7 +13138,7 @@ class DiffeoForgeWindow(QMainWindow):
             eligible and not released and self._worker is None
         )
         self.registration_release_status_label.setObjectName(
-            "statusSuccess" if released and not has_concerns else "statusWarning"
+            "statusSuccess" if released and not has_concerns and not diagnostic else "statusWarning"
         )
         self.registration_release_status_label.setStyleSheet("")
         reviewed_required = sum(
@@ -13098,6 +13157,10 @@ class DiffeoForgeWindow(QMainWindow):
             "specimens not visually reviewed. "
             + screening
             + (
+                "Diagnostic results available. Visual review cannot establish convergence."
+                if diagnostic and released
+                else "Visual review allows diagnostic PCA only."
+                if diagnostic and eligible else
                 f"Results available. PCA excludes {len(review.pca_excluded_subjects)} "
                 "Implausible specimens. The atlas retains all specimens."
                 if released and review.registration_manifest_path is not None
@@ -13128,7 +13191,10 @@ class DiffeoForgeWindow(QMainWindow):
             QMessageBox.warning(self, "Results could not be released", str(error))
             return
         if review.registration_manifest_path is not None:
-            worker = _ResultReviewWorker(review.run_directory, reference=True, announce_result=True)
+            worker = _ResultReviewWorker(
+                review.run_directory, reference=True,
+                announce_result=not incomplete_atlas_warning(review),
+            )
             worker.signals.succeeded.connect(self._result_review_succeeded)
             worker.signals.failed.connect(self._qc_pca_preparation_failed)
             self._worker = worker

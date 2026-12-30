@@ -8,6 +8,7 @@ import json
 import os
 import platform
 from collections.abc import Mapping
+from copy import deepcopy
 from importlib.resources import files
 from io import StringIO
 from pathlib import Path
@@ -371,12 +372,17 @@ def plan_reference_preparation(
     source_config_sha256 = _sha256_bytes(source_config_bytes)
     from diffeoforge.reference_checkpoint_schedule import new_run_config
 
-    config = new_run_config(load_config(source_config))
-    validate_reference_config(config)
-    summary = validate_input_paths(config, source_config)
+    input_config = new_run_config(load_config(source_config))
+    validate_reference_config(input_config)
+    summary = validate_input_paths(input_config, source_config)
+    from diffeoforge.reference_gradient_search import bind_joint_search
     from diffeoforge.reference_production import default_stop
 
+    # Validate the immutable pilot handoff both times. Only the effective run
+    # receives the current defaults and the versioned line-search profile.
+    config = deepcopy(input_config)
     default_stop(config, len(summary.subjects))
+    bind_joint_search(config)
     control_points_bytes = (
         None
         if summary.initial_control_points is None
@@ -586,7 +592,7 @@ def plan_reference_preparation(
     }
     _validate_plan(plan)
     _verify_unchanged(source_config, source_config_sha256, "Configuration")
-    current_summary = validate_input_paths(config, source_config)
+    current_summary = validate_input_paths(input_config, source_config)
     if (
         current_summary.input_directory != summary.input_directory
         or current_summary.template != summary.template

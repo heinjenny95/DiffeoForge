@@ -108,6 +108,7 @@ class ModernResultReview:
     registration_qc_definition: dict | None = None
     atlas_stop_label: str | None = None
     stopping_criteria: str | None = None
+    atlas_stop_mode: str | None = None
 
     @property
     def registration_source(self) -> dict[str, str]:

@@ -572,9 +572,11 @@ def _prepare_run(
     config = new_run_config(reviewed_config)
     validate_reference_config(config)
     summary = validate_input_paths(config, source_config)
+    from diffeoforge.reference_gradient_search import bind_joint_search
     from diffeoforge.reference_production import default_stop
 
     default_stop(config, len(summary.subjects))
+    bind_joint_search(config)
     if preflight is None:
         template_metadata, subject_metadata = inspect_inputs(summary)
     else:

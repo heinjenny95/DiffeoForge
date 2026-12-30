@@ -28,6 +28,18 @@ folder. DiffeoForge also looks under the selected pilot model. If several
 runs have the same name, use the displayed relative paths to tell them apart.
 Choose the exact run folder if you have moved a run out of that layout.
 
+**Atlas incomplete · Line search exhausted** means that the optimizer could
+not find another acceptable update within its trial budget. The exported
+surfaces and PCA describe the last accepted step and are useful for diagnosis.
+The export alone cannot establish morphospace stability. Raising the overall
+iteration limit does not give the search more trials per step.
+
+For a run prepared before v303, reopen the saved pilot and start a **new
+atlas** from the approved setup to use the revised search. You can reuse the
+pilot, including its template and approvals. Continuing an older checkpoint
+keeps its original optimizer and can reproduce the stop. Retain the old run
+for comparison and check the new run's stopping reason before using the results.
+
 When moving a completed desktop atlas, keep the full project together,
 including the run's `analysis` directory and the project's `visualizations`
 directory. Preserve the folder names inside the run. The desktop checks

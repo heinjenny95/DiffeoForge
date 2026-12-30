@@ -14,6 +14,11 @@
     "output"
   ],
   "allOf": [{
+    "if": {"properties": {"optimization": {"required": ["line_search_profile"]}}},
+    "then": {"properties": {"project": {
+      "required": ["atlas_stop"], "properties": {"atlas_stop": {"required": ["version"]}}
+    }}}
+  }, {
     "if": {"properties": {"project": {"required": ["atlas_stop"],
       "properties": {"atlas_stop": {"required": ["version"]}}
     }}},
@@ -1455,6 +1460,7 @@
         "method": {
           "enum": ["gradient_ascent", "lbfgs"]
         },
+        "line_search_profile": {"const": "bounded-proposals-v1"},
         "max_iterations": {
           "type": "integer",
           "minimum": 1
