@@ -1,5 +1,46 @@
 # Development continuity
 
+## Large surfaces after dev303
+
+Project review counts the centred Deformetrica grid on the template alone.
+An explicit control file still takes precedence. The uncalibrated time
+estimate charges each fixed target norm once and each deformed source norm
+and cross-product per subject per objective evaluation. Line searches can
+require multiple evaluations. Pilot timings remain empirical. A stability
+run without an iteration cap still has no predicted total duration.
+
+The worker can reuse current VTK or surface inspection records after checking
+file content, reader rules, quality definitions and header. It still applies
+the current input gates. Neither scientific approval nor a pilot decision
+can be recovered from this cache.
+
+Large display proxies use bounded preclustering before native reduction.
+Close surfaces and thin projections can merge in this view. Verify fine
+structures at original resolution. Selection and measurement use the full
+mesh. If a marked region lacks surface samples in either direction, the
+regional comparison cannot establish improvement. Evidence of worsening
+still takes precedence.
+
+### Scientific screening targets
+
+New `screening-detail-v2` reductions disable MeshLab post-cleaning to avoid
+welding seams. The worker compacts surviving rows. Before measuring detail,
+DF checks for duplicate faces, unused vertices, inconsistent winding and
+non-manifold edges. On inputs of at least 100,000 triangles, an original
+vertex or triangle centroid outside the distance budget can reject an
+attempt early. The receipt gives the zero-based index and observed distance
+of a failing probe. Only an exhaustive pass over the prescribed discrete
+probes in both directions can qualify a reduction. The original component
+count and the 1% attachment-width budget still apply, even when preserving
+topology prevents the reducer from reaching the requested face count.
+After a rejected reduction, DF skips retry budgets below the actual face
+count already tested. The receipt records the skipped budgets separately.
+
+The [screening and continuation rules](V122_PILOT_DETAIL_AND_CONTINUATION.md)
+retain original geometry as the fallback. A separate new search rechecks
+old reductions from the original inputs. Existing searches retain their
+bound inputs. Full-target confirmation remains mandatory.
+
 ## Release preparation after the private dev300 build
 
 The [source and wheel procedure](RELEASE_ARTIFACTS.md) checks both packages

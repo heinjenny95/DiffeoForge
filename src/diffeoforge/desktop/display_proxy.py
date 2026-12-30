@@ -1,9 +1,9 @@
 """Bounded, display-only reduction (no analysis geometry edits).
 
 Desktop previews use volume-preserving quadric edge collapse rather than merging
-nearby sides of a thin feature into one spatial cell. Bounded NumPy clustering
-handles headless use and native budget overruns. Both are lossy visualization, not topology
-preservation, anatomical validation, or scientific mesh decimation.
+nearby sides of a thin feature into one spatial cell. Very large inputs are first
+clustered to bound native memory. NumPy clustering also handles headless use and
+native budget overruns. Both methods are lossy and may merge thin features.
 """
 
 from __future__ import annotations
@@ -15,6 +15,11 @@ from dataclasses import dataclass
 import numpy as np
 
 DEFAULT_DISPLAY_FACES = 8_000
+# VTK builds an edge queue on the full input, even for a 4k-face display.
+# At 12M faces its native allocator can crash before returning to Python.
+# Count both arrays so sparse inputs with many unused points are covered too.
+_NATIVE_INPUT_LIMIT = 2_000_000
+_PRECLUSTER_FACES = 128_000
 _CACHE: OrderedDict[tuple[str, int], DisplayProxy] = OrderedDict()
 _CACHE_LOCK = threading.Lock()
 _CACHE_BYTES = 16 * 1024 * 1024
@@ -151,10 +156,24 @@ def build_display_proxy(
         raise ValueError("Display face index outside vertex array")
     if len(faces) <= budget:
         return _finish(points, faces, len(faces), budget, "original")
-    origin = points.min(axis=0)
-    span = float(np.ptp(points, axis=0).max())
-    if not span > 0:
+    if not np.ptp(points, axis=0).max() > 0:
         raise ValueError("Display geometry has no spatial extent")
+    if len(points) + len(faces) > _NATIVE_INPUT_LIMIT:
+        # Preserve much more detail than the target before the final edge
+        # collapse. Only display arrays are reduced. Picks use all source faces.
+        if budget >= _PRECLUSTER_FACES:
+            return _cluster_proxy(points, faces, budget, cancelled)
+        coarse = _cluster_proxy(points, faces, _PRECLUSTER_FACES, cancelled)
+        if len(coarse.triangles) <= budget:
+            return DisplayProxy(coarse.vertices, coarse.triangles, coarse.edges,
+                                len(faces), budget, coarse.method)
+        final = _reduce_proxy(coarse.vertices, coarse.triangles, budget, cancelled)
+        return DisplayProxy(final.vertices, final.triangles, final.edges,
+                            len(faces), budget, "preclustered + " + final.method)
+    return _reduce_proxy(points, faces, budget, cancelled)
+
+
+def _reduce_proxy(points, faces, budget, cancelled):
     try:
         proxy = _quadric_edge_proxy(points, faces, budget, cancelled)
         if proxy is not None:
@@ -164,7 +183,13 @@ def build_display_proxy(
         # usable in headless environments without importing optional GUI stacks.
         if not error.name or not error.name.startswith("vtk"):
             raise
+    return _cluster_proxy(points, faces, budget, cancelled)
+
+
+def _cluster_proxy(points, faces, budget, cancelled):
     _check(cancelled)
+    origin = points.min(axis=0)
+    span = float(np.ptp(points, axis=0).max())
     normalized = (points - origin) / span
     # Resolution decreases monotonically. At most ten bounded clustering passes;
     # no source faces are dropped by uniform sampling to hit the final budget.
@@ -172,7 +197,11 @@ def build_display_proxy(
     for _ in range(10):
         _check(cancelled)
         cells = np.floor(normalized * resolution).astype(np.int64)
-        _, inverse = np.unique(cells, axis=0, return_inverse=True)
+        # A scalar grid key preserves lexicographic cell order without sorting
+        # millions of structured rows. The endpoint cell at 1.0 is inclusive.
+        keys = np.ravel_multi_index(cells.T, (resolution + 1,) * 3)
+        _, inverse = np.unique(keys, return_inverse=True)
+        del cells, keys
         collapsed = inverse[faces]
         valid = (
             (collapsed[:, 0] != collapsed[:, 1])
@@ -180,6 +209,7 @@ def build_display_proxy(
             & (collapsed[:, 2] != collapsed[:, 0])
         )
         candidate = collapsed[valid]
+        del collapsed, valid
         if len(candidate):
             _, first = np.unique(np.sort(candidate, axis=1), axis=0, return_index=True)
             candidate = candidate[np.sort(first)]
@@ -201,26 +231,27 @@ def build_display_proxy(
             for axis in range(3)
         ]
     )
-    # Accumulate area-weighted plane quadrics without N x N products.
-    triangles_xyz = normalized[faces]
-    normals = np.cross(
-        triangles_xyz[:, 1] - triangles_xyz[:, 0], triangles_xyz[:, 2] - triangles_xyz[:, 0]
-    )
-    areas = np.linalg.norm(normals, axis=1)
-    normals /= np.maximum(areas[:, None], np.finfo(float).eps)
-    offsets = np.einsum("ij,ij->i", normals, triangles_xyz[:, 0])
-    groups = inverse[faces].ravel()
+    # Bound temporary triangle coordinates and normals even on full-size scans.
     matrix = np.zeros((count, 3, 3))
     vector = np.zeros((count, 3))
-    for a in range(3):
+    block_size = 262_144
+    for start in range(0, len(faces), block_size):
         _check(cancelled)
-        vector[:, a] = np.bincount(
-            groups, np.repeat(areas * normals[:, a] * offsets, 3), minlength=count
-        )
-        for b in range(3):
-            matrix[:, a, b] = np.bincount(
-                groups, np.repeat(areas * normals[:, a] * normals[:, b], 3), minlength=count
+        block = faces[start:start + block_size]
+        xyz = normalized[block]
+        normals = np.cross(xyz[:, 1] - xyz[:, 0], xyz[:, 2] - xyz[:, 0])
+        areas = np.linalg.norm(normals, axis=1)
+        normals /= np.maximum(areas[:, None], np.finfo(float).eps)
+        offsets = np.einsum("ij,ij->i", normals, xyz[:, 0])
+        groups = inverse[block].ravel()
+        for a in range(3):
+            vector[:, a] += np.bincount(
+                groups, np.repeat(areas * normals[:, a] * offsets, 3), minlength=count
             )
+            for b in range(3):
+                matrix[:, a, b] += np.bincount(
+                    groups, np.repeat(areas * normals[:, a] * normals[:, b], 3), minlength=count
+                )
     regularizer = np.maximum(np.trace(matrix, axis1=1, axis2=2) * 1e-5, 1e-12)
     matrix += regularizer[:, None, None] * np.eye(3)
     vector += regularizer[:, None] * centroids

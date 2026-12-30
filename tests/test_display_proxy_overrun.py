@@ -75,3 +75,38 @@ def test_empty_native_result_is_not_a_budget_overrun(monkeypatch):
     monkeypatch.setattr(filters, "vtkQuadricDecimation", Empty)
     with pytest.raises(ValueError, match="No bounded display proxy"):
         build_display_proxy(*grid(32), budget=120)
+
+
+def test_large_scan_keeps_native_input_bounded_even_on_overrun(monkeypatch, stalled_reducer):
+    from diffeoforge.desktop import display_proxy
+
+    vertices, faces = grid(90)
+    original_vertices, original_faces = vertices.copy(), faces.copy()
+    # Keep both the production ratio and the process memory used by this test small.
+    monkeypatch.setattr(display_proxy, "_NATIVE_INPUT_LIMIT", 20_000)
+    monkeypatch.setattr(display_proxy, "_PRECLUSTER_FACES", 2_000)
+    proxy = build_display_proxy(vertices, faces, budget=120)
+    assert len(stalled_reducer) == 1
+    assert 120 < stalled_reducer[0] <= 2_000 < len(faces)
+    assert proxy.source_faces == len(faces) and proxy.budget == 120
+    assert "preclustered" in proxy.method
+    assert 0 < len(proxy.triangles) <= 120
+    assert proxy.triangles.min() >= 0 and proxy.triangles.max() < len(proxy.vertices)
+    assert np.isfinite(proxy.vertices).all() and np.abs(proxy.vertices).max() <= 1
+    assert np.array_equal(vertices, original_vertices)
+    assert np.array_equal(faces, original_faces)
+
+
+def test_large_preview_budget_never_bypasses_the_native_memory_guard(monkeypatch):
+    from diffeoforge.desktop import display_proxy
+
+    def forbidden(*args):
+        pytest.fail("Native filter received an oversized input")
+
+    vertices, faces = grid(90)
+    monkeypatch.setattr(display_proxy, "_NATIVE_INPUT_LIMIT", 20_000)
+    monkeypatch.setattr(display_proxy, "_PRECLUSTER_FACES", 2_000)
+    monkeypatch.setattr(display_proxy, "_quadric_edge_proxy", forbidden)
+    preview = build_display_proxy(vertices, faces, budget=2_001)
+    assert preview.source_faces == len(faces)
+    assert 0 < len(preview.triangles) <= preview.budget == 2_001

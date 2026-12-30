@@ -55,6 +55,115 @@ def test_small_attached_tip_is_detected_when_area_percentiles_miss_it():
     assert measured["original_components"] == measured["working_components"] == 1
 
 
+def test_native_reduction_keeps_separate_sheets_touching_along_a_seam():
+    v, f = plane(4)
+    vertices = np.vstack((v, v + [1, 0, 0]))
+    faces = np.vstack((f, f + len(v)))
+    result = mesh_filter_worker.run_mesh_filter(
+        "decimate", vertices=vertices, faces=faces, budget=np.array(len(faces) - 2)
+    )
+    assert detail.component_count(result["faces"]) == 2
+    assert len(np.unique(result["faces"])) == len(result["vertices"])
+
+
+@pytest.mark.parametrize("defect", ["winding", "duplicate", "unused", "nonmanifold"])
+def test_geometric_agreement_cannot_license_invalid_working_topology(monkeypatch, defect):
+    v, f = plane(1)
+    if defect == "winding":
+        f[1] = f[1, ::-1]
+    elif defect == "duplicate":
+        f = np.vstack((f, f[0, ::-1]))
+    elif defect == "unused":
+        v = np.vstack((v, [0.25, 0.25, 0]))
+    else:
+        v = np.vstack((v, [0.25, 0.25, 0]))
+        f = np.vstack((f, [1, 2, 4]))
+
+    def filtering(operation, **kw):
+        if operation != "decimate":
+            return _NATIVE_FILTER(operation, **kw)
+        return dict(vertices=v, faces=f)
+
+    monkeypatch.setattr(mesh_filter_worker, "run_mesh_filter", filtering)
+    original = plane()
+    av, af, receipt = detail.prepare_target(*original, attachment_width=1, target_faces=10)
+    assert receipt["status"] == "original"
+    assert all(not attempt["accepted"] for attempt in receipt["attempts"])
+    np.testing.assert_array_equal(av, original[0])
+    np.testing.assert_array_equal(af, original[1])
+
+
+def test_opposite_winding_alone_cannot_disguise_a_duplicate_face():
+    v, f = plane(1)
+    assert detail._topology_issue(v[:3], np.stack([f[0], f[0, ::-1]])) == "duplicate_faces"
+
+
+def test_only_new_searches_recheck_legacy_reductions():
+    receipt = dict(version="screening-detail-v1", kernel_fraction=detail.KERNEL_FRACTION,
+                   maximum=0.001, status="qualified")
+    assert detail.supports_width(receipt, 1)
+    assert not detail.supports_width(receipt, 1, new_search=True)
+    assert detail.supports_width({**receipt, "status": "original", "maximum": 0.0},
+                                 1, new_search=True)
+
+
+def test_early_failure_identifies_a_real_probe_without_claiming_a_maximum(monkeypatch):
+    original = plane()
+    v, f = plane(1)
+    monkeypatch.setattr(detail, "_EARLY_CHECK_FACES", 1)
+
+    def filtering(operation, **kw):
+        if operation != "decimate":
+            return _NATIVE_FILTER(operation, **kw)
+        return dict(vertices=v + [0, 0, 0.1], faces=f)
+
+    monkeypatch.setattr(mesh_filter_worker, "run_mesh_filter", filtering)
+    _, _, receipt = detail.prepare_target(*original, attachment_width=1, target_faces=10)
+    assert receipt["status"] == "original"
+    assert len(receipt["attempts"]) == 3
+    for row in receipt["attempts"]:
+        assert row["reason"] == "distance_over_budget" and "maximum" not in row
+        assert row["failing_probe"]["distance"] == pytest.approx(0.1)
+
+
+def test_passing_subset_still_requires_full_detail_in_both_directions(monkeypatch):
+    v, f = plane()
+    v[60, 2] += 0.1  # interior vertex absent from the initial probes
+    coarse_v, coarse_f = plane(1)
+    monkeypatch.setattr(detail, "_EARLY_CHECK_FACES", 1)
+    monkeypatch.setattr(detail, "_PROBES_PER_KIND", 2)
+
+    def filtering(operation, **kw):
+        if operation != "decimate":
+            return _NATIVE_FILTER(operation, **kw)
+        return dict(vertices=coarse_v, faces=coarse_f)
+
+    monkeypatch.setattr(mesh_filter_worker, "run_mesh_filter", filtering)
+    _, _, receipt = detail.prepare_target(v, f, attachment_width=1, target_faces=10)
+    assert receipt["status"] == "original"
+    for row in receipt["attempts"]:
+        assert len(row["directions"]) == 2
+        assert row["maximum"] == pytest.approx(0.1)
+
+
+@pytest.mark.parametrize(("size", "expected"), [(4, [10, 40]), (5, [10])])
+def test_retry_requests_more_detail_than_the_last_actual_result(monkeypatch, size, expected):
+    calls = []
+
+    def filtering(operation, **kw):
+        if operation != "decimate":
+            return _NATIVE_FILTER(operation, **kw)
+        calls.append(int(kw["budget"]))
+        v, f = plane(size if len(calls) == 1 else 6)
+        return dict(vertices=v + [0, 0, 0.1] if len(calls) == 1 else v, faces=f)
+
+    monkeypatch.setattr(mesh_filter_worker, "run_mesh_filter", filtering)
+    _, _, receipt = detail.prepare_target(*plane(), attachment_width=1, target_faces=10)
+    assert calls == expected
+    assert receipt["skipped_face_budgets"] == sorted({10, 20, 40} - set(calls))
+    assert receipt["status"] == ("qualified" if size == 4 else "original")
+
+
 def test_every_component_is_checked_even_when_close_to_another_surface():
     v, f = plane(1)
     original = (np.vstack((v, v + [0, 0, 1e-4])), np.vstack((f, f + len(v))))

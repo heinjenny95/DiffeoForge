@@ -82,9 +82,10 @@ def estimate_reference_runtime(
 
     template_faces = int(preflight.template.cells)
     subject_faces = tuple(int(subject.cells) for subject in preflight.subjects)
-    pair_evaluations = template_faces * template_faces + sum(
-        faces * faces + template_faces * faces for faces in subject_faces
-    )
+    # One objective evaluation per estimated step. Each subject has its own
+    # deformed template. The unchanged target self-products are cached.
+    pair_evaluations = template_faces * sum(template_faces + faces for faces in subject_faces)
+    initial_target_pairs = sum(faces * faces for faces in subject_faces)
 
     timepoints = int(deformation["timepoints"])
     trajectory_factor = 0.70 + 0.30 * (timepoints / 10.0)
@@ -93,10 +94,7 @@ def estimate_reference_runtime(
 
     diagonal = float(preflight.template.bounding_box_diagonal)
     spacing_ratio = float(deformation["initial_control_point_spacing"]) / diagonal
-    relative_control_density = min(
-        8.0,
-        max(0.25, (0.15 / spacing_ratio) ** 3),
-    )
+    relative_control_density = max(0.25, (0.15 / max(0.075, spacing_ratio)) ** 3)
     control_factor = 0.75 + 0.25 * relative_control_density
 
     threads = max(1, int(runtime["threads"]))
@@ -164,7 +162,7 @@ def estimate_reference_runtime(
         )
         seconds_per_iteration = float(statistics.median(scaled_rates))
         lower_iterations = max(
-            3,
+            min(3, maximum_iterations),
             observed_iterations[round((len(observed_iterations) - 1) * 0.20)],
         )
         typical_iterations = max(
@@ -217,7 +215,12 @@ def estimate_reference_runtime(
         maximum_iterations,
         max(12, round(maximum_iterations * 0.60)),
     )
-    setup_seconds = 25.0 + total_faces / 20_000.0
+    # Observed pilot durations above already include setup. For the uncalibrated
+    # estimate, charge target norms once, independently of shooting resolution.
+    target_seconds = initial_target_pairs / _REFERENCE_PAIR_EVALUATIONS_PER_SECOND * thread_factor
+    if gpu_kernels:
+        target_seconds *= _KEOPS_GPU_KERNEL_TIME_FACTOR
+    setup_seconds = 25.0 + total_faces / 20_000.0 + target_seconds
     if gpu_kernels:
         # A cold PyKeOps cache may compile formula-specific CUDA kernels once.
         setup_seconds += 90.0

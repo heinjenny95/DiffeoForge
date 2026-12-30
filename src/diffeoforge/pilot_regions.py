@@ -189,14 +189,21 @@ def comparison(before, after, global_before, global_after):
         a["region"] != b["region"] for a, b in zip(before, after, strict=True)
     ):
         raise ValueError("Regional comparisons require identical original patches")
-    improved, worsened = False, False
+    improved, worsened, incomplete = False, False, False
     for a, b in zip(before, after, strict=True):
         floor = a["diagonal"] * 1e-6
         for key in ("original_to_fit_p95", "original_to_fit_p99",
                     "fit_to_original_p95", "fit_to_original_p99"):
+            # Older receipts did not record reverse P99. Missing samples in a
+            # recorded direction, however, cannot support a claim of improvement.
+            if key == "fit_to_original_p99" and not any(
+                key in row for area in (a, b) for row in area["repeats"]
+            ):
+                continue
             x = [r[key] for r in a["repeats"] if r.get(key) is not None]
             y = [r[key] for r in b["repeats"] if r.get(key) is not None]
             if len(x) != 2 or len(y) != 2:
+                incomplete = True
                 continue
             improved |= max(y) + floor < min(x) * 0.95
             worsened |= min(y) > max(x) * 1.05 + floor
@@ -219,4 +226,6 @@ def comparison(before, after, global_before, global_after):
         ]
         if len(x) == 2 and len(y) == 2:
             global_worse |= min(y) > max(x) * 1.05 + floor
-    return "regression" if worsened or global_worse else "improved" if improved else "unclear"
+    if worsened or global_worse:
+        return "regression"
+    return "improved" if improved and not incomplete else "unclear"

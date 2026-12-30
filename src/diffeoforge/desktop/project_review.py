@@ -27,6 +27,22 @@ from diffeoforge.report import (
 )
 
 
+def _template_grid_size(bounds: tuple[float, ...], spacing: float) -> int | None:
+    """Count Deformetrica 4.3's centred arange samples without allocating the grid."""
+    count = 1
+    for lo, hi in zip(bounds[::2], bounds[1::2], strict=True):
+        length = hi - lo
+        intervals = length / spacing
+        if not math.isfinite(intervals):
+            return None
+        first = lo + 0.5 * (length - spacing * math.floor(intervals))
+        samples = ((hi + 1e-10) - first) / spacing
+        if not math.isfinite(samples) or samples <= 0:
+            return None
+        count *= math.ceil(samples)
+    return count
+
+
 @dataclass(frozen=True)
 class ReviewItem:
     """One effective value and the reason it matters to a researcher."""
@@ -451,18 +467,14 @@ def _reference_review(config_path: Path, config_sha256: str) -> ProjectReviewRes
             "does not regenerate or replace this supplied basis.",
         )
     else:
-        bounds = [item.bounds for item in (preflight.template, *preflight.subjects)]
         spacing = float(deformation["initial_control_point_spacing"])
-        count = math.prod(
-            max(1, math.ceil((max(b[2 * axis + 1] for b in bounds)
-                             - min(b[2 * axis] for b in bounds)) / spacing) + 1)
-            for axis in range(3)
-        )
+        count = _template_grid_size(preflight.template.bounds, spacing)
         controls = ReviewItem(
-            "Control-point count", f"approximately {count:,} initial points (grid estimate)",
-            "Pre-run estimate from the measured cohort bounds and spacing; the native "
-            "initialization can differ. No grid or fit has been computed. Updated when "
-            "the template, cohort, spacing or supplied seed changes.",
+            "Control-point count",
+            f"approximately {count:,} initial points (grid estimate)"
+            if count is not None else "Grid estimate unavailable. Check spacing and scale.",
+            "Deformetrica centres the grid on the template bounds using the chosen "
+            "spacing. The count is estimated before fitting.",
         )
 
     parameters = (

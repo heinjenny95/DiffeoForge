@@ -182,8 +182,11 @@ def _apply_filter(pm, operation, data, suffix=""):
             ms.apply_filter(
                 "meshing_decimation_quadric_edge_collapse",
                 targetfacenum=budget, preservetopology=True,
-                preservenormal=True, preserveboundary=True,
+                preservenormal=True, preserveboundary=True, autoclean=False,
             )
+            # MeshLab's post-clean can weld coincident but topologically
+            # distinct vertices across anatomical seams. Only pack live rows.
+            ms.current_mesh().compact()
         mesh = ms.current_mesh()
         return dict(vertices=mesh.vertex_matrix().copy(), faces=mesh.face_matrix().copy())
     if operation == "intersections":

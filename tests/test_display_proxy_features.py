@@ -43,16 +43,26 @@ def thin_protrusion():
     return points, faces, angle < width * 2, width
 
 
-@pytest.mark.parametrize("budget, use_old_proxy", [(8000, False), (4000, False), (4000, True)])
-def test_review_proxy_keeps_a_thin_protrusion_within_half_its_width(budget, use_old_proxy):
+@pytest.mark.parametrize(
+    "budget, use_old_proxy, precluster",
+    [(8000, False, False), (4000, False, False), (4000, True, False), (4000, False, True)],
+)
+def test_review_proxy_keeps_a_thin_protrusion_within_half_its_width(
+    monkeypatch, budget, use_old_proxy, precluster,
+):
     vtk = pytest.importorskip("vtk")
     from vtk.util.numpy_support import numpy_to_vtk, numpy_to_vtkIdTypeArray
 
     points, faces, feature, width = thin_protrusion()
+    if precluster:
+        # Exercise the large-scan path without a multi-million-face fixture.
+        monkeypatch.setattr("diffeoforge.desktop.display_proxy._NATIVE_INPUT_LIMIT", 140_000)
     setup = build_display_proxy(points, faces) if use_old_proxy else None
     preview = (build_display_proxy(setup.vertices, setup.triangles, budget=budget)
                if setup else build_display_proxy(points, faces, budget=budget))
     assert len(preview.triangles) <= budget
+    if precluster:
+        assert "preclustered" in preview.method and preview.source_faces == len(faces)
     mesh = vtk.vtkPolyData()
     vertices = vtk.vtkPoints()
     vertices.SetData(numpy_to_vtk(preview.vertices, deep=True))

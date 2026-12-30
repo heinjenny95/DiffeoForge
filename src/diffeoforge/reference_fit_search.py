@@ -194,7 +194,7 @@ def prepare_working_targets(root, manifest, search):
                 raise ValueError("Denser model targets differ from the original cohort")
             from diffeoforge.screening_detail import supports_width
 
-            if supports_width(previous.get("detail_check"), width):
+            if supports_width(previous.get("detail_check"), width, new_search=True):
                 study._copy_bound(parent / previous["copy"], root / previous["copy"],
                                   previous["sha256"])
                 records.append(copy.deepcopy(previous))

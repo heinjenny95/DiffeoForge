@@ -8,7 +8,7 @@ import pytest
 import yaml
 
 from diffeoforge.analysis.landmarks import LANDMARK_COLUMNS
-from diffeoforge.desktop.project_review import review_project
+from diffeoforge.desktop.project_review import _template_grid_size, review_project
 from diffeoforge.desktop.project_setup import (
     DesktopEngine,
     ProjectSetupRequest,
@@ -186,6 +186,17 @@ def test_reference_review_shows_verified_seed_count_before_execution(tmp_path: P
     assert rows["Control-point count"] == "3 supplied points (verified)"
     assert points.read_bytes() == before
     assert not list(setup.config_path.parent.glob("runs/*"))
+
+
+@pytest.mark.parametrize(("spacing", "expected"), [(0.573, 72), (0.382, 160)])
+def test_native_centred_grid_over_nonintegral_template_extents(spacing, expected):
+    bounds = (-1.27, 1.77, -0.91, 0.91, -0.71, 0.70)
+    assert _template_grid_size(bounds, spacing) == expected
+
+
+def test_native_grid_includes_exact_endpoints_and_flat_axes():
+    assert _template_grid_size((-1, 1, 0, 0, 0, 1), 0.5) == 5 * 1 * 3
+    assert _template_grid_size((-1, 1, 0, 0, 0, 1), 1e-320) is None
 
 
 def test_reference_grid_count_is_labelled_estimate_and_refreshes_with_spacing(tmp_path: Path):

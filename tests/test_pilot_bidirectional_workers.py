@@ -60,3 +60,13 @@ def test_empty_reverse_direction_stays_unmeasured():
     for repeat in result["repeats"]:
         assert repeat["forward_count"] == 2048 and repeat["original_to_fit_p95"] > 0
         assert repeat["reverse_count"] == 0 and repeat["fit_to_original_p95"] is None
+
+    from copy import deepcopy
+
+    global_fit = dict(repeats=[dict(p95=1, p99=1, regional_tail=1)] * 2)
+    nearer = deepcopy(result)
+    for r in nearer["repeats"]:
+        r["original_to_fit_p95"] *= 0.5
+        r["original_to_fit_p99"] *= 0.5
+    assert regions.comparison([result], [nearer], global_fit, global_fit) == "unclear"
+    assert regions.comparison([nearer], [result], global_fit, global_fit) == "regression"

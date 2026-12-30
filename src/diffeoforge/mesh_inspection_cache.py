@@ -31,6 +31,19 @@ def key(path, digest):
     )
 
 
+def _vtk_header(path, meta):
+    """Check cached scalar evidence against the same header reader used on a miss."""
+    from diffeoforge.mesh import _VTKReader
+
+    with path.open("rb") as stream:
+        reader = _VTKReader(stream, path)
+        reader.point_header()
+    if (reader.point_count != meta.points or not isinstance(meta.encoding, str)
+            or reader.encoding != meta.encoding.upper()):
+        raise ValueError("Saved VTK header differs from the mesh")
+    return reader
+
+
 def read(path, digest, roots):
     """Fresh caller hash plus typed, finite evidence; names/paths grant no trust."""
     for root in roots:
@@ -60,6 +73,10 @@ def read(path, digest, roots):
                 or not all(math.isfinite(v) for v in meta.bounds)
             ):
                 continue
+            if path.suffix.lower() == ".vtk":
+                if meta.source_format != "legacy_vtk":
+                    continue
+                _vtk_header(path, meta)
             LOG.info("Mesh inspection reused: %s · content %s", path, digest)
             return replace(meta, path=str(path)), quality, scale
         except (CheckpointUnavailable, OSError, ValueError, TypeError):
@@ -114,10 +131,43 @@ def vtk_check(path, digest, roots, *, require_current=False):
                 and row[0].points == row[1].points
                 and row[0].cells == row[1].triangles
             ):
+                if require_current and _vtk_header(path, row[0]).version != row[0].vtk_version:
+                    continue
                 return replace(row[0], path=str(path)), row[1]
         except (CheckpointUnavailable, OSError, ValueError, TypeError):
             continue
     return None
+
+
+def surface_vtk_metadata(path, meta):
+    """Reconstruct the native reader's scalar header for a checked VTK surface."""
+    from diffeoforge.mesh import MeshMetadata
+
+    if (meta.source_format != "legacy_vtk" or meta.encoding not in ("ascii", "binary")
+            or path.suffix.lower() != ".vtk"):
+        raise ValueError("Expected a VTK surface inspection")
+    header = _vtk_header(path, meta)
+    return MeshMetadata(
+        path=str(path), bytes=meta.bytes, sha256=meta.sha256,
+        vtk_version=header.version, encoding=header.encoding,
+        dataset_type="POLYDATA", points=meta.points, cells=meta.triangles,
+        triangular=True, bounds=meta.bounds, bounding_box_extents=meta.bounding_box_extents,
+        bounding_box_diagonal=meta.bounding_box_diagonal,
+    )
+
+
+def current_vtk_check(path, digest, roots):
+    """Reuse either current inspection format, never the older connectivity rules."""
+    checked = vtk_check(path, digest, roots, require_current=True)
+    if checked is not None:
+        return checked
+    surface = read(path, digest, roots)
+    if surface is None:
+        return None
+    try:
+        return surface_vtk_metadata(path, surface[0]), surface[1]
+    except (OSError, ValueError):
+        return None
 
 
 def prime_vtk(paths, roots):
@@ -126,7 +176,7 @@ def prime_vtk(paths, roots):
 
     for path in paths:
         digest = mesh.sha256_file(path)
-        row = vtk_check(path, digest, roots, require_current=True)
+        row = current_vtk_check(path, digest, roots)
         if row is None:
             continue
         with mesh._METADATA_LOCK:

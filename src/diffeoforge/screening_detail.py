@@ -1,8 +1,8 @@
 """Conservative, recorded geometry checks for new pilot screening targets.
 
 This is an approximation budget, not a fit/anatomical acceptance threshold or a
-continuous Hausdorff certificate. Every vertex and face centroid is probed in
-both directions; originals remain the fallback and the final fitting targets.
+continuous Hausdorff certificate. Acceptance requires every vertex and face
+centroid in both directions. Originals remain the fallback and final targets.
 """
 
 from __future__ import annotations
@@ -11,8 +11,11 @@ import math
 
 import numpy as np
 
-VERSION = "screening-detail-v1"
+VERSION = "screening-detail-v2"
+_LEGACY_VERSION = "screening-detail-v1"
 KERNEL_FRACTION = 0.01
+_EARLY_CHECK_FACES = 100_000
+_PROBES_PER_KIND = 2048
 LIMITS = (
     "Discrete vertex/face-centroid distances and component counts; not a continuous "
     "surface bound, feature correspondence, anatomical approval or fit threshold."
@@ -33,6 +36,24 @@ def _surface(vertices, faces):
     return v, f
 
 
+def _topology_issue(vertices, faces):
+    """Check fit input constraints on reduced arrays before the distance pass."""
+    used = np.zeros(len(vertices), dtype=bool)
+    used[faces] = True
+    if not used.all():
+        return "unused_vertices"
+    # A consistently oriented manifold uses each directed edge at most once.
+    # With three or more faces at an edge, at least two share its direction.
+    indices = faces.astype(np.int64, copy=False)
+    directed = indices * len(vertices) + indices[:, [1, 2, 0]]
+    if np.unique(directed).size != directed.size:
+        return "nonmanifold_or_inconsistent_edges"
+    # Oppositely wound coincident triangles can still pass the edge test.
+    if len(np.unique(np.sort(faces, axis=1), axis=0)) != len(faces):
+        return "duplicate_faces"
+    return None
+
+
 def component_count(faces):
     """Count face components connected through shared vertices, ignoring unused vertices."""
     parents = {}
@@ -50,6 +71,29 @@ def component_count(faces):
         for previous in roots:
             parents[previous] = root
     return len({find(a) for a in parents})
+
+
+def _excess_distance(original, working, bound):
+    """Return one failing member of the full probe set. Never qualify from a subset."""
+    from diffeoforge.reference_fit_search import distances_to_surface
+
+    vertices, faces = original
+    if len(faces) < _EARLY_CHECK_FACES:
+        return None
+    vi, fi = (
+        np.linspace(0, n - 1, num=min(n, _PROBES_PER_KIND), dtype=np.intp)
+        for n in (len(vertices), len(faces))
+    )
+    probes = np.concatenate((vertices[vi], vertices[faces[fi]].mean(axis=1)))
+    distances = distances_to_surface(probes, *working)
+    i = int(distances.argmax())
+    if distances[i] <= bound:
+        return None
+    return dict(
+        kind="original_vertex" if i < len(vi) else "original_face_centroid",
+        index=int(vi[i] if i < len(vi) else fi[i - len(vi)]),
+        distance=float(distances[i]),
+    )
 
 
 def measure_detail(original, working):
@@ -91,9 +135,15 @@ def prepare_target(vertices, faces, *, attachment_width, target_faces=20_000):
         version=VERSION, attachment_width=width, kernel_fraction=KERNEL_FRACTION,
         error_budget=bound, source_faces=len(original[1]), attempts=[], limits=LIMITS,
     )
+    last_faces = 0
     for budget in (target_faces, target_faces * 2, target_faces * 4):
         if len(original[1]) <= budget:
             break
+        # A topology-constrained collapse can stop above its target. A budget
+        # below that result does not request any more detail than just tested.
+        if budget < last_faces:
+            receipt.setdefault("skipped_face_budgets", []).append(budget)
+            continue
         attempt = dict(requested_faces=budget)
         receipt["attempts"].append(attempt)
         try:
@@ -101,9 +151,19 @@ def prepare_target(vertices, faces, *, attachment_width, target_faces=20_000):
                 "decimate", vertices=original[0], faces=original[1], budget=np.array(budget)
             )
             working = _surface(result["vertices"], result["faces"])
+            last_faces = len(working[1])
             if len(working[1]) >= len(original[1]):
                 attempt.update(faces=len(working[1]), accepted=False, reason="no_reduction")
                 break  # A larger budget cannot improve an already unreduced original.
+            issue = _topology_issue(*working)
+            if issue:
+                attempt.update(faces=len(working[1]), accepted=False, reason=issue)
+                continue
+            failure = _excess_distance(original, working, bound)
+            if failure is not None:
+                attempt.update(faces=len(working[1]), accepted=False,
+                               reason="distance_over_budget", failing_probe=failure)
+                continue
             measured = measure_detail(original, working)
             attempt.update(faces=len(working[1]), **measured)
             accepted = (
@@ -123,14 +183,18 @@ def prepare_target(vertices, faces, *, attachment_width, target_faces=20_000):
     return *original, receipt
 
 
-def supports_width(receipt, attachment_width):
+def supports_width(receipt, attachment_width, *, new_search=False):
     """Reuse only a recorded checked approximation at a compatible matching scale."""
     bound = _width(attachment_width) * KERNEL_FRACTION
     if (
-        not isinstance(receipt, dict) or receipt.get("version") != VERSION
+        not isinstance(receipt, dict) or receipt.get("version") not in (VERSION, _LEGACY_VERSION)
         or receipt.get("status") not in {"original", "qualified"}
         or receipt.get("kernel_fraction") != KERNEL_FRACTION
     ):
+        return False
+    # Preserve the declared geometry of existing searches. Rebuild legacy
+    # reductions from originals when preparing a separate new search.
+    if new_search and receipt["version"] != VERSION and receipt["status"] == "qualified":
         return False
     maximum = receipt.get("maximum")
     return (

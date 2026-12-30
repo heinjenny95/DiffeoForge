@@ -170,7 +170,7 @@ def validate_fit_surface(
 ) -> PreflightMeshQuality:
     """Use only fresh inspect_vtk metadata, never a caller's preflight as authority."""
     from diffeoforge.desktop.recent_projects import default_store_path
-    from diffeoforge.mesh_inspection_cache import read, vtk_check, vtk_key
+    from diffeoforge.mesh_inspection_cache import current_vtk_check, vtk_key
 
     key = vtk_key(metadata.sha256)
     with _FIT_CHECK_LOCK:
@@ -183,9 +183,7 @@ def validate_fit_surface(
         except (OSError, RuntimeError):
             roots = cache_roots
         path = Path(metadata.path)
-        row = vtk_check(path, metadata.sha256, roots, require_current=True)
-        if row is None:
-            row = read(path, metadata.sha256, roots)
+        row = current_vtk_check(path, metadata.sha256, roots)
         if row is None or (
             row[1].points != metadata.points or row[1].triangles != metadata.cells
         ):
@@ -349,12 +347,8 @@ def _cached_structural_quality(
     shared_cache: Path | str | None = None, cache_sources: tuple[Path, ...] = (),
 ) -> tuple[tuple[MeshMetadata, ...], tuple[PreflightMeshQuality, ...]]:
     from diffeoforge.mesh import inspect_vtk, sha256_file
-    from diffeoforge.mesh_inspection_cache import vtk_key
-    from diffeoforge.project_checkpoint import (
-        CheckpointUnavailable,
-        load_checkpoint,
-        save_checkpoint,
-    )
+    from diffeoforge.mesh_inspection_cache import current_vtk_check, vtk_key
+    from diffeoforge.project_checkpoint import save_checkpoint
 
     metadata: list[MeshMetadata] = []
     observations: list[PreflightMeshQuality] = []
@@ -364,7 +358,7 @@ def _cached_structural_quality(
     if shared_cache is not None:
         from diffeoforge.input_preflight import inspect_mesh_input_cohort
         from diffeoforge.mesh_check_progress import checking
-        from diffeoforge.mesh_inspection_cache import vtk_check
+        from diffeoforge.mesh_inspection_cache import surface_vtk_metadata, vtk_check
 
         roots = (project, shared_cache, *cache_sources)
         legacy = [
@@ -381,8 +375,10 @@ def _cached_structural_quality(
                             save_checkpoint(destination, name, (item, quality))
                         except (OSError, ValueError):
                             pass
-            result = _cached_structural_quality(inputs, project,
-                                                progress_callback=progress_callback)
+            result = _cached_structural_quality(
+                inputs, project, progress_callback=progress_callback,
+                cache_sources=(shared_cache, *cache_sources),
+            )
             for item, observed in zip(*result, strict=True):
                 name = vtk_key(item.sha256)
                 try:
@@ -406,14 +402,7 @@ def _cached_structural_quality(
         for (role, path), meta, observed in zip(paths, checked.metadata, checked.mesh_quality,
                                               strict=True):
             enforce_input_quality(role, path, observed.result)
-            with path.open("rb") as handle:
-                version = handle.readline(1024).decode("ascii").strip().split()[-1]
-            metadata.append(MeshMetadata(
-                path=str(path), bytes=meta.bytes, sha256=meta.sha256, vtk_version=version,
-                encoding=meta.encoding, dataset_type="POLYDATA", points=meta.points,
-                cells=meta.triangles, triangular=True, bounds=meta.bounds,
-                bounding_box_extents=meta.bounding_box_extents,
-                bounding_box_diagonal=meta.bounding_box_diagonal))
+            metadata.append(surface_vtk_metadata(path, meta))
             _remember_quality(metadata[-1], observed.result)
             observations.append(PreflightMeshQuality(role, str(path), observed.result))
         return tuple(metadata), tuple(observations)
@@ -429,19 +418,7 @@ def _cached_structural_quality(
         observe("hashing")
         source_hash = sha256_file(path)
         key = vtk_key(source_hash)
-        cached = None
-        try:
-            candidate = load_checkpoint(project, key) if project is not None else None
-            if (isinstance(candidate, tuple) and len(candidate) == 2
-                    and isinstance(candidate[0], MeshMetadata)
-                    and isinstance(candidate[1], MeshQualityResult)
-                    and candidate[0].sha256 == source_hash
-                    and candidate[0].bytes == path.stat().st_size
-                    and candidate[0].points == candidate[1].points
-                    and candidate[0].cells == candidate[1].triangles):
-                cached = candidate
-        except CheckpointUnavailable:
-            pass
+        cached = current_vtk_check(path, source_hash, (project, *cache_sources))
         reused = cached is not None
         if cached is None:
             observe("checking")
@@ -459,6 +436,8 @@ def _cached_structural_quality(
                 pass
         item, quality = cached
         if reused:
+            if sha256_file(path) != source_hash:
+                raise ConfigurationError(f"Mesh changed while being checked: {path}")
             enforce_input_quality(role, path, quality)
             _remember_quality(item, quality)
         metadata.append(replace(item, path=str(path)))
