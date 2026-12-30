@@ -6,11 +6,32 @@ from diffeoforge.desktop.reference_calibration_presentation import (
     candidate_parameter_summary,
     candidate_tradeoff_assessments,
     candidate_tradeoff_labels,
+    completed_pilot_optimizer_details,
     stage_guidance,
     technical_metric_text,
 )
 from diffeoforge.reference_calibration import CalibrationCandidate, CalibrationStage
 from diffeoforge.reference_calibration_study import CalibrationStudyCandidateState
+
+
+def test_completed_pilot_details_use_selected_fit_even_after_a_later_refinement():
+    selected = dict(
+        event="candidate_completed", stage_id="timepoints", candidate_id="selected",
+        metrics=dict(final_iteration=120, maximum_iterations=120,
+                     optimizer_stop_signal="maximum_iterations", converged=False),
+    )
+    later = dict(
+        selected, candidate_id="later",
+        metrics=dict(final_iteration=315, maximum_iterations=420,
+                     optimizer_stop_signal="tolerance_threshold", converged=True),
+    )
+    report = dict(
+        stage_decisions=[dict(stage_id="timepoints", selected_candidate_id="selected")],
+        search_history=[selected, later],
+    )
+    details = completed_pilot_optimizer_details(report)
+    assert "120 of 120" in details and "315" not in details
+    assert "iteration limit reached" in details and "unconfirmed" in details
 
 
 def test_stagnation_is_an_explicit_pilot_warning():

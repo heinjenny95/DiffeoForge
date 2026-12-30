@@ -1,4 +1,4 @@
-"""The Stage 4 hint uses the chosen fit's log, including before any continuation."""
+"""The Stage 4 measurements use the chosen fit's log, including before continuation."""
 
 import json
 from types import SimpleNamespace
@@ -38,9 +38,9 @@ def test_different_logs_for_first_limit_and_continuation(tmp_path):
     b.metrics["pilot_continuation"] = {"initial_iteration": 120}
     trends = _objective_trends(SimpleNamespace(candidates=[a, b]))
     assert trends["original"] == ObjectiveTrend(100, 120, -85, -81.5)
-    assert trends["original"].emphasize_continuation
+    assert trends["original"].gain == pytest.approx(3.5 / 85)
     assert trends["continued"] == ObjectiveTrend(400, 420, -55, -54.9)
-    assert not trends["continued"].emphasize_continuation
+    assert trends["continued"].gain == pytest.approx(0.1 / 55)
 
 
 @pytest.mark.parametrize("reason", [
@@ -80,17 +80,15 @@ def test_unusable_log_cannot_trigger_advice(tmp_path, reason):
     assert _objective_trends(SimpleNamespace(candidates=[fit])) == {}
 
 
-@pytest.mark.parametrize(("before", "after", "text", "emphasis"), [
-    (-10, -10, "unchanged at log precision", False),
-    (-10, -11, "10.00% decline", False),
-    (-10, -9.98, "0.20% improvement", False),
-    (-100, -99.001, "<1.00% improvement", False),
-    (-100, -99, "1.00% improvement", True),
-    (0, 1, "relative change unavailable", False),
-    (10, 11, "10.00% improvement", True),
+@pytest.mark.parametrize(("before", "after", "text"), [
+    (-10, -10, "unchanged at log precision"),
+    (-10, -11, "10.00% decline"),
+    (-10, -9.98, "0.20% improvement"),
+    (-100, -99.001, "<1.00% improvement"),
+    (-100, -99, "1.00% improvement"),
+    (0, 1, "relative change unavailable"),
+    (10, 11, "10.00% improvement"),
 ])
-def test_signed_gain_and_display_rounding(before, after, text, emphasis):
+def test_signed_gain_and_display_rounding(before, after, text):
     trend = ObjectiveTrend(10, 30, before, after)
     assert text in trend.summary()
-    assert trend.emphasize_continuation is emphasis
-    assert ("still improving" in trend.guidance()) is emphasis

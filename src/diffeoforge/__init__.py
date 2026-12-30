@@ -2,7 +2,7 @@
 
 import re
 
-__version__ = "0.0.0.dev301"
+__version__ = "0.0.0.dev302"
 
 
 def display_version(version: str = __version__) -> str:

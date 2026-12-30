@@ -177,6 +177,10 @@ one displayed. The optimizer may already be further ahead.
 - **Check time resolution** shows the same saved fit on three time grids.
   Each surface appears as its calculation finishes. Select **Overlay first
   grid** to see the coarsest result in orange over the finer results.
+  The header shows which grids are being compared. The results show the
+  largest RMS, 95th percentile and maximum displacement of corresponding
+  mesh points across the specimens and both grid comparisons. Each value
+  is a percentage of the diagonal of that specimen's bounding box.
 
 If drawing is slow, use **Light** or turn off **Live preview**. This changes
 only the display. Snapshots can be more than 20 seconds apart. A short fit
@@ -185,19 +189,22 @@ their original preview capabilities. See [live display details](PILOT_LIVE_RESOL
 
 ### Decide whether to continue
 
-At the joint pilot's iteration limit, a reviewed fit that passes the time
-resolution check can offer two choices. **Continue saved fit** adds up to
-300 iterations from the latest checkpoint on that branch. **Finish pilot
-provisionally** takes the selected fit to atlas setup with the warning that
-optimizer convergence is unconfirmed. Neither choice is preselected.
+Choose **Finish pilot → atlas setup** when the selected fit has passed the
+required checks and you have approved the anatomy. You can finish at the
+iteration limit. The record retains the stop reason and unconfirmed
+optimizer convergence. The full atlas starts from the selected template,
+control points and pilot deformations. It evaluates its own stopping rule.
+
+Use **Refine fit (optional)** for a remaining anatomical problem. Refinement
+can add up to 300 iterations from the indicated checkpoint. Review the
+new fit before using it. If you interrupt refinement, you can still finish
+with the earlier approved fit if its checks remain valid.
 
 **Objective** shows the last 20 iterations of the selected fit, including
 the first time you reach the limit. The percentage is the increase in logged
-log-likelihood divided by the absolute starting value for that window. A gain
-of at least 1% highlights **Continue saved fit** when it resumes that fit.
-With a smaller gain, both options have equal weight. Missing or unverified
-values give no recommendation. This display rule uses rounded values and
-does not determine convergence or measure anatomical improvement.
+log-likelihood divided by the absolute starting value for that window.
+The percentage uses rounded log values. It cannot establish convergence
+or tell you whether an anatomical feature improved.
 
 After a continuation, **Median surface P95** compares the two saved
 reconstructions across specimens. These distances can change very little

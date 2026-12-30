@@ -154,7 +154,7 @@ def provisional_available(snapshot, identifier, *, checked=None):
     )
 
 
-def assess(snapshot, base):
+def assess(snapshot, base, *, resolution_receipts=None):
     from diffeoforge.reference_resolution_adoption import available
 
     checked = evidence(snapshot)
@@ -243,6 +243,12 @@ def assess(snapshot, base):
             "Provisional completion does not establish stable momenta or biological validity.",
         ),
     )
+    if resolution_receipts is not None:
+        # A presentation can reuse this verification. No supplied data enters the assessment.
+        resolution_receipts.update({
+            identifier: legacy.resolution_measurements(record["receipt"])
+            for identifier, record in checked.items()
+        })
     return replace(result, fingerprint=study._canonical_hash(result.as_manifest()))
 
 
@@ -294,9 +300,9 @@ def run(runner, *, candidate_id=None, event_callback=None, preview_callback=None
     )
     checked = evidence(snapshot)
     if source.candidate_id in checked:
-        if event_callback:
-            event_callback(dict(event="qualification_progress", phase="integration_cached"))
-        publish_saved(preview_callback, snapshot, source, checked[source.candidate_id]["receipt"])
+        receipt = checked[source.candidate_id]["receipt"]
+        legacy.resolution_result(event_callback, source.candidate_id, receipt, cached=True)
+        publish_saved(preview_callback, snapshot, source, receipt)
         return snapshot
     root = snapshot.study_directory
     folder = root / "integration-checks" / uuid4().hex
@@ -338,7 +344,9 @@ def run(runner, *, candidate_id=None, event_callback=None, preview_callback=None
             folder / str(count),
             count,
             cancelled=lambda: runner._cancel_requested,
-            event_callback=event_callback,
+            event_callback=legacy.resolution_progress(
+                event_callback, source.candidate_id, declaration["counts"], count, len(scales)
+            ),
         )
         if grids[count].keys() != scales.keys():
             raise ValueError("Fixed-model endpoints must cover the complete cohort")
@@ -382,6 +390,7 @@ def run(runner, *, candidate_id=None, event_callback=None, preview_callback=None
     study._append_event(
         root, "stage_awaiting_review", dict(stage_id=snapshot.current_stage.stage_id)
     )
+    legacy.resolution_result(event_callback, source.candidate_id, receipt)
     return study.load_reference_calibration_study(root)
 
 

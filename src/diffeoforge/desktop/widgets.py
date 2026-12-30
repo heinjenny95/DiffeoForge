@@ -10258,9 +10258,8 @@ class DiffeoForgeWindow(QMainWindow):
             self.reference_calibration_execution_status.setObjectName("statusSuccess")
             self.reference_calibration_execution_status.setStyleSheet("")
             self.reference_calibration_execution_status.setText(
-                "Pilot calibration complete. Your explicit candidate selections have "
-                "been applied to the final read-only parameters below; optional visual "
-                "QC status remains in the calibration provenance.\n"
+                "Pilot calibration complete. The selected parameters appear below. "
+                "The full atlas requires its own stability check and visual review.\n"
                 f"Selected configuration: {self._reference_calibrated_config_path}"
             )
             self.open_reference_calibration_button.setText("Open saved pilot")
@@ -10939,8 +10938,8 @@ class DiffeoForgeWindow(QMainWindow):
         self.status_label.setObjectName("statusSuccess")
         self.status_label.setStyleSheet("")
         self.status_label.setText(
-            "Pilot calibration complete. The recorded parameter values were "
-            "applied automatically and are being prepared for Step 3 review."
+            "Pilot calibration complete. Opening atlas setup with the selected parameters. "
+            "The atlas has not started."
         )
         self._review = None
         self._reference_readiness = None

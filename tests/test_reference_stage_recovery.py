@@ -182,6 +182,12 @@ def test_provisional_baseline_and_busy_or_withdrawn_review_are_not_silenced(tmp_
     ({"reasons": ("Unrecognized blocker",)}, "details"),
     ({"eligible": True}, "finish"),
     ({"provisional": True}, "finish"),
+    ({"provisional": True, "fixed_state": True}, "finish"),
+    ({"provisional": True, "approved": False}, "review"),
+    ({"provisional": True, "pending": True}, "check"),
+    ({"provisional": True, "reasons": ("Check time resolution",)}, "check"),
+    ({"provisional": True, "reasons": ("integration check differs",)}, "finer"),
+    ({"provisional": True, "reasons": ("roundtrip check differs",)}, "details"),
     ({"pending": True}, "check"),
 ])
 def test_final_step_explains_check_results_without_overriding_gates(changes, action):
@@ -192,8 +198,10 @@ def test_final_step_explains_check_results_without_overriding_gates(changes, act
     result = final_stage_next_step(**values)
     assert result.action == action
     assert len(result.message) < 200
-    if values.get("provisional"):
-        assert "provisionally" in result.label and "iteration limit" in result.message
+    if action == "finish":
+        assert result.label == "Finish pilot → atlas setup"
+        assert not result.warning and "provisional" not in result.message.lower()
+        assert "selected fit" in result.message and "morphospace stability" in result.message
     if action == "finer":
         assert result.warning and "then review and check again" in result.message
 
@@ -232,6 +240,7 @@ def test_unstable_time_grid_has_one_visible_selected_fit_action_and_folded_detai
                    if c.candidate_id == identifier)
     count = int(planned.values["timepoints"])
     assert dialog.next_step_button.text() == f"Recalculate with {2 * count - 1} time steps"
+    assert dialog.final_finish_button.isHidden() and not dialog.advance_button.isEnabled()
     assert dialog.final_check_summary.text().splitlines()[0] == "Shape review: approved"
     assert f"needs more time steps ({count} → {2 * count - 1})" in dialog.final_check_summary.text()
     assert ("limit reached (50 iterations); convergence unconfirmed"

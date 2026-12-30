@@ -227,6 +227,13 @@ class ActivityPool:
         self._tickets: dict[int, _Ticket] = {}
         self._keys = count()
 
+    def describe(self, worker, text: str) -> None:
+        """Retain a running task's description across overlapping view loads."""
+        for key, ticket in self._tickets.items():
+            if ticket.worker is worker:
+                self.indicator.set_task(key, text.rstrip("…"))
+                return
+
     def start(self, worker) -> None:
         if any(ticket.worker is worker for ticket in self._tickets.values()):
             return  # The same runnable must never be queued twice.

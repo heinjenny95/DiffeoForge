@@ -11,7 +11,13 @@ from diffeoforge import reference_pilot_completion as completion
 from diffeoforge.config import load_config
 
 
-def _checked(tmp_path, monkeypatch, *, capped=False, bad=False):
+@dataclass
+class _Result:
+    config_path: object
+    report_path: object = None
+
+
+def _checked(tmp_path, monkeypatch, *, capped=False, bad=False, limit=50):
     runner, fourth = _fourth(tmp_path, monkeypatch)
     if capped:
         collect = study.collect_reference_calibration_run_metrics
@@ -22,8 +28,8 @@ def _checked(tmp_path, monkeypatch, *, capped=False, bad=False):
                 collect(run),
                 converged=False,
                 optimizer_stop_signal="maximum_iterations",
-                final_iteration=50,
-                maximum_iterations=50,
+                final_iteration=limit,
+                maximum_iterations=limit,
             ),
         )
     done = runner.run_current_stage()
@@ -280,25 +286,39 @@ def test_rejected_anatomy_cannot_finish_even_with_good_integration(tmp_path, mon
         completion.decision(reviewed, identifier)
 
 
-def test_capped_dialog_requires_recorded_qc_and_explicit_provisional_finish(tmp_path, monkeypatch):
+def test_approved_120_iteration_pilot_finishes_to_atlas_setup_without_refinement(
+    tmp_path, monkeypatch,
+):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication, QMessageBox
+    from PySide6.QtWidgets import QApplication, QLabel, QMessageBox
 
     from diffeoforge.desktop.reference_calibration_dialog import ReferenceCalibrationDialog
+    from diffeoforge.desktop.widgets import DiffeoForgeWindow
 
     app = QApplication.instance() or QApplication([])
-    _, done, _, identifier = _checked(tmp_path, monkeypatch, capped=True)
+    _, done, checks, identifier = _checked(tmp_path, monkeypatch, capped=True, limit=120)
+    window = DiffeoForgeWindow()
+    window._result = _Result(done.candidates[0].config_path)
+    reviewed = []
+    monkeypatch.setattr(window, "_refresh_reference_calibration_execution_card", lambda: None)
+    monkeypatch.setattr(
+        window, "_review_project", lambda: reviewed.append(window._result.config_path)
+    )
     dialog = ReferenceCalibrationDialog(done.study_directory)
+    window._reference_calibration_dialog = dialog
+    dialog.finished.connect(window._reference_calibration_closed)
     wait_pilot_view(dialog)
     assert dialog.selection_combo.currentData() == done.candidates[-1].candidate_id
     dialog.selection_combo.setCurrentIndex(dialog.selection_combo.findData(identifier))
     assert not dialog.advance_button.isEnabled()
+    assert dialog.final_finish_button.isHidden()
+    assert dialog.next_step_button.text() == "Review saved fit"
     assert "no optimization" in dialog.qualification_button.text()
     _approve_preview(done, identifier)
     dialog._render()
     wait_pilot_view(dialog)
     assert dialog.advance_button.isEnabled()
-    assert "provisionally" in dialog.advance_button.text()
+    assert dialog.advance_button.text() == "Finish pilot → atlas setup"
     assert not dialog._assessment.balanced_candidate_id
     dialog.continuation_iterations.setValue(400)
     assert not dialog.continuation_iterations.isEnabled()
@@ -307,12 +327,24 @@ def test_capped_dialog_requires_recorded_qc_and_explicit_provisional_finish(tmp_
     dialog.resize(850, 650)
     dialog.show()
     app.processEvents()
-    assert dialog.next_step_button.text().startswith("Continue saved fit: +300 iterations")
-    assert "recommended" not in dialog.next_step_button.text().lower()
+    assert dialog.next_step_button.text() == "Refine fit (optional)"
     assert dialog.next_step_button.objectName() == "secondary"
+    assert dialog.progress.format() == "Pilot ready to finish"
+    assert dialog.status.objectName() == "status"
+    assert "anatomical problem" in dialog.status.text()
+    assert "120 → 420 total" in dialog.status.text()
+    assert "morphospace stability" in dialog.status.text()
+    assert "Time resolution: passed" in dialog.final_check_summary.text()
+    assert ("limit reached (120 iterations); convergence unconfirmed"
+            in dialog.final_check_summary.text())
     assert "changed very little" not in dialog.final_check_summary.text()
-    assert dialog.final_finish_button.text() == "Finish pilot provisionally → atlas setup"
-    assert dialog.final_finish_button.objectName() == "secondary"
+    details = "\n".join(label.text() for label in dialog.content.findChildren(QLabel))
+    assert "explicit provisional finish" not in details
+    assert "Optimizer stop: iteration limit reached" in details
+    assert "Final logged iteration: 120 of 120" in details
+    assert "Optimizer convergence: unconfirmed" in details
+    assert dialog.final_finish_button.text() == "Finish pilot → atlas setup"
+    assert dialog.final_finish_button.objectName() == "primary"
     for button in (dialog.next_step_button, dialog.final_finish_button):
         assert button.isVisible() and button.isEnabled()
         assert not button.autoDefault() and not button.isDefault()
@@ -323,8 +355,14 @@ def test_capped_dialog_requires_recorded_qc_and_explicit_provisional_finish(tmp_
         choice.setattr(dialog, "_start_selected_continuation", continued.append)
         dialog.next_step_button.click()
     assert [candidate.candidate_id for candidate in continued] == [identifier]
-    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.No)
+    prompts = []
+    monkeypatch.setattr(
+        QMessageBox, "question",
+        lambda _, title, body, *a: prompts.append(title + body) or QMessageBox.StandardButton.No,
+    )
     dialog.final_finish_button.click()
+    assert len(prompts) == 1 and "provisional" not in prompts[0].lower()
+    assert "atlas setup" in prompts[0] and "unconfirmed" in prompts[0]
     assert study.load_reference_calibration_study(done.study_directory).status == "awaiting_review"
     monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.Yes)
     workers = []
@@ -338,7 +376,8 @@ def test_capped_dialog_requires_recorded_qc_and_explicit_provisional_finish(tmp_
     )
     dialog.final_finish_button.click()
     assert len(workers) == 1 and dialog._worker is workers[0]
-    assert "Verifying saved pilot" in dialog.status.text()
+    assert workers[0].finish_candidate_id == identifier and workers[0].continuation is None
+    assert "Verifying saved pilot" in dialog._thread_pool.indicator.label.text()
     assert not dialog.advance_button.isEnabled()
     assert not dialog.cancel_button.isEnabled()
     dialog._advance()
@@ -348,26 +387,33 @@ def test_capped_dialog_requires_recorded_qc_and_explicit_provisional_finish(tmp_
     assert dialog._worker is None
     assert finished == [dialog.DialogCode.Accepted]
     assert not dialog.isVisible()
+    assert reviewed == [dialog.snapshot.final_config_path]
+    assert window._result.config_path == dialog.snapshot.final_config_path
+    assert "Opening atlas setup" in window.status_label.text()
+    assert len(checks) == 3
     import json
 
     audit = completion.legacy.export_audit(done.study_directory, tmp_path / "audit.json")
     exported = json.loads(audit.read_text())
     assert exported["final_pilot_completion"]["provisional"]
+    assert not exported["final_pilot_completion"]["converged"]
     assert exported["saved_model_integration_checks"]
     dialog.close()
+    window.close()
     app.processEvents()
 
 
 @pytest.mark.parametrize(
-    ("before", "after", "change", "emphasis", "advice"),
+    ("before", "after", "change"),
     [
-        (-100.0, -95.81, "4.19%", "primary", "still improving"),
-        (-100.0, -99.0, "1.00%", "primary", "still improving"),
-        (-100.0, -99.8, "0.20%", "secondary", "Both options are reasonable"),
+        (-100.0, -95.81, "4.19%"),
+        (-100.0, -99.0, "1.00%"),
+        (-100.0, -99.8, "0.20%"),
+        (-100.0, -101.0, "1.00% decline"),
     ],
 )
-def test_capped_joint_fit_shows_recent_objective_without_defaulting_to_a_decision(
-    tmp_path, monkeypatch, before, after, change, emphasis, advice,
+def test_capped_joint_fit_keeps_finish_primary_regardless_of_recent_objective(
+    tmp_path, monkeypatch, before, after, change,
 ):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
@@ -396,10 +442,12 @@ def test_capped_joint_fit_shows_recent_objective_without_defaulting_to_a_decisio
         assert summary.isVisible() and not dialog.scroll.isAncestorOf(summary)
         assert "Objective" in summary.text() and "30 → 50" in summary.text()
         assert change in summary.text()
-        assert dialog.status.isVisible() and advice in dialog.status.text()
-        assert "+300" in dialog.next_step_button.text()
-        assert dialog.next_step_button.objectName() == emphasis
-        assert dialog.final_finish_button.objectName() == "secondary"
+        assert dialog.status.isVisible() and "anatomical problem" in dialog.status.text()
+        assert "objective" not in dialog.status.text().lower()
+        assert "up to 300 more iterations" in dialog.status.text()
+        assert dialog.next_step_button.text() == "Refine fit (optional)"
+        assert dialog.next_step_button.objectName() == "secondary"
+        assert dialog.final_finish_button.objectName() == "primary"
         for button in (dialog.next_step_button, dialog.final_finish_button):
             assert button.isVisible() and button.isEnabled()
             assert not button.autoDefault() and not button.isDefault()
@@ -411,7 +459,8 @@ def test_capped_joint_fit_shows_recent_objective_without_defaulting_to_a_decisio
         assert not dialog.next_step_button.isEnabled()
         dialog.selection_combo.setCurrentIndex(selected)
         assert summary.isVisible() and change in summary.text()
-        assert dialog.next_step_button.objectName() == emphasis
+        assert dialog.next_step_button.objectName() == "secondary"
+        assert dialog.final_finish_button.objectName() == "primary"
         assert dialog._worker is None
     finally:
         dialog.close()
@@ -420,7 +469,7 @@ def test_capped_joint_fit_shows_recent_objective_without_defaulting_to_a_decisio
 
 def test_completed_dialog_has_explicit_return_to_atlas_setup(tmp_path, monkeypatch):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QLabel
 
     from diffeoforge.desktop.reference_calibration_dialog import ReferenceCalibrationDialog
     from diffeoforge.desktop.widgets import DiffeoForgeWindow
@@ -430,13 +479,8 @@ def test_completed_dialog_has_explicit_return_to_atlas_setup(tmp_path, monkeypat
     _approve_preview(done, identifier)
     final, _ = completion.finish(done.study_directory, identifier)
 
-    @dataclass
-    class Result:
-        config_path: object
-        report_path: object = None
-
     window = DiffeoForgeWindow()
-    window._result = Result(done.candidates[0].config_path)
+    window._result = _Result(done.candidates[0].config_path)
     def refresh_after_application():
         assert window._reference_calibrated_config_path == final.final_config_path
 
@@ -453,7 +497,13 @@ def test_completed_dialog_has_explicit_return_to_atlas_setup(tmp_path, monkeypat
     window.centralWidget().setEnabled(False)
     dialog.finished.connect(window._reference_calibration_closed)
     dialog.show()
-    assert "non-converged" in dialog.status.text()
+    assert "Pilot complete" in dialog.status.text() and "morphospace" in dialog.status.text()
+    assert "provisional" not in dialog.status.text().lower()
+    details = "\n".join(label.text() for label in dialog.content.findChildren(QLabel))
+    assert "provisional" not in details.lower()
+    assert "Final logged iteration: 50 of 50" in details
+    assert "Optimizer stop: iteration limit reached" in details
+    assert "Optimizer convergence: unconfirmed" in details
     assert dialog.advance_button.text() == "Return to full atlas setup"
     assert dialog.advance_button.isEnabled()
     finished = []

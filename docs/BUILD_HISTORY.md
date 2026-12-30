@@ -1,5 +1,20 @@
 # Private-alpha build numbering
 
+## v302 • pilot review and progress
+
+The final pilot screen offers **Finish pilot → atlas setup** after the selected
+fit passes the required checks and visual review. A fit at the iteration limit
+still records unconfirmed convergence. Refinement is optional. The previous
+approved fit remains available after an interrupted refinement.
+
+The live display identifies the current task, counts additional and total
+iterations separately, and shows the time grids under comparison. It reports
+the largest RMS, P95 and maximum vertex shifts across both comparisons and all
+pilot specimens against the saved limits. Each shift is relative to that
+specimen's bounding-box diagonal. The shared fit distinguishes active and trial
+control points. The joint preview keeps the selected specimen across rejected
+optimizer steps. These changes preserve the model, stopping rules and QC gates.
+
 ## v301 • integrated private build
 
 This build combines the Phase 11.5 scientific baseline with the desktop,

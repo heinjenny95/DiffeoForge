@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from diffeoforge import reference_calibration_study as study
+from diffeoforge.desktop.pilot_resolution_progress import resolution_summary
 from diffeoforge.desktop.reference_calibration_presentation import OBJECTIVE_WINDOW, ObjectiveTrend
 from diffeoforge.runs import verified_terminal_convergence
 
@@ -21,6 +22,7 @@ class PilotView:
     density_rows: tuple | None
     guidance: dict | None = None
     objective_trends: dict[str, ObjectiveTrend] = field(default_factory=dict)
+    resolution_summaries: dict[str, str] = field(default_factory=dict)
 
 
 def _objective_trends(snapshot) -> dict[str, ObjectiveTrend]:
@@ -78,12 +80,14 @@ def prepare_pilot_view(directory: Path, snapshot=None, *, local_worker=False) ->
             # guidance are offered until its preparation has finished.
             return PilotView(snapshot, manifest, None, {}, frozenset(), None, None, None, None)
         assessment = None
+        receipts = {}
         provisional = set()
         stage = snapshot.current_stage
         if snapshot.status == "awaiting_review":
             assessment = study.assess_reference_calibration_snapshot(
                 snapshot, visual_approvals=snapshot.visual_reviews,
                 completion_preview=bool(stage and stage.order == 4),
+                resolution_receipts=receipts,
             )
         if stage and stage.order != 4:
             provisional = {
@@ -109,6 +113,9 @@ def prepare_pilot_view(directory: Path, snapshot=None, *, local_worker=False) ->
             _guidance(snapshot, manifest, local_worker=local_worker),
             objective_trends=_objective_trends(snapshot)
             if stage and stage.order == 4 and snapshot.status == "awaiting_review" else {},
+            resolution_summaries={
+                key: resolution_summary(receipt) for key, receipt in receipts.items()
+            },
         )
 
 

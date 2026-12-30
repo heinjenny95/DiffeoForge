@@ -389,6 +389,7 @@ def inventory(root, candidate):
 def run(runner, *, candidate_id, event_callback=None, preview_callback=None):
     from diffeoforge import reference_pilot_completion as completion
     from diffeoforge.reference_adaptive_calibration import bind_learned_seed
+    from diffeoforge.reference_pilot_qualification import resolution_progress, resolution_result
     from diffeoforge.reference_stage_retention import _candidate
     from diffeoforge.time_resolution_preview import publish
 
@@ -444,7 +445,9 @@ def run(runner, *, candidate_id, event_callback=None, preview_callback=None):
             folder / str(4 * count - 3),
             4 * count - 3,
             cancelled=lambda: runner._cancel_requested,
-            event_callback=event_callback,
+            event_callback=resolution_progress(
+                event_callback, identifier, declaration["counts"], 4 * count - 3, len(labels)
+            ),
         )
         if runner._cancel_requested:
             raise InterruptedError("Resolution evaluation cancelled; original fit retained")
@@ -614,4 +617,5 @@ def run(runner, *, candidate_id, event_callback=None, preview_callback=None):
             ),
         )
         raise
+    resolution_result(event_callback, identifier, receipt)
     return study.load_reference_calibration_study(root)

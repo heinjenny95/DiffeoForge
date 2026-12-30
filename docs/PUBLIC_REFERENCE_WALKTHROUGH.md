@@ -93,16 +93,16 @@ lines show the input surface and the blue surface shows each reconstruction.
   shape. The count here tracks approvals for those settings.
 - **Joint pilot** — Inspect the shapes fitted together. An individual fit
   can look better than its joint reconstruction.
-- **Atlas setup** — Review the time-resolution check and stopping status.
-  At an iteration limit, compare the recent objective change with the
-  reviewed shapes. **Continue saved fit** allows another 300 iterations.
-  **Finish pilot provisionally** keeps the warning about unconfirmed
-  convergence.
+- **Atlas setup** — Review the time grids, measured shifts and limits.
+  Once all checks pass and you approve the anatomy, choose **Finish pilot
+  → atlas setup**. At the iteration limit the report still records that
+  convergence is unconfirmed. **Refine fit (optional)** allows another
+  300 iterations if a feature still needs work.
 
 If a check fails or the pilot cannot produce a suitable fit, stop here and
 record which check failed. A small synthetic dataset can expose limits in
-the fitting procedure. The remaining steps apply when the pilot succeeds
-or you deliberately accept a provisional result. To practise the atlas
+the fitting procedure. The remaining steps apply once you finish the
+pilot. To practise the atlas
 steps separately, use a fresh project. After **Analyze aligned meshes**,
 choose **Skip pilot with current settings**, select **Current**, then
 **Generate parameter review**. This route uses manual parameters.

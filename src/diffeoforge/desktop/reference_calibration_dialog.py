@@ -50,11 +50,16 @@ from diffeoforge.desktop.pilot_adaptive_display import (
     local_scope,
     progress_description,
 )
+from diffeoforge.desktop.pilot_final_progress import FinalPilotProgress, announce, reset_status
 from diffeoforge.desktop.pilot_inspection import finish_inspection, request_inspection
+from diffeoforge.desktop.pilot_resolution_progress import resolution_labels
 from diffeoforge.desktop.pilot_shared_progress import SharedProgress
 from diffeoforge.desktop.pilot_view_preparation import prepare_pilot_view
 from diffeoforge.desktop.preview_mesh_loader import PreviewMeshLoader
 from diffeoforge.desktop.reference_calibration_presentation import (
+    ATLAS_HANDOFF,
+    FINAL_CHECK_NOTES,
+    FINISH_PILOT,
     OBJECTIVE_HELP,
     OBJECTIVE_WINDOW,
     SMALL_CHANGE_HELP,
@@ -64,6 +69,7 @@ from diffeoforge.desktop.reference_calibration_presentation import (
     candidate_option_label,
     candidate_parameter_summary,
     candidate_tradeoff_assessments,
+    completed_pilot_optimizer_details,
     continuation_progress,
     final_stage_check_summary,
     final_stage_next_step,
@@ -122,6 +128,9 @@ def _set_choice_emphasis(combo: QComboBox, emphasized: bool) -> None:
 
 def _qualification_labels(event: Mapping[str, object]) -> tuple[str, str]:
     """Keep the live task separate from check counters and the cumulative clock."""
+    resolution = resolution_labels(event)
+    if resolution:
+        return resolution
     phase = event.get("phase")
     if phase == "integration_cached":
         return "Reusing verified time-resolution check", "No computation was started."
@@ -2027,6 +2036,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self._notification_keys = set()
         self._notice_after_view = None
         self._progress_context = {}
+        self._final_activity = None
         self._shared_progress = None
         self._assessment = None
         self._thread_pool = ActivityPool(self)
@@ -2310,6 +2320,12 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self.status.setObjectName("statusSuccess")
         self.status.setWordWrap(True)
         root.addWidget(self.status)
+        self.resolution_result = QLabel()
+        self.resolution_result.setTextFormat(Qt.TextFormat.PlainText)
+        self.resolution_result.setWordWrap(True)
+        self.resolution_result.setAccessibleName("Time resolution of the selected joint fit")
+        self.resolution_result.hide()
+        root.addWidget(self.resolution_result)
         self.operation_error = QLabel()
         self.operation_error.setObjectName("statusError")
         self.operation_error.setTextFormat(Qt.TextFormat.PlainText)
@@ -2414,18 +2430,19 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self._guided_footer_action = None
         self._guided_footer_goal = None
         self._guided_review_target = None
-        self.final_finish_button = QPushButton("Finish pilot provisionally → atlas setup")
+        self.final_finish_button = QPushButton(FINISH_PILOT)
         self.final_finish_button.setAutoDefault(False)
         self.final_finish_button.clicked.connect(self._advance)
         self.final_finish_button.hide()
         self.final_retry_button = QPushButton("Retry failed continuation")
+        self.final_retry_button.setAutoDefault(False)
         self.final_retry_button.clicked.connect(self._start)
         self.final_retry_button.setToolTip("Retry with the original saved fit and settings.")
         self.final_retry_button.hide()
         self.next_step_button.clicked.connect(self._perform_final_next_step)
         self.next_step_button.hide()
         _set_action_emphasis(self.next_step_button, True)
-        _set_action_emphasis(self.final_finish_button, False)
+        _set_action_emphasis(self.final_finish_button, True)
         _set_action_emphasis(self.final_retry_button, False)
         _set_action_emphasis(self.cancel_button, False)
         _set_action_emphasis(self.review_next_button, False)
@@ -2574,6 +2591,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         source = latest(self._snapshot, button.property("continuationCandidateId"))
         button.setProperty("checkpointId", source.candidate_id)
         total = (source.metrics or {}).get("final_iteration")
+        button.setProperty("checkpointIteration", total)
         button.setText(
             f"Continue saved fit: +300 iterations ({total} → {total + 300} total)"
             if type(total) is int else "Continue saved fit: +300 iterations"
@@ -2601,6 +2619,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         if self._view_closed:
             return
         self._mark_continuation = None
+        self.resolution_result.hide()
         if prepared is None:
             if (snapshot is not None and self._prepared_view is not None
                     and self._prepared_view.snapshot is snapshot):
@@ -2809,9 +2828,13 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         info = guided_record(self._snapshot)
         guided_view = bool(info and stage and stage.order == 1)
         correction_scope = local_scope(info) if running and guided_view else None
+        trial_summary = f"{stages_completed} of {len(self._snapshot.candidates)} trials complete"
+        if stage and stage.order == 4 and not self._density_record:
+            # The list can contain a legacy grid which is never run, and optional retries.
+            trial_summary = "Final pilot review"
         self.pilot_details.setText(
             f"{self._snapshot.plan.pilot_subject_count} pilot specimens\n"
-            f"{stages_completed} of {len(self._snapshot.candidates)} trials complete"
+            f"{trial_summary}"
             + ("\n\n" + correction_scope if correction_scope else "")
         )
         self.pilot_assistant_button.setVisible(guided_view)
@@ -2850,7 +2873,13 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         context = prepared.manifest
         directory = context["inputs"].get("full_cohort", {}).get("directory")
         if directory:
-            dataset = QLabel("Pilot data: " + " / ".join(Path(directory).parts[-4:]))
+            data = Path(directory)
+            label = " / ".join(data.parts[-4:])
+            if (data.name == "aligned-vtk" and data.parent.name.startswith("aligned-")
+                    and data.parent.parent.name == "preprocessing"):
+                label = f"{data.parents[2].name} · aligned meshes"
+            dataset = QLabel("Pilot data: " + label)
+            dataset.setTextFormat(Qt.TextFormat.PlainText)
             dataset.setWordWrap(True)
             dataset.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             dataset.setToolTip(
@@ -2898,11 +2927,6 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             self.content_layout.addWidget(notice)
         self.afk_mode.setEnabled(not running and self._snapshot.status != "completed")
         if self._snapshot.status == "completed":
-            self.status.setText(
-                "All four pilot stages are complete. DiffeoForge created a provisional "
-                "parameter recommendation and a report. A full-cohort confirmation is "
-                "still required before scientific use."
-            )
             path = self._snapshot.final_config_path
             report = None
             if self._snapshot.report_json_path is not None:
@@ -2911,20 +2935,14 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             recommendation.setObjectName("card")
             recommendation_layout = QVBoxLayout(recommendation)
             completion = report.get("final_pilot_completion") if report else None
-            if completion:
-                self.status.setText(
-                    "Pilot finished provisionally: the selected joint fit remains non-converged. "
-                    "Prepare the full-cohort atlas and review its reconstructions."
-                    if completion["provisional"]
-                    else "Pilot finished with native convergence, integration checks and "
-                    "anatomical approval. Full-cohort atlas and QC are still required."
-                )
+            self.status.setText(
+                f"Pilot complete. {ATLAS_HANDOFF} Review the full cohort's reconstructions."
+                if completion else
+                "Pilot complete. Review the recommended settings and confirm the fit "
+                "in the full cohort before scientific use."
+            )
             recommendation_title = QLabel(
-                "Provisionally selected parameter set"
-                if completion and completion["provisional"]
-                else "Selected parameter set"
-                if completion
-                else "Recommended parameter set"
+                "Selected parameter set" if completion else "Recommended parameter set"
             )
             recommendation_title.setObjectName("title")
             recommendation_layout.addWidget(recommendation_title)
@@ -2962,10 +2980,9 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                     )
                 )
                 method = QLabel(
-                    "Native optimizer convergence, unchanged-state integration checks and "
-                    "recorded anatomical approval are separate. A capped result remains "
-                    "provisional; state-drift diagnostics and old qualification receipts "
-                    "retain their original meaning in the report."
+                    "Shape approved. Time resolution passed.\n"
+                    + completed_pilot_optimizer_details(report)
+                    + "\nThe report preserves the original checks and drift measurements."
                     if completion
                     else (
                         'Nearby settings were tested around the previous model. Review the '
@@ -2980,7 +2997,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 method.setWordWrap(True)
                 recommendation_layout.addWidget(
                     InfoDisclosure(
-                        "How this recommendation was calculated",
+                        "Pilot checks and optimizer details" if completion
+                        else "How this recommendation was calculated",
                         method,
                     )
                 )
@@ -3099,8 +3117,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 question="Is this saved fit ready for the full-cohort atlas?",
                 explanation="Check the unchanged saved state on three time grids. "
                 "No optimization runs. Existing verified integration checks are reused.",
-                action="Review the joint fit and check its time resolution. If it reached "
-                "its iteration limit, continue an available checkpoint or finish provisionally.",
+                action="Review the joint fit and check its time resolution. Once the checks "
+                "pass, finish the pilot. Refine only if you see an anatomical problem.",
                 caution="Engineering checks do not establish "
                 "biological validity or a global optimum.",
             )
@@ -3527,6 +3545,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self._render_screening()
         self._update_retained_fit_action()
         self._update_final_next_step()
+        if running and self._final_activity is not None:
+            self._final_activity.display(self)
         if method_comparison:
             self.collect_evidence_button.hide()
             if not running and awaiting:
@@ -3727,12 +3747,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         pending = bool(pending_checks)
         # The assessment already verified the receipt and provisional gates.
         # Reusing that result avoids hashing the entire check again on combo changes.
-        provisional = bool(row and (
-            "Iteration limit reached: explicit provisional finish is available after QC"
-            in row.rejection_reasons
-            or "Finer evaluation without refit: explicit provisional finish is available after QC"
-            in row.rejection_reasons
-        ))
+        provisional = bool(row and any(r in FINAL_CHECK_NOTES for r in row.rejection_reasons))
         planned = next((c for c in stage.candidates if c.candidate_id == selected), None)
         timepoints = int(planned.values["timepoints"]) if planned else None
         reasons = row.rejection_reasons if row else ("Check time resolution",)
@@ -3743,17 +3758,17 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             pending = False  # Explicit adoption retires this unstarted queued refit.
         approved = self._snapshot.visual_reviews.get(selected) is True
         eligible = bool(row and row.eligible)
-        can_finish_after_failure = (
+        can_finish_prior_fit = (
             pending and self._snapshot.status == "awaiting_review"
             and candidate is not None and candidate.status == "completed"
             and approved and (provisional or eligible)
-            and all(c.status == "failed" and c.candidate_id.startswith("continue-")
+            and all(c.status in {"failed", "interrupted"} and c.candidate_id.startswith("continue-")
                     for c in pending_checks)
         )
         step = final_stage_next_step(
             selected=candidate is not None, approved=approved,
             reasons=reasons, timepoints=timepoints,
-            pending=pending and not can_finish_after_failure,
+            pending=pending and not can_finish_prior_fit,
             provisional=provisional, eligible=eligible,
             finer_evaluation=finer_evaluation,
             fixed_state=bool(candidate and (candidate.metrics or {}).get("metric_version")
@@ -3771,16 +3786,19 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
              if button.property("continuationCandidateId") == selected and button.isEnabled()),
             None,
         )
-        retry_failed = not running and can_finish_after_failure and step.action == "finish"
-        self.final_retry_button.setVisible(retry_failed)
-        self.final_retry_button.setEnabled(retry_failed)
+        can_retry = not running and can_finish_prior_fit and step.action == "finish"
+        failed = can_retry and any(c.status == "failed" for c in pending_checks)
+        self.final_retry_button.setText(
+            "Retry failed continuation" if failed else "Refine fit (optional)"
+        )
+        self.final_retry_button.setVisible(can_retry)
+        self.final_retry_button.setEnabled(can_retry)
         offer_choice = (
-            not running and not retry_failed and step.action == "finish"
+            not running and not can_retry and step.action == "finish"
             and provisional and continuation is not None
         )
         same_checkpoint = offer_choice and continuation.property("checkpointId") == selected
         trend = self._prepared_view.objective_trends.get(selected) if candidate else None
-        emphasize_continue = same_checkpoint and trend is not None and trend.emphasize_continuation
         self.final_check_summary.setVisible(candidate is not None and not running)
         if candidate is not None:
             summary = final_stage_check_summary(
@@ -3802,29 +3820,31 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self._final_continuation_button = continuation if offer_choice else None
         for identifier, disclosure in self._continuation_disclosures.items():
             disclosure.setVisible(
-                not ((offer_choice or retry_failed) and identifier == selected)
+                not ((offer_choice or can_retry) and identifier == selected)
             )
         self.final_finish_button.setVisible(offer_choice)
         self.final_finish_button.setEnabled(offer_choice)
         self.final_finish_button.setText(step.label)
         self.final_finish_button.setToolTip(self.advance_button.toolTip())
-        self.next_step_button.setText(continuation.text() if offer_choice else step.label)
-        self.next_step_button.setToolTip(continuation.toolTip() if offer_choice else "")
+        self.next_step_button.setText("Refine fit (optional)" if offer_choice else step.label)
+        self.next_step_button.setToolTip(
+            continuation.toolTip() if offer_choice else
+            self.advance_button.toolTip() if step.action == "finish" else ""
+        )
         self.next_step_button.setAutoDefault(not offer_choice)
         if offer_choice:
             self.next_step_button.setDefault(False)
         self.next_step_button.show()
         self.next_step_button.setEnabled(not running and step.action != "choose")
         _set_action_emphasis(
-            self.next_step_button,
-            self.next_step_button.isEnabled() and (not offer_choice or emphasize_continue),
+            self.next_step_button, self.next_step_button.isEnabled() and not offer_choice
         )
         for button in (self.start_button, self.advance_button, self.review_next_button,
                        self.use_provisional_button, self.qualification_button):
             button.hide()
         self.finer_model_button.setEnabled(not running and candidate is not None)
         if not running:
-            self.progress.setFormat("Iteration limit reached" if offer_choice else {
+            self.progress.setFormat({
                 "choose": "Choose saved fit", "review": "Review saved fit",
                 "check": "Ready to check time resolution",
                 "finer": "Time resolution needs refinement",
@@ -3832,22 +3852,22 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 "finish": "Pilot ready to finish", "details": "Check needs attention",
             }[step.action])
             message = step.message
-            if retry_failed:
-                message = "The continuation failed. Finish with this checked fit or retry."
-            elif offer_choice and not same_checkpoint:
+            if can_retry:
+                reason = "failed" if failed else "was interrupted"
                 message = (
-                    "The measurements and provisional finish refer to the selected fit. "
-                    "Continue starts from the newer checkpoint shown on the button."
+                    f"Refinement {reason}. You can finish with the approved fit. {step.message} "
+                    "Retry only for an anatomical problem, using the original 300-iteration budget."
                 )
-            elif offer_choice and trend is not None:
-                message = trend.guidance()
             elif offer_choice:
-                message = (
-                    "Recent improvement could not be verified. Continue to check for convergence "
-                    "or finish provisionally with the iteration-limit warning."
+                count = continuation.property("checkpointIteration")
+                source = "" if same_checkpoint else " from the newer checkpoint"
+                total = f" ({count} → {count + 300} total)" if type(count) is int else ""
+                message += (
+                    " Refine only for an anatomical problem, such as a missing tip. "
+                    f"Refinement runs up to 300 more iterations{source}{total}."
                 )
             self.status.setText(message)
-            self.status.setObjectName("statusWarning" if step.warning or retry_failed else "status")
+            self.status.setObjectName("statusWarning" if step.warning or failed else "status")
             self.status.style().unpolish(self.status)
             self.status.style().polish(self.status)
 
@@ -4133,9 +4153,12 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 None,
             )
             if row and row.rejection_reasons and candidate.metrics:
-                blockers = QLabel("\n".join(dict.fromkeys(row.rejection_reasons)))
+                reasons = tuple(dict.fromkeys(row.rejection_reasons))
+                blockers = QLabel("\n".join(FINAL_CHECK_NOTES.get(r, r) for r in reasons))
                 blockers.setWordWrap(True)
-                blockers.setObjectName("statusWarning")
+                blockers.setObjectName(
+                    "status" if all(r in FINAL_CHECK_NOTES for r in reasons) else "statusWarning"
+                )
                 if self._snapshot.current_stage.order == 4:
                     layout.addWidget(InfoDisclosure("Check details", blockers))
                 else:
@@ -4364,6 +4387,11 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 layout.addWidget(note_label)
         elif candidate.error:
             error = QLabel(candidate.error)
+            error.setTextFormat(Qt.TextFormat.PlainText)
+            if (candidate.candidate_id.startswith("continue-")
+                    and candidate.status == "interrupted"):
+                error.setText("Refinement stopped. The previous fit is still available.")
+                error.setToolTip(candidate.error)
             error.setWordWrap(True)
             layout.addWidget(error)
             reason = self._snapshot.early_screening.get("failure_reasons", {}).get(
@@ -4442,6 +4470,16 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         stage = self._snapshot.current_stage
         if stage and stage.order == 4 and candidate.candidate_id == stage.stage_id + "-retained":
             return "Saved fit from stage 3"
+        if stage and stage.order == 4 and candidate.candidate_id.startswith("continue-"):
+            if candidate.status == "interrupted":
+                return "Interrupted refinement"
+            if candidate.status == "failed":
+                return "Failed refinement"
+            if candidate.status == "completed":
+                end = (candidate.metrics or {}).get("final_iteration")
+                if type(end) is int:
+                    option = candidate_option_label(index)
+                    return f"Option {option} — Refined fit · {end} iterations"
         return f"Option {candidate_option_label(index)} — {candidate.label}"
 
     def _recommended_option_text(self, assessment: object) -> str | None:
@@ -4459,6 +4497,13 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
     def _update_stage_review_action(self) -> None:
         if self._view_loading:
             return
+        result = ""
+        if self._worker is None and self._prepared_view is not None:
+            result = self._prepared_view.resolution_summaries.get(
+                self.selection_combo.currentData(), ""
+            )
+        self.resolution_result.setText(result)
+        self.resolution_result.setVisible(bool(result))
         if self._time_preview is not None and self.sender() is self.selection_combo:
             self._time_preview.retain_for(self.study_directory, self.selection_combo.currentData())
         if self._snapshot.status != "awaiting_review":
@@ -4520,17 +4565,14 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             row = next((r for r in self._assessment.candidates
                         if r.candidate_id == selected), None) if self._assessment else None
             final_provisional = bool(row and any(
-                "explicit provisional finish is available after QC" in reason
-                for reason in row.rejection_reasons
+                reason in FINAL_CHECK_NOTES for reason in row.rejection_reasons
             ))
         last = stage.order == len(self._snapshot.plan.stages)
         self.advance_button.setText(
-            "Finish pilot provisionally → full atlas setup"
-            if final_provisional
+            FINISH_PILOT
+            if last
             else f"Use approved fit provisionally → stage {stage.order + 1}"
             if provisional
-            else "Use approved option and finish pilot"
-            if last
             else f"Use approved option → stage {stage.order + 1}"
         )
         self.advance_button.setToolTip(
@@ -4583,17 +4625,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             else "Review this option before continuing."
         )
         if final_provisional:
-            self.advance_button.setToolTip(
-                "Records the reviewed fit with its iteration-limit warning. No scientific "
-                "qualification is claimed; no full-cohort atlas starts automatically."
-            )
             self.status.setText(
-                "Time resolution checked. Review this fit, then finish provisionally. "
-                "Optimizer convergence remains unconfirmed."
-                if not approved
-                else "Approved; time resolution checked. Finish provisionally "
-                "to prepare the full atlas. "
-                "Optimizer convergence remains unconfirmed."
+                ATLAS_HANDOFF if approved else "Time resolution passed. Review this fit to finish."
             )
         if (
             approved
@@ -4957,6 +4990,10 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         worker.signals.finished.connect(self._worker_finished)
         self._worker = worker
         self._shared_progress = None
+        self._final_activity = None
+        self._progress_context = {}
+        self.resolution_result.hide()
+        reset_status(self.status)
         if self._time_preview is not None:
             self._time_preview.clear()
         self.content.setEnabled(False)
@@ -4999,6 +5036,10 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             if resuming
             else "Verifying saved pilot and preparing full atlas setup… No atlas starts now."
             if finish_candidate_id
+            else "Preparing to refine the saved joint fit…"
+            if continuation and worker.previous_final_fit_ids is not None
+            else "Verifying the saved fit for the time-resolution check…"
+            if qualification and not strict_optimizer and not finer_model
             else f"Preparing {shared_run['request']['target_count']:,} shared controls…"
             if shared_run
             else "Recording provisional selection and preserving the saved fit… No fit is running."
@@ -5028,8 +5069,12 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self._notification_keys.clear()
         self._notice_after_view = None
         self._thread_pool.start(worker)
-        if finish_candidate_id or shared_run:
-            self._thread_pool.indicator.label.setText(self.status.text())
+        if worker.previous_final_fit_ids is not None and not self._density_record:
+            self._final_activity = FinalPilotProgress(self.status.text())
+            self._final_activity.display(self)
+        elif finish_candidate_id or shared_run:
+            announce(self, self.status.text())
+            self.status.hide()
 
     @Slot()
     def _keep_previous_fit(self) -> None:
@@ -5081,7 +5126,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                     self.status.setText("Fitting the original with shared settings…")
                 else:
                     self.status.setText("Running the shared fit…")
-                self._thread_pool.indicator.label.setText(self.status.text())
+                announce(self, self.status.text())
+                self.status.hide()
                 return
         if event["event"] == "bounded_adaptive_progress":
             self._bounded_adaptive_progress = dict(event)
@@ -5092,7 +5138,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             self.status.setText(str(message or (
                 f"Adaptive correction: {event['spent']} / {event['total']} iterations "
                 f"used · {progress_description(event)}")))
-            self._thread_pool.indicator.label.setText(self.status.text())
+            announce(self, self.status.text())
+            self.status.hide()
             return
         if event["event"] == "adaptive_fit_finished":
             if self._worker is not None:
@@ -5135,13 +5182,18 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             return
         if event["event"] in {"qualification_phase", "qualification_progress"}:
             activity, detail = _qualification_labels(event)
+            final = getattr(self, "_final_activity", None)
+            if final is not None:
+                final.check(event, activity, detail)
+                final.display(self)
+                return
             shared = getattr(self, "_shared_progress", None)
             if (shared and shared.directory == self.study_directory
                     and event.get("candidate_id", shared.candidate) == shared.candidate):
                 shared.qualify(activity, detail)
                 shared.display(self)
                 return
-            self._thread_pool.indicator.label.setText(activity)
+            announce(self, activity)
             self.status.setText(detail)
             self.status.show()
             return
@@ -5181,7 +5233,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 f"Early screen · {state.get('next_subject', 'one specimen')}"
                 f" · {state.get('next_candidate', '')}{suffix}. Review follows."
             )
-            self._thread_pool.indicator.label.setText(self.status.text())
+            announce(self, self.status.text())
+            self.status.hide()
             return
         if event["event"] == "specimen_sequence_preparing":
             self.status.setText(str(event["message"]))
@@ -5297,9 +5350,21 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             self._shared_progress = SharedProgress.begin(getattr(self, "_snapshot", None), event)
             if self._shared_progress:
                 self._shared_progress.display(self)
+            elif getattr(self, "_final_activity", None) is not None:
+                self._final_activity.begin(candidate_id, event.get("qualification_only"))
+                self._final_activity.display(self)
+            else:
+                announce(self, self.status.text())
+                self.status.hide()
         elif kind == "candidate_worker_event":
             worker = event["worker_event"]
             payload = worker["payload"]
+            if (getattr(self, "_final_activity", None) is not None
+                    and not self._pilot_review_panel.waiting
+                    and worker["kind"] in {"progress", "phase", "activity"}):
+                self._final_activity.update(worker["kind"], payload)
+                self._final_activity.display(self)
+                return
             shared = getattr(self, "_shared_progress", None)
             if (shared and shared.directory == self.study_directory
                     and shared.candidate == candidate_id and not self._pilot_review_panel.waiting
@@ -5350,7 +5415,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                     )
                     + f" · {float(payload['elapsed_seconds']) / 60:.1f} min."
                 )
-            self._thread_pool.indicator.label.setText(self.status.text())
+            announce(self, self.status.text())
+            self.status.hide()
         elif kind == "candidate_completed":
             self._shared_progress = None
             self._pilot_review_panel.clear()
@@ -5375,9 +5441,13 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
                 for r in subjects.values() for kind in
                 ('regional_quality', 'ordinary_quality', 'cohort_quality'))
             self.status.setText(
-                f'{candidate_id}: fit saved, but numerical checks did not pass. '
+                f'{self._progress_label(candidate_id)}: numerical checks did not pass. '
                 'The retained starting fit stays available.' if rejected else
-                f'{candidate_id}: fit and checks saved. Review the shape before continuing.')
+                f'{self._progress_label(candidate_id)}: fit and checks saved. '
+                'Review the shape before continuing.')
+            if getattr(self, "_final_activity", None) is not None:
+                self._final_activity = FinalPilotProgress("Verifying the saved joint fit…")
+                self._final_activity.display(self)
         elif kind == "automatic_stage_selected":
             self._render()
             self.status.setText(
@@ -5396,12 +5466,13 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             self._shared_progress = None
             self._live_fit_preview.clear()
             self.status.setText(
-                f"{candidate_id}: fit saved; checks incomplete. "
+                f"{self._progress_label(candidate_id)}: fit saved; checks incomplete. "
                 "Resume checks without fitting again."
                 if event.get("phase") == "qualification"
                 and event.get("completed_native_fit", {}).get("optimizer_restart") is False
-                else f"{candidate_id}: {event['error']}"
+                else f"{self._progress_label(candidate_id)}: {event['error']}"
             )
+            self.status.show()
 
     @Slot(object)
     def _succeeded(self, snapshot: ReferenceCalibrationStudySnapshot) -> None:
@@ -5421,6 +5492,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         }:
             notice["prepared_correction"] = True
         previous_final_fit_ids = getattr(self._worker, "previous_final_fit_ids", None)
+        self._final_activity = None
         self._pending_continue_stage = bool(
             getattr(self._worker, "provisional_override_id", None)
             and snapshot.status != "completed"
@@ -5488,6 +5560,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         action = getattr(self._worker, "guided_action", None)
         if getattr(self, "_time_preview", None) is not None:
             self._time_preview.clear()
+        self._final_activity = None
         self._worker = None
         self._shared_progress = None
         self._live_fit_preview.clear()
@@ -5539,6 +5612,10 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         self._notify_review_ready(failure=message)
 
     def _progress_label(self, candidate_id):
+        if candidate_id.startswith("continue-"):
+            return "Joint fit refinement"
+        if candidate_id.startswith("qualification-"):
+            return "Joint fit check"
         index = next(
             (
                 i
@@ -5551,7 +5628,7 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         return (
             f"Stage {stage.order} · Option {candidate_option_label(index)}"
             if stage and index
-            else candidate_id
+            else "Pilot fit"
         )
 
     def _notify_review_ready(self, *, failure=None, review_required=False,
@@ -5808,10 +5885,14 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         if self._worker is None:
             return
         if self._worker.request_cancel():
+            if self._final_activity is not None:
+                self._final_activity = FinalPilotProgress("Stopping safely…")
+                self._final_activity.display(self)
             self._live_fit_preview.clear()
             if self._time_preview is not None:
                 self._time_preview.clear()
             self.cancel_button.setEnabled(False)
+            self.status.show()
             self.status.setText(
                 "Cancellation requested. The current candidate is being stopped "
                 "safely; completed candidates remain available."
@@ -5850,15 +5931,15 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
             if capped(candidate) or fixed:
                 answer = QMessageBox.question(
                     self,
-                    "Finish pilot provisionally?",
-                    "Shape: approved. Time resolution: passed.\n\n"
-                    + ("Optimizer: this saved field was evaluated at finer time steps without "
-                       "a new fit. Convergence at this grid remains unconfirmed.\n\n"
+                    "Finish pilot and open atlas setup?",
+                    "Shape approved. Time resolution passed.\n\n"
+                    + ("The saved field was evaluated at finer time steps without "
+                       "a new fit. Convergence on this grid is unconfirmed.\n\n"
                        if fixed else
-                       "Optimizer: the fit reached its iteration limit before confirmed "
-                       "convergence.\n\n")
-                    + "Finish with this warning recorded and prepare the full-cohort atlas? "
-                    "This does not start the atlas yet.",
+                       "The optimizer reached its iteration limit. Convergence is "
+                       "unconfirmed.\n\n")
+                    + "Open atlas setup with this fit? No additional iterations or atlas "
+                    "runs will start.",
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.No,
                 )

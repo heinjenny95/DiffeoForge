@@ -382,6 +382,38 @@ def failed_gates(
     return failures
 
 
+def resolution_progress(callback, identifier, counts, count, subjects):
+    """Bind the pilot grid to each live update without changing generic Shooting."""
+    if callback is None:
+        return None
+
+    def forward(event):
+        callback(dict(event, candidate_id=identifier, resolution_counts=tuple(counts)))
+
+    # Even short integrations can finish before the backend's first progress tick.
+    forward(dict(
+        event="qualification_progress", phase="fixed_shooting", timepoints=count,
+        completed_subjects=0, total_subjects=subjects,
+    ))
+    return forward
+
+
+def resolution_measurements(receipt):
+    """Detach the check data from the saved evidence, omitting paths and optimizer data."""
+    return copy.deepcopy({
+        key: receipt[key] for key in ("valid_geometry", "criteria", "roundtrip", "integration")
+    })
+
+
+def resolution_result(callback, identifier, receipt, *, cached=False):
+    if callback is not None:
+        callback(dict(
+            event="qualification_progress", candidate_id=identifier,
+            phase="integration_cached" if cached else "integration_measured",
+            resolution_receipt=resolution_measurements(receipt),
+        ))
+
+
 def run(runner, *, candidate_id=None, event_callback=None, iterations=100, finer_model=False,
         preview_callback=None):
     from diffeoforge.time_resolution_preview import publish
@@ -498,7 +530,9 @@ def run(runner, *, candidate_id=None, event_callback=None, iterations=100, finer
             diagnostic / str(count),
             count,
             cancelled=lambda: runner._cancel_requested,
-            event_callback=event_callback,
+            event_callback=resolution_progress(
+                event_callback, identifier, design["counts"], count, len(scales)
+            ),
         )
         if runner._cancel_requested:
             return snapshot
@@ -577,6 +611,7 @@ def run(runner, *, candidate_id=None, event_callback=None, iterations=100, finer
         "stage_awaiting_review",
         dict(stage_id=snapshot.current_stage.stage_id, qualification_candidate_id=identifier),
     )
+    resolution_result(event_callback, identifier, receipt)
     return study.load_reference_calibration_study(root)
 
 

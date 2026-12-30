@@ -183,6 +183,20 @@ class PilotNextStep:
     warning: bool = False
 
 
+FINISH_PILOT = "Finish pilot → atlas setup"
+ATLAS_HANDOFF = (
+    "The atlas starts from the selected fit and checks morphospace stability separately."
+)
+# The assessment records these exact historical reasons. Keep them intact in the
+# evidence and translate only the display text for the final decision.
+FINAL_CHECK_NOTES = {
+    "Iteration limit reached: explicit provisional finish is available after QC":
+        "Iteration limit reached. Optimizer convergence is unconfirmed.",
+    "Finer evaluation without refit: explicit provisional finish is available after QC":
+        "Saved field evaluated without a refit. Convergence on this grid is unconfirmed.",
+}
+
+
 def final_stage_next_step(
     *, selected: bool, approved: bool, reasons: Sequence[str], provisional: bool = False,
     pending: bool = False, eligible: bool = False, timepoints: int | None = None,
@@ -219,21 +233,9 @@ def final_stage_next_step(
     if any(r.startswith("Check time resolution") for r in reasons):
         return PilotNextStep("check", "Check time resolution", "Shape approved. Check its "
                              "time resolution next; the saved fit is not re-optimized.")
-    if provisional:
-        if fixed_state:
-            return PilotNextStep(
-                "finish", "Finish pilot provisionally → atlas setup", "Shape approved. Time "
-                "resolution passed. Provisional means optimizer convergence is unconfirmed: "
-                "this saved field was evaluated at finer time steps without a new fit. "
-                "You can continue to the full atlas with that warning recorded.", True,
-            )
-        return PilotNextStep("finish", "Finish pilot provisionally → atlas setup", "Shape "
-                             "approved. Time resolution passed. Provisional means the optimizer "
-                             "reached its iteration limit before confirmed convergence. You can "
-                             "continue to the full atlas with that warning recorded.", True)
-    if eligible:
-        return PilotNextStep("finish", "Finish pilot → atlas setup", "Shape and time "
-                             "resolution checked. Finish the pilot to prepare the full atlas.")
+    if eligible or provisional:
+        grid = "The saved fit was evaluated on the finer grid. " if fixed_state else ""
+        return PilotNextStep("finish", FINISH_PILOT, grid + ATLAS_HANDOFF)
     return PilotNextStep("details", "Inspect check details", "This fit is not ready to finish. "
                          "Inspect the remaining check details.", True)
 
@@ -290,14 +292,12 @@ def final_stage_check_summary(
     return f"Shape review: {anatomy}\nTime resolution: {resolution}\nOptimization: {optimization}"
 
 
-# Display guidance only. These thresholds never qualify a fit or stop the optimizer.
+# Measurements only. The objective trend does not determine the next pilot action.
 OBJECTIVE_WINDOW = 20
-_OBJECTIVE_GAIN = 0.01
 OBJECTIVE_HELP = (
     "The optimizer maximizes the logged objective. Improvement is the change divided "
     f"by the magnitude of the earlier value over the last {OBJECTIVE_WINDOW} iterations. "
-    f"A gain below {_OBJECTIVE_GAIN:.0%} leaves both choices equally prominent. "
-    "This display rule uses rounded log values. It cannot confirm convergence "
+    "This comparison uses rounded log values. It cannot confirm convergence "
     "or anatomical improvement."
 )
 
@@ -316,10 +316,6 @@ class ObjectiveTrend:
         value = (self.after - self.before) / abs(self.before)
         return value if math.isfinite(value * 100) else None
 
-    @property
-    def emphasize_continuation(self) -> bool:
-        return self.gain is not None and self.gain >= _OBJECTIVE_GAIN
-
     def summary(self) -> str:
         gain = self.gain
         if self.before == self.after:
@@ -331,28 +327,13 @@ class ObjectiveTrend:
             amount = f"{magnitude:.2%}"
             if amount == "0.00%":
                 amount = "<0.01%"
-            elif amount == "1.00%" and magnitude < _OBJECTIVE_GAIN:
+            elif amount == "1.00%" and magnitude < 0.01:
                 amount = "<1.00%"
             change = f"{amount} {'improvement' if gain > 0 else 'decline'}"
         return (
             f"Objective · iterations {self.start_iteration} → {self.end_iteration} · "
             f"{self.before:.7g} → {self.after:.7g} · {change}"
         )
-
-    def guidance(self) -> str:
-        if self.emphasize_continuation:
-            return (
-                "The objective is still improving. Continue to check for convergence "
-                "or finish provisionally with the iteration-limit warning."
-            )
-        if self.gain is not None and self.gain >= 0:
-            return (
-                "The objective changed very little. Convergence is unconfirmed. "
-                "Both options are reasonable. You can continue or finish provisionally."
-            )
-        if self.after < self.before:
-            return "The objective worsened. Review the saved fit before choosing how to proceed."
-        return "Relative improvement is unavailable. Convergence remains unconfirmed."
 
 
 _SMALL_MEDIAN_CHANGE = 0.01
@@ -447,7 +428,7 @@ def continuation_progress(
                 and _small_surface_change(before, after, before_median, after_median)):
             lines.append(
                 "Median surface P95 changed very little. Optimizer convergence is still "
-                "unconfirmed. Both options are reasonable."
+                "unconfirmed."
             )
     else:
         lines.append("Surface P95 · comparable measurements unavailable")
@@ -643,8 +624,8 @@ def automatic_check_summary(metrics: Mapping[str, object]) -> tuple[bool, str]:
     converged = bool(metrics.get("converged", False))
     invalid_faces = int(metrics.get("invalid_face_count", 0))
     if metrics.get("metric_version") == "fixed-state-resolution-adoption-v1":
-        return False, ("Saved field evaluated without re-optimization. Fresh shape review "
-                       "and an explicit provisional decision are required.")
+        return False, ("Saved field evaluated without re-optimization. Optimizer convergence "
+                       "on this grid is unconfirmed.")
     if converged and invalid_faces == 0:
         return (
             True,
@@ -654,7 +635,7 @@ def automatic_check_summary(metrics: Mapping[str, object]) -> tuple[bool, str]:
     if metrics.get("optimizer_stop_signal") == "maximum_iterations" and not invalid_faces:
         return False, (
             f"Iteration limit reached ({metrics.get('maximum_iterations', '?')}). "
-            "Fit can be reviewed; continue this option to check convergence."
+            "Optimizer convergence is unconfirmed."
         )
     problems: list[str] = []
     if not converged:
@@ -669,20 +650,49 @@ def automatic_check_summary(metrics: Mapping[str, object]) -> tuple[bool, str]:
     return False, "Automatic warning: " + "; ".join(problems) + "."
 
 
+def optimizer_details(metrics: Mapping[str, object]) -> str:
+    """Keep the saved stop and effort separate from the decision to finish."""
+    fixed = metrics.get("metric_version") == "fixed-state-resolution-adoption-v1"
+    source = metrics["source_optimizer"] if fixed else metrics
+    signal = source.get("optimizer_stop_signal")
+    stop = {
+        "maximum_iterations": "iteration limit reached",
+        "tolerance_threshold": "tolerance reached",
+    }.get(signal, str(signal or "not reported").replace("_", " "))
+    convergence = "confirmed" if metrics.get("converged") is True else "unconfirmed"
+    return (
+        ("Saved field evaluated on a finer grid without refitting.\n" if fixed else "")
+        + f"{'Source optimizer' if fixed else 'Optimizer'} stop: {stop}\n"
+        + f"Final logged iteration: {source.get('final_iteration', 'not reported')} "
+        f"of {source.get('maximum_iterations', 'not reported')}\n"
+        + f"Optimizer convergence{' on this grid' if fixed else ''}: {convergence}"
+    )
+
+
+def completed_pilot_optimizer_details(report: Mapping[str, object]) -> str:
+    """Read only the chosen fit's record, even if a later attempt also exists."""
+    final = report["stage_decisions"][-1]
+    metrics = next((
+        event["metrics"] for event in reversed(report.get("search_history", ()))
+        if event.get("event") == "candidate_completed"
+        and event.get("stage_id") == final["stage_id"]
+        and event.get("candidate_id") == final["selected_candidate_id"]
+    ), None)
+    if metrics:
+        return optimizer_details(metrics)
+    confirmed = report["final_pilot_completion"]["converged"]
+    return "Optimizer convergence: " + ("confirmed" if confirmed else "unconfirmed")
+
+
 def technical_metric_text(metrics: Mapping[str, object]) -> str:
     """Render verified technical measurements behind progressive disclosure."""
 
     if metrics.get("metric_version") == "fixed-state-resolution-adoption-v1":
-        source = metrics["source_optimizer"]
         return (
-            "Fixed-state evaluation; no optimizer ran at the selected time grid.\n"
-            f"Source optimizer stop: {source['optimizer_stop_signal']}\n"
-            f"Source optimizer iteration: {source['final_iteration']} "
-            f"of {source['maximum_iterations']}\n"
+            f"{optimizer_details(metrics)}\n"
             "Invalid faces in evaluated template/reconstructions: "
             f"{metrics['invalid_face_count']}\n"
-            "Original likelihood and surface-distance metrics are not claimed at the new grid.\n"
-            "This remains a provisional pilot; a new full-cohort atlas must confirm its fit."
+            "Original likelihood and surface-distance metrics are not claimed at the new grid."
         )
     from diffeoforge.pilot_iteration_accounting import text
 
@@ -698,8 +708,7 @@ def technical_metric_text(metrics: Mapping[str, object]) -> str:
         "Resampling sensitivity: "
         f"{float(metrics['resampling_sensitivity']):.6g}\n"
         f"Runtime: {float(metrics['runtime_seconds']):.1f} seconds\n"
-        f"Final logged iteration: {metrics.get('final_iteration', 'not reported')} "
-        f"of {metrics.get('maximum_iterations', 'not reported')}\n"
+        f"{optimizer_details(metrics)}\n"
         f"Invalid faces: {int(metrics.get('invalid_face_count', 0))}\n\n"
         + subject_metric_text(metrics)
         + "\n\n"

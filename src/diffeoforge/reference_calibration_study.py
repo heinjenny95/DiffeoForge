@@ -3719,6 +3719,7 @@ def assess_reference_calibration_snapshot(
     visual_approvals: Mapping[str, bool] | None = None,
     qualification_preview: bool = False,
     completion_preview: bool = False,
+    resolution_receipts: dict[str, dict] | None = None,
 ) -> CalibrationStageAssessment:
     """Return a non-mutating assessment of one already verified study snapshot."""
 
@@ -3741,7 +3742,7 @@ def assess_reference_calibration_snapshot(
     if snapshot.current_stage.order == 4 and completion_preview:
         from diffeoforge.reference_pilot_completion import assess as completion_assess
 
-        return completion_assess(snapshot, assessment)
+        return completion_assess(snapshot, assessment, resolution_receipts=resolution_receipts)
     if snapshot.current_stage.order == 4 and (
         qualification_preview or declarations(_load_events(snapshot.study_directory))
     ):

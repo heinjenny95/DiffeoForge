@@ -148,7 +148,8 @@ def test_dialog_selects_new_continuation_result_for_fresh_review(tmp_path, monke
             assert dialog.next_step_button.text() == "Resume saved check"
             assert not dialog.final_finish_button.isVisible()
         else:
-            assert dialog.next_step_button.text().startswith("Continue saved fit: +300 iterations")
+            assert dialog.next_step_button.text() == "Refine fit (optional)"
+            assert "50 → 350 total" in dialog.status.text()
             assert dialog.final_finish_button.isVisible()
         workers = []
         monkeypatch.setattr(dialog._thread_pool, "start", workers.append)
@@ -174,6 +175,9 @@ def test_dialog_selects_new_continuation_result_for_fresh_review(tmp_path, monke
 
         if not reopen:
             dialog.selection_combo.setCurrentIndex(dialog.selection_combo.findData(identifier))
+            assert "newer checkpoint" in dialog.status.text()
+            assert "350 → 650 total" in dialog.status.text()
+            assert dialog.final_finish_button.objectName() == "primary"
             dialog._start_pilot(adaptive=False, qualification=True)
             assert len(workers) == 2
             workers[-1].runner = runner
@@ -249,7 +253,7 @@ def test_dialog_compares_continuation_with_immediate_checkpoint_source(
         if small_change:
             assert "changed very little" in summary
             assert "convergence is still unconfirmed" in summary
-            assert "Both options are reasonable" in summary
+            assert "Both options are reasonable" not in summary
         else:
             assert re.search(r"\+30(?:\.0+)?\s*%", summary)
             assert "changed very little" not in summary
@@ -258,8 +262,10 @@ def test_dialog_compares_continuation_with_immediate_checkpoint_source(
         assert dialog.next_step_button.isEnabled()
         assert "recommended" not in dialog.next_step_button.text().lower()
         assert dialog.final_finish_button.isVisible()
+        assert dialog.next_step_button.objectName() == "secondary"
+        assert dialog.final_finish_button.objectName() == "primary"
         for button in (dialog.next_step_button, dialog.final_finish_button):
-            assert button.isEnabled() and button.objectName() == "secondary"
+            assert button.isEnabled()
             assert not button.isDefault() and not button.autoDefault()
 
         dialog.selection_combo.setCurrentIndex(
@@ -361,20 +367,29 @@ def test_small_change_requires_comparable_median_and_individual_changes(values, 
     assert note not in continuation_progress(snapshot, latest, fits, offer_choice=True)
 
 
-def test_failed_continuation_can_retry_or_finish_the_reviewed_source(tmp_path, monkeypatch):
+@pytest.mark.parametrize("stopped", ["failed", "interrupted"])
+def test_stopped_continuation_can_retry_or_finish_the_reviewed_source(
+    tmp_path, monkeypatch, stopped,
+):
     from pilot_view_helpers import wait_pilot_view
     from PySide6.QtWidgets import QApplication, QMessageBox
     from test_pilot_completion import _approve_preview
-    from test_reference_calibration_study import _FailedController
+    from test_reference_calibration_study import _CompletedController, _FailedController
 
     from diffeoforge.desktop.reference_calibration_dialog import ReferenceCalibrationDialog
 
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     runner, original, identifier, calls = _fixture(tmp_path, monkeypatch)
-    monkeypatch.setattr(runner, "_controller_factory", _FailedController)
+
+    class InterruptedController(_CompletedController):
+        def run(self, *, event_callback=None):
+            return SimpleNamespace(completed=False)
+
+    controller = _FailedController if stopped == "failed" else InterruptedController
+    monkeypatch.setattr(runner, "_controller_factory", controller)
     failed = continuation.run(runner, identifier)
     failed_id = failed.candidates[-1].candidate_id
-    assert failed.candidates[-1].status == "failed"
+    assert failed.candidates[-1].status == stopped
     root = failed.study_directory
     declarations = qualification.declarations(study._load_events(root))
 
@@ -390,11 +405,20 @@ def test_failed_continuation_can_retry_or_finish_the_reviewed_source(tmp_path, m
         dialog._render()
         wait_pilot_view(dialog)
         assert dialog.selection_combo.currentData() == identifier
-        assert dialog.next_step_button.text() == "Finish pilot provisionally → atlas setup"
+        assert dialog.next_step_button.text() == "Finish pilot → atlas setup"
         assert dialog.next_step_button.isVisible() and dialog.next_step_button.isEnabled()
-        assert dialog.final_retry_button.text() == "Retry failed continuation"
+        assert dialog.next_step_button.objectName() == "primary"
+        assert stopped in dialog.status.text() and "300-iteration budget" in dialog.status.text()
+        assert "trials complete" not in dialog.pilot_details.text()
+        assert dialog._candidate_option_text(failed.candidates[-1], 3) == (
+            f"{stopped.title()} refinement"
+        )
+        assert dialog.final_retry_button.text() == (
+            "Retry failed continuation" if stopped == "failed" else "Refine fit (optional)"
+        )
         assert dialog.final_retry_button.isVisible() and dialog.final_retry_button.isEnabled()
         assert dialog.final_retry_button.objectName() == "secondary"
+        assert not dialog.final_retry_button.autoDefault()
         assert not dialog.scroll.isAncestorOf(dialog.final_retry_button)
         assert not dialog.final_finish_button.isVisible()
 
@@ -404,12 +428,14 @@ def test_failed_continuation_can_retry_or_finish_the_reviewed_source(tmp_path, m
         assert len(workers) == 1 and workers[0].qualification
         assert not dialog.next_step_button.isEnabled()
         assert not dialog.final_retry_button.isEnabled()
-        workers[0].runner = runner
+        # A cancelled runner retains its cancellation flag. Use the fresh
+        # runner created by the dialog and replace only its native controller.
+        monkeypatch.setattr(workers[0].runner, "_controller_factory", controller)
         workers[0].run()
         wait_pilot_view(dialog)
         assert qualification.declarations(study._load_events(root)) == declarations
         retry = next(c for c in dialog.snapshot.candidates if c.candidate_id == failed_id)
-        assert retry.status == "failed" and retry.attempts == 2
+        assert retry.status == stopped and retry.attempts == 2
         assert calls == [(Path(declarations[0]["checkpoint_continuation"]["source_run"]), 300)] * 2
         assert dialog.snapshot.visual_reviews[identifier] is True
 
@@ -423,8 +449,10 @@ def test_failed_continuation_can_retry_or_finish_the_reviewed_source(tmp_path, m
         assert dialog.snapshot.status == "completed"
         assert dialog.snapshot.selected_candidate_ids["timepoints"] == identifier
         assert len(calls) == 2
-        failures = [event for event in study._load_events(root)
-                    if event["event"] == "candidate_failed" and event["candidate_id"] == failed_id]
+        failures = [
+            event for event in study._load_events(root)
+            if event["event"] == f"candidate_{stopped}" and event["candidate_id"] == failed_id
+        ]
         assert len(failures) == 2
     finally:
         dialog.close()
