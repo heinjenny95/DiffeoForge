@@ -5,7 +5,15 @@ whole multi-run study. A terminal backend and a terminal validation evaluation
 are separate events. In particular, a `run_failed` study event does not imply
 that Deformetrica failed: inspect the attempt's `result.json` and lifecycle log.
 
-## Small-triangle numerical correction
+## Surface metric during recovery
+
+Recovery retains the metric of the frozen study. Version 0.3 uses the
+[atlas QC](ATLAS_SURFACE_QC.md) point-to-surface measurement in mesh units
+and the [Validation Lab](VALIDATION_LAB.md) cohort aggregation. Existing
+version 0.2 studies continue to use their original sampling scheme. Use the
+same metric and implementation for export and adoption.
+
+### Small-triangle numerical correction for metric 0.2
 
 Metric numerics v0.2 removes an absolute machine-epsilon comparison against a
 squared cross product (units of length to the fourth power). That comparison

@@ -227,6 +227,16 @@ def test_repeated_frozen_cohorts_cannot_supply_votes(plan):
     assert "Repeated" in " ".join(result.warnings)
 
 
+def test_surface_metrics_cannot_mix_across_finalists_or_resamples(plan):
+    design, evidence = _votes(plan, [0, 0, 0])
+    mixed = (replace(evidence[0], metric_version="0.2"), *evidence[1:])
+    with pytest.raises(ReferenceValidationError, match="surface metric"):
+        assess_reference_validation(design, mixed)
+    with pytest.raises(ReferenceValidationError, match="surface metric"):
+        _holdout(plan, "robust_within_search_space", plan.finalists[0].finalist_id,
+                 [1, 1], first_change={"metric_version": "0.2"})
+
+
 def test_training_tie_is_not_confirmed_by_holdout_in_saved_reports(tmp_path, monkeypatch):
     root = tmp_path / "study"
     study = lab.create_reference_validation_study(
@@ -249,12 +259,18 @@ def test_training_tie_is_not_confirmed_by_holdout_in_saved_reports(tmp_path, mon
         root, controller_factory=_SyntheticController,
     ).run_all()
     report = json.loads(parent.report_json_path.read_bytes())
+    assert report["metric_version"] == parent.metric_version == "0.3"
+    assert report["surface_metric"]["specimen"]["version"] == "atlas-point-to-surface-v2"
+    assert "atlas-point-to-surface-v2" in parent.report_html_path.read_text(encoding="utf-8")
     assert report["status"] == "ambiguous"
     assert report["recommended_finalist"] is None
     assert report["assessment"]["winner_support"] == 0.5
     assert report["design"]["distinct_resample_count"] == 3
     assert "No unique robust finalist" in parent.report_html_path.read_text(encoding="utf-8")
     destination = holdout.create_reference_holdout_study(root).study_directory
+    child_manifest = json.loads((destination / holdout.HOLDOUT_MANIFEST).read_bytes())
+    assert child_manifest["surface_metric"] == report["surface_metric"]
+    assert child_manifest["metric_version"] == parent.metric_version
     child = holdout.ReferenceHoldoutStudyRunner(
         destination, controller_factory=_SyntheticController,
     ).run_all()
@@ -264,6 +280,16 @@ def test_training_tie_is_not_confirmed_by_holdout_in_saved_reports(tmp_path, mon
     assert result["assessment"]["agrees_with_training_preference"] is None
     assert "heldout_preference_identified" in child.report_html_path.read_text(encoding="utf-8")
     assert holdout.load_reference_holdout_study(destination) == child
+
+    # A legacy HTML file can predate the final event. Its old paragraph
+    # boundary is part of the digest checked when resuming publication.
+    for module, data, ending in (
+        (lab, report, "atlas runs."),
+        (holdout, result, "were not re-estimated."),
+    ):
+        assert "atlas-point-to-surface-v2" in module._report_html(data)
+        old = {k: v for k, v in data.items() if k not in ("metric_version", "surface_metric")}
+        assert f"{ending}</p>\n<p>Practical error margin:" in module._report_html(old)
 
     path = destination / holdout.HOLDOUT_MANIFEST
     manifest = json.loads(path.read_bytes())

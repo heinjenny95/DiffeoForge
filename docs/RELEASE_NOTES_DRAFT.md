@@ -31,10 +31,11 @@ the [release checklist](RELEASE_CHECKLIST.md) for the evidence required.
   or prepare a separate project from the revised inputs.
 - [Snapshot exports](SNAPSHOT_ANALYSIS.md) keep all tied nearest neighbours
   for identical momentum fields, including specimens initialized at zero.
-- [Validation Lab](VALIDATION_LAB.md) blocks the holdout step after invalid
-  training results. Its sampled surface score can be positive for identical
-  dense meshes. Use the full target surface in [atlas QC](ATLAS_SURFACE_QC.md)
-  to assess reconstruction accuracy.
+- New [Validation Lab](VALIDATION_LAB.md) studies use the same point-to-surface
+  measurement as [atlas QC](ATLAS_SURFACE_QC.md). Each specimen has equal
+  weight in the cohort score. Earlier studies and their extensions keep
+  metric 0.2. Start a separate study to compare all finalists under 0.3.
+  Invalid training results block the holdout step.
 - A new pre-atlas held-out check keeps the pilot template and controls
   fixed and stops at optimizer convergence or the smaller of 120 iterations
   and the configured budget. The full atlas retains its own stopping rule.

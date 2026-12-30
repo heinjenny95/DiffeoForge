@@ -73,13 +73,23 @@ def _samples(vertices, faces):
     return [surface_samples(vertices, faces, SAMPLES, seed=seed) for seed in SEEDS]
 
 
-def _summarize(diagonal, forward, reverse):
+def _repeat_percentiles(forward, reverse):
     repeats = []
     for seed, first, second in zip(SEEDS, forward, reverse, strict=True):
         a = float(np.quantile(first, 0.95, method="linear"))
         b = float(np.quantile(second, 0.95, method="linear"))
         repeats.append(dict(seed=seed, target_to_reconstruction_p95=a,
                             reconstruction_to_target_p95=b, p95=max(a, b)))
+    return repeats
+
+
+def absolute_p95(forward, reverse) -> float:
+    """Keep the two directions and both replicates separate through the quantile."""
+    return max(r["p95"] for r in _repeat_percentiles(forward, reverse))
+
+
+def _summarize(diagonal, forward, reverse):
+    repeats = _repeat_percentiles(forward, reverse)
     p95 = max(r["p95"] for r in repeats)
     percent = 100.0 * (p95 / diagonal)
     if not np.isfinite(percent):
@@ -109,9 +119,9 @@ def _queries(pairs, diagonals):
         del av, af, bv, bf
 
 
-def surface_qc_many(
+def surface_distance_samples(
     pairs: Iterable[tuple[_Surface, _Surface]], *, legacy: bool = False,
-) -> Iterator[dict[str, Any]]:
+) -> Iterator[tuple[float, list[np.ndarray], list[np.ndarray]]]:
     """Measure pairs in input order. Each direction has its own full mesh and spatial index."""
     pending = iter(pairs)
     while True:
@@ -125,7 +135,15 @@ def surface_qc_many(
         if not diagonals:
             return
         for index, diagonal in enumerate(diagonals):
-            yield _summarize(diagonal, distances[2 * index], distances[2 * index + 1])
+            yield diagonal, distances[2 * index], distances[2 * index + 1]
+
+
+def surface_qc_many(
+    pairs: Iterable[tuple[_Surface, _Surface]], *, legacy: bool = False,
+) -> Iterator[dict[str, Any]]:
+    """Measure each pair using both directions of the same two replicate samples."""
+    for diagonal, forward, reverse in surface_distance_samples(pairs, legacy=legacy):
+        yield _summarize(diagonal, forward, reverse)
 
 
 def surface_qc(target: _Surface, reconstruction: _Surface) -> dict[str, Any]:

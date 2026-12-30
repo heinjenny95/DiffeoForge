@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+import json
+from collections.abc import Callable, Mapping, Sequence
+from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -14,15 +16,99 @@ from diffeoforge.reference_calibration_metrics import (
     _safe_staged_input_path,
     collect_reference_calibration_run_metrics,
 )
-from diffeoforge.reference_validation import ValidationRunEvidence
+from diffeoforge.reference_validation import (
+    LEGACY_METRIC_VERSION,
+    VALIDATION_METRIC_VERSION,
+    ValidationRunEvidence,
+)
 from diffeoforge.result_report import collect_run_report
 
-VALIDATION_METRIC_VERSION = "0.2"
 _RECONSTRUCTION_MARKER = "__Reconstruction__"
 _SUBJECT_MARKER = "__subject_"
 _MAX_SOURCE_VERTICES = 3_000
 _MAX_TARGET_TRIANGLES = 5_000
 _POINT_BLOCK_SIZE = 48
+_Surface = Path | str | TriangleMesh
+
+
+def metric_fields(metric_version: str = VALIDATION_METRIC_VERSION) -> dict[str, Any]:
+    """Freeze the measurement protocol separately from the finalist decision rules."""
+    if metric_version == LEGACY_METRIC_VERSION:
+        return {}
+    if metric_version != VALIDATION_METRIC_VERSION:
+        raise ConfigurationError("Unknown Validation Lab surface metric")
+    from diffeoforge import atlas_surface_qc as qc
+
+    return {
+        "metric_version": metric_version,
+        "surface_metric": {
+            "specimen": qc.definition(),
+            "units": "Absolute mesh coordinates for all comparisons and margins.",
+            "cohort": (
+                "Pool equal numbers of distances from each specimen separately per "
+                "direction and repeat. Take the largest of the four linear P95 values."
+            ),
+        },
+    }
+
+
+def metric_fields_match(record: Mapping[str, Any], version: str) -> bool:
+    fields = {k: record[k] for k in ("metric_version", "surface_metric") if k in record}
+    return json.dumps(fields, sort_keys=True) == json.dumps(metric_fields(version), sort_keys=True)
+
+
+def study_metric_version(manifest: Mapping[str, Any], version_key="study_version") -> str:
+    """Only original unmarked manifests may select the vertex-subset implementation."""
+    if "study_version" in manifest and "holdout_study_version" in manifest:
+        raise ConfigurationError("Ambiguous Validation Lab study version")
+    if manifest.get(version_key) == "0.1" and metric_fields_match(manifest, LEGACY_METRIC_VERSION):
+        return LEGACY_METRIC_VERSION
+    if manifest.get(version_key) == "0.2" and metric_fields_match(
+        manifest, VALIDATION_METRIC_VERSION
+    ):
+        return VALIDATION_METRIC_VERSION
+    raise ConfigurationError("Validation Lab study version and surface metric do not match")
+
+
+def metric_description(version: str) -> str:
+    if version == LEGACY_METRIC_VERSION:
+        return "Symmetric deterministic vertex-to-triangle surface-distance p95"
+    return (
+        "Validation Lab 0.3 uses atlas-point-to-surface-v2 in mesh units. Each specimen "
+        "contributes 8,192 area-stratified points per direction and repeat. Distances "
+        "use every opposing triangle. The largest of four P95 values determines the "
+        "score, with specimens pooled separately for each direction and repeat."
+    )
+
+
+def atlas_validation_residuals(
+    pairs: Sequence[tuple[str, _Surface, _Surface]],
+    progress_callback: Callable[[str, int, int], None] | None = None,
+) -> tuple[float, tuple[tuple[str, float], ...]]:
+    """Use the atlas statistic per specimen and pool equal-area samples per channel."""
+    from diffeoforge import atlas_surface_qc as qc
+
+    if not pairs or len({name for name, _, _ in pairs}) != len(pairs):
+        raise ConfigurationError("Expected distinct Validation Lab specimens")
+    per_subject = []
+    # Keep only distances across batches. Each specimen contributes exactly
+    # the same number of observations, irrespective of mesh resolution.
+    pooled = np.empty((2, len(qc.SEEDS), len(pairs), qc.SAMPLES), dtype=np.float64)
+    samples = qc.surface_distance_samples((target, fit) for _, target, fit in pairs)
+    for index, ((name, _, _), (_, forward, reverse)) in enumerate(
+        zip(pairs, samples, strict=True)
+    ):
+        for channel, values in enumerate((forward, reverse)):
+            if np.shape(values) != (len(qc.SEEDS), qc.SAMPLES):
+                raise ConfigurationError("Incomplete Validation Lab surface measurements")
+            pooled[channel, :, index, :] = values
+        per_subject.append((name, qc.absolute_p95(forward, reverse)))
+        if progress_callback is not None:
+            progress_callback(name, index + 1, len(pairs))
+    return qc.absolute_p95(*pooled.reshape(2, len(qc.SEEDS), -1)), tuple(per_subject)
+
+
+# Frozen 0.2 computations for loading or continuing studies created before 0.3.
 
 
 def _sample_rows(values: np.ndarray, maximum: int) -> np.ndarray:
@@ -224,6 +310,20 @@ def verify_staged_subjects(
     return subjects
 
 
+def _legacy_residuals(pairs, progress_callback):
+    parts = []
+    subject_values = []
+    for subject, original, reconstruction in pairs:
+        distances = symmetric_vertex_to_surface_distances(
+            read_vtk_polydata(original), read_vtk_polydata(reconstruction),
+        )
+        parts.append(distances)
+        subject_values.append((subject, float(np.quantile(distances, 0.95, method="linear"))))
+        if progress_callback is not None:
+            progress_callback(subject, len(subject_values), len(pairs))
+    return float(np.quantile(np.concatenate(parts), 0.95, method="linear")), tuple(subject_values)
+
+
 def collect_reference_validation_run_evidence(
     run_directory: Path | str,
     *,
@@ -232,6 +332,7 @@ def collect_reference_validation_run_evidence(
     cohort_id: str,
     expected_subjects: Mapping[str, str] | None = None,
     progress_callback: Callable[[str, int, int], None] | None = None,
+    metric_version: str = VALIDATION_METRIC_VERSION,
 ) -> ValidationRunEvidence:
     """Verify a run and collect common external finalist-comparison evidence."""
 
@@ -255,18 +356,13 @@ def collect_reference_validation_run_evidence(
     if set(reconstructions) != set(subjects):
         raise ConfigurationError("Validation reconstructions do not match the predeclared cohort")
     base = collect_reference_calibration_run_metrics(run)
-    parts: list[np.ndarray] = []
-    subject_values: list[tuple[str, float]] = []
-    for subject in sorted(subjects):
-        distances = symmetric_vertex_to_surface_distances(
-            read_vtk_polydata(subjects[subject]),
-            read_vtk_polydata(reconstructions[subject]),
-        )
-        parts.append(distances)
-        subject_values.append((subject, float(np.quantile(distances, 0.95, method="linear"))))
-        if progress_callback is not None:
-            progress_callback(subject, len(subject_values), len(subjects))
-    pooled = np.concatenate(parts)
+    pairs = [(s, subjects[s], reconstructions[s]) for s in sorted(subjects)]
+    if metric_version == VALIDATION_METRIC_VERSION:
+        pooled, subject_values = atlas_validation_residuals(pairs, progress_callback)
+    elif metric_version == LEGACY_METRIC_VERSION:
+        pooled, subject_values = _legacy_residuals(pairs, progress_callback)
+    else:
+        raise ConfigurationError("Unknown Validation Lab surface metric")
     return ValidationRunEvidence(
         run_id=run_id,
         finalist_id=finalist_id,
@@ -274,9 +370,16 @@ def collect_reference_validation_run_evidence(
         completed=base.completed,
         converged=base.converged,
         invalid_face_count=base.invalid_face_count,
-        external_residual_p95=float(np.quantile(pooled, 0.95, method="linear")),
+        external_residual_p95=pooled,
         distortion_p95=base.distortion_p95,
         runtime_seconds=base.runtime_seconds,
         atlas_path=base.atlas_path,
-        subject_residual_p95=tuple(subject_values),
+        subject_residual_p95=subject_values,
+        metric_version=metric_version,
     )
+
+
+# A distinct, stable callable also separates old and new measurement cache entries.
+collect_legacy_validation_run_evidence = partial(
+    collect_reference_validation_run_evidence, metric_version=LEGACY_METRIC_VERSION,
+)

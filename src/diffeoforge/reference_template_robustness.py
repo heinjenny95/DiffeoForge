@@ -56,8 +56,12 @@ from diffeoforge.reference_study_report import (
 )
 from diffeoforge.reference_validation import ValidationRunEvidence
 from diffeoforge.reference_validation_metrics import (
+    LEGACY_METRIC_VERSION,
     StagedSubjectError,
+    collect_legacy_validation_run_evidence,
     collect_reference_validation_run_evidence,
+    metric_fields,
+    study_metric_version,
     verify_staged_subjects,
 )
 from diffeoforge.reference_validation_study import (
@@ -67,7 +71,7 @@ from diffeoforge.reference_validation_study import (
 )
 from diffeoforge.runs import _read_manifest
 
-TEMPLATE_ROBUSTNESS_VERSION = "0.1"
+TEMPLATE_ROBUSTNESS_VERSION = "0.2"
 TEMPLATE_ROBUSTNESS_EVENT_VERSION = "0.1"
 TEMPLATE_ROBUSTNESS_MANIFEST = "template-robustness-study.json"
 TEMPLATE_ROBUSTNESS_DIGEST = "template-robustness-study.sha256"
@@ -538,6 +542,7 @@ def create_reference_template_robustness_study(
             )
         manifest = {
             "study_version": TEMPLATE_ROBUSTNESS_VERSION,
+            **metric_fields(),
             "study_id": f"reference-template-robustness-{uuid4().hex[:12]}",
             "source_config": {
                 "original_path": str(source_path),
@@ -645,10 +650,12 @@ def _verify_manifest(root: Path) -> dict[str, Any]:
         raise ReferenceTemplateRobustnessError(
             "Template-robustness manifest SHA-256 differs"
         )
-    if manifest.get("study_version") != TEMPLATE_ROBUSTNESS_VERSION:
+    try:
+        study_metric_version(manifest)
+    except ConfigurationError as error:
         raise ReferenceTemplateRobustnessError(
-            f"Unsupported template-robustness version: {manifest.get('study_version')}"
-        )
+            f"Invalid template-robustness metric or study version: {error}"
+        ) from error
     _verify_frozen_inputs(root, manifest)
     return manifest
 
@@ -683,6 +690,7 @@ def _verify_frozen_inputs(root: Path, manifest: Mapping[str, Any]) -> None:
 def _evidence_from_manifest(value: Mapping[str, object]) -> ValidationRunEvidence:
     subjects = value.get("subject_residual_p95", {})
     return ValidationRunEvidence(
+        metric_version=value.get("metric_version", LEGACY_METRIC_VERSION),
         run_id=str(value["run_id"]),
         finalist_id=str(value["finalist_id"]),
         cohort_id=str(value["cohort_id"]),
@@ -699,6 +707,13 @@ def _evidence_from_manifest(value: Mapping[str, object]) -> ValidationRunEvidenc
     )
 
 
+def _check_residual_metric(evidence: ValidationRunEvidence, version: str) -> None:
+    if evidence.metric_version != version:
+        raise _TemplateEvidenceError(
+            f"Residual metric differs from the frozen template study: {evidence.run_id}"
+        )
+
+
 def _run_states(
     root: Path,
     manifest: Mapping[str, Any],
@@ -706,6 +721,7 @@ def _run_states(
 ) -> tuple[TemplateRobustnessRunState, ...]:
     states = []
     expected = _subject_hashes(manifest)
+    metric_version = study_metric_version(manifest)
     for arm in manifest["arms"]:
         arm_id = str(arm["arm_id"])
         starts = [
@@ -730,6 +746,7 @@ def _run_states(
             event = completed[-1]
             run_directory = _safe_path(root, event["run_directory"])
             evidence = _evidence_from_manifest(event["evidence"])
+            _check_residual_metric(evidence, metric_version)
             if (
                 evidence.run_id != arm_id or evidence.finalist_id != arm_id
                 or evidence.cohort_id != "full-cohort"
@@ -898,6 +915,7 @@ def _report_payload(
 ) -> dict[str, object]:
     return {
         "report_version": "0.1",
+        **metric_fields(study_metric_version(manifest)),
         "study_id": snapshot.study_id,
         "source_manifest_sha256": sha256_file(
             snapshot.study_directory / TEMPLATE_ROBUSTNESS_MANIFEST
@@ -911,6 +929,15 @@ def _report_payload(
 
 def _report_html(report: Mapping[str, Any]) -> str:
     assessment = report["assessment"]
+    # Completed studies verify the original HTML exactly, including whitespace.
+    metric_note = ""
+    if "metric_version" in report:
+        metric_note = (
+            f"<p>Validation Lab metric v{html.escape(report['metric_version'])} ranks specimens "
+            "by the largest P95 across both directions and both repeats. Each sample "
+            "is measured against the complete opposite surface. Template P95 compares "
+            "corresponding vertices.</p>"
+        )
     rows = "".join(
         "<tr>"
         f"<td>{html.escape(item['first_arm_id'])} vs "
@@ -933,7 +960,7 @@ table{{border-collapse:collapse;width:100%}}th,td{{border:1px solid #c8d9d7;
 padding:10px;text-align:left}}th{{background:#eef5f4}}</style></head><body>
 <h1>DiffeoForge multi-start template robustness</h1>
 <p class="notice"><strong>Status:</strong> {html.escape(assessment['status'])}<br>
-{html.escape(report['scientific_boundary'])}</p><table><thead><tr><th>Starts</th>
+{html.escape(report['scientific_boundary'])}</p>{metric_note}<table><thead><tr><th>Starts</th>
 <th>Template p95</th><th>PCA CKA</th><th>PCA rank correlation</th>
 <th>High-residual Jaccard</th></tr></thead><tbody>{rows}</tbody></table>
 <h2>Warnings</h2><ul>{warnings}</ul><h2>Next step</h2>
@@ -1078,6 +1105,12 @@ class ReferenceTemplateRobustnessRunner(_ReferenceStudyRunner):
             return snapshot
         manifest = _verify_manifest(self.study_directory)
         expected = _subject_hashes(manifest)
+        metric_version = study_metric_version(manifest)
+        collect = (
+            collect_legacy_validation_run_evidence
+            if metric_version == LEGACY_METRIC_VERSION
+            else collect_reference_validation_run_evidence
+        )
         verify_inputs = partial(_verify_frozen_inputs, self.study_directory, manifest)
         # Older studies could freeze incompatible starts. Check every arm before
         # recording the first attempt, including arms already completed on resume.
@@ -1131,13 +1164,14 @@ class ReferenceTemplateRobustnessRunner(_ReferenceStudyRunner):
                 )
                 if result is not None and result.completed:
                     verify_inputs()
-                    evidence = collect_reference_validation_run_evidence(
+                    evidence = collect(
                         request.destination,
                         run_id=state.arm_id,
                         finalist_id=state.arm_id,
                         cohort_id="full-cohort",
                         expected_subjects=expected,
                     )
+                    _check_residual_metric(evidence, metric_version)
                     # Incomplete backend output follows the normal retry path.
                     # Bind the actual start before recording any completed arm.
                     _verify_staged_arm(request.destination, arm)

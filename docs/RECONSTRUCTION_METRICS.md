@@ -28,29 +28,34 @@ global 95th percentile. Anatomical inspection therefore remains essential.
 
 ## Validation Lab
 
-`reference_validation_metrics` version 0.2 measures each direction from up to
+`reference_validation_metrics` version 0.3 uses the absolute specimen P95
+from [atlas QC](ATLAS_SURFACE_QC.md) for new studies. For a cohort of
+*m* specimens, each direction and repeat contributes a separate group of
+8,192 × *m* point-to-surface distances. The run-level external P95 is the
+maximum of the four linear P95 values for these groups. Every specimen
+has equal weight within each group. A percentile of specimen P95 values
+would answer a different question.
+
+Earlier studies retain version 0.2. It measures each direction from up to
 3,000 source vertices to up to 5,000 target triangles, selected at evenly
 spaced row indices. The distance is exact for the retained triangle set.
 Omitting a nearby triangle can inflate it. Both directions are concatenated for
 the specimen P95. The run-level external P95 is computed from all distances
 pooled across specimens, so specimens with more sampled vertices can carry
-more weight. Taking a percentile across specimen P95 values would answer a
-different question.
+more weight.
 
 The collector also calls the calibration collector for run status, validity,
 distortion, timing and atlas provenance. It computes the external residual
-separately. The new atlas review path leaves these inputs and the external
-residual unchanged. In `reference_validation` the run-level residual determines
+separately. In `reference_validation` the run-level residual determines
 which finalists fall within the fit margin before distortion and tie-breakers
 are considered. `reference_holdout_study`, `reference_sensitivity_assessment`
 and `reference_template_robustness` also use pooled or per-specimen evidence
 for their own comparisons.
 
-For a future protocol, use the whole-surface sampler for each specimen and
-predeclare a cohort summary, its weighting and equivalence margin. Re-evaluate
-all finalists on the same saved geometries. Check changes to rankings,
-held-out support and sensitivity before adopting the new rule. Keep version
-0.2 studies and their replay path intact.
+Holdouts and width extensions keep their parent's metric. A change of metric
+can change rankings and held-out support even if the fitted geometries are
+identical. Use a separate [Validation Lab](VALIDATION_LAB.md) study for a
+comparison under a different protocol.
 
 ## Local and numerical diagnostics
 

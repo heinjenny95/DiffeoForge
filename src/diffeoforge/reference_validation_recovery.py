@@ -20,8 +20,10 @@ from diffeoforge.atomic_io import write_text_safely
 from diffeoforge.config import load_config, validate_input_paths
 from diffeoforge.mesh import sha256_file
 from diffeoforge.reference_validation_metrics import (
-    VALIDATION_METRIC_VERSION,
+    LEGACY_METRIC_VERSION,
+    collect_legacy_validation_run_evidence,
     collect_reference_validation_run_evidence,
+    metric_description,
 )
 from diffeoforge.reference_validation_study import (
     _INHERITED_RUN_CORE_ARTIFACTS,
@@ -86,7 +88,25 @@ def _state(snapshot: Study, run_id: str) -> ValidationStudyRunState:
 
 
 def _implementation_sha256() -> str:
-    return sha256_file(Path(reference_validation_metrics.__file__))
+    from diffeoforge import (
+        _surface_distance,
+        atlas_surface_qc,
+        mesh_filter_worker,
+        reference_fit_search,
+    )
+
+    modules = (
+        reference_validation_metrics, atlas_surface_qc, reference_fit_search,
+        mesh_filter_worker, _surface_distance,
+    )
+    hashes = [sha256_file(Path(module.__file__)) for module in modules]
+    return hashlib.sha256("".join(hashes).encode("ascii")).hexdigest()
+
+
+def _collector(snapshot: Study):
+    if snapshot.metric_version == LEGACY_METRIC_VERSION:
+        return collect_legacy_validation_run_evidence
+    return collect_reference_validation_run_evidence
 
 
 def _attempt(state: ValidationStudyRunState) -> Path:
@@ -343,7 +363,7 @@ def _export(
     run_id = state.run_id
     binding = _binding(snapshot, state)
     implementation = _implementation_sha256()
-    evidence = collect_reference_validation_run_evidence(
+    evidence = _collector(snapshot)(
         state.run_directory,
         run_id=run_id,
         finalist_id=state.finalist_id,
@@ -351,6 +371,8 @@ def _export(
         progress_callback=progress_callback,
     ).as_manifest()
     _validate_evidence(evidence, binding)
+    if evidence.get("metric_version", LEGACY_METRIC_VERSION) != snapshot.metric_version:
+        raise ReferenceValidationStudyError("Recovered surface metric differs from the study")
     fresh = _load_study(snapshot.study_directory)
     if (
         _binding(fresh, _state(fresh, run_id)) != binding
@@ -359,13 +381,13 @@ def _export(
         raise ReferenceValidationStudyError("Recovery source changed while evidence was computed")
     value = {
         "recovery_version": RECOVERY_VERSION,
-        "metric_version": VALIDATION_METRIC_VERSION,
+        "metric_version": snapshot.metric_version,
         "metric_implementation_sha256": implementation,
         "operation": "postprocessing_only_no_atlas_execution",
         "source": binding,
         "evidence": evidence,
         "limitations": [
-            "Same deterministic vertex/triangle samples and p95 estimand; scale-stable numerics.",
+            metric_description(snapshot.metric_version),
             "Computed evidence is not automatic geometric or biological approval.",
             "Source study is unchanged; adoption requires every planned run to be terminal.",
         ],
@@ -403,14 +425,17 @@ def _adopt_recovery(
     if hashlib.sha256(bundle).hexdigest() != expected_sha256:
         raise ReferenceValidationStudyError("Recovery SHA-256 differs from the expected digest")
     value = json.loads(bundle)
+    snapshot = _load_study(root)
     if (
         value.get("recovery_version") != RECOVERY_VERSION
-        or value.get("metric_version") != VALIDATION_METRIC_VERSION
+        or value.get("metric_version") != snapshot.metric_version
+        or not isinstance(value.get("evidence"), dict)
+        or value["evidence"].get("metric_version", LEGACY_METRIC_VERSION)
+        != snapshot.metric_version
         or value.get("metric_implementation_sha256") != _implementation_sha256()
         or value.get("operation") != "postprocessing_only_no_atlas_execution"
     ):
         raise ReferenceValidationStudyError("Recovery version or implementation binding differs")
-    snapshot = _load_study(root)
     if any(
         item.status == "pending"
         or (item.status == "orphaned" and item.backend_status != "completed")
@@ -441,7 +466,7 @@ def _adopt_recovery(
             if item is state and binding != source:
                 raise ReferenceValidationStudyError("Recovery no longer matches its frozen source")
     _validate_evidence(value["evidence"], source)
-    measured = collect_reference_validation_run_evidence(
+    measured = _collector(snapshot)(
         state.run_directory, run_id=state.run_id, finalist_id=state.finalist_id,
         cohort_id=state.cohort_id,
     )
@@ -466,7 +491,7 @@ def _adopt_recovery(
             "core_artifact_sha256": {
                 name: source["core_artifact_sha256"][name] for name in _INHERITED_RUN_CORE_ARTIFACTS
             },
-            "metric_version": VALIDATION_METRIC_VERSION,
+            "metric_version": snapshot.metric_version,
             "recovery_sha256": expected_sha256,
             f"recovered_from_{event_key}": source[event_key],
             "recovery_operation": "postprocessing_only_no_atlas_execution",

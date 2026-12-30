@@ -35,6 +35,8 @@ from diffeoforge.reference_recommendation import (
 
 VALIDATION_PLAN_VERSION = "0.1"
 VALIDATION_ASSESSMENT_VERSION = "0.2"
+LEGACY_METRIC_VERSION = "0.2"
+VALIDATION_METRIC_VERSION = "0.3"
 ValidationPhase = Literal["training_confirmation", "resampling_stability"]
 
 
@@ -961,9 +963,12 @@ class ValidationRunEvidence:
     runtime_seconds: float | None
     atlas_path: str | None = None
     subject_residual_p95: tuple[tuple[str, float], ...] = ()
+    metric_version: str = VALIDATION_METRIC_VERSION
 
     def check_measurements(self) -> None:
         """Check direct callers too, before pooling or converting subject rows to a dict."""
+        if self.metric_version not in (VALIDATION_METRIC_VERSION, LEGACY_METRIC_VERSION):
+            raise ReferenceValidationError("Unknown Validation Lab surface metric")
         if type(self.completed) is not bool or type(self.converged) is not bool:
             raise ReferenceValidationError("Completion and convergence must be boolean")
         if type(self.invalid_face_count) is not int or self.invalid_face_count < 0:
@@ -992,6 +997,8 @@ class ValidationRunEvidence:
             "runtime_seconds": self.runtime_seconds,
             "atlas_path": self.atlas_path,
             "subject_residual_p95": dict(self.subject_residual_p95),
+            **({"metric_version": self.metric_version}
+               if self.metric_version != LEGACY_METRIC_VERSION else {}),
         }
 
 
@@ -1080,6 +1087,8 @@ def assess_reference_validation(
             )
         item.check_measurements()
         supplied[item.run_id] = item
+    if len({item.metric_version for item in supplied.values()}) > 1:
+        raise ReferenceValidationError("Cannot compare different Validation Lab surface metrics")
     missing = tuple(sorted(set(expected) - set(supplied)))
     margin = (
         float(plan.smallest_relevant_feature) * 0.05

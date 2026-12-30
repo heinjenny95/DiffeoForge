@@ -20,7 +20,7 @@ import numpy as np
 import yaml
 
 from diffeoforge.atomic_io import write_text_safely
-from diffeoforge.config import validate_input_paths, validate_schema
+from diffeoforge.config import ConfigurationError, validate_input_paths, validate_schema
 from diffeoforge.desktop.reference_prelaunch import DesktopReferenceLaunchRequest
 from diffeoforge.mesh import sha256_file
 from diffeoforge.reference_study_budget import set_study_iteration_budget, study_launch_request
@@ -36,7 +36,13 @@ from diffeoforge.reference_validation import (
     unique_maximum,
 )
 from diffeoforge.reference_validation_metrics import (
+    LEGACY_METRIC_VERSION,
+    VALIDATION_METRIC_VERSION,
     collect_reference_validation_run_evidence,
+    metric_description,
+    metric_fields,
+    metric_fields_match,
+    study_metric_version,
 )
 from diffeoforge.reference_validation_study import (
     ValidationStudyRunState,
@@ -61,7 +67,7 @@ from diffeoforge.result_report import collect_run_report
 from diffeoforge.scientific_csv import ordered_labels
 from diffeoforge.validation_progress import backend_status
 
-HOLDOUT_STUDY_VERSION = "0.1"
+HOLDOUT_STUDY_VERSION = "0.2"
 HOLDOUT_DIRECTORY_NAME = "heldout-confirmation"
 HOLDOUT_MANIFEST = "holdout-study.json"
 HOLDOUT_DIGEST = "holdout-study.sha256"
@@ -254,6 +260,7 @@ class ReferenceHoldoutStudySnapshot:
     report_json_path: Path | None
     report_html_path: Path | None
     completed_at: str | None = None
+    metric_version: str = VALIDATION_METRIC_VERSION
 
     @property
     def completed_run_count(self) -> int:
@@ -307,6 +314,10 @@ def assess_reference_holdout(
     ):
         raise ReferenceHoldoutStudyError("Holdout margin must be finite and nonnegative")
     margin = float(margin)
+    version = (
+        _holdout_metric(manifest)
+        if "holdout_study_version" in manifest else VALIDATION_METRIC_VERSION
+    )
     supplied: dict[str, ValidationRunEvidence] = {}
     for item in evidence:
         if (item.run_id not in expected_runs or item.finalist_id != expected_runs[item.run_id]
@@ -317,6 +328,8 @@ def assess_reference_holdout(
         if item.run_id in supplied:
             raise ReferenceHoldoutStudyError(f"Duplicate holdout evidence: {item.run_id}")
         item.check_measurements()
+        if item.metric_version != version:
+            raise ReferenceHoldoutStudyError("Holdout surface metric differs from training")
         supplied[item.run_id] = item
     basis = str(manifest["practical_error_margin_basis"])
     valid: dict[str, ValidationRunEvidence] = {}
@@ -597,7 +610,11 @@ def create_reference_holdout_study(
             )
 
         manifest = {
-            "holdout_study_version": HOLDOUT_STUDY_VERSION,
+            "holdout_study_version": (
+                "0.1" if parent_snapshot.metric_version == LEGACY_METRIC_VERSION
+                else HOLDOUT_STUDY_VERSION
+            ),
+            **metric_fields(parent_snapshot.metric_version),
             "study_id": f"reference-holdout-{uuid4().hex[:12]}",
             "parent": {
                 "study_directory": str(parent_root),
@@ -621,8 +638,13 @@ def create_reference_holdout_study(
             "practical_error_margin_basis": margin_basis,
             "selection_rule": [
                 "Reject incomplete, nonconverged, or geometrically invalid registrations.",
-                "Compare every finalist on every identical heldout subject using "
-                "symmetric vertex-to-triangle surface-distance p95.",
+                (
+                    "Compare every finalist on every identical heldout subject using "
+                    "symmetric vertex-to-triangle surface-distance p95."
+                    if parent_snapshot.metric_version == LEGACY_METRIC_VERSION else
+                    "Compare each finalist on the same heldout subjects using the "
+                    "absolute atlas point-to-surface P95 for each subject."
+                ),
                 "Treat errors within the predeclared practical margin as equivalent; "
                 "then prefer lower pooled distortion and finally the smoother model.",
                 "Unresolved ties count as paired comparisons without a win.",
@@ -663,20 +685,26 @@ def _holdout_hashes(manifest: Mapping[str, Any]) -> dict[str, str]:
     return {record["filename"]: record["sha256"] for record in manifest["subjects"]}
 
 
+def _holdout_metric(manifest: Mapping[str, Any]) -> str:
+    try:
+        return study_metric_version(manifest, "holdout_study_version")
+    except ConfigurationError as exc:
+        raise ReferenceHoldoutStudyError(str(exc)) from exc
+
+
 def _verify_manifest(root: Path, *, for_execution: bool = False) -> dict[str, Any]:
     try:
         manifest = json.loads((root / HOLDOUT_MANIFEST).read_text(encoding="utf-8"))
         expected = (root / HOLDOUT_DIGEST).read_text(encoding="utf-8").strip()
     except (OSError, json.JSONDecodeError) as error:
         raise ReferenceHoldoutStudyError(f"Could not read holdout manifest: {error}") from error
-    if manifest.get("holdout_study_version") != HOLDOUT_STUDY_VERSION:
-        raise ReferenceHoldoutStudyError(
-            f"Unsupported holdout study version: {manifest.get('holdout_study_version')}"
-        )
+    version = _holdout_metric(manifest)
     if sha256_file(root / HOLDOUT_MANIFEST) != expected:
         raise ReferenceHoldoutStudyError("Holdout study manifest SHA-256 differs")
     parent_root = Path(manifest["parent"]["study_directory"]).expanduser().resolve()
     parent_snapshot = load_reference_validation_study(parent_root)
+    if parent_snapshot.metric_version != version:
+        raise ReferenceHoldoutStudyError("Parent and holdout surface metrics differ")
     if for_execution:
         parent_snapshot.require_executable_design()
     if parent_snapshot.study_id != manifest["parent"]["study_id"]:
@@ -857,7 +885,9 @@ def load_reference_holdout_study(
             or report.get("runs") != [run.evidence.as_manifest() for run in states]
         ):
             raise _HoldoutEvidenceError("Holdout report differs from the study ledger")
-        if report.get("report_version") == "0.1":
+        if not metric_fields_match(report, _holdout_metric(manifest)):
+            raise _HoldoutEvidenceError("Holdout report surface metric differs")
+        if report.get("report_version") == "0.1" and manifest["holdout_study_version"] == "0.1":
             recorded = report["assessment"]
             if (
                 recorded["status"] != assessment.status
@@ -897,6 +927,7 @@ def load_reference_holdout_study(
         report_json_path=report_json,
         report_html_path=report_html,
         completed_at=completion.get("recorded_at") if completion else None,
+        metric_version=_holdout_metric(manifest),
     )
 
 
@@ -907,6 +938,7 @@ def _report_payload(
 ) -> dict[str, object]:
     return {
         "report_version": VALIDATION_ASSESSMENT_VERSION,
+        **metric_fields(snapshot.metric_version),
         "study_id": snapshot.study_id,
         "parent_study_id": snapshot.parent_study_id,
         "status": assessment.status,
@@ -926,6 +958,11 @@ def _report_payload(
 
 
 def _report_html(report: Mapping[str, object]) -> str:
+    # Legacy report recovery checks the bytes of any file already published.
+    metric_note = (
+        f"<p>{html.escape(metric_description(report['metric_version']))}</p>\n"
+        if "metric_version" in report else ""
+    )
     assessment = report["assessment"]
     rows = "".join(
         "<tr>"
@@ -960,7 +997,7 @@ code{{background:#eef5f4;padding:2px 5px}}</style></head><body>
 <h2>Frozen design</h2><p>{report["design"]["heldout_subject_count"]} untouched subjects;
 {report["design"]["finalist_count"]} frozen trained models; {report["design"]["run_count"]}
 fixed-template registrations. Template and control points were not re-estimated.</p>
-<p>Practical error margin: {assessment["practical_error_margin"]}
+{metric_note}<p>Practical error margin: {assessment["practical_error_margin"]}
 ({html.escape(str(assessment["practical_error_margin_basis"]))}).</p>
 <h2>Paired heldout comparison</h2><table><thead><tr><th>Finalist</th>
 <th>Subject wins</th><th>Support</th><th>Median subject p95</th><th>Pooled p95</th>

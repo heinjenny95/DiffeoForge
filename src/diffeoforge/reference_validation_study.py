@@ -73,7 +73,14 @@ from diffeoforge.reference_validation import (
     require_valid_validation_design,
 )
 from diffeoforge.reference_validation_metrics import (
+    LEGACY_METRIC_VERSION,
+    VALIDATION_METRIC_VERSION,
+    collect_legacy_validation_run_evidence,
     collect_reference_validation_run_evidence,
+    metric_description,
+    metric_fields,
+    metric_fields_match,
+    study_metric_version,
     verify_staged_subjects,
 )
 from diffeoforge.result_report import collect_run_report
@@ -81,7 +88,7 @@ from diffeoforge.run_ownership import claim_run
 from diffeoforge.runs import _read_manifest, _verify_protected_artifacts, effective_reference_config
 from diffeoforge.validation_progress import backend_status, ledger_start
 
-VALIDATION_STUDY_VERSION = "0.1"
+VALIDATION_STUDY_VERSION = "0.2"
 VALIDATION_EVENT_VERSION = "0.1"
 VALIDATION_MANIFEST = "validation-study.json"
 VALIDATION_DIGEST = "validation-study.sha256"
@@ -414,6 +421,7 @@ class ReferenceValidationStudySnapshot:
     report_html_path: Path | None
     first_started_at: str | None = None
     completed_at: str | None = None
+    metric_version: str = VALIDATION_METRIC_VERSION
 
     @property
     def completed_run_count(self) -> int:
@@ -547,6 +555,7 @@ def create_reference_validation_study(
             )
         manifest = {
             "study_version": VALIDATION_STUDY_VERSION,
+            **metric_fields(),
             "study_id": f"reference-validation-{uuid4().hex[:12]}",
             "plan_fingerprint": plan.fingerprint,
             "plan": plan.as_manifest(),
@@ -826,7 +835,8 @@ def create_reference_validation_width_refinement_extension_study(
             )
 
         manifest = {
-            "study_version": VALIDATION_STUDY_VERSION,
+            "study_version": parent_manifest["study_version"],
+            **metric_fields(parent.metric_version),
             "study_id": f"reference-validation-extension-{uuid4().hex[:12]}",
             "plan_fingerprint": plan.fingerprint,
             "plan": plan.as_manifest(),
@@ -951,10 +961,10 @@ def _verify_manifest(root: Path) -> dict[str, Any]:
         ) from error
     if sha256_file(root / VALIDATION_MANIFEST) != expected:
         raise ReferenceValidationStudyError("Validation study manifest SHA-256 differs")
-    if manifest.get("study_version") != VALIDATION_STUDY_VERSION:
-        raise ReferenceValidationStudyError(
-            f"Unsupported validation study version: {manifest.get('study_version')}"
-        )
+    try:
+        metric_version = study_metric_version(manifest)
+    except ConfigurationError as exc:
+        raise ReferenceValidationStudyError(str(exc)) from exc
     plan = reference_validation_plan_from_manifest(manifest["plan"])
     if manifest.get("plan_fingerprint") != plan.fingerprint:
         raise ReferenceValidationStudyError("Validation study plan binding differs")
@@ -1008,6 +1018,8 @@ def _verify_manifest(root: Path) -> dict[str, Any]:
                 "Validation extension cannot inherit from itself"
             )
         parent = load_reference_validation_study(parent_root)
+        if parent.metric_version != metric_version:
+            raise ReferenceValidationStudyError("Parent and extension surface metrics differ")
         expected_extension_source = {
             "study_directory": str(parent.study_directory),
             "study_id": parent.study_id,
@@ -1242,10 +1254,18 @@ def _verified_run_evidence(
         ):
             raise ValueError("Backend template differs from the frozen study")
 
+        version_key = "holdout_study_version" if "trained_models" in manifest else "study_version"
+        version = study_metric_version(manifest, version_key)
+        if version == LEGACY_METRIC_VERSION:
+            collect = collect_legacy_validation_run_evidence
         measured = _measure_attempt(
             run, record["run_id"], record["finalist_id"], record["cohort_id"],
             tuple(expected.items()), collect, _measurement_digests(run, hashes),
         )
+        if measured.metric_version != version or (
+            completion is not None and completion.get("metric_version", version) != version
+        ):
+            raise ValueError("Surface metric differs from the frozen study")
         if completion is not None:
             _check_measurements(completion.get("evidence"), measured)
         return measured, hashes
@@ -1285,6 +1305,7 @@ def _evidence_from_manifest(value: Mapping[str, object]) -> ValidationRunEvidenc
         subject_residual_p95=tuple(
             sorted((str(name), float(metric)) for name, metric in raw_subjects.items())
         ),
+        metric_version=str(value.get("metric_version", LEGACY_METRIC_VERSION)),
     )
 
 
@@ -1418,7 +1439,9 @@ def load_reference_validation_study(
                 run.evidence for run in run_states if run.evidence is not None
             ),
         )
-        if report.get("report_version") == "0.1":
+        if not metric_fields_match(report, study_metric_version(manifest)):
+            raise _ValidationEvidenceError("Validation report surface metric differs")
+        if report.get("report_version") == "0.1" and manifest["study_version"] == "0.1":
             recorded = report["assessment"]
             if (
                 recorded["status"] != assessment.status
@@ -1453,6 +1476,7 @@ def load_reference_validation_study(
         report_json_path=report_json,
         report_html_path=report_html,
         first_started_at=ledger_start(events),
+        metric_version=study_metric_version(manifest),
         completed_at=completion.get("recorded_at") if completion else None,
     )
 def _report_payload(
@@ -1462,6 +1486,7 @@ def _report_payload(
     finalists = {item.finalist_id: item for item in snapshot.plan.finalists}
     return {
         "report_version": VALIDATION_ASSESSMENT_VERSION,
+        **metric_fields(snapshot.metric_version),
         "study_id": snapshot.study_id,
         "plan_fingerprint": snapshot.plan.fingerprint,
         "status": assessment.status,
@@ -1485,9 +1510,7 @@ def _report_payload(
                 if c.phase == "resampling_stability"
             }),
             "run_count": len(snapshot.plan.run_specs),
-            "external_metric": (
-                "Symmetric deterministic vertex-to-triangle surface-distance p95"
-            ),
+            "external_metric": metric_description(snapshot.metric_version),
             "selection_rule": list(snapshot.plan.selection_rule),
         },
         "finalists": [item.as_manifest() for item in assessment.finalists],
@@ -1499,6 +1522,12 @@ def _report_payload(
 
 def _report_html(report: Mapping[str, object]) -> str:
     assessment = report["assessment"]
+    # An interrupted publication can already have an immutable legacy HTML file.
+    # Its exact bytes must still agree when publishing the missing peer.
+    metric_note = (
+        f"<p>{html.escape(str(report['design']['external_metric']))}</p>\n"
+        if "metric_version" in report else ""
+    )
     recommended = report["recommended_finalist"]
     winner = "No unique robust finalist"
     if recommended is not None:
@@ -1539,7 +1568,7 @@ code{{background:#eef5f4;padding:2px 5px}}</style></head><body>
 {report['design']['reserved_holdout_subject_count']} untouched heldout subjects;
 {report['design']['distinct_resample_count']} distinct training subsets and
 {report['design']['run_count']} atlas runs.</p>
-<p>Practical error margin: {assessment['practical_error_margin']}
+{metric_note}<p>Practical error margin: {assessment['practical_error_margin']}
 ({html.escape(str(assessment['practical_error_margin_basis']))}).</p>
 <h2>Finalist comparison</h2><table><thead><tr><th>Finalist</th><th>Cohort wins</th>
 <th>Median external p95</th><th>Median distortion p95</th><th>Rejections</th></tr></thead>

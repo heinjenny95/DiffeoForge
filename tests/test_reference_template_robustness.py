@@ -117,6 +117,84 @@ def test_matching_starts_with_different_coordinates_and_unrelated_mesh_reach_rep
     assert completed.status == "completed", [run.error for run in completed.runs]
     assert len(completed.assessment["pairwise_comparisons"]) == 3
     assert load_reference_template_robustness_study(root) == completed
+    assert frozen["study_version"] == "0.2"
+    assert frozen["metric_version"] == "0.3"
+    assert frozen["surface_metric"]["specimen"]["version"] == "atlas-point-to-surface-v2"
+    assert all(run.evidence.metric_version == "0.3" for run in completed.runs)
+    report = json.loads(completed.report_json_path.read_bytes())
+    assert report["metric_version"] == frozen["metric_version"]
+    assert report["surface_metric"] == frozen["surface_metric"]
+    html = completed.report_html_path.read_text(encoding="utf-8")
+    assert "complete opposite surface" in html
+    assert "Template P95 compares corresponding vertices" in html
+
+
+def test_unmarked_template_study_resumes_with_original_metric_and_report(tmp_path, monkeypatch):
+    root = tmp_path / "study"
+    with monkeypatch.context() as legacy:
+        legacy.setattr(robustness, "TEMPLATE_ROBUSTNESS_VERSION", "0.1")
+        legacy.setattr(robustness, "metric_fields", lambda: {})
+        create_reference_template_robustness_study(CONFIG, root, start_count=2)
+
+    def forbid_current(*args, **kwargs):
+        pytest.fail("A frozen legacy study cannot switch residual methods")
+
+    monkeypatch.setattr(robustness, "collect_reference_validation_run_evidence", forbid_current)
+    runner = ReferenceTemplateRobustnessRunner(root, controller_factory=_SyntheticController)
+
+    def pause(event):
+        if event["event"] == "run_completed":
+            runner.request_cancel()
+
+    assert runner.run_all(event_callback=pause).completed_run_count == 1
+    completed = ReferenceTemplateRobustnessRunner(
+        root, controller_factory=_SyntheticController,
+    ).run_all()
+    assert completed.status == "completed"
+    assert all(run.evidence.metric_version == "0.2" for run in completed.runs)
+    for event in robustness._load_events(root):
+        if event["event"] == "run_completed":
+            assert "metric_version" not in event["evidence"]
+    paths = completed.report_json_path, completed.report_html_path
+    before = [path.read_bytes() for path in paths]
+    assert {"metric_version", "surface_metric"}.isdisjoint(json.loads(before[0]))
+    assert b"complete opposite surface" not in before[1]
+    assert load_reference_template_robustness_study(root) == completed
+    assert [path.read_bytes() for path in paths] == before
+
+
+def test_new_template_study_rejects_missing_metric(tmp_path, monkeypatch):
+    monkeypatch.setattr(robustness, "metric_fields", lambda: {})
+    with pytest.raises(ReferenceTemplateRobustnessError, match="metric"):
+        create_reference_template_robustness_study(CONFIG, tmp_path / "study", start_count=2)
+
+
+def test_template_study_rejects_legacy_measurements_before_publish_and_reload(
+    tmp_path, monkeypatch,
+):
+    root = tmp_path / "study"
+    create_reference_template_robustness_study(CONFIG, root, start_count=2)
+    monkeypatch.setattr(
+        robustness, "collect_reference_validation_run_evidence",
+        robustness.collect_legacy_validation_run_evidence,
+    )
+    with pytest.raises(ReferenceTemplateRobustnessError, match="Residual metric"):
+        ReferenceTemplateRobustnessRunner(root, controller_factory=_SyntheticController).run_all()
+    events = robustness._load_events(root)
+    assert all(event["event"] != "run_completed" for event in events)
+    # Even a complete, correctly chained historical record cannot be mixed into this study.
+    first = events[1]
+    arm = first["arm_id"]
+    evidence = robustness.collect_legacy_validation_run_evidence(
+        root / first["run_directory"], run_id=arm, finalist_id=arm, cohort_id="full-cohort",
+    )
+    robustness._append_event(root, "run_completed", {
+        "arm_id": arm, "attempt": 1, "run_directory": first["run_directory"],
+        "evidence": evidence.as_manifest(),
+    })
+    with pytest.raises(ReferenceTemplateRobustnessError, match="Residual metric"):
+        load_reference_template_robustness_study(root)
+    assert not (root / robustness.TEMPLATE_ROBUSTNESS_REPORT_JSON).exists()
 
 
 def test_template_robustness_study_freezes_three_distinct_starts_without_running(

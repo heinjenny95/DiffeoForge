@@ -128,5 +128,9 @@ piecewise-planar geometry.
   only. Describe the original screen separately if it governed the actual
   review or selection for PCA.
 
-See the [metric inventory](RECONSTRUCTION_METRICS.md) for other uses of
-P95, including the Validation Lab and region-specific pilot checks.
+[Validation Lab](VALIDATION_LAB.md) metric 0.3 uses this protocol's absolute
+P95 for each specimen. Its cohort comparison pools the distances within
+each direction and repeat before taking percentiles. The visual-review
+flag rule above applies only to atlas QC. See the
+[metric inventory](RECONSTRUCTION_METRICS.md) for the earlier lab metric
+and region-specific pilot checks.

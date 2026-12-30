@@ -25,9 +25,9 @@ is dataset- and objective-specific:
    winner is interior to every searched attachment, deformation,
    control-spacing, and noise range.
 5. **Validation-Lab robust** — frozen selected and neighboring finalists are
-   compared on identical non-heldout cohorts with a parameter-independent
-   vertex-to-triangle surface metric; the same finalist wins at least 80% of
-   the predeclared full-training and resampling comparisons.
+   compared on identical non-heldout cohorts with one predeclared
+   [surface metric](VALIDATION_LAB.md). The same finalist wins at least 80%
+   of the predeclared full-training and resampling comparisons.
 6. **Heldout supported** — training-only templates and control points are frozen;
    the same untouched subjects are registered against every finalist; and one
    finalist receives at least 80% paired subject support under the predeclared

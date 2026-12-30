@@ -44,6 +44,7 @@ def partial(tmp_path_factory, request):
 @pytest.mark.parametrize("field", [
     "external_residual_p95", "subject_residual_p95", "distortion_p95",
     "converged", "invalid_face_count", "runtime_seconds", "legacy", "bool_as_count",
+    "metric_version", "missing_metric",
 ])
 def test_resealed_measurements_must_match_local_outputs(partial, field):
     snapshot, load, runner = partial
@@ -52,7 +53,11 @@ def test_resealed_measurements_must_match_local_outputs(partial, field):
     original = journal.read_bytes()
     events = training._load_events(root)
     evidence = events[-1]["evidence"]
-    if field == "legacy":
+    if field == "metric_version":
+        evidence["metric_version"] = "0.2"
+    elif field == "missing_metric":
+        del evidence["metric_version"]
+    elif field == "legacy":
         events[-1].pop("core_artifact_sha256", None)
         evidence["external_residual_p95"] = 0.0
     elif field == "bool_as_count":
@@ -123,6 +128,16 @@ def test_recovery_rechecks_measurements_before_appending(tmp_path):
         root, complete.runs[-1].run_id, tmp_path / "recovery.json",
     )
     data = json.loads(receipt.read_bytes())
+    assert data["metric_version"] == data["evidence"]["metric_version"] == "0.3"
+    for level in (data, data["evidence"]):
+        level["metric_version"] = "0.2"
+        receipt.write_text(json.dumps(data), encoding="utf-8")
+        with pytest.raises(training.ReferenceValidationStudyError, match="version"):
+            recovery.adopt_reference_validation_evidence_recovery(
+                root, receipt, expected_sha256=sha256_file(receipt),
+            )
+        assert journal.read_bytes() == original
+        level["metric_version"] = "0.3"
     data["evidence"]["external_residual_p95"] += 1.0
     receipt.write_text(json.dumps(data), encoding="utf-8")
     digest = sha256_file(receipt)

@@ -41,14 +41,21 @@ The implementation is in
 [`reference_holdout_study.py`](../src/diffeoforge/reference_holdout_study.py)
 and [`reference_validation.py`](../src/diffeoforge/reference_validation.py).
 
-## Understand the surface metric's sampling
+## Check the surface metric before comparing scores
 
-Metric v0.2 uses deterministic index-spaced samples of at most 3,000 source
-vertices and 5,000 target triangles in each direction, then summarizes the
-vertex-to-sampled-triangle distances. It is not an exact distance to every
-triangle of the full target, and the sampling is not area-weighted. Sampling
-can therefore influence comparisons and miss localized errors. This evaluation
-limit does **not** mean that atlas inputs were decimated to 5,000 triangles.
+Metric 0.3 uses the [atlas QC](ATLAS_SURFACE_QC.md) specimen P95 in mesh
+units. Each sampled point is measured against the complete opposite surface.
+For a cohort, every specimen contributes equally to four groups of distances,
+one for each direction and repeat. The largest of the four group P95 values
+is the run score. The [measurement procedure](VALIDATION_LAB.md) also
+applies to the frozen resamples. A low P95 can still conceal a missing tip
+or another local defect.
+
+Earlier studies keep metric 0.2. It sampled up to 3,000 vertices and 5,000
+opposing triangles per direction by index. These limits affected measurement
+only. Omitting nearby triangles could inflate distances even on identical
+meshes. A difference between scores from 0.2 and 0.3 alone cannot establish
+that a reconstruction improved.
 See [`reference_validation_metrics.py`](../src/diffeoforge/reference_validation_metrics.py).
 
 ## Landmark PCA is a different comparison target

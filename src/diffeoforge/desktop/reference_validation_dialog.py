@@ -193,9 +193,11 @@ class ReferenceValidationDialog(QDialog):
                 "What this can and cannot prove",
                 "The holdout tests whether the training preference generalizes. "
                 "Anatomical validation remains separate.\n\n"
-                "Validation Lab compares up to 3,000 vertices with up to 5,000 triangles "
-                "in each direction. On dense meshes this sampling can give a positive P95 "
-                "even for identical surfaces. Atlas QC uses a separate metric.",
+                "New studies use the atlas QC surface error. Each of two samples uses "
+                "8,192 points per surface and searches the complete opposite mesh. "
+                "The largest P95 across both directions and samples counts. Each "
+                "specimen contributes equally. Older studies and their follow-up "
+                "checks keep their original sampled-triangle metric.",
                 parent=self,
             )
         )

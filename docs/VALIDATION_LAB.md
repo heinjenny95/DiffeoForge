@@ -65,23 +65,48 @@ error, and the original Validation Lab manifest and report remain unchanged.
 
 ## Common external evidence
 
-Finalists are compared using evidence that has the same definition for every
-parameter set:
+Every finalist is assessed using the same surface error, P95 absolute log
+triangle-area distortion relative to the initial template, invalid-face count
+and Deformetrica tolerance-stop evidence. The lab records how often each
+finalist wins across the training cohort and its frozen resamples.
 
-- symmetric, deterministically sampled vertex-to-triangle surface-distance p95;
-- p95 absolute log triangle-area distortion relative to the initial template;
-- invalid-face count across the atlas and reconstructions;
-- explicit Deformetrica tolerance-stop evidence; and
-- preference stability across the full training comparison and frozen
-  resamples.
+### Surface error in new studies
 
-Validation Lab metric v0.2 measures at most 3,000 source vertices against
-at most 5,000 target triangles in each direction. Both samples use evenly
-spaced indices. On dense meshes a vertex can lie on a triangle omitted from
-the sample. Even identical surfaces can then yield a positive P95, and
-reordering faces can change it. This applies to the training, resampling,
-fixed-template holdout and starting-template robustness comparisons. The
-[atlas QC protocol](ATLAS_SURFACE_QC.md) searches the full opposite surface.
+Validation Lab metric **0.3** uses the [atlas QC protocol](ATLAS_SURFACE_QC.md)
+(`atlas-point-to-surface-v2`) for each specimen. The lab compares **absolute
+distances in mesh coordinates** with the equivalence margin. The percentage
+of the target diagonal and the atlas visual-review flags play no part in
+choosing a finalist.
+
+1. For each specimen, take two area-stratified samples of 8,192 points on
+   each mesh using seeds 20261021 and 20261022. Measure each point against
+   the complete opposite triangle surface in double precision.
+2. Keep the two directions and two repeats separate. Calculate the linear
+   95th percentile (type 7) for each of the four groups. The largest of
+   these four values is the specimen P95 used for paired holdout comparisons.
+3. For each run, pool the **point distances** across specimens within each
+   direction and repeat. Each specimen contributes 8,192 distances per group
+   regardless of mesh density. Calculate the four linear P95 values and take
+   their maximum as the run's external P95. This score determines which
+   finalists fall within the fit margin in training and resampling.
+
+The same measurement applies to new starting-template robustness studies.
+Small localized errors can escape a global P95 even with a complete target
+surface. Inspect features relevant to the biological question.
+
+### Existing studies
+
+Earlier studies retain metric **0.2** when reopened, resumed or recovered.
+Holdouts and width extensions inherit their parent study's metric. Version
+0.2 samples up to 3,000 vertices and 5,000 opposing triangles per direction
+by index. Omitting a nearby triangle can give a positive distance even for
+identical dense surfaces. To compare finalists under 0.3, start a separate
+study with all finalists. Keep scores and rankings from different metrics
+separate. If the original holdout results have been examined, reusing those
+subjects cannot provide independent confirmation. See the
+[metric inventory](RECONSTRUCTION_METRICS.md) for both aggregation rules.
+
+### Selection
 
 Deformetrica's internal attachment and regularity magnitudes are not used as a
 universal cross-kernel score. Runtime is reported, but it is not an anatomical
@@ -127,7 +152,8 @@ The reported support is the largest share of wins, including when several
 finalists share that value. An ambiguous or sensitive result has no named
 preference. A robust holdout result can identify a preference in this case,
 but cannot confirm it. Invalid or incomplete training cannot support a
-confirmation. Version 0.2 reports apply these rules. Loading an older study
+confirmation. Report version 0.2 identifies these decision rules independently
+of the surface metric version. When loading an older report, DiffeoForge
 reassesses the stored measurements and warns if the decision has changed.
 The original JSON and HTML files remain unchanged.
 
