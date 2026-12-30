@@ -5,6 +5,7 @@ from diffeoforge.reference_atlas_stop import (
     GRADIENT_CONVERGENCE,
     ITERATION_TARGET,
     MORPHOSPACE_STABILITY,
+    OPTIMIZER_CONVERGENCE,
 )
 
 RULE_LABELS = {
@@ -68,28 +69,41 @@ def reason_label(reason, mode):
     return TERMINAL_REASONS[reason]
 
 
+def incomplete_stop(reason, mode):
+    """A cap is a requested endpoint only for a fixed iteration target."""
+    if reason == "iteration_limit":
+        return mode in (
+            MORPHOSPACE_STABILITY, GRADIENT_CONVERGENCE, DEFORMETRICA_CONVERGENCE,
+            OPTIMIZER_CONVERGENCE,
+        )
+    return reason in {
+        "line_search_exhausted", "numerical_stagnation", "exact_stationarity", "cancelled",
+        "optimizer_callback", "unverified_stop", "numerical_failure", "backend_failure",
+    }
+
+
 def incomplete_atlas_warning(review):
     """Keep unmet stopping criteria visible after export, visual review and PCA."""
     if review is None or review.engine_route != "deformetrica_reference":
         return ""
     reason = getattr(review, "optimizer_termination_reason", None)
-    stability_cap = (
-        reason == "iteration_limit" and review.atlas_stop_mode == MORPHOSPACE_STABILITY
-    )
-    if not stability_cap and reason not in {
-        "line_search_exhausted", "numerical_stagnation", "exact_stationarity",
-        "optimizer_callback", "unverified_stop", "numerical_failure", "backend_failure",
-    }:
+    mode = getattr(review, "atlas_stop_mode", None)
+    if not incomplete_stop(reason, mode):
         return ""
     if reason == "unverified_stop":
         return "Atlas stop unverified. Check the original run before interpreting any results."
-    label = review.atlas_stop_label or TERMINAL_REASONS[reason]
+    label = review.atlas_stop_label or reason_label(reason, mode)
     state = "accepted" if review.optimizer_last_logged_iteration is not None else "last logged"
     advice = "Check the stop details before using these results."
     if reason == "line_search_exhausted":
         advice = "The optimizer found no acceptable step. " + OLDER_SEARCH_ADVICE
-    elif stability_cap:
+    elif reason == "iteration_limit" and mode == MORPHOSPACE_STABILITY:
         advice = "Continue from the saved checkpoint to check morphospace stability."
+    elif reason == "iteration_limit":
+        # Leave historical stop labels intact for byte-for-byte report verification.
+        criterion = RULE_LABELS.get(mode, "optimizer tolerance")
+        label += f" · {criterion} criterion unmet"
+        advice = "Review the iteration limit before continuing from the saved checkpoint."
     return (
         f"Atlas incomplete · {state} iteration {review.optimizer_cycles_completed:,}. "
         f"{label}. {advice} Reconstructions and PCA are for diagnosis only."

@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
+from diffeoforge.desktop.result_library import atlas_stop_notice
 from diffeoforge.desktop.run_layout import run_candidates
 from diffeoforge.runs import RESUMABLE_STATES
 
@@ -154,8 +155,10 @@ def _classify(directory: Path) -> RunFolderFinding | None:
     status = result.get("status")
     latest_event = _latest_event_name(directory / "events.jsonl")
     if status == "completed" and result.get("return_code") == 0:
+        notice = atlas_stop_notice(directory, manifest)
         return RunFolderFinding(
-            directory, RunFolderState.COMPLETED, "a completed Deformetrica run"
+            directory, RunFolderState.COMPLETED,
+            f"a saved Deformetrica run · {notice}" if notice else "a completed Deformetrica run",
         )
     if status in RESUMABLE_STATES:
         checkpoint = result.get("checkpoint")

@@ -86,6 +86,8 @@ def _batch(points, vertices, faces, levels):
     # A branch may be discarded only when its box is already farther than
     # the current candidate. Expand the bound slightly for rounding in the
     # three squared components. Split broad frontiers before expanding again.
+    # Search hints only. These bounds never supply the returned distance.
+    limit = best.copy()
     pending = [(len(levels) - 1, np.arange(len(points)), np.zeros(len(points), dtype=np.intp))]
     slack = 1 + 16 * np.finfo(np.float64).eps
     while pending:
@@ -102,7 +104,15 @@ def _batch(points, vertices, faces, levels):
         children = children[valid]
         parents = np.repeat(rows, 2)[valid]
         lower = _lower_bound(points[parents], next_bounds, children)
-        keep = lower <= best[parents] * slack
+        # A node at height h contains the leaf at index node * 2**h, even when
+        # the last branch is incomplete. Any vertex of that leaf is a point on
+        # the surface. Its distance tightens the search before reaching leaves
+        # when several overlapping boxes gave a poor initial triangle.
+        if level > 1:
+            representative = faces[children << (level - 1), 0]
+            delta = vertices[representative] - points[parents]
+            np.minimum.at(limit, parents, _dot(delta, delta))
+        keep = lower <= np.minimum(best[parents], limit[parents]) * slack
         children, parents = children[keep], parents[keep]
         for start in range(0, len(children), _MAX_PAIRS):
             subset = slice(start, start + _MAX_PAIRS)

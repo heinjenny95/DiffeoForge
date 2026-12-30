@@ -142,7 +142,7 @@ def _copy_review_artifact(
     }
 
 
-def _captions_csv(records: list[dict[str, object]]) -> str:
+def _captions_csv(records: list[dict[str, object]], *, warning: str = "") -> str:
     output = StringIO(newline="")
     writer = csv.writer(output, lineterminator="\n")
     writer.writerow(("file", "label", "caption", "interpretation_boundary"))
@@ -155,7 +155,8 @@ def _captions_csv(records: list[dict[str, object]]) -> str:
                 record["label"],
                 record["description"],
                 (
-                    "Verified descriptive visualization. PCA signs are conventional; "
+                    (warning + " " if warning else "")
+                    + "Verified descriptive visualization. PCA signs are conventional and "
                     "the figure is not independent biological validation."
                 ),
             )
@@ -169,7 +170,9 @@ def _index_html(
     engine: str,
     created_at: str,
     records: list[dict[str, object]],
+    warning: str = "",
 ) -> str:
+    alert = f'<p role="alert"><strong>{html.escape(warning)}</strong></p>' if warning else ""
     grouped: dict[str, list[dict[str, object]]] = {}
     for record in records:
         grouped.setdefault(str(record["role"]), []).append(record)
@@ -196,6 +199,7 @@ color:#173b39}}a{{color:#08766c}}.boundary{{padding:14px 18px;background:#eef7f5
 border-left:5px solid #167d72}}code{{word-break:break-all}}</style></head><body>
 <h1>Publication bundle</h1><p>{html.escape(project)} · {html.escape(engine)} ·
 {html.escape(created_at)}</p>
+{alert}
 <p class="boundary"><strong>Scope:</strong> Exact verified source artifacts are copied with
 SHA-256 provenance. SVG is retained as resolution-independent source artwork. No raster DPI
 is guessed, no PCA is refitted, and no endpoint interpolation is presented as a verified
@@ -209,7 +213,8 @@ binds this export to the verified workflow and analysis manifests.</p>
 </body></html>"""
 
 
-def _readme(*, include_reconstructions: bool) -> str:
+def _readme(*, include_reconstructions: bool, warning: str = "") -> str:
+    alert = warning + "\n\n" if warning else ""
     reconstruction_text = (
         "Subject reconstruction meshes were explicitly included."
         if include_reconstructions
@@ -219,7 +224,7 @@ def _readme(*, include_reconstructions: bool) -> str:
         )
     )
     return (
-        "DiffeoForge publication bundle\n\n"
+        f"DiffeoForge publication bundle\n\n{alert}"
         "Before sharing, check local paths in the manifests and scientific report, "
         "specimen identifiers and permission to redistribute each file. "
         "Keep this verified directory intact. Select files for public use in a separate copy.\n\n"
@@ -287,7 +292,7 @@ def write_publication_bundle(
                 copied.append(_copy_review_artifact(temporary, report, artifact, role))
         write_text_safely(
             temporary / PUBLICATION_CAPTIONS,
-            _captions_csv(copied),
+            _captions_csv(copied, warning=report.diagnostic_warning),
             overwrite=False,
         )
         timestamp = created_at or datetime.now(UTC).isoformat(timespec="seconds")
@@ -298,12 +303,14 @@ def write_publication_bundle(
                 engine=report.engine_label,
                 created_at=timestamp,
                 records=copied,
+                warning=report.diagnostic_warning,
             ),
             overwrite=False,
         )
         write_text_safely(
             temporary / PUBLICATION_README,
-            _readme(include_reconstructions=include_reconstructions),
+            _readme(include_reconstructions=include_reconstructions,
+                    warning=report.diagnostic_warning),
             overwrite=False,
         )
         artifacts = [

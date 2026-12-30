@@ -574,6 +574,7 @@ def _prepare_run(
     summary = validate_input_paths(config, source_config)
     from diffeoforge.reference_gradient_search import bind_joint_search
     from diffeoforge.reference_production import default_stop
+    from diffeoforge.report import validate_structural_inputs
 
     default_stop(config, len(summary.subjects))
     bind_joint_search(config)
@@ -586,15 +587,21 @@ def _prepare_run(
             raise ConfigurationError(
                 "Preparation preflight differs from the current inputs/config."
             )
-        template_metadata, subject_metadata = preflight.template, preflight.subjects
+        # Use the actual geometry inventory for the manifest, even when the
+        # supplied preflight correctly identifies the same files by digest.
+        refreshed = []
         for path, metadata in zip(
             (summary.template, *summary.subjects),
-            (template_metadata, *subject_metadata), strict=True,
+            (preflight.template, *preflight.subjects), strict=True,
         ):
+            current = inspect_vtk(path)
             if (Path(metadata.path).resolve() != path.resolve()
                     or metadata.bytes != path.stat().st_size
-                    or metadata.sha256 != inspect_vtk(path).sha256):
+                    or metadata.sha256 != current.sha256):
                 raise ConfigurationError(f"Mesh changed since preparation preflight: {path}")
+            refreshed.append(current)
+        template_metadata, subject_metadata = refreshed[0], tuple(refreshed[1:])
+    validate_structural_inputs(template_metadata, subject_metadata)
 
     from diffeoforge.reference_atlas_handoff import (
         direct_joint_source_path,
@@ -717,7 +724,7 @@ def _prepare_run(
         from diffeoforge.regional_fit import assets as regional_assets
 
         regional_paths = []
-        for source, staged, digest in regional_assets(config):
+        for source, staged, digest in regional_assets(config, require_fit_quality=True):
             target = temp_directory / staged
             target.parent.mkdir(parents=True, exist_ok=True)
             _copy_and_verify(source, target, digest)
@@ -972,6 +979,7 @@ def _verify_protected_artifacts(
     manifest: Mapping[str, Any],
     *,
     verify_surfaces: bool = False,
+    require_fit_quality: bool = False,
 ) -> None:
     # Metadata-only recovery reads the declared evidence without preparing a fit.
     surfaces = _prepared_surfaces(run_directory, manifest) if verify_surfaces else set()
@@ -986,7 +994,12 @@ def _verify_protected_artifacts(
         if artifact["path"] in surfaces:
             # A matching hash can also describe an older preparation whose
             # validator checked only the declared polygon sizes.
-            inspect_vtk(candidate, expected_sha256=artifact["sha256"])
+            metadata = inspect_vtk(candidate, expected_sha256=artifact["sha256"])
+            if require_fit_quality:
+                from diffeoforge.report import validate_fit_surface
+
+                role = "subject" if candidate.parent.name == "subjects" else candidate.parent.name
+                validate_fit_surface(metadata, role)
             surfaces.remove(artifact["path"])
             continue
         actual = sha256_file(candidate)
@@ -1007,6 +1020,7 @@ def _verify_prepared_run_contents(
     run_path: Path,
     *,
     expected_run_id: str,
+    require_fit_quality: bool = True,
 ) -> Mapping[str, Any]:
     manifest = _read_manifest(run_path)
     if manifest.get("run_id") != expected_run_id:
@@ -1014,7 +1028,9 @@ def _verify_prepared_run_contents(
             "Run manifest does not match the expected run_id: "
             f"expected {expected_run_id!r}, observed {manifest.get('run_id')!r}"
         )
-    _verify_protected_artifacts(run_path, manifest, verify_surfaces=True)
+    _verify_protected_artifacts(
+        run_path, manifest, verify_surfaces=True, require_fit_quality=require_fit_quality,
+    )
     from diffeoforge.reference_atlas_handoff import (
         verify_prepared_cold_individual_start,
         verify_prepared_direct_joint_start,
@@ -1086,7 +1102,9 @@ def verify_prepared_run_against_plan(
         raise TypeError("plan must be a mapping")
     run_path = Path(run_directory).expanduser().resolve()
     run_id = str(plan["run"]["run_id"])
-    manifest = _verify_prepared_run_contents(run_path, expected_run_id=run_id)
+    manifest = _verify_prepared_run_contents(
+        run_path, expected_run_id=run_id, require_fit_quality=False,
+    )
     _assert_staged_run_matches_plan(
         plan,
         source_config=Path(str(plan["source_config"]["path"])).resolve(),
@@ -2763,6 +2781,7 @@ def inspect_resume_source(
     after_tolerance: bool = False, quality_stop: str | None = None, quality_iterations: int = 300,
     optimizer_tolerance: float | None = None, iteration_limit: int | None = None,
     joint_policy: dict | None = None,
+    _require_fit_quality: bool = False,
 ) -> ResumeSourceEvidence:
     """Verify resume eligibility and checkpoint integrity without changing any files."""
 
@@ -2802,7 +2821,9 @@ def inspect_resume_source(
             "Source run directory name does not match its manifest run_id: "
             f"{source_run}"
         )
-    _verify_protected_artifacts(source_run, source_manifest, verify_surfaces=True)
+    _verify_protected_artifacts(
+        source_run, source_manifest, verify_surfaces=True, require_fit_quality=_require_fit_quality,
+    )
     if independent(source_manifest["effective_config"]["project"].get("atlas_stop")) and (
         staged or after_tolerance
     ):
@@ -3031,6 +3052,7 @@ def prepare_resume_run(
         optimizer_tolerance=optimizer_tolerance, iteration_limit=iteration_limit,
         after_tolerance=after_tolerance, quality_stop=quality_stop,
         quality_iterations=quality_iterations, joint_policy=joint_policy,
+        _require_fit_quality=True,
     )
     quality = evidence.quality_continuation
     if expected_quality_continuation is not None and expected_quality_continuation != quality:

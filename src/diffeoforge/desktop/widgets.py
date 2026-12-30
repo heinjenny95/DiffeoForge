@@ -8661,7 +8661,7 @@ class DiffeoForgeWindow(QMainWindow):
             config_path=result.source_config_path,
             config_sha256=result.source_config_sha256,
             report_path=result.run_directory / "result-report.html",
-            report_label=("Completed Deformetrica atlas" if result.terminal_status == "completed"
+            report_label=("Saved Deformetrica atlas" if result.terminal_status == "completed"
                           else "Interrupted Deformetrica run"),
             subject_count=result.subject_count,
             parameters=(),
@@ -8756,7 +8756,7 @@ class DiffeoForgeWindow(QMainWindow):
                 "Continue atlas until the morphospace stabilizes"
             )
             self.run_subtitle_label.setText(
-                "Start from the completed atlas checkpoint and keep both results for comparison."
+                "Start from the saved atlas checkpoint and keep both results for comparison."
             )
             self.run_summary_label.setText(
                 f"Source run: {self._wrappable_path(result.run_directory)}\n"

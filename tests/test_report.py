@@ -85,8 +85,10 @@ def test_schema_only_rejects_report_request(capsys, tmp_path: Path) -> None:
     assert "cannot be combined" in captured.err
 
 
+@pytest.mark.parametrize("cache", ["direct", "project", "shared", "project_and_shared"])
+@pytest.mark.parametrize("role", ["template", "subject"])
 def test_preflight_blocks_structurally_invalid_mesh_before_execution(
-    tmp_path: Path,
+    tmp_path: Path, cache: str, role: str,
 ) -> None:
     mesh_directory = tmp_path / "meshes"
     mesh_directory.mkdir()
@@ -99,8 +101,12 @@ def test_preflight_blocks_structurally_invalid_mesh_before_execution(
     )
     valid_faces = ((0, 2, 1), (0, 1, 3), (1, 2, 3), (2, 0, 3))
     invalid_faces = ((0, 1, 2), (1, 0, 3), (0, 1, 4))
-    write_vtk_polydata(mesh_directory / "template.vtk", vertices[:4], valid_faces)
-    write_vtk_polydata(mesh_directory / "subject-01.vtk", vertices, invalid_faces)
+    invalid_name = "template.vtk" if role == "template" else "subject-01.vtk"
+    for name in ("template.vtk", "subject-01.vtk"):
+        if name == invalid_name:
+            write_vtk_polydata(mesh_directory / name, vertices, invalid_faces)
+        else:
+            write_vtk_polydata(mesh_directory / name, vertices[:4], valid_faces)
     write_vtk_polydata(mesh_directory / "subject-02.vtk", vertices[:4], valid_faces)
     config = yaml.safe_load(EXAMPLE_CONFIG.read_text(encoding="utf-8"))
     config["input"]["directory"] = str(mesh_directory)
@@ -108,5 +114,11 @@ def test_preflight_blocks_structurally_invalid_mesh_before_execution(
     config_path = tmp_path / "atlas.yaml"
     config_path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
 
-    with pytest.raises(ConfigurationError, match="non-manifold edges"):
-        collect_preflight(config_path)
+    for _ in range(2):  # Fresh inspection, then any saved checks.
+        with pytest.raises(ConfigurationError) as error:
+            collect_preflight(
+                config_path,
+                cache_project=tmp_path / "project" if "project" in cache else None,
+                shared_cache=tmp_path / "shared" if "shared" in cache else None,
+            )
+        assert f"{role} {invalid_name}: non-manifold edges" in str(error.value)

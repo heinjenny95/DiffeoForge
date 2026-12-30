@@ -23,6 +23,7 @@ from typing import Any, Literal
 
 from diffeoforge.atomic_io import write_text_safely
 from diffeoforge.desktop.atlas_qc import SURFACE_COLUMNS, metric_definition
+from diffeoforge.desktop.atlas_stop_text import incomplete_atlas_warning
 from diffeoforge.desktop.reference_result_review import (
     _bind_reference_qc,
     load_finalized_registration_qc_review,
@@ -57,7 +58,7 @@ from diffeoforge.scientific_provenance import (
     bind_validation_study,
 )
 
-SCIENTIFIC_REPORT_VERSION = "0.2"
+SCIENTIFIC_REPORT_VERSION = "0.3"
 SCIENTIFIC_REPORT_MANIFEST = "scientific-report-manifest.json"
 SCIENTIFIC_REPORT_SIDECAR = "scientific-report-manifest.sha256"
 SCIENTIFIC_REPORT_JSON = "scientific-report.json"
@@ -154,6 +155,10 @@ class ScientificAtlasReport:
     def residual_metric(self) -> str:
         return self.review.registration_qc_metric_label
 
+    @property
+    def diagnostic_warning(self) -> str:
+        return _diagnostic_warning(self.review)
+
     def as_manifest(self) -> dict[str, object]:
         return {
             "report_version": SCIENTIFIC_REPORT_VERSION,
@@ -171,6 +176,7 @@ class ScientificAtlasReport:
                 "analysis_manifest_sha256": self.review.bundle_manifest_sha256,
             },
             "technical_summary": {
+                "diagnostic_warning": self.diagnostic_warning,
                 "optimizer_converged": self.review.optimizer_converged,
                 "termination_reason": self.review.optimizer_termination_reason,
                 "completed_cycles_or_iterations": self.review.optimizer_cycles_completed,
@@ -834,6 +840,17 @@ def _methods(
     )
 
 
+def _diagnostic_warning(review: ModernResultReview) -> str:
+    """Keep the original stop visible independently of QC and PCA completion."""
+    if not incomplete_atlas_warning(review):
+        return ""
+    detail = review.optimizer_stop_interpretation or review.atlas_stop_label
+    return (
+        f"Atlas incomplete. {detail or 'The stopping criterion could not be verified.'} "
+        "Use these reconstructions and PCA results for diagnosis only."
+    )
+
+
 def _claim_matrix(
     review: ModernResultReview,
     subjects: tuple[SubjectQC, ...],
@@ -841,6 +858,8 @@ def _claim_matrix(
     template_robustness: Mapping[str, Any] | None,
     holdout: Mapping[str, Any] | None,
     pca_stability: Mapping[str, Any] | None,
+    *,
+    historical_claims: bool = False,
 ) -> tuple[ScientificClaim, ...]:
     if review.optimizer_converged is True:
         optimizer_status: ClaimStatus = "supported"
@@ -854,6 +873,9 @@ def _claim_matrix(
             review.optimizer_stop_interpretation
             or "The external engine completed; exact optimizer convergence is not established."
         )
+    if not historical_claims and (warning := _diagnostic_warning(review)):
+        optimizer_status = "not_supported"
+        optimizer_evidence = warning
     reviewed = sum(item.researcher_decision != "unreviewed" for item in subjects)
     implausible = sum(item.researcher_decision == "fail" for item in subjects)
     uncertain = sum(item.researcher_decision == "uncertain" for item in subjects)
@@ -1020,6 +1042,7 @@ def _compose_report(
     decision_review: Path | str | None,
     created_at: str | None,
     load_current: bool = True,
+    historical_claims: bool = False,
 ) -> ScientificAtlasReport:
     workflow = _verified_workflow(review)
     config = _effective_config(review, workflow)
@@ -1099,6 +1122,7 @@ def _compose_report(
         template_evidence,
         holdout,
         stability,
+        historical_claims=historical_claims,
     )
     timestamp = created_at or datetime.now(UTC).isoformat(timespec="seconds")
     try:
@@ -1119,7 +1143,9 @@ def _compose_report(
         holdout=holdout,
         pca_stability=stability,
         evidence_sources=tuple(sources),
-        methods_text=_methods(review, config, pca_cohort),
+        methods_text=" ".join(filter(None, (
+            _diagnostic_warning(review), _methods(review, config, pca_cohort),
+        ))),
         pca_cohort=pca_cohort,
     )
 
@@ -1247,6 +1273,12 @@ def render_scientific_report_html(report: ScientificAtlasReport) -> str:
             f"{exclusion_text}</p>"
         )
         scope_text = "The atlas retains all specimens."
+    stop_warning = (
+        '<div class="summary not_supported"><strong>'
+        f'{html.escape(report.diagnostic_warning)}</strong></div>'
+        if report.diagnostic_warning else ""
+    )
+    methods_title = "Diagnostic methods" if stop_warning else "Paper-ready methods draft"
     qc_warning = (
         '<div class="summary not_supported"><strong>Exploratory results — QC concerns:</strong> '
         f"{html.escape(decision_summary)}. {scope_text} Review completion "
@@ -1347,6 +1379,7 @@ code{{word-break:break-all}}
 <h1>Scientific atlas report</h1>
 <p class="subtitle">{html.escape(report.review.project_name)} ·
 {html.escape(report.engine_label)} · generated {html.escape(report.created_at)}</p>
+{stop_warning}
 <div class="summary"><strong>Interpretation:</strong> This report separates verified technical
 evidence from scientific claims. A completed run, low residual, or stable PCA is never treated
 as automatic biological validation.</div>
@@ -1361,7 +1394,7 @@ Researcher decisions: {html.escape(decision_summary)}</p>
 <th>Above fence</th><th>Inspection</th><th>Decision</th></tr></thead>
 <tbody>{subject_rows}</tbody></table>
 <h2>Figures</h2>{"".join(figures)}
-<h2>Paper-ready methods draft</h2><p>{html.escape(report.methods_text)}</p>
+<h2>{methods_title}</h2><p>{html.escape(report.methods_text)}</p>
 <h2>Scientific boundaries</h2><ul>{boundaries}</ul>
 <h2>Reproducibility</h2><p>The adjacent JSON, CSV, methods text, and report manifest bind this
 view to the exact source manifests and supplied evidence hashes. Project payload version:
@@ -1587,7 +1620,7 @@ def _verify_scientific_atlas_report(
         raise ScientificReportError("Scientific report manifest SHA-256 differs")
     if (
         not isinstance(manifest, dict)
-        or manifest.get("artifact_version") not in ("0.1", SCIENTIFIC_REPORT_VERSION)
+        or manifest.get("artifact_version") not in ("0.1", "0.2", SCIENTIFIC_REPORT_VERSION)
     ):
         raise ScientificReportError("Scientific report manifest version is unsupported")
     source = manifest.get("source")
@@ -1664,6 +1697,7 @@ def _verify_scientific_atlas_report(
             decision_review=source.get("decision_review"),
             created_at=manifest["created_at"],
             load_current=False,
+            historical_claims=manifest["artifact_version"] in ("0.1", "0.2"),
         ).as_manifest()
         if legacy:
             # Compare the recomputed evidence in the recorded v0.1 schema.
@@ -1678,6 +1712,26 @@ def _verify_scientific_atlas_report(
             for row in qc["subjects"]:
                 del row["review_required"]
         stored = json.loads((root / SCIENTIFIC_REPORT_JSON).read_text(encoding="utf-8"))
+        if (
+            not isinstance(stored, dict)
+            or stored.get("report_version") != manifest["artifact_version"]
+            or not isinstance(stored.get("claim_matrix"), list)
+        ):
+            raise ScientificReportError("Scientific report version or claims differ from manifest")
+        if manifest["artifact_version"] == SCIENTIFIC_REPORT_VERSION:
+            if stored.get("technical_summary") != recomputed["technical_summary"]:
+                raise ScientificReportError("Scientific report stop evidence differs from source")
+        elif review.optimizer_termination_reason == "line_search_exhausted":
+            # v302 and v303 used two labels for the same verified stop. Match
+            # only that exact historical wording, preserving every other claim.
+            for claim in recomputed["claim_matrix"]:
+                if claim["claim_id"] == "optimizer_convergence":
+                    previous = dict(claim, evidence=claim["evidence"].replace(
+                        "Line search exhausted · morphospace stability unconfirmed at accepted",
+                        "Line search exhausted at accepted", 1,
+                    ))
+                    if previous in stored["claim_matrix"]:
+                        claim.update(previous)
         keys = (
             "source_run", "evidence_sources", "registration_qc", "user_decisions",
             "sensitivity", "template_robustness", "fixed_template_holdout", "pca_stability",

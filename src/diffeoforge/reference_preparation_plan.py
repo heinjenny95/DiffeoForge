@@ -412,6 +412,11 @@ def plan_reference_preparation(
     )
     if destination.exists() and not allow_existing_destination:
         raise ConfigurationError(f"Run directory already exists: {destination}")
+    check_quality = not (allow_existing_destination and destination.exists())
+    if check_quality:
+        from diffeoforge.report import validate_structural_inputs
+
+        validate_structural_inputs(template_metadata, subject_metadata)
 
     staged_template_relative = Path("input") / "template" / summary.template.name
     staged_subject_relatives = [
@@ -521,7 +526,7 @@ def plan_reference_preparation(
     ]
     from diffeoforge.regional_fit import assets as regional_assets
 
-    regional = regional_assets(config)
+    regional = regional_assets(config, require_fit_quality=check_quality)
     protected_files.extend(_copied_file(staged.as_posix(), source, source.stat().st_size, digest)
                            for source, staged, digest in regional)
     from diffeoforge.reference_atlas_handoff import (

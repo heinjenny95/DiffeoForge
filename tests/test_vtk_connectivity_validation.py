@@ -114,13 +114,48 @@ def test_legacy_field_data_and_component_names_do_not_change_topology(tmp_path, 
     assert mesh.read_vtk_polydata(path).triangles == ((0, 1, 2),)
 
 
+@pytest.mark.parametrize("role", ["template", "subject-a"])
+def test_nonmanifold_input_cannot_skip_preflight(tmp_path, role):
+    from diffeoforge.initialization import initialize_project
+    from diffeoforge.reference_preparation_plan import plan_reference_preparation
+
+    config = write_run_config(tmp_path)
+    checked = collect_preflight(config)
+    plan = plan_reference_preparation(config, run_id="before")
+    path = tmp_path / f"meshes/{role}.vtk"
+    # All indices are valid. A repeated face also puts three faces on one edge.
+    path.write_bytes(path.read_bytes().replace(b"3 0 2 1", b"3 0 1 3"))
+    changed = mesh.inspect_vtk(path)
+    supplied = (replace(checked, template=changed) if role == "template" else
+                replace(checked, subjects=(changed, checked.subjects[1])))
+    with pytest.raises(ConfigurationError, match="non-manifold edges"):
+        initialize_project(
+            path.parent, units="unitless", template=checked.inputs.template,
+            config_path=tmp_path / "new.yaml", subject_pattern="subject-*.vtk",
+        )
+    assert not (tmp_path / "new.yaml").exists()
+    with pytest.raises(ConfigurationError, match="non-manifold edges"):
+        plan_reference_preparation(config, run_id="after")
+    with pytest.raises(ConfigurationError, match="non-manifold edges"):
+        runs.prepare_run_against_plan(config, plan)
+    for preflight in (None, supplied, replace(supplied, mesh_quality=())):
+        with pytest.raises(ConfigurationError, match="non-manifold edges"):
+            runs.prepare_run(config, run_id="invalid", preflight=preflight)
+    assert not (tmp_path / "runs").exists()
+
+
 @pytest.mark.parametrize("protected", [False, True])
-def test_previously_prepared_invalid_mesh_is_blocked_before_launch(tmp_path, protected):
+@pytest.mark.parametrize("replacement, message", [
+    (b"3 0 2 4", "out of range"), (b"3 0 1 3", "non-manifold edges"),
+])
+def test_previously_prepared_invalid_mesh_is_blocked_before_launch(
+    tmp_path, protected, replacement, message,
+):
     run = runs.prepare_run(write_run_config(tmp_path))
     manifest = json.loads((run / "manifest.json").read_bytes())
     record = manifest["inputs"][1]
     path = run / record["staged_path"]
-    path.write_bytes(path.read_bytes().replace(b"3 0 2 1", b"3 0 2 4"))
+    path.write_bytes(path.read_bytes().replace(b"3 0 2 1", replacement))
     digest = mesh.sha256_file(path)
     record["geometry"]["sha256"] = digest
     for row in manifest["protected_artifacts"]:
@@ -131,7 +166,7 @@ def test_previously_prepared_invalid_mesh_is_blocked_before_launch(tmp_path, pro
             break
     (run / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     (run / "manifest.sha256").write_text(mesh.sha256_file(run / "manifest.json"))
-    with pytest.raises(ConfigurationError, match="out of range" if protected else "missing"):
+    with pytest.raises(ConfigurationError, match=message if protected else "missing"):
         runs.verify_prepared_run(run)
 
 
@@ -164,8 +199,18 @@ def test_terminal_metadata_verifies_protected_bytes_without_loading_surfaces(tmp
         runs._verify_protected_artifacts(run, manifest)
 
 
+def test_preflight_cannot_change_inventory_with_correct_hash(tmp_path):
+    config = write_run_config(tmp_path)
+    checked = collect_preflight(config)
+    stale = replace(checked, template=replace(checked.template, cells=123))
+    run = runs.prepare_run(config, run_id="verified", preflight=stale)
+    manifest = runs.verify_prepared_run(run)
+    assert manifest["inputs"][0]["geometry"]["cells"] == checked.template.cells
+
+
 @pytest.mark.parametrize("staged", [False, True])
-def test_regional_surface_checked_separately_from_landmark_clouds(tmp_path, staged):
+@pytest.mark.parametrize("defect", ["out of range", "duplicate faces"])
+def test_regional_surface_checked_separately_from_landmark_clouds(tmp_path, staged, defect):
     import yaml
     from test_reference_finite_accepted_guard import config_fixture
 
@@ -184,7 +229,13 @@ def test_regional_surface_checked_separately_from_landmark_clouds(tmp_path, stag
     data = json.loads(plan.read_bytes())
     target = next(o["target"] for o in data["objects"] if o["kind"] == "SurfaceMesh")
     broken = root / target["copy"]
-    broken.write_bytes(_surface(indices=(0, 1, 3)))
+    if defect == "duplicate faces":
+        from test_runs import write_tetrahedron
+
+        write_tetrahedron(broken)
+        broken.write_bytes(broken.read_bytes().replace(b"3 0 2 1", b"3 0 1 3"))
+    else:
+        broken.write_bytes(_surface(indices=(0, 1, 3)))
     target.update(bytes=broken.stat().st_size, sha256=mesh.sha256_file(broken))
     plan.write_text(json.dumps(data), encoding="utf-8")
     entry["sha256"] = mesh.sha256_file(plan)
@@ -197,11 +248,11 @@ def test_regional_surface_checked_separately_from_landmark_clouds(tmp_path, stag
                 row.update(sha256=mesh.sha256_file(artifact), bytes=artifact.stat().st_size)
         (run / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
         (run / "manifest.sha256").write_text(mesh.sha256_file(run / "manifest.json"))
-        with pytest.raises(ConfigurationError, match="out of range"):
+        with pytest.raises(ConfigurationError, match=defect):
             runs.verify_prepared_run(run)
     else:
         path.write_text(yaml.safe_dump(config), encoding="utf-8")
-        with pytest.raises(ConfigurationError, match="out of range"):
+        with pytest.raises(ConfigurationError, match=defect):
             runs.prepare_run(path, run_id="invalid")
 
 

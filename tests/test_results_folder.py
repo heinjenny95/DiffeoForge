@@ -179,6 +179,33 @@ def test_exhausted_search_stays_incomplete_after_review_export_and_reopen(tmp_pa
         assert "stability criterion unmet" in window.atlas_stop_warning.text()
         assert "saved checkpoint" in window.atlas_stop_warning.text()
         assert "saved pilot" not in window.atlas_stop_warning.text()
+        for mode, name in (
+            ("deformetrica_convergence", "Deformetrica convergence criterion unmet"),
+            ("gradient_convergence", "Gradient convergence criterion unmet"),
+            ("optimizer_convergence", "optimizer tolerance criterion unmet"),
+        ):
+            limited = replace(
+                capped, atlas_stop_mode=mode,
+                atlas_stop_label=reason_label("iteration_limit", mode),
+            )
+            window._result_review_succeeded(limited)
+            assert window.run_stage_label.text() == "Atlas incomplete"
+            assert name in window.atlas_stop_warning.text()
+            folder = folders.prepare_results_folder(limited)
+            assert folder.directory is not None, folder.warning
+            assert name in (folder.directory / "Read me.txt").read_text(encoding="utf-8")
+        unknown = replace(
+            capped, optimizer_termination_reason="unverified_stop",
+            atlas_stop_label=None, optimizer_last_logged_iteration=None,
+        )
+        window._result_review_succeeded(unknown)
+        assert window.run_stage_label.text() == "Atlas incomplete"
+        assert "Atlas stop unverified" in window.atlas_stop_warning.text()
+        folder = folders.prepare_results_folder(unknown)
+        assert folder.directory is not None, folder.warning
+        assert "Atlas stop unverified" in (folder.directory / "Read me.txt").read_text(
+            encoding="utf-8",
+        )
         window._result_review_succeeded(replace(
             capped, atlas_stop_mode=ITERATION_TARGET,
             atlas_stop_label=reason_label("iteration_limit", ITERATION_TARGET),

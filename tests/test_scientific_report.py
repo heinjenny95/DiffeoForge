@@ -177,6 +177,31 @@ def test_scientific_report_preserves_historical_atlas_screen(tmp_path: Path) -> 
         _load_decisions(legacy, mixed, expected_subjects={s.subject for s in report.subjects})
 
 
+def test_reverification_rejects_relabelled_stop_even_with_updated_file_hashes(tmp_path):
+    from diffeoforge.mesh import sha256_file
+    from diffeoforge.scientific_report import (
+        SCIENTIFIC_REPORT_JSON,
+        SCIENTIFIC_REPORT_MANIFEST,
+        SCIENTIFIC_REPORT_SIDECAR,
+    )
+
+    run = _reference_run_with_pca(tmp_path, created_at=FIXED_TIME)
+    root = write_scientific_atlas_report(collect_scientific_atlas_report(run)).directory
+    path = root / SCIENTIFIC_REPORT_JSON
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["technical_summary"]["termination_reason"] = "changed"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    manifest_path = root / SCIENTIFIC_REPORT_MANIFEST
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    item = next(row for row in manifest["artifacts"] if row["path"] == path.name)
+    item.update(bytes=path.stat().st_size, sha256=sha256_file(path))
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    (root / SCIENTIFIC_REPORT_SIDECAR).write_text(sha256_file(manifest_path), encoding="ascii")
+
+    with pytest.raises(ScientificReportError, match="stop evidence differs"):
+        verify_scientific_atlas_report(root)
+
+
 def test_verification_replays_v01_qc_and_rejects_relabelled_residual(tmp_path: Path) -> None:
     from diffeoforge.desktop.reference_result_review import (
         review_reference_result,

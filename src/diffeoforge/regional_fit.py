@@ -132,14 +132,18 @@ def surface_names(plan):
     return names
 
 
-def assets(config):
+def assets(config, *, require_fit_quality=False):
     plan = read_plan(config)
     if plan is None:
         return []
     entry = declaration(config)
     root = Path(entry["manifest"]).parent
     for name in surface_names(plan):
-        inspect_vtk(root / name)
+        metadata = inspect_vtk(root / name)
+        if require_fit_quality:
+            from diffeoforge.report import validate_fit_surface
+
+            validate_fit_surface(metadata, "regional")
     result = [(Path(entry["manifest"]), Path("input/regional/plan.json"), entry["sha256"])]
     if plan.get("residual"):
         row = plan["residual"]["source"]

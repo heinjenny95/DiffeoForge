@@ -16,9 +16,13 @@ from pathlib import Path
 from threading import Event
 
 from diffeoforge.atomic_io import write_text_safely
+from diffeoforge.desktop.atlas_stop_text import RULE_LABELS, TERMINAL_REASONS, incomplete_stop
 from diffeoforge.desktop.completed_results import CompletedResultRun
 from diffeoforge.desktop.recent_projects import default_store_path
 from diffeoforge.desktop.run_layout import DESKTOP_ATLAS_PREFIXES
+from diffeoforge.reference_atlas_stop import OPTIMIZER_CONVERGENCE, independent
+from diffeoforge.reference_morphospace_native import REPORT_NAME as STABILITY_REPORT
+from diffeoforge.reference_stopping_native import REPORT_NAME as STOPPING_REPORT
 
 MAX_DIRECTORIES = 6000
 MAX_DEPTH = 14
@@ -58,7 +62,7 @@ def _linked(path: Path) -> bool:
 
 def _record(path: Path) -> dict:
     try:
-        if _linked(path) or path.stat().st_size > MAX_RECORD_BYTES:
+        if _linked(path) or not path.is_file() or path.stat().st_size > MAX_RECORD_BYTES:
             return {}
         with path.open("rb") as stream:
             raw = stream.read(MAX_RECORD_BYTES + 1)
@@ -78,6 +82,28 @@ def _text(value: object) -> str:
     return " ".join(value.split())[:200] if isinstance(value, str) else ""
 
 
+def atlas_stop_notice(directory: Path, manifest: dict) -> str:
+    """Flag recorded problems only. Opening a result still verifies the full evidence."""
+    project = _object(_object(manifest.get("effective_config")).get("project"))
+    if "atlas_stop" not in project:
+        return ""
+    policy = _object(project.get("atlas_stop"))
+    mode = policy.get("mode")
+    output = directory / "output"
+    if (_linked(output) or not isinstance(mode, str)
+            or mode not in RULE_LABELS and mode != OPTIMIZER_CONVERGENCE):
+        return "Stop unverified"
+    # Read a bounded summary by its fixed filename. Never follow paths in the records.
+    report = _record(output / (STOPPING_REPORT if independent(policy) else STABILITY_REPORT))
+    terminal = _object(report.get("terminal"))
+    reason = terminal.get("reason")
+    if (not isinstance(reason, str) or reason not in TERMINAL_REASONS
+            or _object(report.get("policy")).get("mode") != mode
+            or terminal.get("export") != "complete"):
+        return "Stop unverified"
+    return "Incomplete" if incomplete_stop(reason, mode) else ""
+
+
 @dataclass(frozen=True)
 class ResultLibraryEntry:
     result: CompletedResultRun
@@ -86,6 +112,7 @@ class ResultLibraryEntry:
     completed_at: str
     timestamp: float
     pilot: bool
+    stop_notice: str = ""
 
     @property
     def date_label(self) -> str:
@@ -142,6 +169,7 @@ def _entry(directory: Path) -> ResultLibraryEntry | None:
         subjects=count,
         completed_at=stamp,
         timestamp=timestamp,
+        stop_notice=atlas_stop_notice(directory, manifest) if reference else "",
         # An atlas in a project named e.g. "Pilot study" is still a full run.
         pilot=not (reference and directory.name.startswith(DESKTOP_ATLAS_PREFIXES)) and (
             any(

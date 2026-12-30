@@ -13,6 +13,14 @@ The `validate` command, desktop review and execution preflight apply structural
 input checks before preparation or launch. The report in `atlas.preflight.html`
 lists counts for each mesh.
 
+The same structural checks apply when creating a project, planning or preparing
+a fit through the API or CLI, and before starting a prepared run or preparing a
+continuation. They include regional surface patches. Landmark clouds have no
+triangles and are checked separately. A saved plan or preflight alone cannot
+authorize a changed mesh. Reusing an inspection requires the current content
+hash and matching reader and quality definitions. Reading a historical result
+does not authorize a new fit.
+
 The definitions below also explain the evidence stored in archived Modern
 workflows. Their configuration and bundle paths apply to those archives only.
 

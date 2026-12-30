@@ -145,6 +145,7 @@ def test_run_window_observes_progress_and_clears_engine_bound_history(app, monke
     assert window._worker is queued[0]
     assert not request.destination.exists()
     window._iteration_extension_ready((request, result, 300))
+    assert window._review.report_label == "Saved Deformetrica atlas"
     assert "keeps the objective from iteration 0" in window.run_boundary_label.text()
     assert "restores the saved gradient and line-search step sizes" in (
         window.run_boundary_label.text()

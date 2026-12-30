@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import math
+from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from html import escape
 from pathlib import Path
 from statistics import median
+from threading import Lock
 from typing import Any
 
 import yaml
@@ -21,13 +23,13 @@ from diffeoforge.config import (
     load_config,
     validate_input_paths,
 )
-from diffeoforge.mesh import MeshMetadata, inspect_inputs, read_vtk_polydata
+from diffeoforge.mesh import MeshMetadata, inspect_inputs, read_vtk_polydata_with_metadata
 from diffeoforge.mesh_quality import (
     ATLAS_INPUT_MESH_QUALITY_SETTINGS,
     QUALITY_BOUNDARY,
     MeshQualityError,
     MeshQualityResult,
-    assess_triangle_mesh,
+    assess_normalized_triangle_mesh,
     enforce_mesh_quality,
 )
 
@@ -128,26 +130,82 @@ def _bbox_center(mesh: MeshMetadata) -> tuple[float, float, float]:
     )
 
 
-def _structural_quality(
+def enforce_input_quality(role: str, path: Path | str, quality: MeshQualityResult) -> None:
+    """Report the selected input's role consistently for new and cached checks."""
+    try:
+        enforce_mesh_quality(
+            f"{role} {Path(path).name}", quality, ATLAS_INPUT_MESH_QUALITY_SETTINGS,
+        )
+    except MeshQualityError as error:
+        raise ConfigurationError(str(error)) from error
+
+
+_FIT_CHECKS: OrderedDict[str, MeshQualityResult] = OrderedDict()
+_FIT_CHECK_LOCK = Lock()
+
+
+def _structural_quality(metadata: MeshMetadata, role: str) -> PreflightMeshQuality:
+    observed, mesh = read_vtk_polydata_with_metadata(metadata.path)
+    if observed.sha256 != metadata.sha256:
+        raise ConfigurationError(f"Mesh changed while being checked: {metadata.path}")
+    quality = assess_normalized_triangle_mesh(mesh.vertices, mesh.triangles)
+    enforce_input_quality(role, metadata.path, quality)
+    _remember_quality(metadata, quality)
+    return PreflightMeshQuality(role=role, path=metadata.path, result=quality)
+
+
+def _remember_quality(metadata: MeshMetadata, quality: MeshQualityResult) -> None:
+    from diffeoforge.mesh_inspection_cache import vtk_key
+
+    key = vtk_key(metadata.sha256)
+    with _FIT_CHECK_LOCK:
+        _FIT_CHECKS[key] = quality
+        _FIT_CHECKS.move_to_end(key)
+        while len(_FIT_CHECKS) > 512:
+            _FIT_CHECKS.popitem(last=False)
+
+
+def validate_fit_surface(
+    metadata: MeshMetadata, role: str, *, cache_roots: tuple[Path, ...] = (),
+) -> PreflightMeshQuality:
+    """Use only fresh inspect_vtk metadata, never a caller's preflight as authority."""
+    from diffeoforge.desktop.recent_projects import default_store_path
+    from diffeoforge.mesh_inspection_cache import read, vtk_check, vtk_key
+
+    key = vtk_key(metadata.sha256)
+    with _FIT_CHECK_LOCK:
+        quality = _FIT_CHECKS.get(key)
+    if quality is None:
+        # A separate desktop worker may already have inspected the same bytes.
+        # Only read existing checkpoints. Planning never creates or migrates any.
+        try:
+            roots = (*cache_roots, default_store_path().parent / "cache" / "mesh-inspections")
+        except (OSError, RuntimeError):
+            roots = cache_roots
+        path = Path(metadata.path)
+        row = vtk_check(path, metadata.sha256, roots, require_current=True)
+        if row is None:
+            row = read(path, metadata.sha256, roots)
+        if row is None or (
+            row[1].points != metadata.points or row[1].triangles != metadata.cells
+        ):
+            return _structural_quality(metadata, role)
+        quality = row[1]
+    enforce_input_quality(role, metadata.path, quality)
+    _remember_quality(metadata, quality)
+    return PreflightMeshQuality(role, metadata.path, quality)
+
+
+def validate_structural_inputs(
     template: MeshMetadata,
     subjects: tuple[MeshMetadata, ...],
+    *, cache_roots: tuple[Path, ...] = (),
 ) -> tuple[PreflightMeshQuality, ...]:
-    records: list[PreflightMeshQuality] = []
-    for role, metadata in (("template", template), *[("subject", item) for item in subjects]):
-        mesh = read_vtk_polydata(metadata.path)
-        quality = assess_triangle_mesh(mesh.vertices, mesh.triangles)
-        try:
-            enforce_mesh_quality(
-                f"{role} {Path(metadata.path).name}",
-                quality,
-                ATLAS_INPUT_MESH_QUALITY_SETTINGS,
-            )
-        except MeshQualityError as error:
-            raise ConfigurationError(str(error)) from error
-        records.append(
-            PreflightMeshQuality(role=role, path=metadata.path, result=quality)
-        )
-    return tuple(records)
+    """Check the template and every subject in input order."""
+    return (
+        validate_fit_surface(template, "template", cache_roots=cache_roots),
+        *(validate_fit_surface(item, "subject", cache_roots=cache_roots) for item in subjects),
+    )
 
 
 def make_preflight_result(
@@ -268,7 +326,7 @@ def collect_preflight(
     inputs = validate_input_paths(config, source)
     if cache_project is None and progress_callback is None and shared_cache is None:
         template, subjects = inspect_inputs(inputs)
-        mesh_quality = _structural_quality(template, subjects)
+        mesh_quality = validate_structural_inputs(template, subjects)
     else:
         metadata, mesh_quality = _cached_structural_quality(
             inputs, cache_project, progress_callback=progress_callback,
@@ -347,8 +405,7 @@ def _cached_structural_quality(
         )
         for (role, path), meta, observed in zip(paths, checked.metadata, checked.mesh_quality,
                                               strict=True):
-            enforce_mesh_quality(f"{role} {path.name}", observed.result,
-                                 ATLAS_INPUT_MESH_QUALITY_SETTINGS)
+            enforce_input_quality(role, path, observed.result)
             with path.open("rb") as handle:
                 version = handle.readline(1024).decode("ascii").strip().split()[-1]
             metadata.append(MeshMetadata(
@@ -357,6 +414,7 @@ def _cached_structural_quality(
                 cells=meta.triangles, triangular=True, bounds=meta.bounds,
                 bounding_box_extents=meta.bounding_box_extents,
                 bounding_box_diagonal=meta.bounding_box_diagonal))
+            _remember_quality(metadata[-1], observed.result)
             observations.append(PreflightMeshQuality(role, str(path), observed.result))
         return tuple(metadata), tuple(observations)
     for index, (role, path) in enumerate(paths):
@@ -390,7 +448,7 @@ def _cached_structural_quality(
             item = inspect_vtk(path)
             if item.sha256 != source_hash:
                 raise ConfigurationError(f"Mesh changed while being checked: {path}")
-            quality = _structural_quality(item, ())[0].result
+            quality = _structural_quality(item, role).result
             if sha256_file(path) != source_hash:
                 raise ConfigurationError(f"Mesh changed while being checked: {path}")
             cached = item, quality
@@ -400,10 +458,9 @@ def _cached_structural_quality(
             except (OSError, ValueError):
                 pass
         item, quality = cached
-        try:
-            enforce_mesh_quality(f"{role} {path.name}", quality, ATLAS_INPUT_MESH_QUALITY_SETTINGS)
-        except MeshQualityError as error:
-            raise ConfigurationError(str(error)) from error
+        if reused:
+            enforce_input_quality(role, path, quality)
+            _remember_quality(item, quality)
         metadata.append(replace(item, path=str(path)))
         observations.append(PreflightMeshQuality(role, str(path), quality))
         observe("reused" if reused else "checked", index + 1)

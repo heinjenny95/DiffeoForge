@@ -184,6 +184,64 @@ def test_bad_metadata_and_boolean_return_code_are_not_convergence_claims(tmp_pat
     assert entry.completed_at == "" and entry.date_label
 
 
+def _saved_stop(path, mode, reason):
+    run = _run(path)
+    policy = {"version": 3, "mode": mode}
+    manifest = json.loads((run / "manifest.json").read_text())
+    manifest["effective_config"] = {"project": {"atlas_stop": policy}}
+    (run / "manifest.json").write_text(json.dumps(manifest))
+    (run / "output").mkdir()
+    (run / "output/stopping-criteria.json").write_text(json.dumps({
+        "policy": policy, "terminal": {"reason": reason, "export": "complete"},
+    }))
+    return run
+
+
+@pytest.mark.parametrize(("mode", "reason", "notice"), [
+    ("morphospace_stability", "line_search_exhausted", "Incomplete"),
+    ("morphospace_stability", "iteration_limit", "Incomplete"),
+    ("gradient_convergence", "iteration_limit", "Incomplete"),
+    ("deformetrica_convergence", "iteration_limit", "Incomplete"),
+    ("iteration_target", "iteration_limit", ""),
+    ("morphospace_stability", "morphospace_stable", ""),
+    ("morphospace_stability", ["malformed"], "Stop unverified"),
+    ("morphospace_stability", "../../foreign/marker", "Stop unverified"),
+])
+def test_library_flags_stops_without_certifying_a_result(tmp_path, mode, reason, notice):
+    from diffeoforge.desktop.run_location import describe_run_location
+
+    run = _saved_stop(tmp_path / "runs/desktop-ref-1", mode, reason)
+    before = _snapshot(run)
+    entry, = scan_result_library((run,)).entries
+    assert entry.stop_notice == notice
+    finding, = describe_run_location(run).findings
+    if notice:
+        assert notice in finding.summary and "completed" not in finding.summary
+    assert _snapshot(run) == before
+
+
+def test_library_does_not_read_through_linked_stop_output(tmp_path, monkeypatch):
+    from diffeoforge.desktop import result_library as library
+
+    run = _saved_stop(tmp_path / "atlas", "morphospace_stability", "line_search_exhausted")
+    linked = library._linked
+    monkeypatch.setattr(library, "_linked", lambda path: path == run / "output" or linked(path))
+    entry, = scan_result_library((run,)).entries
+    assert entry.stop_notice == "Stop unverified"
+
+
+def test_legacy_atlas_stop_record_stays_visible_when_unreadable(tmp_path):
+    run = _saved_stop(tmp_path / "atlas", "optimizer_convergence", "iteration_limit")
+    manifest = json.loads((run / "manifest.json").read_text())
+    del manifest["effective_config"]["project"]["atlas_stop"]["version"]
+    (run / "manifest.json").write_text(json.dumps(manifest))
+    legacy = run / "output/morphospace-stability.json"
+    (run / "output/stopping-criteria.json").rename(legacy)
+    assert scan_result_library((run,)).entries[0].stop_notice == "Incomplete"
+    legacy.write_text("{")
+    assert scan_result_library((run,)).entries[0].stop_notice == "Stop unverified"
+
+
 @pytest.fixture
 def application(monkeypatch, tmp_path):
     pytest.importorskip("PySide6")
@@ -212,13 +270,17 @@ def test_dialog_background_scan_filter_names_and_explicit_selection(
 
     from diffeoforge.desktop.result_library_dialog import ResultLibraryDialog
 
-    run = _run(tmp_path / "study/deep/selected/runs/done")
+    run = _saved_stop(
+        tmp_path / "study/deep/selected/runs/done",
+        "morphospace_stability", "line_search_exhausted",
+    )
     _run(tmp_path / "study/deep/runs/pilot-01", name="Study calibration fit", count=1)
     dialog = ResultLibraryDialog(tmp_path / "study")
     dialog.show()
     _wait(application, lambda: dialog.table.rowCount() == 1 and dialog._worker is None)
     assert dialog.selected_result is None
     assert dialog.table.item(0, 1).text() == "56"
+    assert dialog.table.item(0, 3).text() == "Atlas · Incomplete"
     assert not dialog.location_details.panel.isVisible()
     dialog.show_pilots.setChecked(True)
     assert dialog.table.rowCount() == 2

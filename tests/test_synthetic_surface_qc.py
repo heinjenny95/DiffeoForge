@@ -124,6 +124,40 @@ def test_boxes_and_all_face_enumeration_agree_for_every_point(monkeypatch):
     np.testing.assert_array_equal(actual[:8], one_by_one)
 
 
+@pytest.mark.parametrize("batch_size", [127, 32768])
+def test_overlapping_boxes_prune_before_expanding_to_leaves(monkeypatch, batch_size):
+    """A loose initial triangle must not cause a near-exhaustive leaf scan."""
+    from synthetic_truth_v1 import ROTATION, octahedron
+
+    from diffeoforge import _surface_distance
+
+    vertices, faces = octahedron(4)
+    vertices = (vertices / np.linalg.norm(vertices, axis=1)[:, None]) @ ROTATION
+    faces = faces[:-1]  # An incomplete last branch at several tree heights.
+    triangles = vertices[faces[::7]]
+    a, b, c = triangles.transpose(1, 0, 2)
+    normal = np.cross(b - a, c - a)
+    normal /= np.linalg.norm(normal, axis=1)[:, None]
+    on_face = triangles.mean(axis=1)
+    points = np.vstack((on_face, on_face + 1e-4 * normal))
+
+    # Count actual triangle evaluations instead of timing a particular machine.
+    evaluations = 0
+    original = _surface_distance._triangle_squared
+
+    def counted(queries, candidates):
+        nonlocal evaluations
+        evaluations += len(queries)
+        return original(queries, candidates)
+
+    monkeypatch.setattr(_surface_distance, "_MAX_PAIRS", batch_size)
+    monkeypatch.setattr(_surface_distance, "_triangle_squared", counted)
+    result = _surface_distance.distances(points, vertices, faces)
+    np.testing.assert_allclose(result[:len(on_face)], 0., rtol=0, atol=1e-13)
+    np.testing.assert_allclose(result[len(on_face):], 1e-4, rtol=0, atol=1e-13)
+    assert evaluations < 24 * len(points)
+
+
 def test_slender_and_degenerate_nearest_triangles():
     from diffeoforge._surface_distance import distances
 

@@ -38,6 +38,84 @@ from diffeoforge.scientific_report import (  # noqa: E402
 FIXED_TIME = "2026-08-30T12:00:00+00:00"
 
 
+@pytest.mark.parametrize("reason,mode,incomplete", [
+    ("line_search_exhausted", "morphospace_stability", True),
+    ("iteration_limit", "morphospace_stability", True),
+    ("iteration_limit", "deformetrica_convergence", True),
+    ("iteration_limit", "gradient_convergence", True),
+    ("cancelled", "morphospace_stability", True),
+    ("morphospace_stable", "morphospace_stability", False),
+    ("iteration_limit", "iteration_target", False),
+])
+def test_scientific_exports_keep_verified_stop_visible(
+    tmp_path, monkeypatch, reason, mode, incomplete,
+):
+    from dataclasses import replace
+
+    import diffeoforge.publication_bundle as bundle
+    import diffeoforge.scientific_report as reports
+    from diffeoforge.desktop.atlas_stop_text import reason_label
+
+    run = _reference_run_with_pca(tmp_path, created_at=FIXED_TIME)
+    original = reports._review_atlas(run)
+    label = reason_label(reason, mode)
+    review = replace(
+        original, optimizer_termination_reason=reason, optimizer_last_logged_iteration=1,
+        optimizer_cycles_completed=1, atlas_stop_mode=mode, atlas_stop_label=label,
+        optimizer_stop_interpretation=f"{label} at accepted joint-atlas iteration 1.",
+    )
+    monkeypatch.setattr(reports, "_review_atlas", lambda *args, **kwargs: review)
+    report = collect_scientific_atlas_report(run)
+    claim = next(c for c in report.claims if c.claim_id == "optimizer_convergence")
+    assert (claim.status == "not_supported") == incomplete
+    assert bool(report.as_manifest()["technical_summary"]["diagnostic_warning"]) == incomplete
+    path = write_publication_bundle(run, tmp_path / "export").directory
+    scientific = path / bundle.SCIENTIFIC_REPORT_DIRECTORY
+    for artifact in (
+        path / bundle.PUBLICATION_INDEX, path / bundle.PUBLICATION_README,
+        path / bundle.PUBLICATION_CAPTIONS, scientific / reports.SCIENTIFIC_REPORT_HTML,
+        scientific / reports.SCIENTIFIC_METHODS_TEXT, scientific / reports.SCIENTIFIC_CLAIMS_CSV,
+    ):
+        content = artifact.read_text(encoding="utf-8")
+        assert ("Atlas incomplete." in content) == incomplete, artifact
+        if incomplete:
+            assert "iteration 1." in content and "diagnosis only" in content
+            assert "Paper-ready" not in content
+
+
+def test_reverify_pre_v303_failed_search_report(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    import diffeoforge.scientific_report as reports
+
+    run = _reference_run_with_pca(tmp_path, created_at=FIXED_TIME)
+    previous = replace(
+        reports._review_atlas(run), optimizer_termination_reason="line_search_exhausted",
+        atlas_stop_mode="morphospace_stability", optimizer_last_logged_iteration=1,
+        optimizer_cycles_completed=1,
+        optimizer_stop_interpretation="Line search exhausted at accepted joint-atlas iteration 1.",
+    )
+    with monkeypatch.context() as legacy:
+        legacy.setattr(reports, "_review_atlas", lambda *args, **kwargs: previous)
+        legacy.setattr(reports, "SCIENTIFIC_REPORT_VERSION", "0.2")
+        legacy.setattr(reports, "_diagnostic_warning", lambda review: "")
+        old = reports.write_scientific_atlas_report(
+            reports.collect_scientific_atlas_report(run), tmp_path / "old",
+        )
+    current = replace(previous, optimizer_stop_interpretation=(
+        "Line search exhausted · morphospace stability unconfirmed "
+        "at accepted joint-atlas iteration 1."
+    ))
+    monkeypatch.setattr(reports, "_review_atlas", lambda *args, **kwargs: current)
+    reports.verify_scientific_atlas_report(old.directory)
+    other = replace(current, optimizer_stop_interpretation=(
+        "Line search exhausted at accepted joint-atlas iteration 2."
+    ))
+    monkeypatch.setattr(reports, "_review_atlas", lambda *args, **kwargs: other)
+    with pytest.raises(ScientificReportError, match="claims or evidence differ"):
+        reports.verify_scientific_atlas_report(old.directory)
+
+
 @pytest.mark.parametrize(
     "method", [CARTESIAN_REFERENCE_PCA_METHOD_ID, LDDMM_REFERENCE_PCA_METHOD_ID]
 )

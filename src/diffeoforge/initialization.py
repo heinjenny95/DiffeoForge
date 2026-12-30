@@ -21,7 +21,7 @@ from diffeoforge.config import (
 from diffeoforge.diagnostics import DEFAULT_CONTAINER_IMAGE
 from diffeoforge.mesh import inspect_inputs
 from diffeoforge.reference_parameters import reference_parameter_profile
-from diffeoforge.report import PreflightResult, make_preflight_result
+from diffeoforge.report import PreflightResult, make_preflight_result, validate_structural_inputs
 from diffeoforge.surface_io import SUPPORTED_SURFACE_EXTENSIONS
 
 SUPPORTED_UNITS = ("unitless", "micrometer", "millimeter", "centimeter", "meter")
@@ -404,6 +404,9 @@ def initialize_project(
             ((Path(mesh.path).name, mesh.sha256) for mesh in (template_metadata, *subjects)),
         )
 
+    quality = validate_structural_inputs(
+        template_metadata, subjects, cache_roots=inspection_cache_roots,
+    )
     derived: list[str] = []
     diagonal = template_metadata.bounding_box_diagonal
     effective_overrides = explicit_values
@@ -462,6 +465,7 @@ def initialize_project(
         inputs,
         template_metadata,
         subjects,
+        mesh_quality=quality,
     )
     return InitializationResult(
         config_path=destination,

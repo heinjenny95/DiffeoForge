@@ -2,9 +2,13 @@
 
 Status: **implemented immutable export; no automatic raster or video claims**
 
-`publication-export` operates only on an already completed and independently
-verified Deformetrica atlas or archived Modern result. It does not run optimization,
+`publication-export` operates on a saved, independently verified Deformetrica
+atlas or archived Modern result. It does not run optimization,
 refit PCA, modify a source result, or edit a presentation graphic.
+
+The bundle can document an incomplete atlas. In that case the index, README,
+figure captions and scientific report identify the stop and label the results
+as diagnostic. File verification alone does not establish convergence.
 
 The default destination is an absent sibling named `<run>-publication`. The
 export contains:

@@ -82,7 +82,7 @@ class ResultLibraryDialog(QDialog):
         controls = QHBoxLayout()
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search projects, dates or run IDs")
-        self.search.setAccessibleName("Search completed results")
+        self.search.setAccessibleName("Search saved results")
         self.search.textChanged.connect(self._filter)
         self.show_pilots = QCheckBox("Include trial fits")
         self.show_pilots.toggled.connect(self._filter)
@@ -147,7 +147,7 @@ class ResultLibraryDialog(QDialog):
         if self._worker is not None or self._closed:
             return
         self._preferences = load_library_preferences()
-        self.status.setText("Finding completed results…")
+        self.status.setText("Finding saved results…")
         self.refresh_button.setEnabled(False)
         self.add_folder.setEnabled(False)
         worker = _ScanWorker(tuple(dict.fromkeys(self._roots)))
@@ -194,7 +194,7 @@ class ResultLibraryDialog(QDialog):
                 term
                 in (
                     f"{entry_name(e, self._preferences)} {e.project_name} "
-                    f"{e.result.run_directory} {e.date_label}"
+                    f"{e.result.run_directory} {e.date_label} {e.stop_notice}"
                 ).casefold()
                 for term in terms
             )
@@ -208,6 +208,8 @@ class ResultLibraryDialog(QDialog):
                 entry.date_label,
                 "Trial fit" if entry.pilot else "Atlas",
             ]
+            if entry.stop_notice:
+                values[3] += f" · {entry.stop_notice}"
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)
                 item.setToolTip(str(entry.result.run_directory))
@@ -235,7 +237,7 @@ class ResultLibraryDialog(QDialog):
             text = f"{count} result{'s' if count != 1 else ''}"
             if not self._scan.entries:
                 text = (
-                    "No completed results found. Add the original project folder. "
+                    "No saved results found. Add the original project folder. "
                     "The Results folder contains copies for export."
                 )
             elif not count and not self.show_pilots.isChecked() and not terms:

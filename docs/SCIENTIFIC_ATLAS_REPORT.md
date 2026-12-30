@@ -7,6 +7,15 @@ terminal result report. It reads verified Deformetrica runs and archived
 Modern results. It preserves source files and distinguishes technical completion
 from scientific validity.
 
+For a saved Deformetrica result, check the stopping reason before using the
+reconstructions or PCA. A failed line search, a cancellation or a cap reached
+before the selected criterion leaves the atlas incomplete. Report version 0.3
+marks these results as diagnostic in the HTML, methods text, claims and JSON.
+Reaching an explicitly requested iteration target completes that request
+without establishing convergence. Verification still accepts archived 0.1 and
+0.2 reports under their original claim rules. Generate a new report in a
+separate directory to see the current diagnostic wording for an older run.
+
 ## Create and verify a report
 
 For a verified atlas/PCA result:
