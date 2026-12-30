@@ -78,7 +78,7 @@ def ordinary_bundle(run, *, require_cap=False):
 
 def _ordinary_assets(run, config, inputs):
     """Verify prepared ordinary scope and every protected input/runtime asset."""
-    from diffeoforge.reference_guard_assets import C5_SOURCE
+    from diffeoforge.reference_finite_accepted_guard import observer_source
     from diffeoforge.reference_ordinary_guard import (
         DECLARATION,
         SCOPE,
@@ -90,7 +90,7 @@ def _ordinary_assets(run, config, inputs):
     if _json(run / "engine/ordinary-scope.json") != SCOPE:
         raise ValueError("The ordinary objective scope changed")
     expected = {
-        "engine/finite_accepted_guard.py": C5_SOURCE,
+        "engine/finite_accepted_guard.py": observer_source(config),
         "engine/ordinary_guard_runtime.py": runtime_source(config),
     }
     policy = _json(run / "engine/guard-policy.json")

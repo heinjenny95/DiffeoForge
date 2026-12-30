@@ -164,6 +164,28 @@ def test_zero_variance_has_no_axes_or_invented_neighbour_order(tmp_path):
     assert all(row["subject"] != row["nearest_neighbour"] for row in rows)
 
 
+def test_snapshot_identical_momenta_keep_ties_across_roundoff(tmp_path, monkeypatch):
+    p = np.zeros((4, 2, 3))
+    p[0, 0, 0] = 1.0
+    p[3, 0, 0] = -np.spacing(1.0)
+    q = np.eye(3)[:2]
+    d = metrics.distance_matrix(p, q, 0.6)
+    d[0, 2] = d[2, 0] = np.nextafter(d[0, 1], 0.0)
+    assert d[0, 3] > d[0, 1] > d[0, 2]
+    monkeypatch.setattr(metrics, "distance_matrix", lambda *args: d)
+    metrics.morphospace(tmp_path, dict(momenta=p, control_points=q),
+                        0.6, ("one", "two", "three", "four"))
+    with (tmp_path / "analysis/nearest-neighbours.csv").open(newline="") as stream:
+        rows = [r for r in csv.DictReader(stream) if r["subject"] == "one"]
+    assert [r["nearest_neighbour"] for r in rows] == ["two", "three"]
+    assert all(r["tie_count"] == "2" for r in rows)
+    with (tmp_path / "analysis/distances.csv").open(newline="") as stream:
+        matrix = list(csv.DictReader(stream))
+    assert matrix[0]["two"] == matrix[0]["three"] == matrix[2]["one"]
+    assert float(matrix[0]["four"]) > float(matrix[0]["two"])
+    assert d[0, 1] > d[0, 2]
+
+
 def test_native_source_only_accepts_original_subject_order(tmp_path, state):
     ast.parse(native.WRITER, feature_version=(3, 8))
     work = tmp_path / "staging"

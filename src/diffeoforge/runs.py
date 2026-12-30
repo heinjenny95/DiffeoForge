@@ -574,7 +574,7 @@ def _prepare_run(
     summary = validate_input_paths(config, source_config)
     from diffeoforge.reference_gradient_search import bind_joint_search
     from diffeoforge.reference_production import default_stop
-    from diffeoforge.report import validate_structural_inputs
+    from diffeoforge.report import validate_preprocessing_inputs, validate_structural_inputs
 
     default_stop(config, len(summary.subjects))
     bind_joint_search(config)
@@ -626,6 +626,7 @@ def _prepare_run(
         for path, metadata in zip(summary.subjects, subject_metadata, strict=True)
     } != handoff["subject_sha256"]:
         raise ConfigurationError("Fixed-basis full-cohort geometry changed.")
+    validate_preprocessing_inputs(source_config, reviewed_config, summary)
 
     output_root = (
         Path(output_directory).expanduser().resolve()

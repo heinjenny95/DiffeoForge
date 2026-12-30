@@ -55,6 +55,15 @@ at this exact state before using it for biological inference.
 | `analysis/surface-qc.json` | Sampling definition, replicate values, absolute log-area distortion P95, invalid face count and screening threshold |
 | `analysis/surface/*.npy` | Individual Float64 sampling coordinates and unsigned point-to-triangle deviations |
 
+At the start of a joint atlas, several specimens can have identical zero
+momenta. Their mutual distance is zero and they are equally far from any
+other specimen. The snapshot CSVs use the first identical specimen's
+distances for the whole group to avoid breaking these ties through
+floating-point rounding. Distinct momentum arrays keep their calculated
+distances. The optimizer and stability checks use the original matrices.
+When checking older exports, count every tied neighbour and inspect the
+momentum table if distances differ only in the last digit.
+
 Use each row's `local` field to find that specimen's local measurements.
 The following example loads one array independently of the desktop viewer.
 

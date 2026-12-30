@@ -48,6 +48,22 @@ def _worker_command():
     return list(mesh_filter_location().command)
 
 
+def _worker_environment(command):
+    if command[1:] == ["-m", "diffeoforge.mesh_filter_worker"]:
+        # A source run may have selected this checkout via sys.path while
+        # the same interpreter defaults to a different editable installation.
+        # Bind only the child's module lookup to the source used by the parent.
+        root = Path(__file__).resolve().parents[1]
+        if root.name == "src":
+            previous = os.environ.get("PYTHONPATH")
+            return {
+                **os.environ,
+                "PYTHONSAFEPATH": "1",
+                "PYTHONPATH": str(root) + (os.pathsep + previous if previous else ""),
+            }
+    return None
+
+
 def run_mesh_filter(operation: str, *, timeout: float = 300, cancelled=None, **arrays) -> dict:
     """Run one filter in a fresh hidden process; native faults become Python errors."""
     cancelled = cancelled if cancelled is not None else _CANCELLATION.get()
@@ -78,6 +94,7 @@ def run_mesh_filter(operation: str, *, timeout: float = 300, cancelled=None, **a
                     stdout=subprocess.DEVNULL,
                     stderr=error,
                     text=True,
+                    env=_worker_environment(command),
                     **hidden_windows_process_kwargs(),
                 )
                 if job is not None:

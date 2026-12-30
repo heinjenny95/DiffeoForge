@@ -75,6 +75,14 @@ parameter set:
 - preference stability across the full training comparison and frozen
   resamples.
 
+Validation Lab metric v0.2 measures at most 3,000 source vertices against
+at most 5,000 target triangles in each direction. Both samples use evenly
+spaced indices. On dense meshes a vertex can lie on a triangle omitted from
+the sample. Even identical surfaces can then yield a positive P95, and
+reordering faces can change it. This applies to the training, resampling,
+fixed-template holdout and starting-template robustness comparisons. The
+[atlas QC protocol](ATLAS_SURFACE_QC.md) searches the full opposite surface.
+
 Deformetrica's internal attachment and regularity magnitudes are not used as a
 universal cross-kernel score. Runtime is reported, but it is not an anatomical
 quality metric. Within the surface-error margin, the lab compares distortion,

@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import html
 import json
+import math
 import os
 import shutil
 from collections import Counter
@@ -66,6 +67,7 @@ HOLDOUT_MANIFEST = "holdout-study.json"
 HOLDOUT_DIGEST = "holdout-study.sha256"
 HOLDOUT_REPORT_JSON = "report/holdout-report.json"
 HOLDOUT_REPORT_HTML = "report/holdout-report.html"
+HOLDOUT_ELIGIBLE_STATUSES = frozenset({"robust_within_search_space", "ambiguous", "sensitive"})
 HoldoutEventCallback = Callable[[Mapping[str, object]], None]
 
 
@@ -276,21 +278,46 @@ def assess_reference_holdout(
     evidence: tuple[ValidationRunEvidence, ...],
 ) -> ReferenceHoldoutAssessment:
     finalist_records = tuple(manifest["finalists"])
-    finalist_ids = tuple(str(item["finalist_id"]) for item in finalist_records)
-    subjects = tuple(str(name) for name in manifest["heldout_subjects"])
-    expected_runs = {
-        str(record["run_id"]): str(record["finalist_id"]) for record in manifest["runs"]
-    }
+    finalist_ids = tuple(item["finalist_id"] for item in finalist_records)
+    subjects = manifest["heldout_subjects"]
+    if not isinstance(subjects, (list, tuple)) or not subjects or any(
+        not isinstance(label, str) or not label.strip() for label in (*subjects, *finalist_ids)
+    ):
+        raise ReferenceHoldoutStudyError("Holdout needs named subjects and finalists")
+    if "subjects" in manifest and Counter(
+        item["filename"] for item in manifest["subjects"]
+    ) != Counter(subjects):
+        raise ReferenceHoldoutStudyError("Holdout subjects differ from the frozen files")
+    expected_runs = {record["run_id"]: record["finalist_id"] for record in manifest["runs"]}
+    if (
+        len(finalist_ids) < 2
+        or len(set(subjects)) != len(subjects)
+        or len(set(finalist_ids)) != len(finalist_ids)
+        or len(expected_runs) != len(manifest["runs"])
+        or len(expected_runs) != len(finalist_ids)
+        or set(expected_runs.values()) != set(finalist_ids)
+    ):
+        raise ReferenceHoldoutStudyError(
+            "Holdout needs unique subjects, at least two finalists and one run per finalist"
+        )
+    margin = manifest["practical_error_margin"]
+    if (
+        isinstance(margin, bool) or not isinstance(margin, (int, float))
+        or not math.isfinite(margin) or margin < 0
+    ):
+        raise ReferenceHoldoutStudyError("Holdout margin must be finite and nonnegative")
+    margin = float(margin)
     supplied: dict[str, ValidationRunEvidence] = {}
     for item in evidence:
-        if item.run_id not in expected_runs or item.finalist_id != expected_runs[item.run_id]:
+        if (item.run_id not in expected_runs or item.finalist_id != expected_runs[item.run_id]
+                or item.cohort_id != "fixed-template-holdout"):
             raise ReferenceHoldoutStudyError(
                 f"Holdout evidence identity differs from the frozen design: {item.run_id}"
             )
         if item.run_id in supplied:
             raise ReferenceHoldoutStudyError(f"Duplicate holdout evidence: {item.run_id}")
+        item.check_measurements()
         supplied[item.run_id] = item
-    margin = float(manifest["practical_error_margin"])
     basis = str(manifest["practical_error_margin_basis"])
     valid: dict[str, ValidationRunEvidence] = {}
     reasons: dict[str, list[str]] = {item: [] for item in finalist_ids}
@@ -447,9 +474,7 @@ def create_reference_holdout_study(
             "Fixed-template holdout requires a completed Validation Lab training study"
         )
     parent_snapshot.require_executable_design()
-    if parent_snapshot.assessment.status not in {
-        "robust_within_search_space", "ambiguous", "sensitive"
-    }:
+    if parent_snapshot.assessment.status not in HOLDOUT_ELIGIBLE_STATUSES:
         raise ReferenceHoldoutStudyError("Holdout requires valid training evidence")
     parent_manifest = _verify_parent_manifest(parent_root)
     root = parent_root / HOLDOUT_DIRECTORY_NAME

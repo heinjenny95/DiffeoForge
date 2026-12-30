@@ -12,6 +12,7 @@ from diffeoforge import reference_validation_study as lab
 from diffeoforge.mesh import sha256_file
 from diffeoforge.reference_holdout_study import assess_reference_holdout
 from diffeoforge.reference_validation import (
+    ReferenceValidationError,
     ValidationRunEvidence,
     assess_reference_validation,
     build_reference_validation_plan,
@@ -40,7 +41,7 @@ def _votes(plan, outcomes):
     return design, evidence
 
 
-def _holdout(plan, training_status, prior, votes):
+def _holdout(plan, training_status, prior, votes, *, first_change=None, manifest_change=None):
     subjects = tuple(f"test-{n}.vtk" for n in range(len(votes)))
     manifest = {
         "finalists": [item.as_manifest() for item in plan.finalists],
@@ -64,7 +65,57 @@ def _holdout(plan, training_status, prior, votes):
                 for name, choice in zip(subjects, votes, strict=True)
             ),
         ))
+    if first_change:
+        evidence[0] = replace(evidence[0], **first_change)
+    if manifest_change:
+        manifest.update(manifest_change)
     return assess_reference_holdout(manifest, tuple(evidence))
+
+
+@pytest.mark.parametrize("change", [
+    {"subject_residual_p95": (("test-0.vtk", .5), ("test-0.vtk", 0.), ("test-1.vtk", 0.))},
+    {"subject_residual_p95": (("test-0.vtk", -1.), ("test-1.vtk", -1.))},
+    {"cohort_id": "training-confirmation"},
+    {"converged": "False"},
+    {"invalid_face_count": False},
+    {"distortion_p95": float("nan")},
+    {"subject_residual_p95": ((True, .1), ("test-1.vtk", .1))},
+    {"subject_residual_p95": (("  ", .1), ("test-1.vtk", .1))},
+])
+def test_direct_holdout_rejects_malformed_evidence_before_a_vote(plan, change):
+    with pytest.raises(ReferenceValidationError):
+        _holdout(plan, "robust_within_search_space", plan.finalists[0].finalist_id,
+                 [1, 1], first_change=change)
+
+
+@pytest.mark.parametrize("change", [
+    {"practical_error_margin": value}
+    for value in (True, False, "0.05", -1, float("inf"), float("nan"))
+] + [
+    {"heldout_subjects": names}
+    for names in ([], "", "xy", [False], [None], ["  "], ["a", "a"])
+] + [{"subjects": [{"filename": "other.vtk"}]}])
+def test_holdout_requires_a_valid_margin_and_frozen_subjects(plan, change):
+    with pytest.raises(holdout.ReferenceHoldoutStudyError):
+        _holdout(plan, "ambiguous", None, [1, 1], manifest_change=change)
+
+
+def test_holdout_cannot_confirm_without_a_comparison(plan):
+    with pytest.raises(holdout.ReferenceHoldoutStudyError, match="two finalists"):
+        _holdout(replace(plan, finalists=plan.finalists[:1]), "ambiguous", None, [0, 0])
+    result = _holdout(
+        plan, "ambiguous", None, [0, 0],
+        first_change={"subject_residual_p95": (("test-0.vtk", .1), ("other.vtk", .1))},
+    )
+    assert result.status == "failed_validity_gate"
+    assert result.preferred_finalist_id is None
+
+
+def test_direct_training_rejects_text_as_a_convergence_flag(plan):
+    design, evidence = _votes(plan, [0, 0, 0])
+    evidence[0] = replace(evidence[0], converged="False")
+    with pytest.raises(ReferenceValidationError, match="boolean"):
+        assess_reference_validation(design, evidence)
 
 
 @pytest.mark.parametrize(("votes", "status"), [

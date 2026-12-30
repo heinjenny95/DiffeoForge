@@ -60,8 +60,27 @@ def test_source_command_and_identity_use_the_python_module(monkeypatch):
     assert receipts._worker_identity() == ("2025.7", sha256_file(Path(worker.__file__)))
 
 
+def test_source_filter_cannot_run_a_different_checkout(tmp_path, monkeypatch):
+    if Path(worker.__file__).resolve().parents[1].name != "src":
+        pytest.skip("Only applies to a source checkout")
+    other = tmp_path / "diffeoforge"
+    other.mkdir()
+    (other / "__init__.py").write_text("")
+    (other / "mesh_filter_worker.py").write_text("raise RuntimeError('wrong worker')")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    result = worker.run_mesh_filter(
+        "distances", points=[[0.2, 0.25, 0.123456789]],
+        vertices=[[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]], faces=[[0, 1, 2]],
+    )
+    assert result["distances"][0] == pytest.approx(0.123456789, abs=1e-14)
+    assert os.environ["PYTHONPATH"] == str(tmp_path)
+    assert Path.cwd() == tmp_path
+
+
 def test_moved_installation_uses_exact_sibling_for_launch_and_hash(bundled):
     assert worker._worker_command() == [str(bundled), "--mesh-filter-worker"]
+    assert worker._worker_environment(worker._worker_command()) is None
     assert receipts._worker_identity() == ("2025.7", sha256_file(bundled))
 
 

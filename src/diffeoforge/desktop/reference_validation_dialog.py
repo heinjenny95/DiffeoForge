@@ -35,6 +35,7 @@ from diffeoforge.desktop.reference_runtime_estimate import estimate_reference_ru
 from diffeoforge.desktop.validation_preparation import check_cancelled
 from diffeoforge.reference_holdout_study import (
     HOLDOUT_DIRECTORY_NAME,
+    HOLDOUT_ELIGIBLE_STATUSES,
     ReferenceHoldoutStudyRunner,
     ReferenceHoldoutStudySnapshot,
     create_reference_holdout_study,
@@ -190,13 +191,11 @@ class ReferenceValidationDialog(QDialog):
         root.addWidget(
             InfoDisclosure(
                 "What this can and cannot prove",
-                (
-
-                        'Stable preference across the frozen training and resampling tests '
-                        'supports this parameter neighborhood. The untouched holdout tests '
-                        'generalization. Neither replaces biological landmark validation.'
-
-                ),
+                "The holdout tests whether the training preference generalizes. "
+                "Anatomical validation remains separate.\n\n"
+                "Validation Lab compares up to 3,000 vertices with up to 5,000 triangles "
+                "in each direction. On dense meshes this sampling can give a positive P95 "
+                "even for identical surfaces. Atlas QC uses a separate metric.",
                 parent=self,
             )
         )
@@ -296,6 +295,15 @@ class ReferenceValidationDialog(QDialog):
         lines.extend(("", "Decision rule:", *self._snapshot.plan.selection_rule))
         return "\n".join(lines)
 
+    def _holdout_blocked(self) -> bool:
+        training = self._snapshot
+        return (
+            training is not None and training.status == "completed"
+            and self._holdout_snapshot is None
+            and (training.assessment is None
+                 or training.assessment.status not in HOLDOUT_ELIGIBLE_STATUSES)
+        )
+
     def _render(self) -> None:
         if self._preparing or self._snapshot is None:
             self.status_label.setText(self._live_status or "Preparing Validation Lab…")
@@ -352,10 +360,19 @@ class ReferenceValidationDialog(QDialog):
                 else self._live_status
                 or "Validation is running. Completed results are kept if you cancel."
             )
+        elif self._holdout_blocked():
+            assessment = self._snapshot.assessment
+            reason = assessment.confidence if assessment else "missing training assessment"
+            self.status_label.setObjectName("statusWarning")
+            self.status_label.setText(f"Holdout unavailable. Training evidence failed ({reason}).")
+            self.result_label.setText(
+                "Review the training report before preparing a new comparison. "
+                "The reserved subjects remain untouched."
+            )
         elif self._snapshot.status == "completed" and self._holdout_snapshot is None:
             assessment = self._snapshot.assessment
             assert assessment is not None
-            winner = assessment.recommended_finalist_id or "no unique finalist"
+            winner = assessment.recommended_finalist_id or "no robust preference"
             support = (
                 "not available"
                 if assessment.winner_support is None
@@ -401,7 +418,7 @@ class ReferenceValidationDialog(QDialog):
                 if assessment.status == "robust_within_search_space"
                 else "statusWarning"
             )
-            winner = assessment.recommended_finalist_id or "no unique finalist"
+            winner = assessment.recommended_finalist_id or "no robust preference"
             support = (
                 "not available"
                 if assessment.winner_support is None
@@ -440,8 +457,9 @@ class ReferenceValidationDialog(QDialog):
         )
         self.anatomy_button.setVisible(all_complete)
         self.anatomy_button.setEnabled(all_complete and not running)
-        self.run_button.setVisible(not all_complete)
-        self.run_button.setEnabled(not running and not all_complete)
+        available = not all_complete and not self._holdout_blocked()
+        self.run_button.setVisible(available)
+        self.run_button.setEnabled(not running and available)
         if self._snapshot.status != "completed":
             self.run_button.setText(
                 "Continue training/resampling comparison"
@@ -461,7 +479,7 @@ class ReferenceValidationDialog(QDialog):
 
     @Slot()
     def _run(self) -> None:
-        if self._worker is not None:
+        if self._worker is not None or self._holdout_blocked():
             return
         if self._snapshot is None:
             # A failed open can only retry verification. Launch still requires

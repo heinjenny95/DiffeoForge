@@ -137,7 +137,11 @@ def enforce_input_quality(role: str, path: Path | str, quality: MeshQualityResul
             f"{role} {Path(path).name}", quality, ATLAS_INPUT_MESH_QUALITY_SETTINGS,
         )
     except MeshQualityError as error:
-        raise ConfigurationError(str(error)) from error
+        hint = (
+            " Check for collapsed triangles or coordinates too small for reliable "
+            "area measurements." if quality.zero_area_faces else ""
+        )
+        raise ConfigurationError(f"{error}{hint}") from error
 
 
 _FIT_CHECKS: OrderedDict[str, MeshQualityResult] = OrderedDict()
@@ -148,7 +152,13 @@ def _structural_quality(metadata: MeshMetadata, role: str) -> PreflightMeshQuali
     observed, mesh = read_vtk_polydata_with_metadata(metadata.path)
     if observed.sha256 != metadata.sha256:
         raise ConfigurationError(f"Mesh changed while being checked: {metadata.path}")
-    quality = assess_normalized_triangle_mesh(mesh.vertices, mesh.triangles)
+    try:
+        quality = assess_normalized_triangle_mesh(mesh.vertices, mesh.triangles)
+    except (ArithmeticError, ValueError) as error:
+        raise ConfigurationError(
+            f"Cannot measure surface geometry for {role} {Path(metadata.path).name}. "
+            f"Check for collapsed triangles or extreme coordinate scales. Details: {error}"
+        ) from error
     enforce_input_quality(role, metadata.path, quality)
     _remember_quality(metadata, quality)
     return PreflightMeshQuality(role=role, path=metadata.path, result=quality)
@@ -308,15 +318,53 @@ def make_preflight_result(
     )
 
 
+def validate_preprocessing_inputs(
+    source: Path, config: Mapping[str, Any], inputs: InputSummary,
+) -> None:
+    """Verify evidence for a managed input cohort before a new fit.
+
+    Pilot and validation candidates inherit their source's preprocessing
+    declaration, but use separately staged copies or subsets. The receipt
+    describes the original conversion/alignment directory only.
+    """
+    declaration = config.get("preprocessing", {})
+    if "surface_conversion" in declaration:
+        from diffeoforge.desktop.project_setup import verified_surface_conversion_evidence
+
+        verified_surface_conversion_evidence(config, inputs)
+    if (
+        declaration.get("procrustes", {}).get("enabled")
+        and inputs.input_directory.name == "aligned-vtk"
+    ):
+        from diffeoforge.desktop.alignment_evidence import verified_procrustes_evidence
+
+        verified_procrustes_evidence(source, config, inputs)
+
+
 def collect_preflight(
     config_path: Path | str, *, cache_project: Path | str | None = None,
     progress_callback: Callable[[PreflightInspectionProgress], None] | None = None,
     shared_cache: Path | str | None = None, cache_sources: tuple[Path, ...] = (),
 ) -> PreflightResult:
-    """Validate inputs, optionally reusing project-local content-bound mesh checks.
+    """Check current surfaces and any declared full-cohort preprocessing evidence."""
+    preflight = collect_mesh_preflight(
+        config_path, cache_project=cache_project, progress_callback=progress_callback,
+        shared_cache=shared_cache, cache_sources=cache_sources,
+    )
+    validate_preprocessing_inputs(preflight.config_path, preflight.config, preflight.inputs)
+    return preflight
+
+
+def collect_mesh_preflight(
+    config_path: Path | str, *, cache_project: Path | str | None = None,
+    progress_callback: Callable[[PreflightInspectionProgress], None] | None = None,
+    shared_cache: Path | str | None = None, cache_sources: tuple[Path, ...] = (),
+) -> PreflightResult:
+    """Validate mesh geometry before checking preprocessing evidence.
 
     Default core/engine callers retain their read-only full-validation behavior.
-    Desktop project review explicitly opts into storing reusable inspections.
+    Desktop project review stores reusable inspections and separately verifies
+    and displays the same evidence in its alignment section.
     """
 
     source = Path(config_path).expanduser().resolve()

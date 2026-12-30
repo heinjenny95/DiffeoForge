@@ -20,7 +20,7 @@ from diffeoforge.desktop.reference_runtime_estimate import (
 )
 from diffeoforge.desktop.worker_protocol import sha256_file
 from diffeoforge.report import (
-    collect_preflight,
+    collect_mesh_preflight,
     default_preflight_report_path,
     is_width_refinement_plan,
     write_preflight_report,
@@ -231,7 +231,7 @@ def _reference_review(config_path: Path, config_sha256: str) -> ProjectReviewRes
     from diffeoforge.reference_production import active, default_stop
 
     shared, sources = desktop_locations()
-    preflight = collect_preflight(
+    preflight = collect_mesh_preflight(
         config_path, cache_project=config_path.parent, shared_cache=shared, cache_sources=sources,
         progress_callback=lambda step: mesh_check(
             "Validation", step.completed, step.total, step.path,

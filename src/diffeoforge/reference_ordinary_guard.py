@@ -9,7 +9,7 @@ import hashlib
 import json
 
 from diffeoforge.config import ConfigurationError
-from diffeoforge.reference_guard_assets import C5_SOURCE, RUNTIME_PROFILE, RUNTIME_SOURCE
+from diffeoforge.reference_guard_assets import RUNTIME_PROFILE, RUNTIME_SOURCE
 
 VERSION = "new-ordinary-c5-v1"
 DECLARATION = {"version": VERSION, "scope": "new_full_target_singleton", "recovery": "none"}
@@ -123,15 +123,13 @@ def runtime_source(config=None):
 
 def extend_engine_files(config, subject_count, rendered):
     validate(config, subject_count)
-    from diffeoforge.reference_finite_accepted_guard import C5_SHA256
+    from diffeoforge.reference_finite_accepted_guard import observer_source
 
-    if hashlib.sha256(C5_SOURCE).hexdigest() != C5_SHA256:
-        raise ConfigurationError("Packaged qualified C5 observer changed")
     result = dict(rendered)
     body = result.get("sitecustomize.py", b"").decode("utf-8")
     if "_df_message_compat" not in body or "_df_minimize" not in body:
         raise ConfigurationError("Ordinary guard requires the existing SciPy message adapter")
-    result["finite_accepted_guard.py"] = C5_SOURCE
+    result["finite_accepted_guard.py"] = observer_source(config)
     result["ordinary_guard_runtime.py"] = runtime_source(config)
     result["ordinary-scope.json"] = (json.dumps(SCOPE, sort_keys=True) + "\n").encode()
     policy = dict(

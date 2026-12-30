@@ -26,6 +26,15 @@ the [release checklist](RELEASE_CHECKLIST.md) for the evidence required.
   movies and resets the position indicator.
 - Join QC and PCA exports by specimen identifier. Row order can differ.
   See the [public example](PUBLIC_REFERENCE_WALKTHROUGH.md).
+- New fits check the alignment or conversion record against the managed
+  input cohort. If a recorded mesh is missing or has changed, restore it
+  or prepare a separate project from the revised inputs.
+- [Snapshot exports](SNAPSHOT_ANALYSIS.md) keep all tied nearest neighbours
+  for identical momentum fields, including specimens initialized at zero.
+- [Validation Lab](VALIDATION_LAB.md) blocks the holdout step after invalid
+  training results. Its sampled surface score can be positive for identical
+  dense meshes. Use the full target surface in [atlas QC](ATLAS_SURFACE_QC.md)
+  to assess reconstruction accuracy.
 - The desktop sidebar shows the build in use. New HTML preflight and
   terminal reports identify the version that generated them. Check the
   original run record to identify the build used for fitting.

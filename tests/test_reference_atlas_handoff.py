@@ -140,6 +140,11 @@ def test_existing_handoff_with_rebound_pilot_hash_cannot_start(preserved, tmp_pa
         legacy.setattr(
             "diffeoforge.reference_atlas_handoff._verify_pilot_geometry", lambda *_: None
         )
+        # A current preparation still rejects the replacement via its GPA receipt.
+        with pytest.raises(ConfigurationError, match="aligned mesh no longer matches"):
+            prepare_run(target, run_id="gpa", output_directory=tmp_path / "runs")
+        # Only the historical fixture predates both independent checks.
+        legacy.setattr("diffeoforge.report.validate_preprocessing_inputs", lambda *_: None)
         run = prepare_run(target, run_id="legacy", output_directory=tmp_path / "runs")
     target.unlink()
     with pytest.raises(ConfigurationError, match="pilot subject"):
@@ -204,6 +209,22 @@ def _saved_preserved_config(preserved):
     target.write_text(yaml.safe_dump(config), encoding="utf-8")
     inputs.template.unlink()
     return target, validate_input_paths(config, target)
+
+
+def test_missing_original_template_still_requires_matching_gpa_record(preserved):
+    target, _ = _saved_preserved_config(preserved)
+    config = load_config(target)
+    declaration = config["preprocessing"]["procrustes"]
+    path = target.parent / declaration["evidence_file"]
+    evidence = json.loads(path.read_bytes())
+    evidence["meshes"][0]["aligned_sha256"] = "0" * 64
+    path.write_text(json.dumps(evidence), encoding="utf-8")
+    declaration["evidence_sha256"] = sha256_file(path)
+    target.write_text(yaml.safe_dump(config), encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="original aligned template differs"):
+        plan_reference_preparation(target, run_id="mismatched")
+    with pytest.raises(ConfigurationError, match="original aligned template differs"):
+        prepare_run(target, run_id="mismatched")
 
 
 @pytest.mark.parametrize("role", ("controls", "reordered", "momenta", "template"))

@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from diffeoforge.config import ConfigurationError
 from diffeoforge.input_preflight import (
     HEAVY_ATTACHMENT_INTERACTION_COUNT,
     HEAVY_COHORT_FACE_COUNT,
@@ -13,7 +14,36 @@ from diffeoforge.input_preflight import (
     inspect_mesh_input_cohort,
 )
 from diffeoforge.mesh import write_vtk_polydata
+from diffeoforge.report import validate_fit_surface
 from diffeoforge.surface_io import SurfaceMeshMetadata
+
+
+@pytest.mark.parametrize("scale", [0.0, 1e-100, 1e100])
+def test_unmeasurable_geometry_identifies_mesh_and_keeps_gate_closed(tmp_path, scale):
+    from diffeoforge.mesh import inspect_vtk
+
+    template = tmp_path / "template.vtk"
+    subject = tmp_path / "extreme.vtk"
+    face = [(0, 1, 2)]
+    write_vtk_polydata(template, [(0, 0, 0), (1, 0, 0), (0, 1, 0)], face)
+    points = [(0, 0, 0), (scale, 0, 0), (0, scale, 0)]
+    if not scale:
+        points = [(0, 0, 0), (1, 0, 0), (2, 0, 0)]
+    write_vtk_polydata(subject, points, face)
+    if scale == 1e-100:
+        # At this scale the float64 area computed by the quality gate is zero.
+        for cache_only in (False, True):
+            report = inspect_mesh_input_cohort(
+                (template, subject), cache_project=tmp_path, cache_only=cache_only,
+            )
+            assert not report.ready
+            assert report.blockers[0].affected_meshes == (subject.name,)
+            assert "too small" in report.blockers[0].summary
+    else:
+        with pytest.raises(ConfigurationError, match="extreme.vtk.*coordinate scales"):
+            inspect_mesh_input_cohort((template, subject), cache_project=tmp_path)
+    with pytest.raises(ConfigurationError, match="subject extreme.vtk"):
+        validate_fit_surface(inspect_vtk(subject), "subject")
 
 
 @pytest.mark.parametrize("kind", ["foreign", "malformed", "missing"])

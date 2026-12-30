@@ -52,7 +52,7 @@ def validate_execution_profile(config):
 
 def prepare_candidate(config, record):
     """Apply regional hooks after reconstructing the exact continuation settings."""
-    from diffeoforge.reference_finite_accepted_guard import mark_new_configuration
+    from diffeoforge.reference_finite_accepted_guard import POINTER_POLICY, mark_new_configuration
     from diffeoforge.reference_python_child_isolation import mark as isolate_children
     from diffeoforge.regional_continuation import marker as continuation
 
@@ -60,6 +60,8 @@ def prepare_candidate(config, record):
     previous = provenance.get("surface_gather") if continuation(record) else None
     inherited = previous == DOUBLE_GATHER
     mark_new_configuration(config)
+    if provenance.get("finite_accepted_guard"):
+        provenance["guard_pointer_policy"] = POINTER_POLICY
     if previous == LEGACY_DECLARATION:
         # A same-objective successor must keep the original three-face arithmetic.
         provenance["surface_gather"] = dict(previous)

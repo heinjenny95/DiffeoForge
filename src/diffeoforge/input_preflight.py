@@ -255,6 +255,8 @@ def _landmark_scale_issue(
     gap, lower, upper = _largest_scale_gap(ratios)
     all_ratios = tuple(value for _name, value in ratios)
     typical_ratio = _geometric_median(all_ratios)
+    # A uniform cohort triggers this check only above the extreme ratio.
+    # A separate between-group gap can trigger it independently.
     if gap < SCALE_WARNING_GAP and typical_ratio <= EXTREME_LANDMARK_MESH_RATIO:
         return None
 
@@ -323,6 +325,10 @@ def _mesh_quality_issues(
     for gate, affected in failures_by_gate.items():
         count = len(affected)
         noun = "mesh fails" if count == 1 else "meshes fail"
+        hint = (
+            "Check for collapsed triangles or coordinates too small for reliable "
+            "area measurements. " if gate == "zero-area faces" else ""
+        )
         issues.append(
             InputPreflightIssue(
                 code=f"mesh_quality_{gate.replace('-', '_').replace(' ', '_')}",
@@ -331,7 +337,7 @@ def _mesh_quality_issues(
                 summary=(
                     f"{count} of {mesh_count} selected {noun} the required structural "
                     f"atlas-input gate because {'it contains' if count == 1 else 'they contain'} "
-                    f"{gate}. Use documented repaired working copies or correct source "
+                    f"{gate}. {hint}Use documented repaired working copies or correct source "
                     "exports before continuing. DiffeoForge did not modify any input."
                 ),
                 affected_meshes=tuple(affected),
@@ -577,15 +583,21 @@ def inspect_mesh_input_cohort(
             loaded = load_surface_mesh(path)
             if content_hash is not None and loaded.metadata.sha256 != content_hash:
                 raise ConfigurationError(f"Mesh changed while being checked: {path}")
-            cached = (
-                loaded.metadata,
-                assess_normalized_triangle_mesh(
-                    loaded.geometry.vertices, loaded.geometry.triangles,
-                ),
-                compute_mesh_scale_metrics(
-                    loaded.geometry.vertices, loaded.geometry.triangles,
-                ),
-            )
+            try:
+                cached = (
+                    loaded.metadata,
+                    assess_normalized_triangle_mesh(
+                        loaded.geometry.vertices, loaded.geometry.triangles,
+                    ),
+                    compute_mesh_scale_metrics(
+                        loaded.geometry.vertices, loaded.geometry.triangles,
+                    ),
+                )
+            except (ArithmeticError, ValueError) as error:
+                raise ConfigurationError(
+                    f"Cannot measure surface geometry for {path.name}. Check for collapsed "
+                    f"triangles or extreme coordinate scales. Details: {error}"
+                ) from error
             del loaded
             action = "Deep mesh validation completed"
         else:

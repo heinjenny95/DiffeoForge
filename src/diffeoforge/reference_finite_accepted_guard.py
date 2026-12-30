@@ -14,6 +14,50 @@ from diffeoforge.reference_guard_assets import C5_SOURCE, RUNTIME_PROFILE, RUNTI
 VERSION = "new-regional-c5-v1"
 DECLARATION = {"version": VERSION, "scope": "new_single_specimen_probe", "recovery": "none"}
 C5_SHA256 = "c5acaa4fa961d2f413978dd798d8576c9c89ec49e793d4700acd1e597196b58e"
+POINTER_POLICY = "atomic-windows-retry-v1"
+_POINTER_SHA256 = "8042dc43d3f0d3a93b0bbff4ebb2342042ae524d8c5449e03ce55467fd266cff"
+
+# The standalone Python 3.8 runtime cannot import the desktop atomic I/O module.
+# Only retry publication of the identical, already sealed pointer. A permanent
+# failure still reaches the guard's terminal best_state_persistence_failed path.
+_PUBLISH_POINTER = b"""            try:
+                for attempt in range(12):
+                    try:
+                        os.replace(temporary,self.root/'best-latest.json')
+                        break
+                    except PermissionError as error:
+                        if attempt == 11 or getattr(error,'winerror',None) not in (5,32,33):
+                            raise
+                        import time
+                        time.sleep(min(0.01 * 2**attempt, 0.25))
+            except BaseException:
+                try:
+                    temporary.unlink()
+                except OSError:
+                    pass
+                raise
+"""
+
+
+def observer_source(config):
+    """Keep earlier prepared runs byte-identical and bind new writes to the policy."""
+    if hashlib.sha256(C5_SOURCE).hexdigest() != C5_SHA256:
+        raise ConfigurationError("Packaged qualified C5 source differs")
+    provenance = config.get("project", {}).get("parameter_provenance", {})
+    if "guard_pointer_policy" not in provenance:
+        return C5_SOURCE
+    from diffeoforge.reference_ordinary_guard import DECLARATION as ORDINARY
+
+    if (provenance["guard_pointer_policy"] != POINTER_POLICY
+            or declaration(config) not in (DECLARATION, ORDINARY)):
+        raise ConfigurationError("Invalid guarded pointer publication policy")
+    rename = b"            os.replace(temporary,self.root/'best-latest.json')\n"
+    if C5_SOURCE.count(rename) != 1:
+        raise ConfigurationError("Cannot identify the guarded pointer publication")
+    source = C5_SOURCE.replace(rename, _PUBLISH_POINTER)
+    if hashlib.sha256(source).hexdigest() != _POINTER_SHA256:
+        raise ConfigurationError("Guarded pointer publication source differs")
+    return source
 
 
 def declaration(config):
@@ -34,7 +78,7 @@ def clear_runtime_markers(config):
     for name in (
         "finite_accepted_guard", "pilot_review", "pilot_live_preview",
         "surface_gather", "regional_conditioning", "python_child_isolation",
-        "execution_profile",
+        "execution_profile", "guard_pointer_policy",
     ):
         provenance.pop(name, None)
 
@@ -92,6 +136,8 @@ def extend_engine_files(config, subject_count, rendered):
         return ordinary(config, subject_count, rendered)
     if entry is None:
         provenance = config.get("project", {}).get("parameter_provenance", {})
+        if "guard_pointer_policy" in provenance:
+            raise ConfigurationError("Pointer publication requires an accepted-state guard")
         if any(provenance.get(k) for k in (
             "pilot_review", "surface_gather", "regional_conditioning",
         )):
@@ -112,13 +158,11 @@ def extend_engine_files(config, subject_count, rendered):
         raise ConfigurationError("Invalid explicitly guarded regional run")
     if not config["model"]["deformation"].get("initial_control_points"):
         raise ConfigurationError("Guard requires explicit recoverable original control points")
-    if hashlib.sha256(C5_SOURCE).hexdigest() != C5_SHA256:
-        raise ConfigurationError("Packaged qualified C5 source differs")
     result = dict(rendered)
     body = result.get("sitecustomize.py", b"").decode("utf-8")
     if "_df_message_compat" not in body or "_df_minimize" not in body:
         raise ConfigurationError("Guard requires the existing message compatibility adapter")
-    result["finite_accepted_guard.py"] = C5_SOURCE
+    result["finite_accepted_guard.py"] = observer_source(config)
     result["regional_guard_runtime.py"] = RUNTIME_SOURCE
     policy = {
         "version": VERSION,

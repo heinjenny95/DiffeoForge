@@ -106,33 +106,42 @@ def test_shared_stage_checks_keep_the_resume_action_visible(panel):
     assert not panel.invoked and not panel.snapshot.visual_reviews
 
 
-@pytest.mark.parametrize("kind", ["candidate_failed", "candidate_interrupted"])
-def test_bound_postfit_event_banner_keeps_native_success_clear(panel, kind):
+def _event_window(clear):
     from PySide6.QtWidgets import QLabel
 
     from diffeoforge.desktop.reference_calibration_dialog import ReferenceCalibrationDialog
 
+    class Window(SimpleNamespace):
+        _progress_label = ReferenceCalibrationDialog._progress_label
+        _event = ReferenceCalibrationDialog._event
+
+    return Window(
+        _worker=None, _current_worker_signal=lambda: True, status=QLabel(),
+        _live_fit_preview=SimpleNamespace(clear=clear),
+        _snapshot=SimpleNamespace(
+            candidates=[SimpleNamespace(candidate_id="synthetic-fit")],
+            current_stage=SimpleNamespace(order=1),
+        ),
+    )
+
+
+@pytest.mark.parametrize("kind", ["candidate_failed", "candidate_interrupted"])
+def test_bound_postfit_event_banner_keeps_native_success_clear(panel, kind):
     cleared = []
-    window = SimpleNamespace(_worker=None, _current_worker_signal=lambda: True, status=QLabel(),
-        _live_fit_preview=SimpleNamespace(clear=lambda: cleared.append(True)))
+    window = _event_window(lambda: cleared.append(True))
     event = dict(event=kind, candidate_id="synthetic-fit", phase="qualification",
                  completed_native_fit=dict(optimizer_restart=False),
                  error="The marked reconstruction material connectivity changed")
-    ReferenceCalibrationDialog._event(window, event)
+    window._event(event)
     assert cleared == [True]
-    assert "fit saved; checks incomplete" in window.status.text()
+    assert "Stage 1 · Option A: fit saved; checks incomplete" in window.status.text()
     assert "without fitting again" in window.status.text()
 
 
 def test_native_failure_banner_does_not_claim_a_saved_completed_fit(panel):
-    from PySide6.QtWidgets import QLabel
-
-    from diffeoforge.desktop.reference_calibration_dialog import ReferenceCalibrationDialog
-
-    window = SimpleNamespace(_worker=None, _current_worker_signal=lambda: True, status=QLabel(),
-        _live_fit_preview=SimpleNamespace(clear=lambda: None))
+    window = _event_window(lambda: None)
     event = dict(event="candidate_failed", candidate_id="synthetic-fit",
                  error="Native consistency guard stopped this fit")
-    ReferenceCalibrationDialog._event(window, event)
-    assert window.status.text() == "synthetic-fit: Native consistency guard stopped this fit"
+    window._event(event)
+    assert window.status.text() == "Stage 1 · Option A: Native consistency guard stopped this fit"
     assert "checks incomplete" not in window.status.text()

@@ -57,12 +57,19 @@ def _verify_fingerprint(evidence: dict[str, Any]) -> None:
                 raise ValueError("recreate the reflected alignment to preserve surface normals")
 
 
-def _verify_meshes(evidence: dict[str, Any], inputs: InputSummary) -> None:
+def _verify_meshes(
+    evidence: dict[str, Any], inputs: InputSummary, *,
+    original_template: tuple[str, str] | None = None,
+) -> None:
     version = evidence["preprocessing_version"]
     records = evidence["meshes"]
     directory = inputs.input_directory
     fingerprint = evidence["fingerprint"]
-    cohort = (inputs.cohort_template or inputs.template, *inputs.subjects)
+    template = (
+        directory / original_template[0] if original_template is not None
+        else inputs.cohort_template or inputs.template
+    )
+    cohort = (template, *inputs.subjects)
     root = directory if version == "0.1" else directory.parent
     if version in {"0.2", "0.3"} and (
         (root / "raw").is_symlink() or (root / "aligned-vtk").is_symlink()
@@ -103,7 +110,16 @@ def _verify_meshes(evidence: dict[str, Any], inputs: InputSummary) -> None:
             f"aligned-vtk/{record['filename']}"
         ):
             raise ValueError("aligned mesh path does not match its canonical filename")
-        if (
+        if original_template is not None and input_path == template:
+            # The learned template is independently checked by validate_input_paths.
+            # Verify its predecessor against the frozen plan without requiring it
+            # to remain on disk. All subjects and raw copies are still required.
+            if (
+                aligned_path != template or aligned_path.exists() or aligned_path.is_symlink()
+                or record.get("aligned_sha256") != original_template[1]
+            ):
+                raise ValueError("original aligned template differs from pilot evidence")
+        elif (
             aligned_path != input_path
             or not aligned_path.is_file()
             or aligned_path.is_symlink()
@@ -244,7 +260,16 @@ def verified_procrustes_evidence(
                 if settings[key] != declaration[key]:
                     raise ValueError(f"Procrustes {key} differs from the configuration")
         scaling_label = _verify_settings(settings, version)
-        _verify_meshes(evidence, inputs)
+        original_template = None
+        if declaration is not None and inputs.cohort_template is None:
+            from diffeoforge.reference_atlas_handoff import initialization, learned_seed
+
+            if learned_seed(config) and initialization(config):
+                plan = config["project"]["parameter_provenance"]["recommendation"][
+                    "calibration_plan"
+                ]
+                original_template = (plan["template_filename"], plan["template_sha256"])
+        _verify_meshes(evidence, inputs, original_template=original_template)
         if version == "0.3":
             if declaration is not None:
                 _verify_fingerprint(evidence)

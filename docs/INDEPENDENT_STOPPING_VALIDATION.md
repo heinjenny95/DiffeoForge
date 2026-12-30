@@ -129,6 +129,15 @@ preserved the previous verified pointer. The original lock owner is
 unknown. Fifty isolated repetitions and the full Windows repeat passed.
 This operational risk remains. Exclude failed runs from scientific use.
 
+**Subsequent Windows regression check.** Newly generated guarded pilot
+candidates with `guard_pointer_policy` set to `atomic-windows-retry-v1`
+retry the atomic replacement of the same synchronized pointer for Windows
+errors 5, 32 and 33. The delays total at most 1.81 seconds. A persistent
+lock still ends the attempt with a recorded failure and leaves the previous
+pointer intact. Earlier prepared runs keep their original code. This retry
+does not re-evaluate the objective or restore an optimizer. See
+[`test_guard_pointer_publication.py`](../tests/test_guard_pointer_publication.py).
+
 Use [the configuration and interpretation guide](INDEPENDENT_STOPPING.md)
 and [the saved-state procedure](SNAPSHOT_ANALYSIS.md) with the complete
 run and trusted inputs. Keep each data and initialization combination

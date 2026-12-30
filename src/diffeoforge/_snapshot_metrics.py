@@ -30,6 +30,24 @@ from diffeoforge.scientific_csv import csv_number_cell as number
 from diffeoforge.scientific_csv import csv_text_cell as text
 
 
+def _consistent_duplicate_distances(p, distances):
+    """Identical momenta at shared controls represent exactly the same point.
+
+    A batched matrix product can round identical dot products differently in
+    its last columns. Use the first specimen's row and column for exact copies
+    so both CSVs preserve ties, without grouping merely close measurements.
+    """
+    representatives = np.arange(len(p))
+    for i in range(1, len(p)):
+        for j in np.flatnonzero(distances[i, :i] == 0):
+            if np.array_equal(p[i], p[j]):
+                representatives[i] = representatives[j]
+                break
+    if np.all(representatives == np.arange(len(p))):
+        return distances
+    return distances[np.ix_(representatives, representatives)]
+
+
 def morphospace(root, parameters, width, labels):
     p, q = parameters["momenta"], parameters["control_points"]
     samples, points = len(labels), len(q)
@@ -44,6 +62,7 @@ def morphospace(root, parameters, width, labels):
     distances = distance_matrix(p, q, width)
     if distances.shape != (samples, samples) or not np.isfinite(distances).all():
         raise ConfigurationError("Invalid snapshot distance matrix")
+    distances = _consistent_duplicate_distances(p, distances)
     columns = list(map(text, labels))
     matrix = [["subject", *columns]]
     nearest = [["subject", "nearest_neighbour", "distance", "tie_count"]]

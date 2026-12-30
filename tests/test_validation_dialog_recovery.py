@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+from dataclasses import replace
 from functools import partial
 from types import SimpleNamespace
 
@@ -78,6 +79,39 @@ def test_submission_failure_releases_activity(desktop, monkeypatch, tmp_path):
     assert "Cannot queue verification" in dialog.status_label.text()
     assert [(ok.count(), failed.count()) for ok, failed in desktop.signals] == [(0, 1)]
     desktop.dispose(dialog)
+
+
+def test_failed_training_stops_at_the_report_instead_of_offering_holdout(
+    desktop, monkeypatch, tmp_path,
+):
+    from test_reference_validation import _calibrated_project
+    from test_validation_decisions import _votes
+
+    snapshot = study.create_reference_validation_study(
+        _calibrated_project(tmp_path), tmp_path / "training", resample_count=2,
+    )
+    plan, evidence = _votes(snapshot.plan, [0, 0, 1])
+    valid = study.assess_reference_validation(plan, evidence)
+    evidence[-1] = replace(evidence[-1], converged=False)
+    failed = study.assess_reference_validation(plan, evidence)
+    assert valid.status == "sensitive" and failed.status == "failed_validity_gate"
+    monkeypatch.setattr(desktop.ui.ReferenceValidationDialog, "_start_preparation",
+                        lambda *_: None)
+    dialog = desktop.ui.ReferenceValidationDialog(snapshot.study_directory)
+    try:
+        dialog._snapshot = replace(snapshot, status="completed", assessment=failed)
+        dialog._render()
+        assert "Holdout unavailable" in dialog.status_label.text()
+        assert "remain untouched" in dialog.result_label.text()
+        assert dialog.run_button.isHidden() and not dialog.run_button.isEnabled()
+        monkeypatch.setattr(dialog, "_start_preparation", pytest.fail)
+        dialog._run()
+        dialog._snapshot = replace(snapshot, status="completed", assessment=valid)
+        dialog._render()
+        assert "Ready for" in dialog.result_label.text()
+        assert not dialog.run_button.isHidden() and dialog.run_button.isEnabled()
+    finally:
+        desktop.dispose(dialog)
 
 
 def test_damaged_result_on_resume_and_reopen(desktop, failed_evaluation, monkeypatch):

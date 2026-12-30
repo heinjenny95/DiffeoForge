@@ -414,8 +414,9 @@ def plan_reference_preparation(
         raise ConfigurationError(f"Run directory already exists: {destination}")
     check_quality = not (allow_existing_destination and destination.exists())
     if check_quality:
-        from diffeoforge.report import validate_structural_inputs
+        from diffeoforge.report import validate_preprocessing_inputs, validate_structural_inputs
 
+        validate_preprocessing_inputs(source_config, input_config, summary)
         validate_structural_inputs(template_metadata, subject_metadata)
 
     staged_template_relative = Path("input") / "template" / summary.template.name

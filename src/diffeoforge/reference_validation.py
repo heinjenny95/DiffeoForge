@@ -60,11 +60,10 @@ def _canonical_hash(value: object) -> str:
     return hashlib.sha256(_canonical_json(value).encode("utf-8")).hexdigest()
 
 
-def _finite_nonnegative(name: str, value: float) -> float:
-    normalized = float(value)
-    if not math.isfinite(normalized) or normalized < 0:
+def _finite_nonnegative(name: str, value: float) -> None:
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or not math.isfinite(value) or value < 0):
         raise ReferenceValidationError(f"{name} must be finite and nonnegative")
-    return normalized
 
 
 @dataclass(frozen=True)
@@ -963,6 +962,23 @@ class ValidationRunEvidence:
     atlas_path: str | None = None
     subject_residual_p95: tuple[tuple[str, float], ...] = ()
 
+    def check_measurements(self) -> None:
+        """Check direct callers too, before pooling or converting subject rows to a dict."""
+        if type(self.completed) is not bool or type(self.converged) is not bool:
+            raise ReferenceValidationError("Completion and convergence must be boolean")
+        if type(self.invalid_face_count) is not int or self.invalid_face_count < 0:
+            raise ReferenceValidationError("Invalid face count must be a nonnegative integer")
+        for field in ("external_residual_p95", "distortion_p95", "runtime_seconds"):
+            value = getattr(self, field)
+            if value is not None:
+                _finite_nonnegative(field, value)
+        seen = set()
+        for subject, value in self.subject_residual_p95:
+            if not isinstance(subject, str) or not subject.strip() or subject in seen:
+                raise ReferenceValidationError("Missing or repeated validation subject")
+            seen.add(subject)
+            _finite_nonnegative("subject residual", value)
+
     def as_manifest(self) -> dict[str, object]:
         return {
             "run_id": self.run_id,
@@ -1062,6 +1078,7 @@ def assess_reference_validation(
             raise ReferenceValidationError(
                 f"Validation evidence identity differs from plan: {item.run_id}"
             )
+        item.check_measurements()
         supplied[item.run_id] = item
     missing = tuple(sorted(set(expected) - set(supplied)))
     margin = (
@@ -1108,8 +1125,6 @@ def assess_reference_validation(
             if rejection:
                 reasons[item.finalist_id].append(f"{cohort.cohort_id}: {rejection}")
             else:
-                _finite_nonnegative("external residual", item.external_residual_p95)
-                _finite_nonnegative("distortion", item.distortion_p95)
                 valid.append(item)
                 eligible_groups[item.finalist_id] += 1
         if design_error or len(valid) != len(plan.finalists):
