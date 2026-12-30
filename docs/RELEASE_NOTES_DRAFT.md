@@ -35,6 +35,9 @@ the [release checklist](RELEASE_CHECKLIST.md) for the evidence required.
   training results. Its sampled surface score can be positive for identical
   dense meshes. Use the full target surface in [atlas QC](ATLAS_SURFACE_QC.md)
   to assess reconstruction accuracy.
+- A new pre-atlas held-out check keeps the pilot template and controls
+  fixed and stops at optimizer convergence or the smaller of 120 iterations
+  and the configured budget. The full atlas retains its own stopping rule.
 - The desktop sidebar shows the build in use. New HTML preflight and
   terminal reports identify the version that generated them. Check the
   original run record to identify the build used for fitting.

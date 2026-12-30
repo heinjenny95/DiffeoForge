@@ -8,10 +8,12 @@ from test_reference_atlas_handoff import completed_joint_pilot  # noqa: F401
 
 from diffeoforge.config import ConfigurationError, load_config, validate_input_paths
 from diffeoforge.reference_atlas_handoff import initialization
+from diffeoforge.reference_atlas_stop import OPTIMIZER_CONVERGENCE, atlas_iteration_limit
 from diffeoforge.reference_pilot_holdout import prepare_pilot_holdout
 from diffeoforge.runs import verify_prepared_run
 
 
+@pytest.mark.parametrize("completed_joint_pilot", ["production", "historical"], indirect=True)
 def test_saved_pilot_holdout_prepares_only_unseen_exact_inputs(completed_joint_pilot):  # noqa: F811
     path = completed_joint_pilot.final_config_path
     study = completed_joint_pilot.study_directory
@@ -31,6 +33,10 @@ def test_saved_pilot_holdout_prepares_only_unseen_exact_inputs(completed_joint_p
         name: plan["subject_sha256"][name] for name in result.specimens
     }
     effective = manifest["effective_config"]
+    assert atlas_iteration_limit(effective) == min(120, config["optimization"]["max_iterations"])
+    assert effective["project"].get("atlas_stop", {}).get(
+        "mode", OPTIMIZER_CONVERGENCE
+    ) == OPTIMIZER_CONVERGENCE
     assert effective["optimization"] == {
         **config["optimization"], "freeze_template": True, "freeze_control_points": True,
         "max_iterations": min(120, config["optimization"]["max_iterations"]),

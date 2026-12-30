@@ -21,13 +21,23 @@ from diffeoforge.reference_atlas_handoff import (
     direct_joint_source_path,
     initialization,
 )
+from diffeoforge.reference_atlas_stop import (
+    OPTIMIZER_CONVERGENCE,
+    atlas_stop_available,
+    stop_policy,
+)
 from diffeoforge.reference_calibration import select_representative_pilot_subjects
 from diffeoforge.reference_calibration_study import (
     STUDY_MANIFEST,
     _verify_manifest,
     calibration_verification_scope,
 )
+from diffeoforge.reference_production import active
 from diffeoforge.reference_recommendation import recommend_reference_parameters
+from diffeoforge.reference_study_budget import (
+    set_study_iteration_budget,
+    verify_study_iteration_budget,
+)
 from diffeoforge.runs import _prepare_run
 
 SUBJECT_LIMIT = 3
@@ -136,9 +146,14 @@ def prepare_pilot_holdout(
         deformation.pop(key, None)
     optimization = probe["optimization"]
     cap = min(ITERATION_LIMIT, optimization["max_iterations"])
-    optimization.update(freeze_template=True, freeze_control_points=True, max_iterations=cap)
-    # Preserve the numerical configuration and use the normal protected final export.
+    optimization.update(freeze_template=True, freeze_control_points=True)
+    set_study_iteration_budget(probe, cap)
     probe["output"].update(directory="./runs", checkpoint_mode="compact_final_export")
+    # This separate registration has no parent recommendation in its new
+    # project. Without an explicit bound the joint atlas default would turn
+    # the advertised short check into an unlimited morphospace search.
+    if active(probe) and atlas_stop_available(probe):
+        probe["project"]["atlas_stop"] = stop_policy(OPTIMIZER_CONVERGENCE)
     provenance = {
         "source_setup_sha256": initialization(direct)["direct_joint_start"]["source_config_sha256"],
         "pilot_study_manifest_sha256": sha256_file(study / STUDY_MANIFEST),
@@ -167,6 +182,7 @@ def prepare_pilot_holdout(
 
     def verify_staging(run, manifest):
         require_active()
+        verify_study_iteration_budget(manifest["effective_config"], cap)
         subjects = {Path(row["staged_path"]).name: row["geometry"]["sha256"]
                     for row in manifest["inputs"] if row["role"] == "subject"}
         if subjects != selected:
