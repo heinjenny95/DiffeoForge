@@ -1,6 +1,14 @@
 # Private-alpha build numbering
 
-## v300 working tree • independent stopping and saved atlas states
+## v301 • integrated private build
+
+This build combines the Phase 11.5 scientific baseline with the desktop,
+packaging and reporting checks prepared for release. See the
+[synthetic qualification](INDEPENDENT_STOPPING_VALIDATION.md) for the
+tested source revisions and limitations. The [release checklist](RELEASE_CHECKLIST.md)
+remains open. Biological validation and public distribution are separate decisions.
+
+### Independent stopping and saved atlas states
 
 Unreleased. New eligible joint atlases default to **Morphospace stability**
 with **No joint iteration limit** selected. Users can impose a cap.
