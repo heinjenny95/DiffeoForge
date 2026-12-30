@@ -1,6 +1,7 @@
 """Joint display taps read only a selected, already-computed accepted deformation."""
 
 import ast
+import hashlib
 import json
 import os
 import time
@@ -69,10 +70,10 @@ def test_explicit_joint_declaration_preserves_prior_configs_and_optimizer(frozen
     assert single["project"] == {}
 
 
-def _joint_run(path):
-    vertices = _run(path, version=ATLAS_VERSION)
+def _joint_run(path, *, version=ATLAS_VERSION, source=ATLAS_SOURCE):
+    vertices = _run(path, version=version)
     engine = path / "engine"
-    (engine / ASSET).write_bytes(ATLAS_SOURCE)
+    (engine / ASSET).write_bytes(source)
     mesh = path / "input/second.vtk"
     write_vtk_polydata(mesh, vertices + 2, np.array([[0, 1, 4]]), title="Second")
     names = ("target.vtk", "second.vtk")
@@ -95,8 +96,8 @@ def _joint_run(path):
     manifest.write_text(json.dumps(data), encoding="utf-8")
     (path / "manifest.sha256").write_text(f"{sha256_file(manifest)}  manifest.json\n")
     runtime = ModuleType("atlas_preview_runtime")
-    ast.parse(ATLAS_SOURCE.decode(), feature_version=(3, 8))
-    exec(compile(ATLAS_SOURCE, ASSET, "exec"), runtime.__dict__)
+    ast.parse(source.decode(), feature_version=(3, 8))
+    exec(compile(source, ASSET, "exec"), runtime.__dict__)
     publisher = runtime.Publisher(engine)
     return vertices, runtime, publisher
 
@@ -196,6 +197,84 @@ def test_joint_selected_subject_and_moving_template_come_from_same_accepted_fit(
     data["subject_index"] = np.asarray(1 - index, dtype=np.int64)
     np.savez(binding.folder / "frame.npz", **data)
     assert read_frame(old_id, -1) is None
+
+
+def test_sealed_joint_preview_still_reads_and_resumes_with_original_publisher(tmp_path):
+    config = _joint_config()
+    version = "pilot-live-preview-v3"
+    config["project"]["parameter_provenance"]["pilot_live_preview"] = {"version": version}
+    rendered = extend_engine_files(config, 2, {})
+    source = rendered[ASSET]
+    digest = "238f6e4978ed4f1dcf98187db3875ee60ed7cab2a7a8c88b8941233b7da31ea0"
+    assert hashlib.sha256(source).hexdigest() == digest
+    protected = [{"path": "engine/" + ASSET, "sha256": digest}]
+    assert resume_adapter(config, 2, "", protected) == rendered["sitecustomize.py"].decode()
+    mark_atlas(config)
+    assert resume_adapter(config, 2, "", protected) == ""
+    vertices, runtime, publisher = _joint_run(tmp_path, version=version, source=source)
+    binding = prepare(tmp_path, "e" * 32, subject_index=1)
+    estimator, _, _ = _fake_estimator(vertices, runtime, publisher)
+    publisher._load()
+    estimator._evaluate_model_fit(estimator.current_parameters, with_grad=True)
+    _wait(publisher)
+    assert read_frame(binding, -1).iteration == 8
+
+
+@pytest.mark.parametrize("final_subject", [0, 1])
+def test_joint_preview_recovers_when_every_first_trial_is_rejected(tmp_path, final_subject):
+    vertices, runtime, publisher = _joint_run(tmp_path)
+    original = prepare(tmp_path, "a" * 32, subject_index=0)
+    estimator, calls, copies = _fake_estimator(vertices, runtime, publisher)
+    publisher._load()
+    estimator._evaluate_model_fit(estimator.current_parameters, with_grad=True)
+    _wait(publisher)
+    assert read_frame(original, -1).iteration == 8
+    release(original)
+    other = prepare(tmp_path, "b" * 32, subject_index=1)
+    publisher._load()
+    release(other)
+    selected = prepare(tmp_path, "c" * 32, subject_index=final_subject)
+    assert read_frame(selected, -1) is None
+    calls.clear()
+    copies.clear()
+    estimator._df_sg_pending = True
+    # Model the writer still busy at the start of the next search. Its
+    # late frame belongs to the retired request and must be discarded.
+    publisher.next_frame = 0
+    estimator._evaluate_model_fit(estimator.current_parameters, with_grad=True)
+    estimator._df_sg_preview()
+    _wait(publisher)
+    assert not copies
+    assert read_frame(selected, -1) is None
+    calls.clear()
+    publisher.busy = True
+    seen = []
+    for iteration in range(9, 15):
+        publisher.next_frame = 0
+        for attempt in (1, 2):
+            publisher.next_poll = 0
+            estimator._df_sg_preview = None
+            proposal = dict(estimator.current_parameters)
+            estimator._evaluate_model_fit(proposal, with_grad=True)
+            if attempt == 1:
+                # The optimizer drops this callback on its next trial.
+                if iteration == 9:
+                    publisher.busy = False
+                _wait(publisher)
+                continue
+            estimator.current_parameters = proposal
+            estimator.current_iteration = iteration
+            if estimator._df_sg_preview is not None:
+                estimator._df_sg_preview()
+            _wait(publisher)
+        frame = read_frame(selected, seen[-1] if seen else 8)
+        if frame is not None:
+            assert frame.iteration == iteration
+            np.testing.assert_array_equal(frame.controls, np.full((128, 3), final_subject))
+            seen.append(iteration)
+    assert seen == [10, 11, 12, 13, 14]
+    assert calls == [0, 1] * 12
+    assert copies == [len(selected.indices), len(selected.indices), 128] * len(seen)
 
 
 def test_safeguarded_trials_publish_only_the_committed_derivative(tmp_path):

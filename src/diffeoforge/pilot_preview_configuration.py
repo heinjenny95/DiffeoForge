@@ -2,7 +2,8 @@
 
 DECLARATION = {"version": "pilot-live-preview-v2"}
 LEGACY_DECLARATION = {"version": "pilot-live-preview-v1"}
-ATLAS_DECLARATION = {"version": "pilot-live-preview-v3"}
+LEGACY_ATLAS_DECLARATION = {"version": "pilot-live-preview-v3"}
+ATLAS_DECLARATION = {"version": "pilot-live-preview-v4"}
 ASSET = "pilot_preview_runtime.py"
 
 
@@ -57,10 +58,12 @@ def mark(config, manifest):
 
 def extend_engine_files(config, subjects, rendered):
     declaration = config["project"].get("parameter_provenance", {}).get("pilot_live_preview")
-    if declaration == ATLAS_DECLARATION:
+    if declaration in (ATLAS_DECLARATION, LEGACY_ATLAS_DECLARATION):
         if not subjects or not _atlas_supported(config):
             return rendered
-        from diffeoforge.atlas_preview_assets import ATLAS_SOURCE as source
+        from diffeoforge.atlas_preview_assets import ATLAS_SOURCE, LEGACY_ATLAS_SOURCE
+
+        source = ATLAS_SOURCE if declaration == ATLAS_DECLARATION else LEGACY_ATLAS_SOURCE
     elif declaration in (DECLARATION, LEGACY_DECLARATION) and supported_single(config, subjects):
         from diffeoforge.pilot_preview_assets import LEGACY_SOURCE, SOURCE
 
@@ -89,7 +92,7 @@ def resume_adapter(config, subjects, adapter, protected):
     import hashlib
 
     declaration = config["project"].get("parameter_provenance", {}).get("pilot_live_preview")
-    if declaration != ATLAS_DECLARATION:
+    if declaration not in (ATLAS_DECLARATION, LEGACY_ATLAS_DECLARATION):
         return adapter
     files = extend_engine_files(config, subjects, {"sitecustomize.py": adapter.encode("utf-8")})
     if ASSET in files:

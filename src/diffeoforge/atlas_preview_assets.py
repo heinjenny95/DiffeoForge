@@ -8,7 +8,20 @@ _HEADER, _SEP, _ = SOURCE.partition(b"    def _request(self, expected=None):")
 if not _SEP:
     raise RuntimeError("The live preview publisher header changed")
 
-ATLAS_SOURCE = _HEADER.replace(b"pilot-live-preview-v2", b"pilot-live-preview-v3") + br'''
+
+def _atlas_source(version: bytes, *, retry: bool) -> bytes:
+    # Keep sealed v3 runs byte-identical, including their observer on resume.
+    retain = consume = b""
+    if retry:
+        retain = br'''
+        # Rejected line-search proposals drop their callback. Keep only
+        # the request for the next proposal, never the rejected tensors.
+        if getattr(estimator, '_df_sg_pending', False):
+            self.ready = request'''
+        consume = br'''
+        if self.ready is active['request']:
+            self.ready = None'''
+    return _HEADER.replace(b"pilot-live-preview-v2", version) + br'''
         data = _read_bounded(engine / 'data_set.xml', 16_777_216)
         if hashlib.sha256(data).hexdigest() != files['engine/data_set.xml']:
             raise ValueError('Preview dataset identity changed')
@@ -110,7 +123,7 @@ ATLAS_SOURCE = _HEADER.replace(b"pilot-live-preview-v2", b"pilot-live-preview-v3
             return None
         counts = [obj.get_number_of_points() for obj in objects]
         if counts[self.source_index] != request['vertex_count']:
-            return None
+            return None''' + retain + br'''
         return dict(request=request, iteration=int(estimator.current_iteration), phase=phase,
                     target=target, flow=model.exponential, offset=sum(counts[:self.source_index]),
                     size=sum(counts))
@@ -132,7 +145,7 @@ ATLAS_SOURCE = _HEADER.replace(b"pilot-live-preview-v2", b"pilot-live-preview-v3
                 and controls.ndim == 2 and controls.shape[1] == 3):
             active['tensors'] = template, points, controls
 
-    def finish(self, active, result):
+    def finish(self, active, result):''' + consume + br'''
         if (active.get('tensors') is not None and math.isfinite(result[0])
                 and math.isfinite(result[1]) and math.isfinite(result[0] + result[1])):
             self._background(self._publish, active['request'], active['iteration'],
@@ -241,3 +254,7 @@ def install(engine, guard_module=None, method='gradient_ascent'):
             return
     _attach(Publisher(engine), GradientAscent, DeterministicAtlas)
 '''
+
+
+LEGACY_ATLAS_SOURCE = _atlas_source(b"pilot-live-preview-v3", retry=False)
+ATLAS_SOURCE = _atlas_source(b"pilot-live-preview-v4", retry=True)

@@ -229,7 +229,8 @@
             "pilot_live_preview": {"enum": [
               {"version": "pilot-live-preview-v1"},
               {"version": "pilot-live-preview-v2"},
-              {"version": "pilot-live-preview-v3"}
+              {"version": "pilot-live-preview-v3"},
+              {"version": "pilot-live-preview-v4"}
             ]},
             "surface_gather": {
               "type": "object", "additionalProperties": false,

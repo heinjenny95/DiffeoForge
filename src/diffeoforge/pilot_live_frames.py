@@ -20,7 +20,8 @@ from diffeoforge.desktop.display_proxy import DisplayProxy
 from diffeoforge.desktop.mesh_preview import MeshPreviewModel
 
 VERSION = "pilot-live-preview-v2"
-ATLAS_VERSION = "pilot-live-preview-v3"
+ATLAS_VERSION = "pilot-live-preview-v4"
+_ATLAS_VERSIONS = ("pilot-live-preview-v3", ATLAS_VERSION)
 LEGACY_VERSION = "pilot-live-preview-v1"
 FACE_BUDGETS = (1_600, 6_000, 16_000)
 FACE_BUDGET = 6_000
@@ -249,12 +250,11 @@ def prepare(
     manifest = json.loads(manifest_raw)
     provenance = manifest["effective_config"]["project"]["parameter_provenance"]
     declaration = provenance.get("pilot_live_preview")
-    if declaration not in ({"version": VERSION}, {"version": LEGACY_VERSION},
-                            {"version": ATLAS_VERSION}):
+    if declaration not in ({"version": v} for v in (VERSION, LEGACY_VERSION, *_ATLAS_VERSIONS)):
         return None
     legacy_runtime = declaration == {"version": LEGACY_VERSION}
     version = declaration["version"]
-    joint = version == ATLAS_VERSION
+    joint = version in _ATLAS_VERSIONS
     if legacy_runtime:
         face_budget = FACE_BUDGETS[0]
     point_limit = _LEGACY_POINT_LIMIT if legacy_runtime else face_budget * 3
@@ -378,7 +378,7 @@ def read_frame(
 ) -> Frame | None:
     """Renew one viewer's demand and consume a complete, newer frame of its own run."""
     path = binding.folder / "frame.npz"
-    joint = binding.protocol_version == ATLAS_VERSION
+    joint = binding.protocol_version in _ATLAS_VERSIONS
     template = None
     phase = "fit"
     try:
