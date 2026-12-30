@@ -8,7 +8,7 @@ from test_reference_calibration_dialog import _model
 
 def test_common_viewer_feedback_roundtrip_and_fixed_next_action(tmp_path, monkeypatch):
     monkeypatch.setenv('QT_QPA_PLATFORM', 'offscreen')
-    from pilot_view_helpers import wait_pilot_view
+    from pilot_view_helpers import close_pilot_dialog, wait_pilot_view
     from PySide6.QtWidgets import QApplication
 
     from diffeoforge import guided_feedback, guided_strategy, pilot_form_progress
@@ -112,13 +112,12 @@ def test_common_viewer_feedback_roundtrip_and_fixed_next_action(tmp_path, monkey
             assert parent._worker is None
         assert [r['outcome'] for r in reports] == ['better', 'same', 'worse']
     finally:
-        parent.close()
-        app.processEvents()
+        close_pilot_dialog(app, parent)
 
 
 def test_first_common_review_saves_starting_progress_and_still_needs_work(tmp_path, monkeypatch):
     monkeypatch.setenv('QT_QPA_PLATFORM', 'offscreen')
-    from pilot_view_helpers import wait_pilot_view
+    from pilot_view_helpers import close_pilot_dialog, wait_pilot_view
     from PySide6.QtWidgets import QApplication
 
     from diffeoforge import guided_feedback, guided_strategy, pilot_form_progress
@@ -216,5 +215,4 @@ def test_first_common_review_saves_starting_progress_and_still_needs_work(tmp_pa
         assert set(current.study_directory.parent.iterdir()) == folders
         assert parent._worker is None
     finally:
-        parent.close()
-        app.processEvents()
+        close_pilot_dialog(app, parent)
