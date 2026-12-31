@@ -64,6 +64,10 @@ class AtlasPreviewGrid(QFrame):
             button.clicked.connect(lambda _, i=index: self._arrange(i))
         self.back = QPushButton("Back to overview", self)
         self.back.clicked.connect(lambda: self._arrange(None))
+        for button in (*self.enlarge, self.back):
+            button.setObjectName("actionLink")
+            button.setFlat(True)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.hide()
 
     def _canvas(self):

@@ -40,11 +40,13 @@ class CalibrationComparisonCanvas3D(QWidget):
     def __init__(
         self, parent: QWidget | None = None, *, show_inspection_hints: bool = True,
         fit_review_viewport: bool = False, compact_preview: bool = False,
+        transparent_background: bool = False,
     ) -> None:
         super().__init__(parent)
         self._show_inspection_hints = show_inspection_hints
         self._fit_review_viewport = fit_review_viewport
         self._compact_preview = compact_preview
+        self._transparent_background = transparent_background or compact_preview
         self._home_view_size: tuple[float, float] | None = None
         self._original: MeshPreviewModel | None = None
         self._reconstruction: MeshPreviewModel | None = None
@@ -434,7 +436,10 @@ class CalibrationComparisonCanvas3D(QWidget):
         del event
         painter = QPainter(self)
         palette = canvas_palette(self)
-        painter.fillRect(self.rect(), palette.base())
+        # The cached surface already has alpha. Let Qt supply the actual
+        # parent background under atlas meshes, including after a theme change.
+        if not self._transparent_background:
+            painter.fillRect(self.rect(), palette.base())
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         if self._original is None or self._reconstruction is None:
             painter.setPen(palette.text().color())
@@ -549,7 +554,13 @@ class CalibrationComparisonCanvas3D(QWidget):
         if presented != self._presented_key:
             self._presented_key = presented
             self.fullResolutionReadyChanged.emit()
-        if presented is None:
+        if presented is None and self._transparent_background:
+            if self._frames.error or not has_geometry or image is None:
+                painter.setPen(palette.text().color())
+                message = "Rendering…" if has_geometry else "Preview unavailable."
+                painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter,
+                                 self._frames.error or message)
+        elif presented is None:
             painter.fillRect(0, 0, self.width(), 34, palette.alternateBase())
             painter.setPen(palette.text().color())
             if scene.navigation:

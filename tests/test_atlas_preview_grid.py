@@ -8,7 +8,7 @@ import pytest
 pytest.importorskip("PySide6")
 
 from PySide6.QtCore import QPoint, QPointF, Qt
-from PySide6.QtGui import QWheelEvent
+from PySide6.QtGui import QColor, QPalette, QWheelEvent
 from PySide6.QtWidgets import QApplication, QComboBox
 from surface_frame_helpers import wait_for_frame
 from test_reference_calibration_dialog import _model
@@ -76,6 +76,32 @@ def test_one_template_above_aligned_overlays_with_common_scale(preview):
         assert scene.scale == 4
         np.testing.assert_allclose(scene.center, (1, 0, 0.3))
         assert canvas._control_points is None
+
+
+def test_meshes_share_the_grid_background_in_overview_and_enlargement(preview):
+    app, grid, template, specimens = preview
+    grid.setAutoFillBackground(True)
+    palette = grid.palette()
+    palette.setColor(QPalette.ColorRole.Base, QColor("#ffffff"))
+    grid.set_snapshot(template, specimens)
+
+    def check_background(color, canvases):
+        palette.setColor(QPalette.ColorRole.Window, color)
+        grid.setPalette(palette)
+        _settle(app, grid)
+        for canvas in canvases:
+            image = grid.grab(canvas.geometry()).toImage()
+            assert image.pixelColor(2, 2) == color
+            assert image.pixelColor(image.width() - 3, image.height() - 3) == color
+            mesh = image.pixelColor(image.rect().center())
+            assert mesh.blue() > mesh.red()
+
+    dark, light = QColor("#352b28"), QColor("#eadcce")
+    check_background(dark, (grid.template, *grid.canvases))
+    check_background(light, (grid.template, *grid.canvases))
+    grid.enlarge[1].click()
+    check_background(light, (grid.template, grid.canvases[1]))
+    check_background(dark, (grid.template, grid.canvases[1]))
 
 
 def test_enlarged_pair_preserves_linked_camera_and_refreshes_hidden_fits(preview):

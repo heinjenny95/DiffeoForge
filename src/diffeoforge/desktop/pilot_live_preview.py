@@ -182,12 +182,16 @@ class PilotLivePreviewPanel(QFrame):
         body.addWidget(self.mark_scope)
         self.resolution.currentIndexChanged.connect(self._resolution_changed)
 
-        self.canvas = CalibrationComparisonCanvas3D(show_inspection_hints=False)
+        self.canvas = CalibrationComparisonCanvas3D(
+            show_inspection_hints=False, transparent_background=atlas
+        )
         self.canvas.setAccessibleName("Reduced overlay of the current fit and its target")
         self.canvas.setMinimumHeight(200)
         self.canvas.original_detail.hide()
         self.canvas.fullResolutionReadyChanged.connect(self._update_iteration_label)
-        self.reference = CalibrationComparisonCanvas3D(show_inspection_hints=False)
+        self.reference = CalibrationComparisonCanvas3D(
+            show_inspection_hints=False, transparent_background=atlas
+        )
         self.reference.original_detail.hide()
         self.reference.setMinimumHeight(200)
         self.reference.cameraChanged.connect(self.canvas.set_linked_camera)
