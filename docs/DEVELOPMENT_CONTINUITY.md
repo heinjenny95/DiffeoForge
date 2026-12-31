@@ -1,5 +1,17 @@
 # Development continuity
 
+## Joint atlas line search after dev303
+
+Fresh production joint atlases with version 3 stop policies use
+[`loss-screened-proposals-v1`](SAFEGUARDED_ASCENT.md). The search omits
+the backward pass only when a fully evaluated loss rules out acceptance
+and its upper slope is unnecessary. The earlier bounded solver and the
+unmarked solver retain their original source. Direct prediction from
+alternating rates changed endpoints in paired CPU tests and is excluded.
+Before release, compare the pinned CUDA route against the bounded profile
+on an idle machine, including the accepted steps, stopping decisions,
+reconstructions, gradients, morphospace distances and elapsed time.
+
 ## Joint atlas display after dev303
 
 New supported desktop atlases request a single accepted template with

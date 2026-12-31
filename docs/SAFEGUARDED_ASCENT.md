@@ -123,14 +123,15 @@ Use a slope secant to extrapolate by a factor in [2, 1024], or 16 for a
 nondecreasing slope. With a bracket, interpolate a zero of the slope away
 from its endpoints by at least 1/64 of the interval. Use a midpoint for a
 finite upper endpoint without a negative slope and an eighth of the interval
-for an invalid endpoint. Respect the configured trial limit. Each trial
-computes its objective and derivative together. This avoids another backward
-pass at the accepted point but pays for derivatives on rejected trials. The
+for an invalid endpoint. Respect the configured trial limit. The original
+and bounded profiles compute the objective and derivative together. This
+avoids another backward pass at the accepted point but pays for derivatives
+on rejected trials. The
 new search evaluates a single ray. The historical method could evaluate a
 joint proposal and several block variants in each round.
 
-**Bounded proposals in v303.** Fresh production joint atlases with a version 3
-stop policy record `optimization.line_search_profile = bounded-proposals-v1`
+**Bounded proposals in v303.** In v303 fresh production joint atlases with a
+version 3 stop policy recorded `optimization.line_search_profile = bounded-proposals-v1`
 in the effective configuration. The step rates inherited from the preceding
 accepted update can propose excessive motion when a block's gradient grows.
 The nonpositive objective leaves at most `-F` available gain. If the unit
@@ -147,6 +148,31 @@ acceptance tests above and the trial budget intact. Exhaustion remains a
 technical stop. The implementation and optimizer signatures bind these rules.
 Old configurations without the marker retain the original search on replay
 and resume. A new prepared atlas can follow a different trajectory.
+
+**Screening losses after v303.** Newly prepared production joint atlases
+with a version 3 stopping policy default to `loss-screened-proposals-v1`.
+An explicit bounded profile stays bounded. Pilot fits and old checkpoints
+keep their existing solver. No step length is inferred from earlier iterations.
+
+The screen runs at the boundary between the forward and backward passes of
+the single-process deterministic atlas. The forward pass still builds the
+gradient graph, including the same dense CUDA products on the GPU route.
+The screen requires a complete, finite, strictly lower objective, nonpositive
+old and new components, and a negative gain larger in magnitude than 16 times
+the resolution floor computed with the full new cost as a conservative bound
+on the attachment magnitude. All uncertain cases use the usual gradient.
+
+Such a loss fails the sufficient increase test and cannot supply a lower
+endpoint. The bounded solver interpolates using the two values and the
+lower slope alone. The solver can therefore discard the gradient graph
+before backpropagation for this proposal. A separate marker distinguishes
+the omitted derivative from an invalid trial. No such trial may become
+an accepted point. An unexpected need for its upper derivative stops the
+search with an error. Every attempt counts against the same budget.
+Accepted states still carry the full derivative, rates and stopping evidence.
+An error exclusive to the skipped backward pass at a discarded point
+would no longer be observed. Validate device-specific timing and numerical
+agreement separately before packaging.
 
 After acceptance multiply each rate by the accepted length and, for a
 positive endpoint slope, by the configured expansion factor 1.5. Rates

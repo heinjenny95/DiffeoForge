@@ -31,7 +31,8 @@ def isolate_native_logging(monkeypatch, caplog):
     caplog.set_level(logging.INFO, logger=logger.name)
 
 
-@pytest.fixture(params=[solver.SOURCE, solver.BOUNDED_SOURCE], ids=["legacy", "bounded"])
+@pytest.fixture(params=[solver.SOURCE, solver.BOUNDED_SOURCE, solver.SCREENED_SOURCE],
+                ids=["legacy", "bounded", "screened"])
 def native(request):
     scope = {}
     ast.parse(request.param, feature_version=(3, 8))
@@ -234,7 +235,7 @@ def test_production_code_and_signature_are_bound_only_to_new_ga(monkeypatch):
 
 
 def _install(monkeypatch, path, mode, *, resume=None, initial=0., maximum=3,
-             convergence_only=False, bounded=False):
+             convergence_only=False, bounded=False, screened=False, model_type=None):
     class Base:
         def update(self):
             self.calls = 0
@@ -280,7 +281,7 @@ def _install(monkeypatch, path, mode, *, resume=None, initial=0., maximum=3,
         ("deformetrica.core.estimators.gradient_ascent", Estimator, "GradientAscent"),
         ("deformetrica.core.model_tools.deformations.exponential", Exponential, "Exponential"),
         ("deformetrica.core.models.deterministic_atlas",
-         SimpleNamespace(_compute_gradients=None), "DeterministicAtlas"),
+         model_type or SimpleNamespace(_compute_gradients=None), "DeterministicAtlas"),
     ):
         module = ModuleType(name)
         setattr(module, attribute, cls)
@@ -291,7 +292,9 @@ def _install(monkeypatch, path, mode, *, resume=None, initial=0., maximum=3,
     monkeypatch.setattr(atlas, "UPDATE_SHA256", digest)
     cfg = _config(mode)
     if bounded:
-        cfg["optimization"]["line_search_profile"] = solver.JOINT_SEARCH
+        cfg["optimization"]["line_search_profile"] = solver.BOUNDED_SEARCH
+    if screened:
+        cfg["optimization"]["line_search_profile"] = solver.SCREENED_SEARCH
     labels = ("a", "b")
     src = render_adapter(
         solver.adapter_source(cfg, labels, restore_optimizer=resume is not None),

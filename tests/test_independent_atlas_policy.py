@@ -52,11 +52,11 @@ def test_implicit_cli_plan_and_api_leave_general_budget_and_input_untouched(tmp_
         "unlimited_iterations": True,
     }
     assert atlas_iteration_limit(effective) is None
-    # New joint runs pin the v303 search policy in the prepared copy.
+    # New joint runs pin the loss screen in the prepared copy.
     # Every user-supplied optimizer value must still match the source.
     assert "line_search_profile" not in config["optimization"]
     assert effective["optimization"] == {
-        **config["optimization"], "line_search_profile": "bounded-proposals-v1",
+        **config["optimization"], "line_search_profile": "loss-screened-proposals-v1",
     }
     assert path.read_bytes() == original
 

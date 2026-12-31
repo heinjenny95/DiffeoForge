@@ -1,9 +1,12 @@
 """Run-local strong Wolfe ascent for the production deterministic surface profile."""
 
+from diffeoforge import reference_loss_screen
 from diffeoforge.reference_convergence_context import UPDATE_SHA256
 
 PROFILE = "safeguarded-ascent-v1"
-JOINT_SEARCH = "bounded-proposals-v1"
+BOUNDED_SEARCH = "bounded-proposals-v1"
+SCREENED_SEARCH = reference_loss_screen.PROFILE
+JOINT_SEARCH = SCREENED_SEARCH
 
 # The generated engine executes this code in the pinned Python 3.8 runtime.
 # Do not depend on the desktop Python environment or an installed DiffeoForge.
@@ -418,13 +421,16 @@ def _df_sg_install(expected_sha256):
 
 SOURCE = _START + _EVALUATE[1:] + _BRACKET[1:] + _FINISH[1:]
 BOUNDED_SOURCE = (_START + _BOUND_FIRST + _EVALUATE + _TRACK + _BRACKET + _BOUND_ZOOM + _FINISH)
+SCREENED_SOURCE = reference_loss_screen.screened_source(BOUNDED_SOURCE)
 
 
 def solver_source(config):
     profile = config["optimization"].get("line_search_profile")
     if profile is None:
         return SOURCE
-    if profile != JOINT_SEARCH:
+    if profile == SCREENED_SEARCH:
+        return SCREENED_SOURCE
+    if profile != BOUNDED_SEARCH:
         raise ValueError("Unsupported gradient line search")
     return BOUNDED_SOURCE
 
@@ -436,7 +442,7 @@ def bind_joint_search(config):
 
     if (active(config) and independent(config["project"].get("atlas_stop"))
             and config["optimization"]["method"] == "gradient_ascent"):
-        config["optimization"]["line_search_profile"] = JOINT_SEARCH
+        config["optimization"].setdefault("line_search_profile", JOINT_SEARCH)
 
 
 # Compact GA runs without an atlas quality policy (including pilot fits)
