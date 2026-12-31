@@ -7,12 +7,45 @@ cannot substitute a different fit. Turning off **Live preview** releases
 the current request. The stored comparison remains available during the
 two-step check.
 
-During joint estimation the left pane shows the current template. The
+During the joint pilot the left pane shows the current template. The
 right pane shows the selected specimen's reconstruction, with the original
 in orange. Both panels use the same camera and physical scale. Changing
 specimens clears the previous mesh immediately. The next accepted snapshot
 must match the new request and specimen. The iteration counter for each
 fixed-basis initialization is separate from the joint counter.
+
+## Full atlas
+
+During individual initialization, the display follows the one active
+specimen and its fixed template. During joint fitting, the optimizer uses
+the whole cohort. The preview shows the shared template above up to four
+reconstructions. All views share the same camera and physical scale.
+**Enlarge** puts one reconstruction beside the template. **Back to overview**
+restores the other tiles. Both views keep updating. **Overlay originals**
+toggles the orange target meshes. These controls reuse the same data.
+
+All specimens appear for cohorts of four or fewer. For larger cohorts,
+the desktop compares aligned, size-normalized surface descriptors once
+per preview request. Starting with the specimen farthest from the mean,
+it repeatedly adds the specimen farthest from its nearest selected example.
+Ties favour atlas order. The selected specimens stay in atlas order across
+snapshots. This gives geometric contrast without assigning biological
+groups or ranking reconstruction quality.
+
+To bound work, the descriptor pass requires at most 128 specimens, 64 MiB
+of meshes, one million triangles in total and 200,000 per mesh. If the pass
+is unavailable, selection uses relative bounding-box dimensions, which
+can miss local shape differences. If these are unavailable or identical,
+the first four specimens appear. Hover over the iteration for the basis
+of selection. The display samples up to 6,000 triangles per surface.
+
+The observer collects the selected endpoints during one gradient evaluation.
+Only after acceptance can the background writer publish a complete snapshot.
+An incomplete or mismatched set never replaces the previous snapshot.
+The iteration above the meshes identifies that snapshot. The logged iteration
+and objective below it can advance independently.
+
+## Time resolution
 
 The time-resolution comparison uses completed integrations from the
 existing check. Its three views share vertex indices and camera controls.
@@ -22,7 +55,7 @@ integration.
 
 ## Display quality
 
-The live fit preview offers three display budgets per surface. Choose Light
+The pilot live fit preview offers three display budgets per surface. Choose Light
 (1,600 triangles), Balanced (6,000) or Detailed (16,000). Balanced is the initial
 selection for a supported new trial. The choice remains available across the
 pilot's candidates. The label reports the actual triangles shown for the fit and
@@ -59,13 +92,15 @@ that run. A preferred higher setting is restored for a subsequent version 2
 trial. No saved or running manifest, engine script or numerical contract is
 upgraded in place to enable a display setting.
 
-New joint pilot trials and desktop atlases use version 3 with the supported
-single-process Deformetrica 4.3 gradient-ascent backend. The observer
+New joint pilot trials use version 4 and newly prepared desktop atlases use
+version 5 with the supported single-process Deformetrica 4.3 gradient-ascent
+backend. Existing version 3 and 4 atlases retain their single-specimen
+observers, including on resume. The observer
 samples the selected endpoint and template from the same accepted gradient
 evaluation. Rejected line-search proposals do not enter the preview.
 The run checks the backend source, ordered subject IDs, geometry and
 request identity. If the observer is unavailable, numerical work proceeds.
-The version 3 resume hook requires the same protected observer. Previously
+The resume hook requires the same protected observer. Previously
 prepared runs without it, final-export-only recovery and unsupported
 optimizers cannot supply a new joint preview.
 
@@ -78,9 +113,24 @@ observation. Qt journeys cover same-iteration resolution changes, retained last
 snapshot and camera, late-frame rejection, local control-point toggling and
 explicit legacy limits.
 
+Two version 5 checks used five synthetic ellipsoids, six iterations, one
+CPU thread and Torch kernels in Deformetrica 4.3. Each pair used the same
+settings with the observer on and off. All exported model and flow files
+matched byte for byte within each pair. The table also compares each first
+accepted snapshot with a separate one-step export, using all 810 points
+of the template and four displayed reconstructions.
+
+| Test | Matching export files | Largest absolute coordinate difference in model units |
+| --- | ---: | ---: |
+| Current, float32, 10 time points | 59 of 59 | < 6 × 10⁻⁸ |
+| Varifold, float64, RK2, 13 time points | 74 of 74 | 0 |
+
+These short CPU tests do not measure overhead on a large GPU run.
+
 ## Timing checks
 
-The dev298 comparison used public synthetic ellipsoids (320 triangles
+The dev298 timings below predate the four-specimen display and measure
+the earlier single-specimen display. The comparison used public synthetic ellipsoids (320 triangles
 each), the Windows Qt renderer with windows kept off screen and a
 single CPU thread in Deformetrica 4.3 under WSL. Each pair used the same
 inputs. Pair order alternated to reduce the effect of startup and system

@@ -237,7 +237,8 @@
               {"version": "pilot-live-preview-v1"},
               {"version": "pilot-live-preview-v2"},
               {"version": "pilot-live-preview-v3"},
-              {"version": "pilot-live-preview-v4"}
+              {"version": "pilot-live-preview-v4"},
+              {"version": "pilot-live-preview-v5"}
             ]},
             "surface_gather": {
               "type": "object", "additionalProperties": false,

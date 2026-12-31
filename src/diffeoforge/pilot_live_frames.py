@@ -21,13 +21,15 @@ from diffeoforge.desktop.mesh_preview import MeshPreviewModel
 
 VERSION = "pilot-live-preview-v2"
 ATLAS_VERSION = "pilot-live-preview-v4"
-_ATLAS_VERSIONS = ("pilot-live-preview-v3", ATLAS_VERSION)
+GRID_VERSION = "pilot-live-preview-v5"
+_ATLAS_VERSIONS = ("pilot-live-preview-v3", ATLAS_VERSION, GRID_VERSION)
 LEGACY_VERSION = "pilot-live-preview-v1"
 FACE_BUDGETS = (1_600, 6_000, 16_000)
 FACE_BUDGET = 6_000
 POINT_LIMIT = 48_000
 CONTROL_LIMIT = 128
 _FRAME_LIMIT = 2 * 1024 * 1024
+_GRID_FRAME_LIMIT = 8 * 1024 * 1024
 _REQUEST_LIMIT = 1024 * 1024
 _LEGACY_FRAME_LIMIT = 128 * 1024
 _LEGACY_REQUEST_LIMIT = 64 * 1024
@@ -54,6 +56,9 @@ class Binding:
     region_scope: dict | None = None
     subject_index: int = 0
     subjects: tuple[str, ...] = ()
+    grid_indices: tuple[int, ...] = ()
+    grid_targets: tuple[MeshPreviewModel, ...] = ()
+    selection_note: str = ""
 
 
 @dataclass(frozen=True, eq=False)
@@ -64,6 +69,16 @@ class Frame:
     controls: np.ndarray
     template: MeshPreviewModel | None = None
     phase: str = "fit"
+
+
+@dataclass(frozen=True, eq=False)
+class GridFrame:
+    """The full set is sampled atomically from a single accepted joint gradient."""
+
+    iteration: int
+    template: MeshPreviewModel
+    specimens: tuple[tuple[str, MeshPreviewModel, MeshPreviewModel, np.ndarray], ...]
+    phase: str = "joint"
 
 
 def _bounded_file(path, limit):
@@ -233,9 +248,10 @@ def _region_scope(run, provenance, protected, target_hash):
 
 
 def prepare(
-    run: Path, request_id: str, *, face_budget=FACE_BUDGET, subject_index=0
+    run: Path, request_id: str, *, face_budget=FACE_BUDGET, subject_index=0,
+    grid=False, cancelled=None,
 ) -> Binding | None:
-    """Request a bound single fit, or one subject of a joint fit in native order."""
+    """Bind a single view or request one simultaneous sample of a new joint atlas."""
     if type(face_budget) is not int or face_budget not in FACE_BUDGETS:
         raise ValueError("Choose a supported live preview resolution")
     requested_face_budget = face_budget
@@ -299,17 +315,38 @@ def prepare(
             if (len(names) != 1 or not names[0]
                     or (run / "engine" / names[0]).resolve() != run / subject["staged_path"]):
                 raise ValueError("The live preview surface differs from the native dataset")
-    relative = subjects[subject_index]["staged_path"]
-    target_path = run / relative
-    raw = _protected_file(run, relative, protected, _MESH_LIMIT)
-    vertices, faces = _geometry(target_path, raw)
-    target_indices, target_faces, target_edges = _reduced_geometry(
-        vertices, faces, face_budget=face_budget, point_limit=point_limit)
-    target_points = np.asarray(vertices)[target_indices]
-    target_points.setflags(write=False)
-    target = _model(target_path, protected[relative], target_points,
-                    target_faces, target_edges, len(faces), face_budget)
-    scope = _region_scope(run, provenance, protected, protected[relative])
+
+    def read_geometry(index):
+        if cancelled is not None and cancelled():
+            raise InterruptedError("Preview request retired")
+        relative = subjects[index]["staged_path"]
+        return _geometry(run / relative, _protected_file(run, relative, protected, _MESH_LIMIT))
+
+    def load_target(index):
+        relative = subjects[index]["staged_path"]
+        vertices, faces = read_geometry(index)
+        target_indices, target_faces, target_edges = _reduced_geometry(
+            vertices, faces, face_budget=face_budget, point_limit=point_limit)
+        target_points = np.asarray(vertices)[target_indices]
+        target_points.setflags(write=False)
+        return _model(run / relative, protected[relative], target_points,
+                      target_faces, target_edges, len(faces), face_budget)
+
+    grid_indices, grid_targets, selection_note = (), (), ""
+    if grid and version == GRID_VERSION:
+        from diffeoforge.atlas_preview_selection import select_subjects
+
+        grid_indices, selection_note = select_subjects(subjects, read_geometry)
+        if (not 1 <= len(grid_indices) <= 4 or len(set(grid_indices)) != len(grid_indices)
+                or any(type(i) is not int or not 0 <= i < len(subjects) for i in grid_indices)):
+            raise ValueError("Invalid live atlas specimen selection")
+        grid_targets = tuple(load_target(i) for i in grid_indices)
+        subject_index, target = grid_indices[0], grid_targets[0]
+    else:
+        target = load_target(subject_index)
+    if cancelled is not None and cancelled():
+        raise InterruptedError("Preview request retired")
+    scope = _region_scope(run, provenance, protected, target.sha256)
     folder = run / "pilot-preview"
     folder.mkdir(exist_ok=True)
     if folder.resolve() != folder or folder.is_symlink():
@@ -323,6 +360,8 @@ def prepare(
         request["face_budget"] = face_budget
     if joint:
         request["subject_index"] = subject_index
+    if grid_indices:
+        request["subject_indices"] = list(grid_indices)
     encoded = json.dumps(request, separators=(",", ":"), allow_nan=False).encode("utf-8")
     if len(encoded) > (_LEGACY_REQUEST_LIMIT if legacy_runtime else _REQUEST_LIMIT):
         raise ValueError("Oversized live preview request")
@@ -334,9 +373,12 @@ def prepare(
     finally:
         temporary.unlink(missing_ok=True)
     frame_limit = _LEGACY_FRAME_LIMIT if legacy_runtime else _FRAME_LIMIT
+    if joint:
+        frame_limit = _GRID_FRAME_LIMIT if grid_indices else 2 * _FRAME_LIMIT
     return Binding(folder, identifier, target, indices, triangles, edges, source_faces,
                    face_budget, requested_face_budget, legacy_runtime, version, point_limit,
-                   frame_limit * (2 if joint else 1), scope, subject_index, labels)
+                   frame_limit, scope, subject_index, labels, grid_indices, grid_targets,
+                   selection_note)
 
 
 def release(binding: Binding) -> None:
@@ -357,9 +399,9 @@ def _renew(binding):
             os.utime(request, None)
 
 
-def _array(archive, name, expected):
+def _array(archive, name, expected, *, limit=_FRAME_LIMIT):
     member = archive.getinfo(name + ".npy")
-    if member.compress_type != ZIP_STORED or member.file_size > _FRAME_LIMIT:
+    if member.compress_type != ZIP_STORED or member.file_size > limit:
         raise ValueError("Invalid live frame array member")
     with io.BytesIO(archive.read(member)) as stream:
         if np.lib.format.read_magic(stream) != (1, 0):
@@ -375,10 +417,12 @@ def _array(archive, name, expected):
 
 def read_frame(
     binding: Binding, after_iteration: int, *, after_phase: str | None = None
-) -> Frame | None:
+) -> Frame | GridFrame | None:
     """Renew one viewer's demand and consume a complete, newer frame of its own run."""
     path = binding.folder / "frame.npz"
     joint = binding.protocol_version in _ATLAS_VERSIONS
+    grid_size = len(binding.grid_indices)
+    prefix = (grid_size,) if grid_size else ()
     template = None
     phase = "fit"
     try:
@@ -392,6 +436,8 @@ def read_frame(
                 expected += ["face_budget.npy", "version.npy"]
             if joint:
                 expected += ["subject_index.npy", "template.npy", "phase.npy"]
+            if grid_size:
+                expected += ["subject_indices.npy"]
             if sorted(archive.namelist()) != sorted(expected):
                 return None
             if not binding.legacy_runtime:
@@ -407,6 +453,11 @@ def read_frame(
                 phase = _array(archive, "phase", lambda s, d: not s and d == np.dtype("U16")).item()
                 if phase not in {"initialization", "joint"}:
                     return None
+                if grid_size:
+                    order = _array(archive, "subject_indices",
+                                   lambda s, d: s == prefix and d == np.int64)
+                    if phase != "joint" or tuple(order) != binding.grid_indices:
+                        return None
                 if after_phase == "joint" and phase != "joint":
                     return None
                 if after_phase == "initialization" and phase == "joint":
@@ -416,26 +467,39 @@ def read_frame(
             iteration = _array(archive, "iteration", lambda s, d: not s and d == np.int64).item()
             if iteration < 1 or iteration <= after_iteration:
                 return None
+            point_shape = (len(binding.indices), 3)
             points = _array(archive, "points", lambda s, d: (
-                s == (len(binding.indices), 3) and d in (np.float32, np.float64)))
+                s == prefix + point_shape and d in (np.float32, np.float64)),
+                limit=grid_size * POINT_LIMIT * 3 * 8 + 1024 if grid_size else _FRAME_LIMIT)
             if joint:
                 subject = _array(archive, "subject_index", lambda s, d: not s and d == np.int64)
                 if subject.item() != binding.subject_index:
                     return None
                 current = _array(archive, "template", lambda s, d: (
-                    s == points.shape and d in (np.float32, np.float64)))
+                    s == point_shape and d in (np.float32, np.float64)))
                 if not np.isfinite(current).all():
                     return None
                 template = _model(
                     path, hashlib.sha256(current.tobytes()).hexdigest(), current,
                     binding.faces, binding.edges, binding.source_faces, binding.face_budget)
             controls = _array(archive, "controls", lambda s, d: (
-                len(s) == 2 and s[1] == 3 and s[0] <= CONTROL_LIMIT
+                len(s) == len(prefix) + 2 and s[:-2] == prefix
+                and s[-1] == 3 and s[-2] <= CONTROL_LIMIT
                 and d in (np.float32, np.float64)))
         if not np.isfinite(points).all() or not np.isfinite(controls).all():
             return None
     except (OSError, ValueError, KeyError, EOFError, BadZipFile):
         return None
+    if grid_size:
+        specimens = tuple(
+            (binding.subjects[index], target,
+             _model(path, hashlib.sha256(fit.tobytes()).hexdigest(), fit,
+                    binding.faces, binding.edges, binding.source_faces, binding.face_budget),
+             markers)
+            for index, target, fit, markers in zip(
+                binding.grid_indices, binding.grid_targets, points, controls, strict=True)
+        )
+        return GridFrame(iteration, template, specimens)
     fit = _model(path, hashlib.sha256(payload).hexdigest(), points,
                  binding.faces, binding.edges, binding.source_faces, binding.face_budget)
     return Frame(iteration, binding.target, fit, controls, template, phase)

@@ -20,7 +20,7 @@ from test_reference_tolerance_continuation import (
 )
 from test_runs import write_run_config
 
-from diffeoforge.atlas_preview_assets import ATLAS_SOURCE
+from diffeoforge.atlas_preview_assets import ATLAS_SOURCE, GRID_ATLAS_SOURCE
 from diffeoforge.config import ConfigurationError
 from diffeoforge.mesh import sha256_file, write_vtk_polydata
 from diffeoforge.pilot_live_frames import ATLAS_VERSION, prepare, read_frame, release
@@ -62,7 +62,7 @@ def test_explicit_joint_declaration_preserves_prior_configs_and_optimizer(frozen
 
     single = _joint_config()
     mark_atlas(single)
-    assert extend_engine_files(single, 1, original)[ASSET] == ATLAS_SOURCE
+    assert extend_engine_files(single, 1, original)[ASSET] == GRID_ATLAS_SOURCE
     single["runtime"]["processes"] = 2
     assert extend_engine_files(single, 1, original) is original
     del single["project"]["parameter_provenance"]
@@ -199,13 +199,17 @@ def test_joint_selected_subject_and_moving_template_come_from_same_accepted_fit(
     assert read_frame(old_id, -1) is None
 
 
-def test_sealed_joint_preview_still_reads_and_resumes_with_original_publisher(tmp_path):
+@pytest.mark.parametrize(("version", "digest"), [
+    ("pilot-live-preview-v3", "238f6e4978ed4f1dcf98187db3875ee60ed7cab2a7a8c88b8941233b7da31ea0"),
+    ("pilot-live-preview-v4", "2017c0eb7614d65b3e4998eee2f52ea61032a5ba1e85b2efb8e2970e4ecc786c"),
+])
+def test_sealed_joint_preview_still_reads_and_resumes_with_original_publisher(
+    tmp_path, version, digest,
+):
     config = _joint_config()
-    version = "pilot-live-preview-v3"
     config["project"]["parameter_provenance"]["pilot_live_preview"] = {"version": version}
     rendered = extend_engine_files(config, 2, {})
     source = rendered[ASSET]
-    digest = "238f6e4978ed4f1dcf98187db3875ee60ed7cab2a7a8c88b8941233b7da31ea0"
     assert hashlib.sha256(source).hexdigest() == digest
     protected = [{"path": "engine/" + ASSET, "sha256": digest}]
     assert resume_adapter(config, 2, "", protected) == rendered["sitecustomize.py"].decode()
@@ -382,7 +386,7 @@ def test_joint_preview_accepts_both_atlas_handoffs_without_changing_model(comple
         run = prepare_run(path, run_id=mode, desktop_preview=True)
         manifest = verify_prepared_run(run)
         assert sha256_file(path) == digest
-        assert (run / "engine" / ASSET).read_bytes() == ATLAS_SOURCE
+        assert (run / "engine" / ASSET).read_bytes() == GRID_ATLAS_SOURCE
         for name in ("model.xml", "data_set.xml", "optimization_parameters.xml"):
             assert (run / "engine" / name).read_bytes() == (baseline / "engine" / name).read_bytes()
         binding = prepare(run, "a" * 32, subject_index=1)

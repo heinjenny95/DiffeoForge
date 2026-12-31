@@ -2949,7 +2949,7 @@ class DiffeoForgeWindow(QMainWindow):
         from diffeoforge.desktop.pilot_live_preview import PilotLivePreviewPanel
 
         self.run_live_preview = PilotLivePreviewPanel(
-            self, active=lambda: isinstance(self._worker, _ReferenceAtlasWorker)
+            self, atlas=True, active=lambda: isinstance(self._worker, _ReferenceAtlasWorker)
             and not self._reference_cancel_pending,
         )
         progress_layout.addWidget(self.run_live_preview)

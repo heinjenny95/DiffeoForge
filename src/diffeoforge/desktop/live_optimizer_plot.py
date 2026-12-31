@@ -107,7 +107,7 @@ class LiveOptimizerPlot(QWidget):
         self.metric_values = []
         if run_metrics:
             metrics = QHBoxLayout()
-            for name in ("Joint atlas iteration", "Elapsed time", "Latest objective"):
+            for name in ("Latest logged iteration", "Elapsed time", "Latest logged objective"):
                 column = QVBoxLayout()
                 caption = QLabel(name)
                 caption.setObjectName("metricCaption")

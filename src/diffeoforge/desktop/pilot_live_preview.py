@@ -35,6 +35,7 @@ class _Attempt:
     subject_index: int = 0
     approved: object | None = None
     comparison: tuple | None = None
+    grid: bool = False
     display_id: str = field(default_factory=lambda: uuid4().hex)
     _lock: Lock = field(default_factory=Lock)
     _closed: Event = field(default_factory=Event)
@@ -51,6 +52,8 @@ class _Attempt:
                 # before prepare so promotion during its call can be retried.
                 published = (self.run / "manifest.json").is_file()
                 kwargs = {"subject_index": self.subject_index} if self.subject_index else {}
+                if self.grid:
+                    kwargs.update(grid=True, cancelled=self._closed.is_set)
                 self._binding = prepare(
                     self.run, self.display_id, face_budget=self.face_budget, **kwargs
                 )
@@ -95,10 +98,13 @@ class PilotLivePreviewPanel(QFrame):
 
     frame_visible = Signal(bool)
 
-    def __init__(self, parent=None, *, active=lambda: True):
+    def __init__(self, parent=None, *, active=lambda: True, atlas=False):
         super().__init__(parent)
         self.setObjectName("card")
         self._active = active
+        self._atlas = atlas
+        self._joint = False
+        self.grid = None
         self._attempt = None
         self._frame = None
         self._displayed_attempt = None
@@ -116,6 +122,7 @@ class PilotLivePreviewPanel(QFrame):
         self.enabled.toggled.connect(self._toggle_preview)
         header.addWidget(self.enabled)
         self.status = QLabel()
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
         self.status.setWordWrap(True)
         header.addWidget(self.status, 1)
         self.control_points = QCheckBox("Show control points")
@@ -188,7 +195,9 @@ class PilotLivePreviewPanel(QFrame):
         self.left_label, self.right_label = QLabel(), QLabel()
         self.reference_pane = QFrame()
         self.reference_pane.hide()
-        row = QHBoxLayout()
+        self._single_view = QFrame()
+        row = QHBoxLayout(self._single_view)
+        row.setContentsMargins(0, 0, 0, 0)
         for label, canvas in ((self.left_label, self.reference), (self.right_label, self.canvas)):
             label.setWordWrap(True)
             label.setTextFormat(Qt.TextFormat.PlainText)
@@ -200,7 +209,8 @@ class PilotLivePreviewPanel(QFrame):
             column.addWidget(label)
             column.addWidget(canvas, 1)
             row.addWidget(pane, 1)
-        body.addLayout(row, 1)
+        body.addWidget(self._single_view, 1)
+        self._single_view.hide()
 
         self._loader = PreviewMeshLoader(self)
         self._loader.activity_changed.connect(self._set_busy)
@@ -219,13 +229,14 @@ class PilotLivePreviewPanel(QFrame):
         self._automatic_info = automatic_info
         self._restore_resolution_choices()
         self._attempt = _Attempt(
-            run, request_id, iteration_offset, self._preferred_budget, approved=approved
+            run, request_id, iteration_offset, self._preferred_budget, approved=approved,
+            grid=self._atlas,
         )
         self.show()
         self._toggle_preview(self.enabled.isChecked())
 
     def _toggle_preview(self, checked):
-        self.options.setVisible(checked)
+        self.options.setVisible(checked and not self._atlas)
         self.control_points.setVisible(checked)
         previous = self._attempt
         if previous is None:
@@ -239,9 +250,13 @@ class PilotLivePreviewPanel(QFrame):
             self.status.setText("Preview off")
             return
         if previous._closed.is_set():
+            index = previous.subject_index
+            if self._atlas:
+                index = self._initial_fit[0] - 1 if self._initial_fit else 0
             self._attempt = _Attempt(
                 previous.run, previous.request_id, previous.iteration_offset,
-                self._preferred_budget, previous.subject_index, previous.approved,
+                self._preferred_budget, index, previous.approved,
+                grid=self._atlas and self._initial_fit is None,
             )
         self.status.setText("Waiting for the first accepted snapshot…")
         self._timer.start(2_000)
@@ -254,6 +269,7 @@ class PilotLivePreviewPanel(QFrame):
             attempt.close()
         self._loader.cancel()
         self._initial_fit = None
+        self._joint = False
         self.subject.setEnabled(True)
         with QSignalBlocker(self.subject):
             self.subject.clear()
@@ -265,6 +281,10 @@ class PilotLivePreviewPanel(QFrame):
     def _clear_models(self):
         self._frame = None
         self._displayed_attempt = None
+        self.status.setToolTip("")
+        if self.grid is not None:
+            self.grid.clear()
+        self._single_view.hide()
         self._display_areas = ()
         self.show_detected_areas.hide()
         self.control_points.setEnabled(False)
@@ -281,7 +301,14 @@ class PilotLivePreviewPanel(QFrame):
 
     def follow_initial_fit(self, number, total):
         """Only one specimen is being fitted before the joint estimator starts."""
+        if self._atlas and self._joint:
+            return  # Ignore delayed initialization reports after joint progress.
         self._initial_fit = (number, total)
+        if self._atlas:
+            if (self.enabled.isChecked() and self._attempt is not None and 1 <= number <= total
+                    and (self._attempt.grid or self._attempt.subject_index != number - 1)):
+                self._switch_view(number - 1, grid=False)
+            return
         if (self.enabled.isChecked() and self.subject.count() == total
                 and 1 <= number <= total):
             self.subject.setEnabled(False)
@@ -290,20 +317,29 @@ class PilotLivePreviewPanel(QFrame):
     def joint_started(self):
         self._initial_fit = None
         self.subject.setEnabled(True)
+        self._joint = True
+        if (self._atlas and self._attempt is not None and not self._attempt.grid
+                and self.enabled.isChecked()):
+            self._switch_view(0, grid=True)
 
     def _subject_changed(self, index):
         attempt = self._attempt
         if index < 0 or attempt is None or index == attempt.subject_index:
             return
         self.subject.setToolTip(self.subject.currentText())
+        self._switch_view(index, grid=False)
+
+    def _switch_view(self, index, *, grid):
+        attempt = self._attempt
         attempt.close()
         self._loader.cancel()
         self._clear_models()
         self._attempt = _Attempt(
             attempt.run, attempt.request_id, attempt.iteration_offset,
-            self._preferred_budget, index
+            self._preferred_budget, index, grid=grid,
         )
-        self.status.setText("Waiting for this specimen’s next accepted snapshot…")
+        self.status.setText("Waiting for a joint atlas snapshot…" if grid else
+                            "Waiting for this specimen’s next accepted snapshot…")
         self._timer.start(2_000)
         QTimer.singleShot(0, self.poll)
 
@@ -348,6 +384,11 @@ class PilotLivePreviewPanel(QFrame):
         if binding is None:
             return
         subjects = getattr(binding, "subjects", ())
+        if self._atlas:
+            if self._joint and self._frame is None and getattr(binding, "grid_indices", ()):
+                self.status.setText(f"Fitting all {len(subjects)} specimens together. "
+                                    "Waiting for an accepted snapshot…")
+            return
         if len(subjects) > 1 and not self.subject.count():
             with QSignalBlocker(self.subject):
                 self.subject.addItems(subjects)
@@ -435,6 +476,8 @@ class PilotLivePreviewPanel(QFrame):
             self.status.setText("Live preview is unavailable for this run.")
             return
         phase = getattr(frame, "phase", None)
+        if self._atlas and self._joint and phase == "initialization":
+            return
         if self._displayed_attempt is attempt and self._frame is not None:
             last_phase = getattr(self._frame, "phase", None)
             if last_phase == "joint" and phase == "initialization":
@@ -443,9 +486,15 @@ class PilotLivePreviewPanel(QFrame):
                 return
         if phase == "joint":
             self.joint_started()
+            if attempt is not self._attempt:
+                return
         self._frame = frame
         self._displayed_attempt = attempt
         self._timer.setInterval(POLL_MS)
+        if getattr(frame, "specimens", ()):
+            self._show_grid(attempt.binding, frame)
+            return
+        self._single_view.show()
         self.canvas.set_models(frame.target, frame.fit, keep_viewport=True)
         self._show_comparison(attempt, frame)
         if self._automatic_info is not None:
@@ -465,6 +514,27 @@ class PilotLivePreviewPanel(QFrame):
         self.control_points.setEnabled(frame.controls is not None and len(frame.controls) > 0)
         self._show_control_points()
         self.canvas.show()
+        self.frame_visible.emit(True)
+
+    def _show_grid(self, binding, frame):
+        if self.grid is None:
+            from diffeoforge.desktop.atlas_preview_grid import AtlasPreviewGrid
+
+            self.grid = AtlasPreviewGrid(self)
+            self.layout().addWidget(self.grid, 1)
+        self.grid.set_snapshot(frame.template, frame.specimens)
+        self.control_points.setEnabled(any(len(item[3]) for item in frame.specimens))
+        self._show_control_points()
+        total, shown = len(binding.subjects), len(frame.specimens)
+        coverage = f"Joint fit of {total} specimens" if total > 1 else "1 specimen"
+        if shown < total:
+            coverage += f" · {shown} examples in the overview"
+        self.status.setText(f"Snapshot at accepted iteration {frame.iteration} · {coverage}")
+        self.status.setToolTip(
+            f"{binding.selection_note}\nThe template and all reconstructions come from the "
+            f"same step. The log may be ahead. Up to {binding.face_budget:,} triangles per "
+            "surface for display only."
+        )
         self.frame_visible.emit(True)
 
     def set_shared_labels(self, study_directory, approval):
@@ -530,10 +600,13 @@ class PilotLivePreviewPanel(QFrame):
         self.reference.show()
 
     def _failed(self, attempt, _error):
-        if attempt is self._attempt:
+        if attempt is self._attempt and self._frame is None:
             self.status.setText("Waiting for an available snapshot…")
 
     def _show_control_points(self, *_):
+        if getattr(self._frame, "specimens", ()):
+            self.grid.set_show_control_points(self.control_points.isChecked())
+            return
         points = None
         if self._frame is not None and self.control_points.isChecked():
             points = self._frame.controls
@@ -541,11 +614,22 @@ class PilotLivePreviewPanel(QFrame):
 
     def _update_iteration_label(self):
         if (self._attempt is not None and self._displayed_attempt is self._attempt
-                and self._frame is not None and self.canvas.comparison_ready):
+                and self._frame is not None and not getattr(self._frame, "specimens", ())
+                and self.canvas.comparison_ready):
             iteration = self._attempt.iteration_offset + self._frame.iteration
             prefix = ("Individual fit · " if getattr(self._frame, "phase", None)
                       == "initialization" else "")
             step = f"{prefix}Accepted iteration {iteration}"
+            if self._atlas:
+                # Initialization and sealed pre-grid runs can show only one endpoint.
+                name = self._frame.target.path.name
+                if self._frame.phase == "initialization":
+                    number = self._attempt.subject_index + 1
+                    total = len(self._attempt.binding.subjects)
+                    step = (f"Initial fit {number} of {total} · {name} · "
+                            f"Accepted iteration {iteration}")
+                else:
+                    step = f"Joint snapshot at iteration {iteration} · Single preview of {name}"
             if self._attempt.approved and self._attempt.iteration_offset:
                 step = f"Snapshot at iteration {self._frame.iteration} · {iteration} total"
             self.status.setText(

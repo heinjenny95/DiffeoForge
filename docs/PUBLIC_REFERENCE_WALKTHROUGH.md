@@ -125,9 +125,10 @@ Deformetrica execution**.
 ### 4. Compute atlas
 
 Select **Start reviewed Deformetrica atlas** when ready. Check the stage,
-iteration count and objective. In **Live preview**, choose another subject.
-The next snapshot shows the template and its reconstruction at the same
-accepted iteration. Here the displayed shapes come from iteration 39 and
+iteration count and objective. In **Live preview**, select **Enlarge** for
+one of the examples, then **Back to overview**. The template and all shown
+reconstructions share one accepted iteration. The earlier single-specimen
+view pictured below illustrates why the counters can differ. The shapes come from iteration 39 and
 the optimizer has reached iteration 42. A fast run may finish before the
 next snapshot. Any time estimate to the iteration limit
 can change as the run progresses. At completion, read the stopping reason

@@ -39,11 +39,12 @@ class CalibrationComparisonCanvas3D(QWidget):
 
     def __init__(
         self, parent: QWidget | None = None, *, show_inspection_hints: bool = True,
-        fit_review_viewport: bool = False,
+        fit_review_viewport: bool = False, compact_preview: bool = False,
     ) -> None:
         super().__init__(parent)
         self._show_inspection_hints = show_inspection_hints
         self._fit_review_viewport = fit_review_viewport
+        self._compact_preview = compact_preview
         self._home_view_size: tuple[float, float] | None = None
         self._original: MeshPreviewModel | None = None
         self._reconstruction: MeshPreviewModel | None = None
@@ -354,8 +355,10 @@ class CalibrationComparisonCanvas3D(QWidget):
         if self._home_view_size is None:
             return self._zoom
         x, y = self._home_view_size
-        fit = min(max(1, self.width() - 24) / max(x, 1e-12),
-                  max(1, self.height() - 56) / max(y, 1e-12))
+        # Atlas tiles have no in-canvas labels or detail controls to clear.
+        pad_x, pad_y = (10, 10) if self._compact_preview else (24, 56)
+        fit = min(max(1, self.width() - pad_x) / max(x, 1e-12),
+                  max(1, self.height() - pad_y) / max(y, 1e-12))
         return self._zoom * fit / max(1, min(self.width(), self.height()) - 72)
 
     def _projection_factor(self) -> float:
@@ -476,17 +479,21 @@ class CalibrationComparisonCanvas3D(QWidget):
         if self._show_reconstruction:
             layers.append(
                 SurfaceLayer(
-                    reconstruction_vertices, reconstruction_triangles, color=(17, 94, 163, 255)
+                    reconstruction_vertices, reconstruction_triangles,
+                    color=(34, 132, 204, 255) if self._compact_preview else (17, 94, 163, 255),
+                    directional_shading=self._compact_preview,
                 )
             )
         if self._show_original:
+            # Dense wireframes can completely cover a small reconstruction.
+            small = self._compact_preview and min(self.width(), self.height()) < 300
             layers.append(
                 SurfaceLayer(
                     original_vertices,
                     original_indices,
                     wireframe=self._original_wireframe,
                     color=(193, 87, 42, 150 if self._original_wireframe else 255),
-                    wire_width=1.05,
+                    wire_width=0.48 if small else 1.05,
                 )
             )
         scene = SurfaceScene(

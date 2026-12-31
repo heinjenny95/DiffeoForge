@@ -1,5 +1,15 @@
 # Development continuity
 
+## Joint atlas display after dev303
+
+New supported desktop atlases request a single accepted template with
+up to four simultaneous reconstructions. The desktop selects examples
+for shape contrast and keeps the full numerical cohort unchanged.
+Joint pilots retain their existing selector. Sealed version 3 and 4
+publishers retain their original bytes. See the [display limits and
+selection rules](PILOT_LIVE_RESOLUTION.md#full-atlas). Check packaged
+rendering and native timing separately on an idle host.
+
 ## Large surfaces after dev303
 
 Project review counts the centred Deformetrica grid on the template alone.

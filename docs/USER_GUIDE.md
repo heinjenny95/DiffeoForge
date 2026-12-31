@@ -182,10 +182,17 @@ one displayed. The optimizer may already be further ahead.
   corresponding review is available. On the right, orange shows the target
   of the current step. During transfer this is the approved reconstruction.
   During the shared check it is the original specimen.
-- **Joint pilot** and **Compute atlas** show the template on the left and
-  the selected reconstruction against the original on the right. During
-  individual initialization, the selector follows the active specimen.
-  During joint fitting, choose any specimen and wait for its next snapshot.
+- **Joint pilot** shows the template on the left and the selected
+  reconstruction against its original on the right.
+- **Compute atlas** follows the active specimen during individual
+  initialization. During joint fitting, all specimens contribute to the
+  template at the top. Below it, the preview shows up to four examples
+  from the same accepted iteration. For larger cohorts, it looks for
+  contrasting shapes and keeps those specimens in view. Hover over the
+  iteration to see how it chose them. Use **Enlarge** and **Back to
+  overview** to inspect a pair, or clear **Overlay originals** to see
+  the blue reconstructions alone. The latest logged iteration and objective
+  below the preview may already describe a later step.
 - **Check time resolution** shows the same saved fit on three time grids.
   Each surface appears as its calculation finishes. Select **Overlay first
   grid** to see the coarsest result in orange over the finer results.
@@ -194,7 +201,7 @@ one displayed. The optimizer may already be further ahead.
   mesh points across the specimens and both grid comparisons. Each value
   is a percentage of the diagonal of that specimen's bounding box.
 
-If drawing is slow, use **Light** or turn off **Live preview**. This changes
+If drawing is slow, use **Light** in the pilot or turn off **Live preview**. This changes
 only the display. Snapshots can be more than 20 seconds apart. A short fit
 may finish before the first image arrives. Previously prepared fits keep
 their original preview capabilities. See [live display details](PILOT_LIVE_RESOLUTION.md).

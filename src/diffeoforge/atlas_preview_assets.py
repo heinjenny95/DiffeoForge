@@ -9,8 +9,46 @@ if not _SEP:
     raise RuntimeError("The live preview publisher header changed")
 
 
-def _atlas_source(version: bytes, *, retry: bool) -> bytes:
-    # Keep sealed v3 runs byte-identical, including their observer on resume.
+def _atlas_source(version: bytes, *, retry: bool, grid: bool = False) -> bytes:
+    # Keep sealed v3 and v4 runs byte-identical, including their observer on resume.
+    check = br'''
+        if (not isinstance(request, dict)
+                or set(request) != {'version', 'id', 'manifest_sha256', 'object_id',
+                                    'vertex_count', 'indices', 'face_budget', 'subject_index'}'''
+    selection = br'''
+        target = dataset.deformable_objects[index][0]
+        if sum(entry[0] is target for entry in dataset.deformable_objects) != 1:
+            return None'''
+    initial_guard = b"estimator.current_iteration < 1"
+    if grid:
+        # A proposed first step is evaluated at counter zero. Only its
+        # post-acceptance callback can supply the positive iteration number.
+        initial_guard += b" and not getattr(estimator, '_df_sg_pending', False)"
+        check = br'''
+        if not isinstance(request, dict):
+            return None
+        fields = {'version', 'id', 'manifest_sha256', 'object_id', 'vertex_count',
+                  'indices', 'face_budget', 'subject_index'}
+        if 'subject_indices' in request:
+            fields.add('subject_indices')
+            subjects = request['subject_indices']
+            if (not isinstance(subjects, list) or not 1 <= len(subjects) <= 4
+                    or any(type(i) is not int or not 0 <= i < len(self.subjects)
+                           for i in subjects)
+                    or len(set(subjects)) != len(subjects)
+                    or subjects[0] != request.get('subject_index')):
+                return None
+        if (set(request) != fields'''
+        selection = br'''
+        if phase != 'joint' and 'subject_indices' in request:
+            return None
+        indices = request.get('subject_indices', (index,))
+        # Map by object identity, independent of visit order. Reject aliases
+        # within the selection or elsewhere in the native dataset.
+        slots = {id(dataset.deformable_objects[i][0]): slot for slot, i in enumerate(indices)}
+        matches = sum(id(entry[0]) in slots for entry in dataset.deformable_objects)
+        if len(slots) != len(indices) or matches != len(slots):
+            return None'''
     retain = consume = b""
     if retry:
         retain = br'''
@@ -21,7 +59,7 @@ def _atlas_source(version: bytes, *, retry: bool) -> bytes:
         consume = br'''
         if self.ready is active['request']:
             self.ready = None'''
-    return _HEADER.replace(b"pilot-live-preview-v2", version) + br'''
+    prefix = _HEADER.replace(b"pilot-live-preview-v2", version) + br'''
         data = _read_bounded(engine / 'data_set.xml', 16_777_216)
         if hashlib.sha256(data).hexdigest() != files['engine/data_set.xml']:
             raise ValueError('Preview dataset identity changed')
@@ -38,10 +76,7 @@ def _atlas_source(version: bytes, *, retry: bool) -> bytes:
         info = self.request_path.lstat()
         if not _regular(info) or not -5 <= time.time() - info.st_mtime <= MAX_REQUEST_AGE:
             return None
-        request = json.loads(_read_bounded(self.request_path, MAX_REQUEST_BYTES))
-        if (not isinstance(request, dict)
-                or set(request) != {'version', 'id', 'manifest_sha256', 'object_id',
-                                    'vertex_count', 'indices', 'face_budget', 'subject_index'}
+        request = json.loads(_read_bounded(self.request_path, MAX_REQUEST_BYTES))''' + check + br'''
                 or request['version'] != VERSION
                 or request['manifest_sha256'] != self.manifest
                 or request['object_id'] != self.object_id
@@ -90,7 +125,7 @@ def _atlas_source(version: bytes, *, retry: bool) -> bytes:
                 self.next_poll = now + POLL_SECONDS
                 self._background(self._load)
             return None
-        if estimator.current_iteration < 1:
+        if ''' + initial_guard + br''':
             return None
         # A long gradient may span many renewals. The writer rechecks the
         # *current* lease before sampling, rather than expiring a cached read
@@ -114,16 +149,14 @@ def _atlas_source(version: bytes, *, retry: bool) -> bytes:
             phase = 'initialization'
         elif (tuple(dataset.subject_ids) != self.subjects
               or len(dataset.deformable_objects) != len(self.subjects)):
-            return None
-        target = dataset.deformable_objects[index][0]
-        if sum(entry[0] is target for entry in dataset.deformable_objects) != 1:
-            return None
+            return None''' + selection + br'''
         objects = model.template.object_list
         if tuple(obj.type.lower() for obj in objects) != self.types:
             return None
         counts = [obj.get_number_of_points() for obj in objects]
         if counts[self.source_index] != request['vertex_count']:
-            return None''' + retain + br'''
+            return None''' + retain
+    observer = br'''
         return dict(request=request, iteration=int(estimator.current_iteration), phase=phase,
                     target=target, flow=model.exponential, offset=sum(counts[:self.source_index]),
                     size=sum(counts))
@@ -161,7 +194,15 @@ def _atlas_source(version: bytes, *, retry: bool) -> bytes:
         if count > MAX_CONTROLS:
             indices = np.linspace(0, count - 1, MAX_CONTROLS, dtype=np.int64).tolist()
             controls = controls[indices, :]
-        markers = controls.cpu().numpy()
+        markers = controls.cpu().numpy()'''
+    extra, limit, renew = b"", b"2 * MAX_FRAME_BYTES", b""
+    if grid:
+        observer = _GRID_OBSERVER
+        extra, limit = b", **extra", b"4 * MAX_FRAME_BYTES"
+        # A joint step can take longer than the entire sampling interval.
+        # Reuse the checked demand without spending another step polling.
+        renew = b"\n                self.ready = request"
+    return prefix + observer + br'''
         if not all(np.isfinite(a).all() for a in (current, fit, markers)):
             return
         temporary = self.directory / ('.frame-' + uuid.uuid4().hex + '.npz')
@@ -173,10 +214,10 @@ def _atlas_source(version: bytes, *, retry: bool) -> bytes:
                          iteration=np.asarray(iteration, dtype=np.int64),
                          face_budget=np.asarray(request['face_budget'], dtype=np.int64),
                          subject_index=np.asarray(request['subject_index'], dtype=np.int64),
-                         template=current, points=fit, controls=markers)
-            if temporary.stat().st_size <= 2 * MAX_FRAME_BYTES and self._request() == request:
+                         template=current, points=fit, controls=markers''' + extra + br''')
+            if temporary.stat().st_size <= ''' + limit + br''' and self._request() == request:
                 os.replace(temporary, self.directory / 'frame.npz')
-                self.next_frame = time.monotonic() + FRAME_SECONDS
+                self.next_frame = time.monotonic() + FRAME_SECONDS''' + renew + br'''
         finally:
             try:
                 temporary.unlink()
@@ -256,5 +297,76 @@ def install(engine, guard_module=None, method='gradient_ascent'):
 '''
 
 
+_GRID_OBSERVER = br'''
+        return dict(request=request, iteration=int(estimator.current_iteration), phase=phase,
+                    slots=slots, samples=[None] * len(slots), flow=model.exponential,
+                    offset=sum(counts[:self.source_index]), size=sum(counts))
+
+    def capture(self, active, flow, template_points, target):
+        slot = active['slots'].get(id(target))
+        if slot is None or active.get('invalid'):
+            return
+        # A duplicate, failed or mismatched observation invalidates the whole
+        # evaluation. Never fill gaps using endpoints from a different proposal.
+        active['invalid'] = True
+        if (active['samples'][slot] is not None or flow is not active['flow']
+                or flow.flow_is_modified or flow.shoot_is_modified):
+            return
+        template = template_points['landmark_points']
+        points = flow.get_template_points()['landmark_points']
+        controls = flow.control_points_t[-1]
+        if (tuple(template.shape) != (active['size'], 3) or points.shape != template.shape
+                or controls.ndim != 2 or controls.shape[1] != 3):
+            return
+        # The pinned backend replaces the endpoint tensors between subjects.
+        # Retain only detached views, with one shared template per gradient.
+        if 'template' not in active:
+            active['template'] = template.detach()
+            active['control_count'] = controls.shape[0]
+        elif controls.shape[0] != active['control_count']:
+            return
+        active['samples'][slot] = points.detach(), controls.detach()
+        active['invalid'] = False
+
+    def finish(self, active, result):
+        if self.ready is active['request']:
+            self.ready = None
+        # The optimizer may keep the accepted callback until the next search.
+        # Hand off its views to the sole worker and release them from the callback.
+        template = active.pop('template', None)
+        samples = active.pop('samples', None)
+        if (active['iteration'] > 0 and template is not None and not active['invalid']
+                and all(sample is not None for sample in samples)
+                and math.isfinite(result[0]) and math.isfinite(result[1])
+                and math.isfinite(result[0] + result[1])):
+            self._background(self._publish, active['request'], active['iteration'],
+                             active['phase'], active['offset'], template, samples)
+
+    def _publish(self, request, iteration, phase, offset, template, samples):
+        latest = self._request()
+        if latest != request:
+            self.ready = latest
+            return
+        rows = [offset + i for i in request['indices']]
+        current = template[rows, :].cpu().numpy()
+        count = samples[0][1].shape[0]
+        indices = None
+        if count > MAX_CONTROLS:
+            indices = np.linspace(0, count - 1, MAX_CONTROLS, dtype=np.int64).tolist()
+        fits, controls = [], []
+        for points, endpoint in samples:
+            fits.append(points[rows, :].cpu().numpy())
+            if indices is not None:
+                endpoint = endpoint[indices, :]
+            controls.append(endpoint.cpu().numpy())
+        extra = {}
+        if 'subject_indices' in request:
+            extra['subject_indices'] = np.asarray(request['subject_indices'], dtype=np.int64)
+            fit, markers = np.stack(fits), np.stack(controls)
+        else:
+            fit, markers = fits[0], controls[0]'''
+
+
 LEGACY_ATLAS_SOURCE = _atlas_source(b"pilot-live-preview-v3", retry=False)
 ATLAS_SOURCE = _atlas_source(b"pilot-live-preview-v4", retry=True)
+GRID_ATLAS_SOURCE = _atlas_source(b"pilot-live-preview-v5", retry=True, grid=True)

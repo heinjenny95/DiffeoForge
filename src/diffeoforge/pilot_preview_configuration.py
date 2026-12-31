@@ -4,6 +4,8 @@ DECLARATION = {"version": "pilot-live-preview-v2"}
 LEGACY_DECLARATION = {"version": "pilot-live-preview-v1"}
 LEGACY_ATLAS_DECLARATION = {"version": "pilot-live-preview-v3"}
 ATLAS_DECLARATION = {"version": "pilot-live-preview-v4"}
+GRID_ATLAS_DECLARATION = {"version": "pilot-live-preview-v5"}
+_ATLAS_DECLARATIONS = (LEGACY_ATLAS_DECLARATION, ATLAS_DECLARATION, GRID_ATLAS_DECLARATION)
 ASSET = "pilot_preview_runtime.py"
 
 
@@ -35,11 +37,11 @@ def _atlas_supported(config):
     )
 
 
-def mark_atlas(config):
+def mark_atlas(config, *, grid=True):
     """Opt a newly created desktop atlas into sampled accepted gradients."""
     project = config["project"].get("parameter_provenance")
     if project is not None and _atlas_supported(config):
-        project["pilot_live_preview"] = dict(ATLAS_DECLARATION)
+        project["pilot_live_preview"] = dict(GRID_ATLAS_DECLARATION if grid else ATLAS_DECLARATION)
 
 
 def mark(config, manifest):
@@ -51,19 +53,27 @@ def mark(config, manifest):
     guided = (manifest.get("attachment_comparison") or {}).get("guided")
     if guided and guided.get("phase") == "joint":
         if len(manifest["inputs"]["subjects"]) > 1 or not config["optimization"]["freeze_template"]:
-            mark_atlas(config)
+            mark_atlas(config, grid=False)
     elif guided and supported_single(config, len(manifest["inputs"]["subjects"])):
         project["pilot_live_preview"] = dict(DECLARATION)
 
 
 def extend_engine_files(config, subjects, rendered):
     declaration = config["project"].get("parameter_provenance", {}).get("pilot_live_preview")
-    if declaration in (ATLAS_DECLARATION, LEGACY_ATLAS_DECLARATION):
+    if declaration in _ATLAS_DECLARATIONS:
         if not subjects or not _atlas_supported(config):
             return rendered
-        from diffeoforge.atlas_preview_assets import ATLAS_SOURCE, LEGACY_ATLAS_SOURCE
+        from diffeoforge.atlas_preview_assets import (
+            ATLAS_SOURCE,
+            GRID_ATLAS_SOURCE,
+            LEGACY_ATLAS_SOURCE,
+        )
 
-        source = ATLAS_SOURCE if declaration == ATLAS_DECLARATION else LEGACY_ATLAS_SOURCE
+        source = {
+            LEGACY_ATLAS_DECLARATION["version"]: LEGACY_ATLAS_SOURCE,
+            ATLAS_DECLARATION["version"]: ATLAS_SOURCE,
+            GRID_ATLAS_DECLARATION["version"]: GRID_ATLAS_SOURCE,
+        }[declaration["version"]]
     elif declaration in (DECLARATION, LEGACY_DECLARATION) and supported_single(config, subjects):
         from diffeoforge.pilot_preview_assets import LEGACY_SOURCE, SOURCE
 
@@ -92,7 +102,7 @@ def resume_adapter(config, subjects, adapter, protected):
     import hashlib
 
     declaration = config["project"].get("parameter_provenance", {}).get("pilot_live_preview")
-    if declaration not in (ATLAS_DECLARATION, LEGACY_ATLAS_DECLARATION):
+    if declaration not in _ATLAS_DECLARATIONS:
         return adapter
     files = extend_engine_files(config, subjects, {"sitecustomize.py": adapter.encode("utf-8")})
     if ASSET in files:
