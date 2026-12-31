@@ -8,7 +8,8 @@ from diffeoforge.reference_convergence_context import (
     UPDATE_SHA256,
     validate_context,
 )
-from diffeoforge.reference_optimizer_state import OPTIMIZER_SOURCE, optimizer_model_signature
+from diffeoforge.reference_joint_curvature import optimizer_source
+from diffeoforge.reference_optimizer_state import optimizer_model_signature
 
 REPORT_NAME = "morphospace-stability.json"
 REPORT_VERSION = 2
@@ -63,7 +64,7 @@ def adapter_source(config, subject_labels, *, reference=None, require_saved=Fals
                 raise ValueError("Only the tolerance can change on a retained objective reference.")
             require_saved = old
         hooks = ADAPTER_SOURCE + "\n_df_install_reference_dump()\n"
-    observer, optimizer = "", OPTIMIZER_SOURCE
+    observer, optimizer = "", optimizer_source(config)
     if stopping is not None or policy.get("version") == 3:
         from diffeoforge.reference_atlas_stop import validate_independent_policy
         from diffeoforge.reference_stopping_native import adapter_source as stopping_source

@@ -115,7 +115,25 @@ def _signature(parameters):
     return digest.hexdigest()
 
 
-def read_blocks(path, expected, iteration, signature, subjects):
+def _check_curvature(pairs, free, iteration):
+    count = min(10, (64 * 1024**2) // (2 * sum(v.nbytes for v in free.values())))
+    if type(pairs) is not list or len(pairs) > min(iteration, count):
+        raise ValueError("Invalid snapshot history length")
+    for pair in pairs:
+        if type(pair) is not tuple or len(pair) != 2:
+            raise ValueError("Invalid snapshot curvature pair")
+        for block in pair:
+            if (type(block) is not dict or set(block) != set(free)
+                    or any(_array(block[k]).shape != v.shape for k, v in free.items())):
+                raise ValueError("Invalid snapshot history block")
+        s, y = pair
+        with np.errstate(over="raise", invalid="raise"):
+            dot = math.fsum(float(np.sum(_array(s[k]) * _array(y[k]))) for k in sorted(free))
+        if not math.isfinite(dot) or dot <= 0.:
+            raise ValueError("Nonpositive snapshot curvature")
+
+
+def read_blocks(path, expected, iteration, signature, subjects, *, curvature=False):
     """Check integrity, block layout and next-step state before returning any arrays."""
     raw = path.read_bytes()
     if hashlib.sha256(raw).hexdigest() != expected:
@@ -141,12 +159,16 @@ def read_blocks(path, expected, iteration, signature, subjects):
                        for k in ("landmark_points", "control_points"))
                 or parameters["momenta"].shape != (subjects, len(parameters["control_points"]), 3)):
             raise ValueError("Snapshot optimizer state mismatch")
+        if curvature:
+            _check_curvature(opt["pairs"], free, iteration)
+        elif "pairs" in opt:
+            raise ValueError("Unexpected joint optimizer history")
         return {
             "parameters": parameters, "gradient": gradients, "step": steps,
             "stopping": payload.get("diffeoforge_stopping_v1"),
             "initial_objective": _number(opt["initial_log_likelihood"]),
             "attachment": _number(opt["attachment"]), "regularity": _number(opt["regularity"]),
         }
-    except (ValueError, KeyError, TypeError, IndexError, AttributeError, OverflowError,
+    except (ValueError, KeyError, TypeError, IndexError, AttributeError, ArithmeticError,
             EOFError, pickle.UnpicklingError) as exc:
         raise ConfigurationError("Invalid numeric snapshot checkpoint.") from exc

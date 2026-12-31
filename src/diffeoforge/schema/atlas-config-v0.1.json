@@ -1463,7 +1463,7 @@
         "method": {
           "enum": ["gradient_ascent", "lbfgs"]
         },
-        "line_search_profile": {"enum": ["bounded-proposals-v1", "loss-screened-proposals-v1"]},
+        "line_search_profile": {"enum": ["bounded-proposals-v1", "loss-screened-proposals-v1", "loss-screened-ranges-v1", "block-lbfgs-v1"]},
         "max_iterations": {
           "type": "integer",
           "minimum": 1

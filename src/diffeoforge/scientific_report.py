@@ -707,17 +707,33 @@ def _numerical_methods(engine_route, config):
     )
     if config["optimization"]["method"] != "gradient_ascent":
         return text
-    text += (
-        "Gradient ascent used a safeguarded strong Wolfe line search "
-        "(safeguarded-ascent-v1). "
-    )
+    from diffeoforge.reference_joint_batch import PROFILE as ranges
+    from diffeoforge.reference_joint_curvature import PROFILE as curvature
+
     profile = config["optimization"].get("line_search_profile")
+    if profile == curvature:
+        text += (
+            "The joint atlas used preconditioned limited-memory BFGS ascent with up to "
+            "ten accepted curvature pairs and adaptive block scaling. The 64 MiB history "
+            "limit leaves only block scaling when one pair exceeds this limit. "
+            "The solver used a safeguarded strong Wolfe line search (safeguarded-ascent-v1). "
+        )
+    else:
+        text += (
+            "Gradient ascent used a safeguarded strong Wolfe line search "
+            "(safeguarded-ascent-v1). "
+        )
     if profile:
         text += (
             "The joint search used objective-scaled proposals and safeguarded "
             f"quadratic interpolation for losing upper endpoints ({profile}). "
         )
-        if profile == "loss-screened-proposals-v1":
+        if profile in (ranges, curvature) and config["runtime"].get("device") == "cuda":
+            text += (
+                "Eligible CUDA evaluations grouped the RK2 trajectories in independent "
+                "specimen ranges, retaining each specimen's full kernel sums. "
+            )
+        if profile in ("loss-screened-proposals-v1", ranges, curvature):
             text += (
                 "The solver could omit the backward pass for clearly losing upper "
                 "endpoints after evaluating the full objective. Every accepted step "

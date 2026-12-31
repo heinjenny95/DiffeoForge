@@ -1,11 +1,13 @@
 """Run-local strong Wolfe ascent for the production deterministic surface profile."""
 
-from diffeoforge import reference_loss_screen
+from diffeoforge import reference_joint_batch, reference_joint_curvature, reference_loss_screen
 from diffeoforge.reference_convergence_context import UPDATE_SHA256
 
 PROFILE = "safeguarded-ascent-v1"
 BOUNDED_SEARCH = "bounded-proposals-v1"
 SCREENED_SEARCH = reference_loss_screen.PROFILE
+CURVATURE_SEARCH = reference_joint_curvature.PROFILE
+RANGES_SEARCH = reference_joint_batch.PROFILE
 JOINT_SEARCH = SCREENED_SEARCH
 
 # The generated engine executes this code in the pinned Python 3.8 runtime.
@@ -422,13 +424,18 @@ def _df_sg_install(expected_sha256):
 SOURCE = _START + _EVALUATE[1:] + _BRACKET[1:] + _FINISH[1:]
 BOUNDED_SOURCE = (_START + _BOUND_FIRST + _EVALUATE + _TRACK + _BRACKET + _BOUND_ZOOM + _FINISH)
 SCREENED_SOURCE = reference_loss_screen.screened_source(BOUNDED_SOURCE)
+CURVATURE_SOURCE = reference_joint_curvature.solver(SCREENED_SOURCE)
 
 
 def solver_source(config):
     profile = config["optimization"].get("line_search_profile")
     if profile is None:
         return SOURCE
-    if profile == SCREENED_SEARCH:
+    if profile == CURVATURE_SEARCH:
+        if config.get("project", {}).get("atlas_stop", {}).get("version") != 3:
+            raise ValueError("Block L-BFGS requires a version 3 joint stopping policy")
+        return CURVATURE_SOURCE
+    if profile in (SCREENED_SEARCH, RANGES_SEARCH):
         return SCREENED_SOURCE
     if profile != BOUNDED_SEARCH:
         raise ValueError("Unsupported gradient line search")
@@ -442,7 +449,8 @@ def bind_joint_search(config):
 
     if (active(config) and independent(config["project"].get("atlas_stop"))
             and config["optimization"]["method"] == "gradient_ascent"):
-        config["optimization"].setdefault("line_search_profile", JOINT_SEARCH)
+        default = RANGES_SEARCH if config["runtime"].get("device") == "cuda" else JOINT_SEARCH
+        config["optimization"].setdefault("line_search_profile", default)
 
 
 # Compact GA runs without an atlas quality policy (including pilot fits)

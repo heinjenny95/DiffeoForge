@@ -218,6 +218,7 @@ def _snapshot(out, info, records, iteration, manifest):
 
 def verified_snapshot(run, iteration):
     """Verify one retained state, including its inputs and preceding observation fields."""
+    from diffeoforge.reference_joint_curvature import PROFILE
     from diffeoforge.reference_snapshot_checkpoint import read_blocks
 
     run = Path(run).resolve()
@@ -234,8 +235,10 @@ def verified_snapshot(run, iteration):
             relative = f"morphospace-checkpoints/iteration-{k}.npz"
             _require(field["path"] == relative, "Invalid field reference.")
             _file(run / "output", relative, records, field["sha256"])
+    profile = manifest["effective_config"]["optimization"].get("line_search_profile")
     blocks = read_blocks(checkpoint, state["checkpoint_sha256"], iteration,
-                         state["context"]["model_signature"], len(state["subject_labels"]))
+                         state["context"]["model_signature"], len(state["subject_labels"]),
+                         curvature=profile == PROFILE)
     row = state["measurement"]
     _require(all(row[k] == blocks[k] for k in ("initial_objective", "attachment", "regularity"))
              and row["objective"] == blocks["attachment"] + blocks["regularity"]

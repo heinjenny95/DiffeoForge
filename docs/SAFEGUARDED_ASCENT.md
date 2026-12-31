@@ -1,5 +1,53 @@
 # GradientAscent production qualification
 
+## Joint CUDA integration
+
+New version 3 production atlases on CUDA use `loss-screened-ranges-v1`.
+The proposals, loss screen and acceptance checks use the same code as
+`loss-screened-proposals-v1`. Each subject retains all of its own Gaussian
+interactions and none from other subjects. The native midpoint shooting
+and corrected Heun flow integrate the subjects together using disjoint
+KeOps ranges in both reduction directions. The original per-subject
+function still computes attachment, regularity and preview capture.
+The statistical model, precision, surface resolution, number of time
+points and stopping thresholds remain unchanged.
+
+The pinned KeOps 1.4.1 kernel path requires a single process, CPU-resident
+Float64 tensors and both RK2 flags. It covers 2–32 subjects with at most
+65,536 stacked controls, 500,000 stacked vertices and 16 million stacked
+trajectory rows counting template, controls and momenta at all time points.
+Other inputs use the serial path. A failure during a grouped evaluation
+propagates to the caller. The native update method is restored even on
+failure. The numerical identity includes the grouped implementation.
+Summation order can change low bits of the accumulated gradients.
+No previously prepared atlas switches paths on restart.
+
+### Separating cost per evaluation from progress per step
+
+The optional version 3 joint profile `optimization.line_search_profile:
+block-lbfgs-v1` is for qualification. It uses the same CUDA grouping where
+eligible. It replaces the fixed relative scaling of the template,
+controls and momenta with independent positive secant estimates and a
+limited-memory inverse-Hessian product. Curvature uses the old raw
+gradient minus the new raw gradient because the objective is maximized.
+Only accepted updates enter the history. The Sobolev operator applies to
+the initial inverse-Hessian product. The search tests the raw derivative
+along the resulting direction and retains the strong Wolfe safeguards.
+This changes the trajectory, even with identical meshes and stop rules.
+
+The checkpoint carries up to ten pairs within 64 MiB. If a pair cannot
+fit, the search uses adaptive block scaling alone. Native restoration
+and numeric snapshot inspection check pair counts, shapes, finiteness
+and positive curvature. Missing or incompatible histories invalidate
+the state. Do not inject a new optimizer into an existing checkpoint.
+
+For comparison, prepare separate runs from one immutable handoff. Compare
+the screened search with and without grouping before changing the search
+direction. Record accepted trial indices, full objectives, gradients,
+surfaces and distance matrices. Check both the 200- and 400-step windows
+at the same accepted iteration. A short timing measurement or better
+average surface error cannot establish comparable stable morphospaces.
+
 ## Acceptance criteria fixed before comparison
 
 The candidate is `safeguarded-ascent-v1` on the production Float64 profile.

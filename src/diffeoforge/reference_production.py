@@ -96,10 +96,16 @@ def native_source(config):
     if not active(config):
         return ""
     dense = ""
+    batch = ""
     if config["runtime"].get("device") == "cuda":
+        from diffeoforge import reference_joint_batch
+        from diffeoforge.reference_joint_curvature import PROFILE as curvature
         from diffeoforge.reference_production_keops import DENSE
 
         dense = DENSE
+        profile = config.get("optimization", {}).get("line_search_profile")
+        if profile in (reference_joint_batch.PROFILE, curvature):
+            batch = reference_joint_batch.SOURCE
     return (
         f"PROFILE = {PROFILE!r}\n"
         + reference_production_native.SOURCE
@@ -107,6 +113,7 @@ def native_source(config):
         + reference_rk2.SOURCE
         + "\ninstall()\n"
         + reference_rk2.DOUBLE_EXPORT
+        + batch
     )
 
 
@@ -115,11 +122,11 @@ def implementation(config):
     source = native_source(config)
     if config.get("optimization", {}).get("method") == "gradient_ascent":
         from diffeoforge.reference_gradient_search import solver_source
+        from diffeoforge.reference_joint_curvature import optimizer_source
         from diffeoforge.reference_morphospace_native import NATIVE_SOURCE, REPORT_VERSION
         from diffeoforge.reference_morphospace_stopping import metric_source
-        from diffeoforge.reference_optimizer_state import OPTIMIZER_SOURCE
 
-        source += solver_source(config) + OPTIMIZER_SOURCE + metric_source()
+        source += solver_source(config) + optimizer_source(config) + metric_source()
         source += NATIVE_SOURCE + str(REPORT_VERSION)
     source += "atlas-point-to-surface-v2"
     return hashlib.sha256(source.encode()).hexdigest()

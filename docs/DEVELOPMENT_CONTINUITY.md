@@ -1,16 +1,21 @@
 # Development continuity
 
-## Joint atlas line search after dev303
+## Joint atlas computation after dev303
 
-Fresh production joint atlases with version 3 stop policies use
-[`loss-screened-proposals-v1`](SAFEGUARDED_ASCENT.md). The search omits
-the backward pass only when a fully evaluated loss rules out acceptance
-and its upper slope is unnecessary. The earlier bounded solver and the
-unmarked solver retain their original source. Direct prediction from
-alternating rates changed endpoints in paired CPU tests and is excluded.
-Before release, compare the pinned CUDA route against the bounded profile
-on an idle machine, including the accepted steps, stopping decisions,
-reconstructions, gradients, morphospace distances and elapsed time.
+Fresh version 3 production atlases retain the screened strong Wolfe
+search. CPU uses `loss-screened-proposals-v1`. CUDA uses
+[`loss-screened-ranges-v1`](SAFEGUARDED_ASCENT.md#joint-cuda-integration)
+to integrate eligible subjects in separate ranges within the same GPU
+calls. This reduces time per evaluation. It keeps both stability windows
+and their thresholds. Do not rewrite any saved profile on resume.
+
+The separate `block-lbfgs-v1` qualification profile changes the search
+direction. It is explicit only. Faster progress in test runs came with
+changes in individual surface errors and pairwise distances. Before
+release, compare full meshes through both stability windows, including
+stopping decisions, reconstruction QC, gradient and distance trajectories,
+restart and wall time on the packaged CUDA route. Keep qualification
+outputs separate from scientific results.
 
 ## Joint atlas display after dev303
 
