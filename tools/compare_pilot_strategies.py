@@ -30,7 +30,7 @@ from diffeoforge.reference_calibration_metrics import (
 from diffeoforge.reference_fit_search import grouped_surface_distances, surface_samples
 from diffeoforge.regional_fit import mask
 from diffeoforge.result_report import collect_run_report
-from diffeoforge.runs import _read_manifest, _verify_protected_artifacts
+from diffeoforge.runs import _read_manifest, _verify_protected_artifacts, run_io_path
 from diffeoforge.strict_json import load_strict_json_object
 
 PROTOCOL = "pilot-strategies-v1"
@@ -165,13 +165,15 @@ def draft(run):
 
 def _reconstructions(report, object_id):
     outputs = {}
+    # Compare like paths even when Windows requires the extended-length prefix.
+    output_root = run_io_path(report.run_directory.resolve() / "output")
     for entry in report.inventory:
         name = Path(entry["path"]).name
         if f"__Reconstruction__{object_id}__subject_" in name and name.lower().endswith(".vtk"):
             subject = _subject_from_reconstruction_name(name)
             _require(subject not in outputs, "Ambiguous reconstruction")
             path = _safe_output_path(report.run_directory, entry["path"])
-            _require(path.is_relative_to(report.run_directory), "Reconstruction outside run")
+            _require(path.is_relative_to(output_root), "Reconstruction outside run")
             outputs[subject] = (path, entry["sha256"])
     return outputs
 

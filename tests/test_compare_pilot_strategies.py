@@ -6,6 +6,7 @@ import importlib.util
 import json
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -14,7 +15,7 @@ import yaml
 from test_result_report import completed_example_run, prepared_example_run
 
 from diffeoforge.mesh import read_vtk_polydata, sha256_file, write_vtk_polydata
-from diffeoforge.runs import prepare_run
+from diffeoforge.runs import prepare_run, run_io_path
 
 script = Path(__file__).parents[1] / "tools" / "compare_pilot_strategies.py"
 module = importlib.util.spec_from_file_location(script.stem, script)
@@ -29,6 +30,21 @@ def _write(path, value):
 
 def _read(path):
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_reconstruction_paths_use_the_same_windows_root_and_stay_under_output(tmp_path):
+    name = "Atlas__Reconstruction__surface__subject_trial.vtk"
+    run = tmp_path / "run"
+    output = run_io_path(run / "output")
+    output.mkdir(parents=True)
+    (output / name).write_bytes(b"fixture")
+    report = SimpleNamespace(run_directory=run, inventory=[dict(path=name, sha256="test")])
+    assert list(comparison._reconstructions(report, "surface").values()) == [
+        (output / name, "test")
+    ]
+    with patch.object(comparison, "_safe_output_path", return_value=run_io_path(run / name)):
+        with pytest.raises(ValueError, match="Reconstruction outside run"):
+            comparison._reconstructions(report, "surface")
 
 
 def _run(folder, offset):
