@@ -16,6 +16,7 @@ _LEGACY_VERSION = "screening-detail-v1"
 KERNEL_FRACTION = 0.01
 _EARLY_CHECK_FACES = 100_000
 _PROBES_PER_KIND = 2048
+_FACE_BLOCK = 65_536
 LIMITS = (
     "Discrete vertex/face-centroid distances and component counts; not a continuous "
     "surface bound, feature correspondence, anatomical approval or fit threshold."
@@ -30,9 +31,14 @@ def _surface(vertices, faces):
         or not np.issubdtype(f.dtype, np.integer) or f.min() < 0 or f.max() >= len(v)
     ):
         raise ValueError("Screening detail needs finite triangular geometry")
-    area = np.linalg.norm(np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]]), axis=1)
-    if not np.isfinite(area).all() or (area <= 0).any():
-        raise ValueError("Screening detail needs nondegenerate triangles")
+    # Validate all faces even on the original-only route. Materialising
+    # three gathered vertex tables at once can exceed the mesh itself.
+    for start in range(0, len(f), _FACE_BLOCK):
+        a, b, c = f[start:start + _FACE_BLOCK].T
+        origin = v[a]
+        area = np.linalg.norm(np.cross(v[b] - origin, v[c] - origin), axis=1)
+        if not np.isfinite(area).all() or (area <= 0).any():
+            raise ValueError("Screening detail needs nondegenerate triangles")
     return v, f
 
 
@@ -122,7 +128,9 @@ def _width(value):
     return float(value)
 
 
-def prepare_target(vertices, faces, *, attachment_width, target_faces=20_000):
+def prepare_target(
+    vertices, faces, *, attachment_width, target_faces=20_000, allow_reduction=True
+):
     """Try bounded resolutions from originals; never accept an unmeasured decimation."""
     from diffeoforge.mesh_filter_worker import run_mesh_filter
 
@@ -135,6 +143,11 @@ def prepare_target(vertices, faces, *, attachment_width, target_faces=20_000):
         version=VERSION, attachment_width=width, kernel_fraction=KERNEL_FRACTION,
         error_budget=bound, source_faces=len(original[1]), attempts=[], limits=LIMITS,
     )
+    if allow_reduction is False:
+        receipt.update(status="original", maximum=0.0, faces=len(original[1]))
+        return *original, receipt
+    if allow_reduction is not True:
+        raise ValueError("Invalid screening reduction choice")
     last_faces = 0
     for budget in (target_faces, target_faces * 2, target_faces * 4):
         if len(original[1]) <= budget:

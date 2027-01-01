@@ -8,6 +8,7 @@ import pytest
 from diffeoforge.config import ConfigurationError
 from diffeoforge.mesh import (
     inspect_vtk,
+    read_vtk_arrays_with_metadata,
     read_vtk_points,
     read_vtk_polydata,
     write_vtk_polydata,
@@ -131,6 +132,12 @@ def test_vtk_cell_array_encodings_are_inspected(tmp_path: Path, version, encodin
     metadata = inspect_vtk(mesh)
     geometry = read_vtk_polydata(mesh)
 
+    packed, vertices, faces = read_vtk_arrays_with_metadata(mesh)
+    assert packed == metadata
+    assert tuple(map(tuple, vertices)) == geometry.vertices
+    assert tuple(map(tuple, faces)) == geometry.triangles
+    assert vertices.dtype.name == "float64"
+    assert faces.dtype.name == "int64"
     assert metadata.vtk_version == version
     assert metadata.encoding == encoding
     assert metadata.points == 4

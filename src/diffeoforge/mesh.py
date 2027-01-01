@@ -7,6 +7,7 @@ import math
 import re
 import struct
 import threading
+from array import array
 from collections import OrderedDict
 from collections.abc import Sequence
 from contextlib import contextmanager
@@ -15,9 +16,12 @@ from dataclasses import asdict, dataclass, replace
 from io import BytesIO
 from numbers import Integral, Real
 from pathlib import Path
-from typing import BinaryIO
+from typing import TYPE_CHECKING, BinaryIO
 
 from diffeoforge.config import ConfigurationError, InputSummary
+
+if TYPE_CHECKING:
+    import numpy as np
 
 _HEADER_RE = re.compile(rb"# vtk DataFile Version\s+([0-9]+\.[0-9]+)", re.IGNORECASE)
 _POINTS_RE = re.compile(rb"POINTS\s+(\d{1,20})\s+(float|double)", re.IGNORECASE)
@@ -432,6 +436,42 @@ def read_vtk_polydata_with_metadata(path: Path | str) -> tuple[MeshMetadata, Tri
     ):
         raise ConfigurationError(f"VTK mesh changed during inspection: {mesh_path}")
     return _read_vtk_polydata_bytes(raw, mesh_path)
+
+
+class _PackedRows:
+    """Keep only the actual numeric payload while the standard reader validates it."""
+
+    def __init__(self, code: str):
+        self.values = array(code)
+
+    def append(self, row):
+        self.values.extend(row)
+
+
+def read_vtk_arrays_with_metadata(
+    path: Path | str,
+) -> tuple[MeshMetadata, np.ndarray, np.ndarray]:
+    """Read full validated geometry and its digest from one stream, without row tuples."""
+    import numpy as np
+
+    source = Path(path).resolve()
+    vertices, faces = _PackedRows("d"), _PackedRows("q")
+    try:
+        before = source.stat()
+        with source.open("rb") as stream:
+            metadata = _VTKReader(stream, source).inspect(vertices=vertices, triangles=faces)
+        after = source.stat()
+    except OSError as error:
+        raise ConfigurationError(f"Could not read VTK mesh {source}: {error}") from error
+    if metadata.bytes != after.st_size or (before.st_size, before.st_mtime_ns) != (
+        after.st_size, after.st_mtime_ns
+    ):
+        raise ConfigurationError(f"VTK mesh changed during inspection: {source}")
+    return (
+        metadata,
+        np.asarray(vertices.values, dtype=np.float64).reshape(metadata.points, 3),
+        np.asarray(faces.values, dtype=np.int64).reshape(metadata.cells, 3),
+    )
 
 
 def read_vtk_polydata(path: Path | str) -> TriangleMesh:

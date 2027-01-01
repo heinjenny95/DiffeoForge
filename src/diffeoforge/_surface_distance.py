@@ -39,28 +39,37 @@ def _triangle_squared(points, triangles):
 def _hierarchy(vertices, faces):
     """A linear bounding volume hierarchy with Morton-ordered leaves."""
     # The key orders leaves only. Never quantize vertices, bounds or queries.
-    corners = vertices[faces]
-    lows, highs = corners.min(axis=1), corners.max(axis=1)
-    del corners
+    lows = np.empty((len(faces), 3), dtype=np.float64)
+    highs = np.empty_like(lows)
+    for i in range(0, len(faces), _MAX_PAIRS):
+        block = slice(i, i + _MAX_PAIRS)
+        corners = vertices[faces[block]]
+        lows[block], highs[block] = corners.min(axis=1), corners.max(axis=1)
+        del corners
     centers = (lows + highs) * 0.5
     scale = np.ptp(centers, axis=0)
     centers -= centers.min(axis=0)
     centers /= np.where(scale > 0, scale, 1)
-    bins = (centers * 1023).astype(np.uint32)
+    centers *= 1023
+    bins = centers.astype(np.uint32)
     del centers
     code = np.zeros(len(faces), dtype=np.uint32)
     for axis in range(3):
         for bit in range(10):
             code |= ((bins[:, axis] >> bit) & 1) << (3 * bit + axis)
+    del bins
     order = np.argsort(code, kind="stable")
+    del code
     levels = [(lows[order], highs[order])]
+    del lows, highs
     while len(levels[-1][0]) > 1:
         lower, upper = levels[-1]
-        left = np.arange(0, len(lower), 2)
-        right = np.minimum(left + 1, len(lower) - 1)
-        levels.append((
-            np.minimum(lower[left], lower[right]), np.maximum(upper[left], upper[right]),
-        ))
+        # Preserve a final unpaired leaf without gathering two full levels.
+        lo, hi = lower[::2].copy(), upper[::2].copy()
+        pairs = len(lower) // 2
+        np.minimum(lo[:pairs], lower[1::2], out=lo[:pairs])
+        np.maximum(hi[:pairs], upper[1::2], out=hi[:pairs])
+        levels.append((lo, hi))
     return levels, faces[order]
 
 

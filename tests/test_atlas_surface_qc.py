@@ -155,3 +155,93 @@ def test_atlas_opt_in_keeps_legacy_values_and_verifies_each_pair(tmp_path, monke
     target_path.write_bytes(target_path.read_bytes() + b"\n")
     with pytest.raises(ValueError, match="changed after preparation"):
         collect(report, atlas_surface=True)
+
+
+def test_blocked_sampler_keeps_all_faces_and_global_strata_bitwise():
+    from diffeoforge.reference_fit_search import surface_samples
+
+    n = 65539
+    rng = np.random.default_rng(42)
+    vertices = rng.random((n * 3, 3))
+    vertices[-3:] *= 1000  # Last triangle has substantial area, across a block boundary.
+    faces = np.arange(n * 3).reshape(n, 3)
+    a, b, c = vertices[faces].transpose(1, 0, 2)
+    areas = np.linalg.norm(np.cross(b - a, c - a), axis=1)
+    npoints = qc.SAMPLES
+    idx = np.searchsorted(np.cumsum(areas), (np.arange(npoints) + .5) * areas.sum() / npoints)
+    assert idx[0] < 65536 and idx[-1] == n - 1
+    for seed in qc.SEEDS:
+        u, w = np.random.default_rng(seed).random((2, npoints))
+        u = np.sqrt(u)
+        expected = ((1 - u[:, None]) * a[idx] + (u * (1 - w))[:, None] * b[idx]
+                    + (u * w)[:, None] * c[idx])
+        actual = surface_samples(vertices, faces, npoints, seed=seed)
+        np.testing.assert_array_equal(actual, expected)
+
+
+def test_blocked_bvh_keeps_the_last_face():
+    from diffeoforge._surface_distance import distances
+
+    n = 32769
+    triangles = np.array([[[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]]]) + (
+        np.arange(n)[:, None, None] * [3., 0., 0.]
+    )
+    queries = [[.2, .2, 0.], [3. * (n - 1) + .2, .2, .5]]
+    values = distances(queries, triangles.reshape(-1, 3), np.arange(n * 3).reshape(n, 3))
+    np.testing.assert_array_equal(values, [0., .5])
+
+
+@pytest.mark.parametrize("route", ["atlas", "lab"])
+@pytest.mark.parametrize("side", ["target", "fit"])
+def test_changed_surface_after_inventory_never_supplies_final_qc(
+    tmp_path, monkeypatch, route, side,
+):
+    from test_reference_pca import _completed_reference_run
+
+    from diffeoforge import reference_calibration_metrics as metrics
+    from diffeoforge import reference_validation_metrics as lab
+    from diffeoforge.result_report import collect_run_report
+
+    run = _completed_reference_run(tmp_path)
+    report = collect_run_report(run)
+    name = min(p.name for p in (run / "input/subjects").glob("*.vtk"))
+    fit, = (run / "output").glob(f"*__Reconstruction__*__subject_{name}.vtk")
+    path = run / "input/subjects" / name if side == "target" else fit
+
+    def replace():
+        # A same-size edit after inventory verification must fail on the measured bytes.
+        original = path.read_bytes()
+        second = original.index(b"\n") + 1
+        path.write_bytes(original[:second] + b"!" + original[second + 1:])
+
+    if route == "atlas":
+        with pytest.raises(ValueError, match="changed during geometry review"):
+            metrics._collect_reference_calibration_metrics_from_report(
+                report, atlas_surface=True, progress_callback=lambda *_: replace(),
+            )
+    else:
+        real = lab.collect_reference_calibration_run_metrics
+
+        def delayed(*args):
+            base = real(*args)
+            replace()
+            return base
+
+        monkeypatch.setattr(lab, "collect_reference_calibration_run_metrics", delayed)
+        with pytest.raises(ValueError, match="changed during geometry review"):
+            lab.collect_reference_validation_run_evidence(
+                run, run_id=run.name, finalist_id="tested", cohort_id="full",
+            )
+
+
+def test_screening_mesh_cannot_replace_the_frozen_aligned_target(tmp_path):
+    from diffeoforge.reference_calibration_metrics import _bound_subjects
+
+    staged = {"a.vtk": tmp_path / "a.vtk"}
+    manifest = [dict(role="subject", staged_path="input/subjects/a.vtk",
+                     geometry=dict(sha256="0" * 64, bytes=123))]
+    config = {"project": {"cold_individual_initialization": {
+        "subject_sha256": {"a.vtk": "1" * 64},
+    }}}
+    with pytest.raises(ValueError, match="original aligned cohort"):
+        _bound_subjects(staged, manifest, atlas_config=config)

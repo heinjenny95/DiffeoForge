@@ -141,14 +141,15 @@ def test_validation_includes_costly_tail_even_after_fast_completed_run(tmp_path,
     def inspect(path):
         seen.append(path)
         assert path == altered
-        return replace(pf.subjects[0], path=str(path), cells=1_000_000)
+        return replace(pf.subjects[0], path=str(path), cells=3_000_000)
 
     monkeypatch.setattr(ui, "inspect_vtk", inspect)
     dialog = ui.ReferenceValidationDialog
     text = dialog._preflight_text(
         dialog, snapshot, mode="training", cancelled=threading.Event(),
     )
-    assert "large.vtk" in text and "1,000,000,409,600" in text
+    assert "large.vtk" in text and "9,000,000,409,600" in text
+    assert "host RAM" in text
     assert "measured completed runs" not in text
     assert seen == [altered]
 

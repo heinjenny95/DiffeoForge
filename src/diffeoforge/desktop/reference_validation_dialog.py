@@ -35,6 +35,7 @@ from diffeoforge.desktop.reference_runtime_estimate import (
     cohort_workload,
     estimate_reference_runtime,
 )
+from diffeoforge.desktop.reference_surface_memory import SurfaceMemory, surface_memory
 from diffeoforge.desktop.validation_preparation import check_cancelled
 from diffeoforge.mesh import MeshMetadata, inspect_vtk
 from diffeoforge.reference_holdout_study import (
@@ -807,6 +808,7 @@ class ReferenceValidationDialog(QDialog):
         typical = lower = upper = 0.0
         unlimited = False
         setup = repeated = uneven = None
+        memory = SurfaceMemory()
         protected_input_bytes = 0
         flow_bytes = 0
         subject_registrations = 0
@@ -824,6 +826,7 @@ class ReferenceValidationDialog(QDialog):
                 )
             config, inputs = pf.config, pf.inputs
             work = cohort_workload(pf)
+            memory = memory.largest(surface_memory(pf))
             if setup is None or work.fixed_pairs > setup.fixed_pairs:
                 setup = work
             if repeated is None or work.repeated_pairs > repeated.repeated_pairs:
@@ -874,6 +877,8 @@ class ReferenceValidationDialog(QDialog):
         ))
         if free < disk_allowance:
             warnings += "The pending runs may exceed the free disk space.\n"
+        if notice := memory.warning():
+            warnings += notice + "\n"
         text = (
             f"DiffeoForge is about to start {len(pending)} immutable Deformetrica "
             f"runs for {label}.\n\n"

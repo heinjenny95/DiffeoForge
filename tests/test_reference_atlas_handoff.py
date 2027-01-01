@@ -558,6 +558,24 @@ def test_direct_handoff_reads_earlier_implicit_gradient_without_reinterpreting_i
         verify_prepared_direct_joint_start(run, saved)
 
 
+def test_large_joint_handoff_seals_blocks_without_mutating_the_pilot(
+    completed_joint_pilot, monkeypatch,
+):
+    from diffeoforge import reference_surface_blocks as blocks
+
+    source = completed_joint_pilot.final_config_path
+    before = source.read_bytes()
+    direct = choose_direct_joint_start(source, enabled=True)
+    monkeypatch.setattr(blocks, "TORCH_TILE", 2)
+    monkeypatch.setattr(blocks, "KEOPS_TILE", 2)
+    plan = plan_reference_preparation(direct, run_id="blocked")
+    run = prepare_run_against_plan(direct, plan)
+    active = verify_prepared_run(run)["effective_config"]
+    assert active["runtime"]["surface_reduction"] == blocks.PROFILE
+    assert initialization(active) == initialization(load_config(direct))
+    assert source.read_bytes() == before
+
+
 @pytest.mark.parametrize("completed_joint_pilot", ["historical", "production"], indirect=True)
 def test_direct_joint_handoff_preserves_pilot_and_prepares_native_run(
     completed_joint_pilot, monkeypatch

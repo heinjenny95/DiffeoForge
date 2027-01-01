@@ -1,5 +1,19 @@
 # Development continuity
 
+## Large surfaces after dev303
+
+Keep the aligned triangles for scientific work. New fit searches use
+the original targets by default. Display resolution is independent of
+the resolution used in fitting and [final QC](ATLAS_SURFACE_QC.md).
+The desktop provides a [memory estimate](REFERENCE_DESKTOP_READINESS.md#large-surfaces-and-available-memory)
+before the run starts. This estimate covers selected arrays only.
+
+New Float64 production runs that exceed the surface block size record
+`full-blocks-v1` in the effective configuration. Planning and preparation
+bind the same adapter. Preserve older adapters on resume. The separate
+grid experiment uses [capacity checks](SAFEGUARDED_ASCENT.md#full-resolution-surface-products)
+and requires its own qualification. It is not enabled by desktop startup.
+
 ## Joint atlas computation after dev303
 
 Fresh version 3 production atlases retain the screened strong Wolfe
@@ -75,7 +89,13 @@ still takes precedence.
 
 ### Scientific screening targets
 
-New `screening-detail-v2` reductions disable MeshLab post-cleaning to avoid
+New Find Fit searches and individual sequences use protected original targets
+by default, including independent restarts from a reduced study. Only explicit
+`allow_checked_reduction=True` requests enable checked reductions in a new
+search. Existing studies retain their declared inputs. Full-resolution targets
+keep their source bytes and use blockwise triangle-area validation.
+
+Optional `screening-detail-v2` reductions disable MeshLab post-cleaning to avoid
 welding seams. The worker compacts surviving rows. Before measuring detail,
 DF checks for duplicate faces, unused vertices, inconsistent winding and
 non-manifold edges. On inputs of at least 100,000 triangles, an original
@@ -89,9 +109,9 @@ After a rejected reduction, DF skips retry budgets below the actual face
 count already tested. The receipt records the skipped budgets separately.
 
 The [screening and continuation rules](V122_PILOT_DETAIL_AND_CONTINUATION.md)
-retain original geometry as the fallback. A separate new search rechecks
-old reductions from the original inputs. Existing searches retain their
-bound inputs. Full-target confirmation remains mandatory.
+retain original geometry as the fallback. An explicit new approximation checks
+old reductions against its matching scale. Full-target confirmation remains
+mandatory.
 
 ## Release preparation after the private dev300 build
 

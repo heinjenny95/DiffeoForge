@@ -10,9 +10,11 @@ from typing import Any
 
 import numpy as np
 
+from diffeoforge.atlas_surface_qc import BoundSurface
 from diffeoforge.config import ConfigurationError
 from diffeoforge.mesh import TriangleMesh, read_vtk_polydata
 from diffeoforge.reference_calibration_metrics import (
+    _bound_subjects,
     _safe_staged_input_path,
     collect_reference_calibration_run_metrics,
 )
@@ -28,7 +30,7 @@ _SUBJECT_MARKER = "__subject_"
 _MAX_SOURCE_VERTICES = 3_000
 _MAX_TARGET_TRIANGLES = 5_000
 _POINT_BLOCK_SIZE = 48
-_Surface = Path | str | TriangleMesh
+_Surface = Path | str | TriangleMesh | BoundSurface
 
 
 def metric_fields(metric_version: str = VALIDATION_METRIC_VERSION) -> dict[str, Any]:
@@ -342,6 +344,7 @@ def collect_reference_validation_run_evidence(
     report = collect_run_report(run)
     subjects = verify_staged_subjects(run, report.manifest, expected_subjects)
     reconstructions: dict[str, Path] = {}
+    bound_fits: dict[str, BoundSurface] = {}
     for record in report.inventory:
         relative = str(record["path"])
         name = PurePosixPath(relative).name
@@ -353,13 +356,20 @@ def collect_reference_validation_run_evidence(
                 f"Validation run contains duplicate reconstruction for {subject}"
             )
         reconstructions[subject] = _safe_output_path(run, relative)
+        if metric_version == VALIDATION_METRIC_VERSION:
+            digest, size = record.get("sha256"), record.get("bytes")
+            if not isinstance(digest, str) or not digest or type(size) is not int or size < 1:
+                raise ConfigurationError(f"Missing reconstruction identity for {subject}")
+            bound_fits[subject] = BoundSurface(reconstructions[subject], digest, size)
     if set(reconstructions) != set(subjects):
         raise ConfigurationError("Validation reconstructions do not match the predeclared cohort")
     base = collect_reference_calibration_run_metrics(run)
-    pairs = [(s, subjects[s], reconstructions[s]) for s in sorted(subjects)]
     if metric_version == VALIDATION_METRIC_VERSION:
+        targets = _bound_subjects(subjects, report.manifest["inputs"])
+        pairs = [(name, targets[name], bound_fits[name]) for name in sorted(subjects)]
         pooled, subject_values = atlas_validation_residuals(pairs, progress_callback)
     elif metric_version == LEGACY_METRIC_VERSION:
+        pairs = [(s, subjects[s], reconstructions[s]) for s in sorted(subjects)]
         pooled, subject_values = _legacy_residuals(pairs, progress_callback)
     else:
         raise ConfigurationError("Unknown Validation Lab surface metric")

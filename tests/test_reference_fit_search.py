@@ -17,6 +17,19 @@ def test_point_to_triangle_distance_ignores_vertex_density():
     np.testing.assert_allclose(distances, [0, 1], atol=1e-6)
 
 
+def test_original_fit_uses_full_bound_mesh_and_rejects_source_drift(tmp_path):
+    a = tmp_path / "source.vtk"
+    b = tmp_path / "fit.vtk"
+    xyz = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype=float)
+    search.write_vtk_polydata(a, xyz, [[0, 1, 2]])
+    search.write_vtk_polydata(b, xyz + [0, 0, 0.125], [[0, 1, 2]])
+    measured = search._original_fit(a, sha256_file(a), b)
+    assert measured["p95"] == pytest.approx(0.125)
+    assert measured["p99"] == pytest.approx(0.125)
+    with pytest.raises(ValueError, match="Original target changed"):
+        search._original_fit(a, sha256_file(b), b)
+
+
 def test_area_sampling_covers_large_faces_not_many_tiny_vertices():
     surface = TriangleMesh(((0, 0, 0), (10, 0, 0), (0, 10, 0)), ((0, 1, 2),))
     fit = search.surface_fit(surface, surface)
@@ -42,11 +55,13 @@ def test_search_preserves_originals_binds_working_targets_and_rejects_tampering(
 ):
     _, original = _review_ready_stage(tmp_path, monkeypatch)
     before = sha256_file(original.study_directory / "events.jsonl")
-    created = search.create_search(original.study_directory)
+    created = search.create_search(original.study_directory, allow_checked_reduction=True)
     manifest = study._verify_manifest(created.study_directory)
     assert len(created.candidates) == 4
     assert sha256_file(original.study_directory / "events.jsonl") == before
     assert all(row["detail_check"]["status"] == "original"
+               for row in manifest["fit_search"]["working_targets"])
+    assert all(row["source_sha256"] == row["sha256"]
                for row in manifest["fit_search"]["working_targets"])
     for candidate in created.candidates:
         config = load_config(candidate.config_path)
@@ -69,6 +84,72 @@ def test_search_preserves_originals_binds_working_targets_and_rejects_tampering(
         study.load_reference_calibration_study(created.study_directory)
 
 
+def test_fresh_search_uses_protected_originals_even_after_checked_screening(
+    tmp_path, monkeypatch
+):
+    from diffeoforge import mesh_filter_worker
+
+    _, original = _review_ready_stage(tmp_path, monkeypatch)
+    previous = search.create_search(original.study_directory, allow_checked_reduction=True)
+    monkeypatch.setattr(search, "TARGET_FACES", 1)
+    monkeypatch.setattr(
+        mesh_filter_worker, "run_mesh_filter",
+        lambda *args, **kwargs: pytest.fail("Unexpected decimation"),
+    )
+    saved = previous.study_directory / study.STUDY_MANIFEST
+    before = sha256_file(saved)
+    created = search.create_search(
+        original.study_directory,
+        working_source=dict(directory=str(previous.study_directory), sha256=before),
+    )
+    root = created.study_directory
+    manifest = study._verify_manifest(root)
+    assert sha256_file(saved) == before
+    assert manifest["fit_search"]["original_targets"] is True
+    assert not (root / "working-targets").exists()
+    targets = manifest["fit_search"]["working_targets"]
+    expected = {r["filename"]: r["sha256"] for r in manifest["inputs"]["subjects"]}
+    assert all(r["sha256"] == r["source_sha256"] == expected[r["filename"]]
+               and not r["detail_check"]["attempts"] for r in targets)
+    for candidate in created.candidates:
+        config = load_config(candidate.config_path)
+        inputs = validate_input_paths(config, candidate.config_path)
+        assert inputs.input_directory == root / "inputs" / "subjects"
+        assert {p.name: sha256_file(p) for p in inputs.subjects} == expected
+    targets[0]["detail_check"]["status"] = "qualified"
+    with pytest.raises(ValueError, match="requires its original"):
+        search.verify_search(root, manifest)
+
+
+def test_large_original_keeps_every_triangle_and_checks_the_final_block(tmp_path, monkeypatch):
+    from diffeoforge import mesh_filter_worker, screening_detail
+
+    monkeypatch.setattr(
+        mesh_filter_worker, "run_mesh_filter",
+        lambda *args, **kwargs: pytest.fail("Original targets must bypass decimation"),
+    )
+    # More than the default 20k budget, with a final face beyond a block boundary.
+    n = 2 * search.TARGET_FACES + 1
+    monkeypatch.setattr(screening_detail, "_FACE_BLOCK", n - 1)
+    points = np.column_stack((np.arange(n + 2), np.arange(n + 2) % 2, np.zeros(n + 2)))
+    faces = np.arange(n)[:, None] + np.arange(3)
+    faces[1::2] = faces[1::2, ::-1]
+    target = tmp_path / "long-strip.vtk"
+    search.write_vtk_polydata(target, points, faces)
+    row = dict(filename=target.name, copy=target.name, sha256=sha256_file(target))
+    result = search._working_target(tmp_path, row, 0.1, original_only=True)
+    assert result["faces"] == n
+    assert result["sha256"] == row["sha256"] == sha256_file(target)
+    assert result["copy"] == row["copy"]
+    assert result["detail_check"]["status"] == "original"
+    assert result["detail_check"]["attempts"] == []
+    with pytest.raises(ValueError, match="changed during screening"):
+        search._working_target(tmp_path, dict(row, sha256="0" * 64), 0.1, original_only=True)
+    points[-1] = (points[-2] + points[-3]) / 2
+    with pytest.raises(ValueError, match="nondegenerate"):
+        screening_detail.prepare_target(points, faces, attachment_width=0.1, allow_reduction=False)
+
+
 def test_finer_matching_falls_back_to_originals_without_changing_fit_settings(
     tmp_path, monkeypatch
 ):
@@ -77,7 +158,7 @@ def test_finer_matching_falls_back_to_originals_without_changing_fit_settings(
     from diffeoforge.screening_detail import KERNEL_FRACTION
 
     _, original = _review_ready_stage(tmp_path, monkeypatch)
-    created = search.create_search(original.study_directory)
+    created = search.create_search(original.study_directory, allow_checked_reduction=True)
     manifest = study._verify_manifest(created.study_directory)
     candidate = created.candidates[0]
     config = load_config(candidate.config_path)
@@ -109,9 +190,10 @@ def test_legacy_working_targets_remain_readable_without_invented_detail_receipts
     tmp_path, monkeypatch
 ):
     _, original = _review_ready_stage(tmp_path, monkeypatch)
-    created = search.create_search(original.study_directory)
+    created = search.create_search(original.study_directory, allow_checked_reduction=True)
     manifest = study._verify_manifest(created.study_directory)
     candidate = created.candidates[0]
+    manifest["fit_search"].pop("original_targets")
     for row in manifest["fit_search"]["working_targets"]:
         row.pop("detail_check")
     before = (created.study_directory / study.STUDY_MANIFEST).read_bytes()

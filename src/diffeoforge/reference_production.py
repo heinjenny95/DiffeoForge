@@ -32,8 +32,13 @@ def matching_controls(field, expected):
 
 def validate(config):
     from diffeoforge.config import ConfigurationError
+    from diffeoforge.reference_surface_blocks import PROFILE as blocks
 
     runtime = config.get("runtime", {})
+    if "surface_reduction" in runtime and (
+        not active(config) or runtime["surface_reduction"] != blocks
+    ):
+        raise ConfigurationError("Invalid full surface reduction profile")
     if "production_profile" in runtime and (
         not active(config) or runtime.get("precision") != "float64"
         or "numerical_profile" in runtime
@@ -91,7 +96,7 @@ def verify_source(run, config, *, exact=False):
 
 def native_source(config):
     """Return a self-contained implementation for the pinned native process."""
-    from diffeoforge import reference_production_native, reference_rk2
+    from diffeoforge import reference_production_native, reference_rk2, reference_surface_blocks
 
     if not active(config):
         return ""
@@ -110,6 +115,7 @@ def native_source(config):
         f"PROFILE = {PROFILE!r}\n"
         + reference_production_native.SOURCE
         + dense
+        + reference_surface_blocks.native_source(config)
         + reference_rk2.SOURCE
         + "\ninstall()\n"
         + reference_rk2.DOUBLE_EXPORT

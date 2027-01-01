@@ -6,6 +6,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from diffeoforge.desktop.reference_surface_memory import SurfaceMemory, resume_surface_memory
 from diffeoforge.desktop.run_layout import run_candidates
 from diffeoforge.reference_morphospace_history import MorphospaceHistory
 from diffeoforge.reference_numerical_profile import CONTRACT as NUMERICAL_CONTRACT
@@ -36,6 +37,7 @@ class ResumableReferenceRun:
     convergence_origin_iteration: int | None = None
     optimizer_state: bool = False
     morphospace_history: MorphospaceHistory | None = None
+    memory: SurfaceMemory = SurfaceMemory()
 
 
 @dataclass(frozen=True)
@@ -168,6 +170,7 @@ def _resumable_from_evidence(evidence: ResumeSourceEvidence) -> ResumableReferen
         ).get("origin_iteration"),
         optimizer_state=evidence.optimizer_state,
         morphospace_history=evidence.morphospace_history,
+        memory=resume_surface_memory(manifest),
     )
 
 

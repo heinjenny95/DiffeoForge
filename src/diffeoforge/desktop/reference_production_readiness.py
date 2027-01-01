@@ -15,6 +15,11 @@ from diffeoforge.desktop.reference_runtime_estimate import (
     cohort_workload,
     surface_workload,
 )
+from diffeoforge.desktop.reference_surface_memory import (
+    SurfaceMemory,
+    resume_surface_memory,
+    surface_memory,
+)
 from diffeoforge.report import PreflightResult
 
 if TYPE_CHECKING:
@@ -65,6 +70,7 @@ class ReferenceProductionReadiness:
     recovery_blockers: tuple[str, ...]
     warnings: tuple[str, ...]
     surface_workload: SurfaceWorkload | None = None
+    memory: SurfaceMemory = SurfaceMemory()
 
     @property
     def storage_summary(self) -> str:
@@ -148,6 +154,7 @@ def assess_reference_production_readiness(
     timepoints = int(config["model"]["deformation"]["timepoints"])
     checkpoint_interval = int(config["optimization"]["save_every_n_iterations"])
     workload = cohort_workload(preflight)
+    memory = surface_memory(preflight)
     production_scale = bool(
         subject_count >= PRODUCTION_SUBJECT_THRESHOLD
         and max(maximum_subject_faces, template_faces) >= PRODUCTION_FACE_THRESHOLD
@@ -176,6 +183,8 @@ def assess_reference_production_readiness(
     warnings: list[str] = []
     if workload.warning:
         warnings.append(workload.warning)
+    if notice := memory.warning():
+        warnings.append(notice)
     if production_scale:
         if checkpoint_interval > MAX_PRODUCTION_CHECKPOINT_INTERVAL:
             blockers.append(
@@ -204,6 +213,7 @@ def assess_reference_production_readiness(
         output_root=output_root,
         reserve_name="run-plus-resume reserve",
         surface_workload=workload,
+        memory=memory,
         recovery_blockers=tuple(blockers),
         warnings=tuple(warnings),
     )
@@ -233,6 +243,7 @@ def assess_reference_resume_production_readiness(
     timepoints = int(config["model"]["deformation"]["timepoints"])
     checkpoint_interval = int(config["optimization"]["save_every_n_iterations"])
     maximum_subject_faces = max(subject_faces)
+    memory = resume_surface_memory(manifest)
     workload = surface_workload(template_faces, [
         (str(item.get("staged_path") or f"Specimen {i + 1}"), subject_faces[i])
         for i, item in enumerate(subjects)
@@ -266,6 +277,8 @@ def assess_reference_resume_production_readiness(
     warnings: list[str] = []
     if workload.warning:
         warnings.append(workload.warning)
+    if notice := memory.warning():
+        warnings.append(notice)
     if production_scale:
         if checkpoint_interval > MAX_PRODUCTION_CHECKPOINT_INTERVAL:
             blockers.append(
@@ -294,6 +307,7 @@ def assess_reference_resume_production_readiness(
         output_root=output_root,
         reserve_name="immutable-successor reserve",
         surface_workload=workload,
+        memory=memory,
         recovery_blockers=tuple(blockers),
         warnings=tuple(warnings),
     )

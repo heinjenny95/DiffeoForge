@@ -2978,11 +2978,17 @@ def test_desktop_reference_prelaunch_refresh_retains_visible_run_identity(
     assert not observed_identities
 
     disk.free = storage.required_free_bytes
+    memory = SimpleNamespace(available=0)
+    monkeypatch.setattr("diffeoforge.desktop.reference_surface_memory._available_ram",
+                        lambda: memory.available)
     first = window._refresh_reference_run_readiness(review)
     assert "0.0 GB missing" in window.run_readiness_detail_label.text()
+    assert "Low RAM headroom" in window.run_cost_notice.text()
     disk.free = 9_000_000_000
+    memory.available = 9_000_000_000
     second = window._refresh_reference_run_readiness(review)
     assert "9.0 GB free" in window.run_readiness_detail_label.text()
+    assert "Low RAM headroom" not in window.run_cost_notice.text()
 
     assert first is not None
     assert second is not None

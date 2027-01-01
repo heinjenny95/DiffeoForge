@@ -69,6 +69,17 @@ def fake_export(work, run, snapshot, cancelled):
     return template, subjects, atlas, [atlas, atlas], np.zeros(2), {"optimization_executed": False}
 
 
+def test_snapshot_rejects_replaced_target_before_measurement(tmp_path, state, monkeypatch):
+    def replaced(*args):
+        result = fake_export(*args)
+        result[1][0].write_bytes(result[1][1].read_bytes())
+        return result
+
+    monkeypatch.setattr(analysis, "export_state", replaced)
+    with pytest.raises(ConfigurationError, match="changed during geometry review"):
+        analysis.analyse_snapshot(tmp_path, 19)
+
+
 def test_snapshot_isolated_from_final_reused_and_verified(tmp_path, state, monkeypatch):
     monkeypatch.setattr(analysis, "export_state", fake_export)
     later = tmp_path / "analysis"

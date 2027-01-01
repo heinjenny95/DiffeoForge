@@ -142,6 +142,7 @@ from diffeoforge.desktop.reference_result_review import (
     save_registration_qc_draft,
 )
 from diffeoforge.desktop.reference_runtime_estimate import AtlasTimingCheck
+from diffeoforge.desktop.reference_surface_memory import resume_surface_memory
 from diffeoforge.desktop.reference_validation_dialog import ReferenceValidationDialog
 from diffeoforge.desktop.reference_worker_protocol import DesktopReferenceWorkerEvent
 from diffeoforge.desktop.registration_release import (
@@ -1736,6 +1737,7 @@ class _IterationExtensionWorker(QRunnable):
                                              or {}).get("origin_iteration"),
                 optimizer_state=evidence.optimizer_state,
                 morphospace_history=evidence.morphospace_history,
+                memory=resume_surface_memory(evidence.manifest),
             )
             plan = getattr(request, "tolerance_continuation", None)
             maximum = None
@@ -8642,6 +8644,8 @@ class DiffeoForgeWindow(QMainWindow):
         self.run_stop_rule_label.hide()
         self.run_stability_windows.hide()
         self._reset_stopping_progress()
+        if not request.final_export_only:
+            self._show_run_cost_notice(result.memory.warning())
         quality = request.quality_continuation
         joint = getattr(quality, "joint_policy", None)
         show_windows = not joint or joint["mode"] == MORPHOSPACE_STABILITY
@@ -11405,7 +11409,11 @@ class DiffeoForgeWindow(QMainWindow):
             return None
         production_readiness = review.production_readiness
         workload = production_readiness.surface_workload if production_readiness else None
-        self._show_run_cost_notice(workload.warning if workload else "")
+        notices = [
+            workload.warning if workload else "",
+            production_readiness.memory.warning() if production_readiness else "",
+        ]
+        self._show_run_cost_notice("\n".join(message for message in notices if message))
         if production_readiness is not None:
             try:
                 production_readiness = production_readiness.refresh_disk_space()

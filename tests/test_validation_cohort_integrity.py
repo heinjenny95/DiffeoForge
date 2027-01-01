@@ -225,6 +225,13 @@ def test_metrics_bind_staged_meshes_to_frozen_design(snapshot, monkeypatch):
         ),
     )
     keys = dict(run_id="r", finalist_id="f", cohort_id="c")
+    with pytest.raises(ConfigurationError, match="Missing reconstruction identity"):
+        metrics.collect_reference_validation_run_evidence(run, **keys)
+    evidence = report.inventory[0]
+    evidence.update(sha256="0" * 64, bytes=output.stat().st_size)
+    with pytest.raises(ConfigurationError, match="Surface changed"):
+        metrics.collect_reference_validation_run_evidence(run, **keys)
+    evidence["sha256"] = sha256_file(output)
     # The source glob contains other files. Only the staged inventory was registered.
     actual = metrics.collect_reference_validation_run_evidence(
         run, expected_subjects={name: sha256_file(staged)}, **keys

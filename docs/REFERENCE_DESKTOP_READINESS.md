@@ -32,6 +32,40 @@ developer/CI configurations. Native diagnostics verify the executable and
 version. The configuration SHA-256 is checked again after the observations; a
 changed or unreadable file discards the result.
 
+## Large surfaces and available memory
+
+Before starting an atlas, the desktop compares the estimated size of its
+main arrays with available host RAM when the operating system reports it.
+Refresh the run page after closing other applications. A notice appears
+from 512 MiB of arrays or when the estimate reaches half the available
+RAM. These are planning thresholds. They do not reduce the geometry,
+change the model or block a run. Free disk space and the checkpoint
+reserve are separate requirements.
+
+The estimate uses the larger of two stages.
+
+- Fitting includes one copy of each full mesh, triangle centres, normals,
+  Varifold weights where applicable, and the template vertex trajectory
+  for each specimen and time point. The Torch route also includes a dense
+  kernel matrix for a single surface block or the whole operand if unblocked.
+- Point-to-surface QC budgets one spatial tree at a time in each direction.
+  The allowance uses 48 bytes per vertex and 180 per triangle for the
+  indexed mesh, including the parent and worker copies, connectivity,
+  sorted indices and bounding boxes. The other mesh adds 24 bytes each
+  per vertex and triangle.
+
+For CUDA the separate figure counts just two surface inputs at the
+largest planned block size. It excludes device workspace and the rest of
+the computation. The planner does not query the GPU. Check available VRAM
+and any WSL or container limits before committing to a large run.
+Gradients, controls, runtime overhead and other processes can increase
+peak use substantially.
+
+Validation Lab compares the largest host and CUDA estimates across pending
+runs independently. Runs execute sequentially, but their exports accumulate
+on disk. Resuming a saved atlas retains its recorded surface calculation
+even if a new run would use smaller blocks.
+
 ## GUI behavior
 
 The check runs outside the Qt event loop. The card shows the reviewed

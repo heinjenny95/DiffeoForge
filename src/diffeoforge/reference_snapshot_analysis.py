@@ -133,6 +133,7 @@ Invalid face count {qc['invalid_face_count']}.</p>
 
 
 def _generate(root, work, run, snapshot, source, cancelled):
+    from diffeoforge.reference_calibration_metrics import _bound_subjects
     from diffeoforge.reference_stopping import _revision
 
     started = time.monotonic()
@@ -146,7 +147,14 @@ def _generate(root, work, run, snapshot, source, cancelled):
     width = source["model"]["deformation"]["kernel_width"]
     pca = morphospace(root, snapshot["parameters"], width, labels)
     projected = time.monotonic()
-    qc = surface_metrics(root, template, subjects, atlas, meshes, residuals, cancelled)
+    manifest = snapshot["manifest"]
+    targets = _bound_subjects(
+        dict(zip(labels, subjects, strict=True)), manifest["inputs"],
+        atlas_config=manifest["effective_config"],
+    )
+    qc = surface_metrics(
+        root, template, [targets[label] for label in labels], atlas, meshes, residuals, cancelled,
+    )
     measured = time.monotonic()
     (work / "output").rename(root / "output")
     _report(root, source, pca, qc)

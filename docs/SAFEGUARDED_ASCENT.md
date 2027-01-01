@@ -1,5 +1,35 @@
 # GradientAscent production qualification
 
+## Full-resolution surface products
+
+New `surface-f64-v1` runs bind `runtime.surface_reduction: full-blocks-v1`
+when the template or a target exceeds 512 triangles on Torch or 262,144
+on KeOps. The bound applies to each side of a product. Torch builds small
+dense tiles. KeOps streams each block without a dense pair matrix. Both
+evaluate all triangle pairs, including off-diagonal self interactions,
+for Current and Varifold. Fixed target descriptors can also be constructed
+in batches. The fixed target norm remains tied to the input arrays.
+
+The first-order adapter accumulates derivatives during the forward pass
+and releases intermediate graphs between blocks. For a self product it
+differentiates the left argument against a detached copy, then doubles
+the derivative by symmetry. Changing the order of summation can affect
+roundoff and optimizer decisions. The implementation hash binds the
+adapter and block sizes. Keep any existing run on its recorded method.
+Full geometry, derivatives and deformation histories still need storage.
+Direct evaluation remains quadratic for a self product.
+
+For separate grid qualification only, `reference_grid_guard` checks both
+surfaces before projection. More than 20 million triangles on either side,
+coordinates outside the scaled domain or a conservative combined extent
+above 16 million grid sites route the pair to the full direct product.
+Very small grid discrepancies (at most 10⁻⁹ of the grid target norm)
+also require direct evaluation. Keep target norms separate, record the
+route and reason, and propagate invalid results and device failures.
+CPU checks cover full direct products, analytical backward assembly and
+routing. Verify native CUDA, memory use and stability trajectories in
+isolation before deploying a new solver profile.
+
 ## Joint CUDA integration
 
 New version 3 production atlases on CUDA use `loss-screened-ranges-v1`.

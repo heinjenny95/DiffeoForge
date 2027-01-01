@@ -6,6 +6,19 @@ sampling and distance routines. This is a geometric assessment of completed
 reconstructions. It leaves the attachment objective, optimizer, stopping
 criteria and morphospace stability calculation unchanged.
 
+The target is the complete specimen in the aligned atlas coordinates.
+The reader checks the bytes used for QC against the staged inventory,
+including on later batches and saved-state analyses. Where the pilot
+handoff identifies the full cohort, the staged targets must also match
+that record. Validation Lab checks its own frozen subset. A preview or
+an intermediate screening reduction cannot stand in for these files.
+
+Large meshes retain all faces. The reader packs coordinates and indices
+directly into numeric arrays. Area and bounding-box calculations work in
+blocks while preserving global area weights and the full triangle index.
+The sample count stays fixed, so a small anatomical feature can still
+escape the global statistic. Inspect such regions separately.
+
 ## Methods
 
 We assessed each atlas reconstruction against its corresponding target mesh

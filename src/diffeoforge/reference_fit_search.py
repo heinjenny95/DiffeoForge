@@ -1,7 +1,7 @@
 """Pilot screening against originals, followed by full-target fitting.
 
-Working meshes are scientific approximation inputs, never display proxies. The
-template retains its complete topology. No fit score can approve anatomy.
+New searches retain the original targets unless a checked approximation
+is requested explicitly. Display proxies never serve as fit inputs.
 """
 
 from __future__ import annotations
@@ -15,9 +15,13 @@ from uuid import uuid4
 import numpy as np
 
 from diffeoforge.config import load_config, validate_schema
-from diffeoforge.mesh import sha256_file, write_vtk_polydata
+from diffeoforge.mesh import (
+    inspect_vtk,
+    read_vtk_arrays_with_metadata,
+    sha256_file,
+    write_vtk_polydata,
+)
 from diffeoforge.reference_calibration import CalibrationCandidate, _canonical_hash
-from diffeoforge.surface_io import load_surface_mesh
 
 VERSION = "surface-fit-search-v1"
 TARGET_FACES = 20_000
@@ -27,8 +31,15 @@ SAMPLES = 2048
 def surface_samples(vertices, faces, count=SAMPLES, *, seed=20261001):
     """Fixed-seed equal-area samples; independent of source vertex density."""
     v, f = np.asarray(vertices, float), np.asarray(faces, int)
-    a, b, c = v[f[:, 0]], v[f[:, 1]], v[f[:, 2]]
-    areas = np.linalg.norm(np.cross(b - a, c - a), axis=1)
+    # Keep one weight per face for the original global sum and cumulative
+    # order. Only the corner and cross-product temporaries are blockwise.
+    areas = np.empty(len(f), dtype=np.float64)
+    for start in range(0, len(f), 65536):
+        block = f[start:start + 65536]
+        a = v[block[:, 0]]
+        areas[start:start + len(block)] = np.linalg.norm(
+            np.cross(v[block[:, 1]] - a, v[block[:, 2]] - a), axis=1,
+        )
     if not np.isfinite(areas).all() or not areas.sum() > 0:
         raise ValueError("Surface sampling needs finite positive area")
     # Stratified area selection avoids randomly missing entire large faces.
@@ -36,7 +47,10 @@ def surface_samples(vertices, faces, count=SAMPLES, *, seed=20261001):
     idx = np.searchsorted(np.cumsum(areas), (np.arange(count) + 0.5) * areas.sum() / count)
     u, w = rng.random((2, count))
     u = np.sqrt(u)
-    return (1 - u[:, None]) * a[idx] + (u * (1 - w))[:, None] * b[idx] + (u * w)[:, None] * c[idx]
+    chosen = f[idx]
+    return ((1 - u[:, None]) * v[chosen[:, 0]]
+            + (u * (1 - w))[:, None] * v[chosen[:, 1]]
+            + (u * w)[:, None] * v[chosen[:, 2]])
 
 
 def distances_to_surface(points, vertices, faces):
@@ -96,8 +110,10 @@ def independent_surface_distances(queries, *, legacy=False):
 
 
 def surface_fit(first, second):
-    av, af = first.vertices, first.triangles
-    bv, bf = second.vertices, second.triangles
+    return _surface_fit_arrays(first.vertices, first.triangles, second.vertices, second.triangles)
+
+
+def _surface_fit_arrays(av, af, bv, bf):
     (forward,), (reverse,) = independent_surface_distances([
         ([surface_samples(av, af)], bv, bf),
         ([surface_samples(bv, bf)], av, af),
@@ -135,9 +151,37 @@ def control_grid(bounds, target=200):
     return grid, spacing
 
 
-def prepare_working_targets(root, manifest, search):
+def _working_target(root, row, width, original_only):
+    """Keep packed arrays local to one subject and bind unmodified VTK bytes."""
     from diffeoforge import reference_calibration_study as study
     from diffeoforge.screening_detail import prepare_target
+
+    source = root / row["copy"]
+    metadata, vertices, faces = read_vtk_arrays_with_metadata(source)
+    if metadata.sha256 != row["sha256"]:
+        raise ValueError("Original target changed during screening preparation")
+    vertices, faces, detail = prepare_target(
+        vertices, faces, attachment_width=width, target_faces=TARGET_FACES,
+        allow_reduction=not original_only,
+    )
+    if original_only:
+        # The study already holds a checksum-bound copy in inputs/subjects.
+        # Reuse it even on a successor instead of re-encoding a large mesh.
+        return dict(**row, source_sha256=row["sha256"], faces=len(faces), detail_check=detail)
+    dst = root / "working-targets" / row["filename"]
+    if detail["status"] == "original":
+        study._copy_bound(source, dst, row["sha256"])
+    else:
+        dst.parent.mkdir(exist_ok=True)
+        write_vtk_polydata(dst, vertices, faces, title="DiffeoForge scientific screening target")
+    return dict(
+        filename=row["filename"], copy=dst.relative_to(root).as_posix(), sha256=sha256_file(dst),
+        source_sha256=row["sha256"], faces=len(faces), detail_check=detail,
+    )
+
+
+def prepare_working_targets(root, manifest, search):
+    from diffeoforge import reference_calibration_study as study
 
     width = min(
         r["parameter_values"].get(
@@ -163,7 +207,10 @@ def prepare_working_targets(root, manifest, search):
         rows = [r for r in inherited["working_targets"] if r["filename"] in originals]
         if {r["filename"]: r["source_sha256"] for r in rows} != originals:
             raise ValueError("Working targets differ from the selected specimen")
-        for row in [*rows, inherited["controls"]]:
+        if inherited.get("original_targets"):
+            search["original_targets"] = True
+        copies = [] if inherited.get("original_targets") else rows
+        for row in [*copies, inherited["controls"]]:
             study._copy_bound(parent / row["copy"], root / row["copy"], row["sha256"])
         search.update(
             version=VERSION, working_targets=copy.deepcopy(rows),
@@ -176,6 +223,9 @@ def prepare_working_targets(root, manifest, search):
             search["warm_seed"] = bind_seed(root, manifest, search)
         return search
 
+    original_only = search.setdefault("original_targets", True)
+    if type(original_only) is not bool:
+        raise ValueError("Invalid pilot target resolution choice")
     records = []
     inherited = None
     if search.get("working_source"):
@@ -194,38 +244,19 @@ def prepare_working_targets(root, manifest, search):
                 raise ValueError("Denser model targets differ from the original cohort")
             from diffeoforge.screening_detail import supports_width
 
-            if supports_width(previous.get("detail_check"), width, new_search=True):
+            if original_only and bound["fit_search"].get("original_targets"):
+                # The destination already contains the same verified file.
+                records.append(copy.deepcopy(previous))
+                continue
+            if (not original_only and not bound["fit_search"].get("original_targets")
+                    and supports_width(previous.get("detail_check"), width, new_search=True)):
                 study._copy_bound(parent / previous["copy"], root / previous["copy"],
                                   previous["sha256"])
                 records.append(copy.deepcopy(previous))
                 continue
-        source = root / row["copy"]
-        loaded = load_surface_mesh(source)
-        vertices = np.asarray(loaded.geometry.vertices, float)
-        faces = np.asarray(loaded.geometry.triangles, np.int32)
-        vertices, faces, detail = prepare_target(
-            vertices, faces, attachment_width=width, target_faces=TARGET_FACES
-        )
-        dst = root / "working-targets" / row["filename"]
-        dst.parent.mkdir(exist_ok=True)
-        write_vtk_polydata(
-            dst,
-            vertices,
-            faces,
-            title="DiffeoForge scientific screening target",
-        )
-        records.append(
-            dict(
-                filename=row["filename"],
-                copy=dst.relative_to(root).as_posix(),
-                sha256=sha256_file(dst),
-                source_sha256=row["sha256"],
-                faces=len(faces),
-                detail_check=detail,
-            )
-        )
-    template = load_surface_mesh(root / manifest["inputs"]["template"]["copy"])
-    controls, spacing = control_grid(template.metadata.bounds, search.get("control_target", 200))
+        records.append(_working_target(root, row, width, original_only))
+    template = inspect_vtk(root / manifest["inputs"]["template"]["copy"])
+    controls, spacing = control_grid(template.bounds, search.get("control_target", 200))
     dst = root / "search-controls.txt"
     np.savetxt(dst, controls, fmt="%.17g")
     search.update(
@@ -254,6 +285,16 @@ def verify_search(root, manifest):
     originals = {r["filename"]: r["sha256"] for r in manifest["inputs"]["subjects"]}
     if {r["filename"]: r["source_sha256"] for r in search["working_targets"]} != originals:
         raise ValueError("Working targets do not cover the complete original pilot cohort")
+    if "original_targets" in search and type(search["original_targets"]) is not bool:
+        raise ValueError("Invalid pilot target resolution choice")
+    if search.get("original_targets"):
+        paths = {r["filename"]: r["copy"] for r in manifest["inputs"]["subjects"]}
+        if len(search["working_targets"]) != len(paths) or any(
+            r["copy"] != paths[r["filename"]] or r["sha256"] != r["source_sha256"]
+            or r.get("detail_check", {}).get("status") != "original"
+            for r in search["working_targets"]
+        ):
+            raise ValueError("The pilot requires its original targets")
     for row in [*search["working_targets"], search["controls"]]:
         path = (root / row["copy"]).resolve()
         if not path.is_relative_to(root.resolve()) or sha256_file(path) != row["sha256"]:
@@ -277,7 +318,8 @@ def inherit_search(source, root, manifest, proposal, confirm):
 
     verify_search(source, manifest)
     search = copy.deepcopy(manifest["fit_search"])
-    for row in [*search["working_targets"], search["controls"]]:
+    copies = [] if search.get("original_targets") else search["working_targets"]
+    for row in [*copies, search["controls"]]:
         study._copy_bound(source / row["copy"], root / row["copy"], row["sha256"])
     if confirm:
         search["confirmation_ids"].extend(c.candidate_id for c in proposal.candidates)
@@ -302,7 +344,7 @@ def configure_trial(config, root, directory, manifest, candidate_id):
         supported = all(supports_width(row.get("detail_check"),
                                        config["model"]["attachment"]["kernel_width"])
                         for row in rows)
-        if not checked or supported:
+        if not search.get("original_targets") and (not checked or supported):
             config["input"]["directory"] = os.path.relpath(root / "working-targets", directory)
         else:
             config["input"]["directory"] = os.path.relpath(
@@ -346,6 +388,14 @@ def configure_trial(config, root, directory, manifest, candidate_id):
     validate_schema(config)
 
 
+def _original_fit(path, expected_sha256, reconstruction):
+    metadata, vertices, faces = read_vtk_arrays_with_metadata(path)
+    if metadata.sha256 != expected_sha256:
+        raise ValueError("Original target changed during fit measurement")
+    _, fit_vertices, fit_faces = read_vtk_arrays_with_metadata(reconstruction)
+    return _surface_fit_arrays(vertices, faces, fit_vertices, fit_faces)
+
+
 def measure_original_fit(root, manifest, candidate, run):
     from diffeoforge.result_report import collect_run_report
 
@@ -359,8 +409,6 @@ def measure_original_fit(root, manifest, candidate, run):
     fits = {}
     for row in manifest["inputs"]["subjects"]:
         path = root / row["copy"]
-        if sha256_file(path) != row["sha256"]:
-            raise ValueError("Original target changed during fit measurement")
         matches = [
             p
             for name, p in outputs.items()
@@ -368,9 +416,7 @@ def measure_original_fit(root, manifest, candidate, run):
         ]
         if len(matches) != 1:
             raise ValueError("Original/reconstruction identity mismatch")
-        fits[row["filename"]] = surface_fit(
-            load_surface_mesh(path).geometry, load_surface_mesh(matches[0]).geometry
-        )
+        fits[row["filename"]] = _original_fit(path, row["sha256"], matches[0])
     first_ids = {r["candidate_id"] for r in manifest["plan"]["stages"][0]["candidates"]}
     confirmation = (
         manifest["fit_search"].get("sequence", {}).get("phase") == "joint"
@@ -436,9 +482,15 @@ def search_plan(plan, spacing):
     return replace(revised, fingerprint=_canonical_hash(payload))
 
 
-def create_search(source, *, center_values=None, control_target=200, working_source=None):
+def create_search(
+    source, *, center_values=None, control_target=200, working_source=None,
+    allow_checked_reduction=False,
+):
+    """Create an independent search, keeping every triangle by default."""
     from diffeoforge import reference_calibration_study as study
 
+    if type(allow_checked_reduction) is not bool:
+        raise ValueError("Specify a boolean for checked screening reduction")
     original = study.load_reference_calibration_study(source)
     if original.selected_candidate_ids or original.plan.qc_recalibration_source:
         raise ValueError(
@@ -463,8 +515,8 @@ def create_search(source, *, center_values=None, control_target=200, working_sou
     config["input"]["directory"] = cohort["directory"]
     config["input"]["template"] = cohort["template"]
     config["input"]["subject_pattern"] = cohort["subject_pattern"]
-    template = load_surface_mesh(Path(cohort["template"]))
-    _, spacing = control_grid(template.metadata.bounds, control_target)
+    template = inspect_vtk(Path(cohort["template"]))
+    _, spacing = control_grid(template.bounds, control_target)
     revised = search_plan(original.plan, spacing)
     config["project"]["parameter_provenance"]["recommendation"]["calibration_plan"] = (
         revised.provenance
@@ -478,6 +530,7 @@ def create_search(source, *, center_values=None, control_target=200, working_sou
         plan_override=revised,
         fit_search=dict(
             control_target=control_target,
+            original_targets=not allow_checked_reduction,
             working_source=working_source,
             confirmation_freeze_settings={
                 key: config["optimization"][key]

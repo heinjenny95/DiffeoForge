@@ -1512,6 +1512,7 @@
     "runtime": {
       "type": "object",
       "not": {"required": ["production_profile", "numerical_profile"]},
+      "dependentRequired": {"surface_reduction": ["production_profile"]},
       "additionalProperties": false,
       "required": [
         "backend",
@@ -1542,6 +1543,7 @@
           "enum": ["float32", "float64"]
         },
         "production_profile": {"const": "surface-f64-v1"},
+        "surface_reduction": {"const": "full-blocks-v1"},
         "numerical_profile": {
           "type": "object",
           "additionalProperties": false,

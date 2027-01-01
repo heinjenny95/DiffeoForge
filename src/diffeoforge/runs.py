@@ -574,6 +574,7 @@ def _prepare_run(
     summary = validate_input_paths(config, source_config)
     from diffeoforge.reference_gradient_search import bind_joint_search
     from diffeoforge.reference_production import default_stop
+    from diffeoforge.reference_surface_blocks import bind_surface_blocks
     from diffeoforge.report import validate_preprocessing_inputs, validate_structural_inputs
 
     default_stop(config, len(summary.subjects))
@@ -602,6 +603,7 @@ def _prepare_run(
             refreshed.append(current)
         template_metadata, subject_metadata = refreshed[0], tuple(refreshed[1:])
     validate_structural_inputs(template_metadata, subject_metadata)
+    bind_surface_blocks(config, template_metadata, subject_metadata)
 
     from diffeoforge.reference_atlas_handoff import (
         direct_joint_source_path,

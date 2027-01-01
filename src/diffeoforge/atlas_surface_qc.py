@@ -8,13 +8,15 @@ without computing the pilot's additional regional and volume diagnostics.
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from diffeoforge.mesh import TriangleMesh, read_vtk_polydata
+from diffeoforge.config import ConfigurationError
+from diffeoforge.mesh import TriangleMesh, read_vtk_arrays_with_metadata
 from diffeoforge.reference_attachment_comparison import SAMPLES
 from diffeoforge.reference_fit_search import independent_surface_distances, surface_samples
 
@@ -22,7 +24,22 @@ LEGACY_VERSION = "atlas-point-to-surface-v1"
 VERSION = "atlas-point-to-surface-v2"
 SEEDS = (20261021, 20261022)
 _PAIRS_PER_BATCH = 4
-_Surface = Path | str | TriangleMesh
+
+
+@dataclass(frozen=True)
+class BoundSurface:
+    """The staged, aligned surface or reconstruction bound by a run inventory."""
+
+    path: Path
+    sha256: str
+    size: int
+
+    @property
+    def name(self) -> str:
+        return self.path.name
+
+
+_Surface = Path | str | TriangleMesh | BoundSurface
 
 
 def definition(version: str = VERSION) -> dict[str, Any]:
@@ -58,9 +75,17 @@ def definition(version: str = VERSION) -> dict[str, Any]:
 
 
 def _arrays(surface: _Surface) -> tuple[np.ndarray, np.ndarray]:
-    mesh = surface if isinstance(surface, TriangleMesh) else read_vtk_polydata(surface)
-    vertices = np.asarray(mesh.vertices, dtype=np.float64)
-    faces = np.asarray(mesh.triangles)
+    if isinstance(surface, TriangleMesh):
+        vertices = np.asarray(surface.vertices, dtype=np.float64)
+        faces = np.asarray(surface.triangles)
+    else:
+        # A previous stat/hash check may predate a long batch. Bind the bytes
+        # used for both sampling and distance queries to the original record.
+        bound = isinstance(surface, BoundSurface)
+        path = surface.path if bound else surface
+        metadata, vertices, faces = read_vtk_arrays_with_metadata(path)
+        if bound and (metadata.sha256 != surface.sha256 or metadata.bytes != surface.size):
+            raise ConfigurationError(f"Surface changed during geometry review: {path.name}")
     if (vertices.ndim != 2 or vertices.shape[1] != 3 or not len(vertices)
             or not np.isfinite(vertices).all() or faces.ndim != 2 or faces.shape[1] != 3
             or not len(faces) or faces.dtype.kind not in "iu" or faces.min() < 0

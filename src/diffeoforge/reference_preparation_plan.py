@@ -377,6 +377,7 @@ def plan_reference_preparation(
     summary = validate_input_paths(input_config, source_config)
     from diffeoforge.reference_gradient_search import bind_joint_search
     from diffeoforge.reference_production import default_stop
+    from diffeoforge.reference_surface_blocks import bind_surface_blocks
 
     # Validate the immutable pilot handoff both times. Only the effective run
     # receives the current defaults and the versioned line-search profile.
@@ -400,6 +401,7 @@ def plan_reference_preparation(
         None if summary.initial_momenta is None else sha256_file(summary.initial_momenta)
     )
     template_metadata, subject_metadata = inspect_inputs(summary)
+    bind_surface_blocks(config, template_metadata, subject_metadata)
     output_root = resolve_output_directory(config, source_config)
     if output_root.exists() and not output_root.is_dir():
         raise ConfigurationError(f"Configured output root is not a directory: {output_root}")

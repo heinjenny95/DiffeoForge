@@ -21,6 +21,7 @@ from diffeoforge.analysis.reference_convergence_visualization import (
 from diffeoforge.config import ConfigurationError
 from diffeoforge.mesh import (
     TriangleMesh,
+    read_vtk_arrays_with_metadata,
     read_vtk_polydata,
     read_vtk_polydata_with_metadata,
     sha256_file,
@@ -163,8 +164,9 @@ def _safe_staged_input_path(run: Path, record: object) -> Path:
         or ".." in relative.parts
     ):
         raise ConfigurationError(f"Run input inventory contains an unsafe path: {relative}")
-    path = run.joinpath(*relative.parts).resolve()
-    if not path.is_relative_to(run) or path.is_symlink() or not path.is_file():
+    run = run.resolve()
+    path = run.joinpath(*relative.parts)
+    if not path.is_relative_to(run) or path.resolve() != path or not path.is_file():
         raise ConfigurationError(f"Staged run input is missing or symbolic: {relative}")
     geometry = record.get("geometry")
     if not isinstance(geometry, dict):
@@ -174,6 +176,30 @@ def _safe_staged_input_path(run: Path, record: object) -> Path:
     ):
         raise ConfigurationError(f"Staged run input changed after preparation: {relative}")
     return path
+
+
+def _bound_subjects(subjects, records, *, atlas_config=None):
+    """Keep the original file identities through asynchronous measurement batches."""
+    from diffeoforge.atlas_surface_qc import BoundSurface
+
+    bound = {}
+    for record in records:
+        if record.get("role") != "subject":
+            continue
+        name = PurePosixPath(record["staged_path"]).name
+        if name in bound or name not in subjects:
+            raise ConfigurationError("Ambiguous staged surface inventory")
+        geometry = record["geometry"]
+        bound[name] = BoundSurface(subjects[name], geometry["sha256"], geometry["bytes"])
+    if bound.keys() != subjects.keys():
+        raise ConfigurationError("Incomplete staged surface inventory")
+    if atlas_config is not None:
+        from diffeoforge.reference_atlas_handoff import initialization
+
+        plan = initialization(atlas_config)
+        if plan and plan.get("subject_sha256") != {n: t.sha256 for n, t in bound.items()}:
+            raise ConfigurationError("Atlas QC targets differ from the original aligned cohort")
+    return bound
 
 
 def _atlas_record(
@@ -213,7 +239,7 @@ def _inventory_vtk(
     return tuple(sorted(values))
 
 
-def _sample_vertices(vertices: tuple[tuple[float, float, float], ...]) -> np.ndarray:
+def _sample_vertices(vertices) -> np.ndarray:
     values = np.asarray(vertices, dtype=np.float64)
     if values.shape[0] <= _MAX_DISTANCE_VERTICES:
         return values
@@ -243,8 +269,12 @@ def symmetric_nearest_vertex_distances(
 ) -> np.ndarray:
     """Return deterministic sampled bidirectional nearest-vertex distances."""
 
-    first_points = _sample_vertices(first.vertices)
-    second_points = _sample_vertices(second.vertices)
+    return _vertex_distances(first.vertices, second.vertices)
+
+
+def _vertex_distances(first, second):
+    first_points = _sample_vertices(first)
+    second_points = _sample_vertices(second)
     return np.concatenate(
         (
             _directed_nearest_distances(first_points, second_points),
@@ -374,6 +404,10 @@ def _collect_reference_calibration_metrics_from_report(
     }
     if not subjects:
         raise ConfigurationError("Calibration run contains no pilot subjects")
+    targets = _bound_subjects(
+        subjects, input_records,
+        atlas_config=report.manifest["effective_config"] if atlas_surface else None,
+    )
     by_subject: dict[str, Path] = {}
     for relative, path in reconstructions:
         subject = _subject_from_reconstruction_name(PurePosixPath(relative).name)
@@ -433,7 +467,6 @@ def _collect_reference_calibration_metrics_from_report(
         screen = CrossingScreen(
             atlas, atlas_metadata.sha256, progress=heartbeat(0, "estimated template")
         )
-        inventory = {row["path"]: row for row in report.inventory}
         crossings = {}
     del atlas
     if progress_callback is not None:
@@ -441,6 +474,7 @@ def _collect_reference_calibration_metrics_from_report(
     if atlas_surface:
         from diffeoforge.atlas_surface_qc import surface_qc_many
 
+        inventory = {row["path"]: row for row in report.inventory}
         names = sorted(subjects)
         surface_by_subject = {}
 
@@ -448,20 +482,17 @@ def _collect_reference_calibration_metrics_from_report(
             for done, name in enumerate(names):
                 # The exact reconstruction assessed for area and topology
                 # supplies the complete opposing triangles for this pair.
+                path = by_subject[name]
+                metadata, mesh = read_vtk_polydata_with_metadata(path)
+                record = inventory[path.relative_to(run / "output").as_posix()]
+                if metadata.sha256 != record["sha256"] or metadata.bytes != record["bytes"]:
+                    raise ConfigurationError("Reconstruction changed during geometry review")
                 if screen_crossings:
-                    path = by_subject[name]
-                    metadata, mesh = read_vtk_polydata_with_metadata(path)
-                    record = inventory[path.relative_to(run / "output").as_posix()]
-                    if (metadata.sha256 != record["sha256"]
-                            or metadata.bytes != record["bytes"]):
-                        raise ConfigurationError("Reconstruction changed during geometry review")
                     crossings[name] = screen.measure(
                         mesh, metadata.sha256, progress=heartbeat(done, name)
                     )
-                else:
-                    mesh = read_vtk_polydata(by_subject[name])
                 assess_surface(mesh)
-                yield subjects[name], mesh
+                yield targets[name], mesh
 
         measured = (surface_qc_many(surface_pairs(), legacy=True)
                     if legacy_surface else surface_qc_many(surface_pairs()))
@@ -473,10 +504,13 @@ def _collect_reference_calibration_metrics_from_report(
     else:
         for index, subject in enumerate(sorted(subjects), start=1):
             reconstruction = read_vtk_polydata(by_subject[subject])
-            subject_distances = symmetric_nearest_vertex_distances(
-                read_vtk_polydata(subjects[subject]),
-                reconstruction,
-            )
+            target = targets[subject]
+            metadata, vertices, faces = read_vtk_arrays_with_metadata(target.path)
+            if metadata.sha256 != target.sha256 or metadata.bytes != target.size:
+                raise ConfigurationError("Calibration target changed during geometry review")
+            del faces
+            subject_distances = _vertex_distances(vertices, reconstruction.vertices)
+            del vertices
             distance_parts.append(subject_distances)
             subject_residuals.append(
                 (
