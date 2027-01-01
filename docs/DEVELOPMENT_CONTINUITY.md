@@ -8,9 +8,12 @@ the resolution used in fitting and [final QC](ATLAS_SURFACE_QC.md).
 The desktop provides a [memory estimate](REFERENCE_DESKTOP_READINESS.md#large-surfaces-and-available-memory)
 before the run starts. This estimate covers selected arrays only.
 
-New Float64 production runs that exceed the surface block size record
-`full-blocks-v1` in the effective configuration. Planning and preparation
-bind the same adapter. Preserve older adapters on resume. The separate
+New Float64 production runs default to `full-blocks-v2`, including a
+single tile. Preserve older reductions and adapters on resume. A candidate
+written before preparation may omit the reduction. Check the prepared
+adapter against its source and the learned seed against its manifest
+before replaying the bound settings. Validation Lab must still reject
+conflicting settings and mismatched input inventories. The separate
 grid experiment uses [capacity checks](SAFEGUARDED_ASCENT.md#full-resolution-surface-products)
 and requires its own qualification. It is not enabled by desktop startup.
 
@@ -22,6 +25,12 @@ search. CPU uses `loss-screened-proposals-v1`. CUDA uses
 to integrate eligible subjects in separate ranges within the same GPU
 calls. This reduces time per evaluation. It keeps both stability windows
 and their thresholds. Do not rewrite any saved profile on resume.
+
+When verifying stability history, recompute each retained distance
+matrix from that observation's controls, momenta and kernel width.
+Check the stored matrix for agreement before replaying its comparisons.
+Keep the recorded values for threshold decisions. A passing window
+describes past change and cannot rule out later drift.
 
 The separate `block-lbfgs-v1` qualification profile changes the search
 direction. It is explicit only. Faster progress in test runs came with

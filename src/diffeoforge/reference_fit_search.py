@@ -30,16 +30,28 @@ SAMPLES = 2048
 
 def surface_samples(vertices, faces, count=SAMPLES, *, seed=20261001):
     """Fixed-seed equal-area samples; independent of source vertex density."""
+    from diffeoforge._surface_distance import _scale_exponent
+
     v, f = np.asarray(vertices, float), np.asarray(faces, int)
+    if not v.size or not f.size:
+        raise ValueError("Surface sampling needs finite positive area")
+    exponent = _scale_exponent(v)
+    scaled = np.ldexp(v, -exponent) if exponent else v
     # Keep one weight per face for the original global sum and cumulative
     # order. Only the corner and cross-product temporaries are blockwise.
     areas = np.empty(len(f), dtype=np.float64)
     for start in range(0, len(f), 65536):
         block = f[start:start + 65536]
-        a = v[block[:, 0]]
-        areas[start:start + len(block)] = np.linalg.norm(
-            np.cross(v[block[:, 1]] - a, v[block[:, 2]] - a), axis=1,
-        )
+        a = scaled[block[:, 0]]
+        normals = np.cross(scaled[block[:, 1]] - a, scaled[block[:, 2]] - a)
+        size = np.max(np.abs(normals), axis=1)
+        extreme = (size > 2.**500) | ((size > 0) & (size < 2.**-500))
+        if extreme.any():
+            size[extreme] = np.hypot.reduce(normals[extreme], axis=1)
+            size[~extreme] = np.linalg.norm(normals[~extreme], axis=1)
+            areas[start:start + len(block)] = size
+        else:
+            areas[start:start + len(block)] = np.linalg.norm(normals, axis=1)
     if not np.isfinite(areas).all() or not areas.sum() > 0:
         raise ValueError("Surface sampling needs finite positive area")
     # Stratified area selection avoids randomly missing entire large faces.

@@ -1250,7 +1250,10 @@ def _verified_run_evidence(
         source = report.manifest["source_config"]
         effective = report.manifest["effective_config"]
         config_path = root / record["config"]
+        from diffeoforge.reference_surface_blocks import reconcile_prepared_surface
+
         frozen = _expected_run_config(config_path, record["config_sha256"])
+        frozen = reconcile_prepared_surface(run, frozen, effective)
         maximum = verify_study_iteration_budget(effective, manifest["maximum_iterations"])
         if (
             report.manifest["run_id"] != run.name

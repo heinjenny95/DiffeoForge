@@ -35,6 +35,19 @@ def test_new_large_run_binds_one_version_in_plan_and_adapter(tmp_path, monkeypat
     row = next(r for r in manifest["protected_artifacts"] if r["path"] == "engine/sitecustomize.py")
     assert row["sha256"] in str(plan)
     prod.verify_source(run, actual, exact=True)
+    # Validation Lab compares the prepared adapter with a frozen config
+    # that predates the binding. Never mutate the cached plan or trust a
+    # matching filename when the adapter was changed.
+    frozen = deepcopy(actual)
+    del frozen["runtime"]["surface_reduction"]
+    assert blocks.reconcile_prepared_surface(run, frozen, actual) == actual
+    assert "surface_reduction" not in frozen["runtime"]
+    changed = deepcopy(actual)
+    changed["runtime"]["surface_reduction"] = blocks.PREVIOUS
+    with pytest.raises(ConfigurationError, match="incompatible production"):
+        blocks.reconcile_prepared_surface(run, frozen, changed)
+    assert blocks.reconcile_prepared_surface(run, changed, actual) == changed
+    assert blocks.reconcile_prepared_surface(run, frozen, frozen) == frozen
 
 
 @pytest.mark.parametrize("backend", ["torch", "keops"])
@@ -47,7 +60,14 @@ def test_profile_preserves_old_adapter_and_binds_an_outlier(tmp_path, backend):
     small = SimpleNamespace(cells=blocks.tile_size(config))
     large = SimpleNamespace(cells=small.cells + 1)
     blocks.bind_surface_blocks(config, small, [small])
-    assert config == original and not blocks.native_source(config)
+    assert config["runtime"]["surface_reduction"] == blocks.PROFILE
+    assert not blocks.native_source(original)
+    legacy = deepcopy(original)
+    legacy["runtime"]["surface_reduction"] = blocks.PREVIOUS
+    saved = prod.native_source(legacy)
+    blocks.bind_surface_blocks(legacy, large, [small])
+    assert prod.native_source(legacy) == saved
+    assert "_df_ordered_norm" not in saved
     for template, subjects in [(small, [small, large]), (large, [small])]:
         test = deepcopy(config)
         blocks.bind_surface_blocks(test, template, subjects)
@@ -103,6 +123,33 @@ for kind in ("varifold", "current"):
         exact = fn(p,src,mesh(n,n),kernel)
         assert exact.item()==0.
         assert torch.autograd.grad(exact,p)[0].abs().max() < 1.e-12
+
+# Dyadic coordinates keep the input exactly representable even far from
+# zero. A common translation must not change the surface discrepancy.
+def triangle_soup(offset, reverse=False):
+    a = np.array([[0.,0.,0.],[.75,0.,0.],[0.,.75,0.]])
+    xyz = np.vstack([a + [0.,0.,j/16.] for j in range(9)]) + offset
+    faces = np.arange(27).reshape(9,3)
+    return SurfaceMesh(xyz, faces[::-1].copy() if reverse else faces)
+for kind in ("varifold", "current"):
+    fn = getattr(MultiObjectAttachment, kind + "_distance")
+    answer = []
+    for offset in (0., 2.**24):
+        src, tgt = triangle_soup(offset), triangle_soup(offset, True)
+        p = torch.tensor(src.points, requires_grad=True)
+        assert float(fn(p,src,tgt,kernel)) == 0.
+        value = fn(p + 1./64.,src,tgt,kernel)
+        gradient, = torch.autograd.grad(value,p)
+        answer.append(np.r_[float(value), gradient.numpy().ravel()])
+    assert answer[0][0] > 0.
+    np.testing.assert_allclose(answer[0],answer[1],rtol=1.e-11,atol=1.e-13)
+try:
+    bad = mesh(9,8)
+    bad.points[0] = bad.points[1]
+    describe(bad,None,"varifold")
+    raise AssertionError("Collapsed target escaped validation")
+except ValueError as exc:
+    assert "Collapsed" in str(exc)
 """
 
 

@@ -17,7 +17,12 @@ Large meshes retain all faces. The reader packs coordinates and indices
 directly into numeric arrays. Area and bounding-box calculations work in
 blocks while preserving global area weights and the full triangle index.
 The sample count stays fixed, so a small anatomical feature can still
-escape the global statistic. Inspect such regions separately.
+escape the global statistic. Even a sampled defect affecting less than
+5% of the points can leave the P95 unchanged. Inspect such regions
+separately. For extremely small or large coordinates the calculation
+rescales coordinates by a power of two and conditions triangle normals
+individually as needed. Distances retain the input units. A mixture of
+scales beyond the squared-distance range can stop the calculation.
 
 ## Methods
 

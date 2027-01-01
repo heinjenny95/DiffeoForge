@@ -12,6 +12,45 @@ from diffeoforge.mesh import TriangleMesh, write_vtk_polydata
 from diffeoforge.reference_attachment_comparison import compare_geometry
 
 
+@pytest.mark.parametrize("scale", [1.e-100, 1.e-55, 1., 1.e55, 1.e100])
+def test_point_to_face_distance_and_sampling_keep_units_at_extreme_scales(scale):
+    from diffeoforge._surface_distance import distances
+
+    vertices = np.array([[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]])
+    faces = np.array([[0, 1, 2]])
+    points = np.array([[.2, .3, .04], [1.5, 0., 0.], [.7, .7, 0.]])
+    actual = distances(points * scale, vertices * scale, faces) / scale
+    np.testing.assert_allclose(actual, [.04, .5, math.sqrt(.08)], atol=1.e-14, rtol=0.)
+    np.testing.assert_allclose(
+        qc.surface_samples(vertices * scale, faces, 64) / scale,
+        qc.surface_samples(vertices, faces, 64), atol=1.e-14, rtol=0.,
+    )
+
+
+@pytest.mark.parametrize("scale,far", [(1., 1.e60), (1., 1.e100), (1.e-100, 1.), (1., 1.e200)])
+def test_mixed_scales_preserve_local_distances_and_area_weights(scale, far):
+    from diffeoforge._surface_distance import distances
+
+    vertices = np.eye(4, 3)[[3, 0, 1]] * scale
+    faces = np.array([[0, 1, 2]])
+    local = np.array([[.25, .25, 1.]]) * scale
+    outlier = np.array([[far, 0., 0.]])
+    result = distances(np.vstack([local, outlier]), vertices, faces)
+    np.testing.assert_allclose(result / [scale, far], [1., 1.], atol=0., rtol=1.e-14)
+    extra = np.vstack([vertices, outlier])
+    np.testing.assert_allclose(distances(local, extra, faces) / scale, 1., atol=0., rtol=1.e-14)
+    np.testing.assert_allclose(qc.surface_samples(extra, faces, 64) / scale,
+                               qc.surface_samples(vertices, faces, 64) / scale, atol=1.e-14)
+
+
+def test_unrepresentable_mixed_squared_distances_do_not_report_a_false_match():
+    from diffeoforge._surface_distance import distances
+
+    vertices = np.eye(4, 3)[[3, 0, 1]] * 1.e-200
+    with pytest.raises(FloatingPointError, match="squared-distance range"):
+        distances([[2.5e-201, 2.5e-201, 1.e-200], [1., 0., 0.]], vertices, [[0, 1, 2]])
+
+
 def square(z=0., *, split=False):
     boundary = ((0., 0., z), (1., 0., z), (1., 1., z), (0., 1., z))
     if split:

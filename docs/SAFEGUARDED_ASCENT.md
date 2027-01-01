@@ -2,13 +2,21 @@
 
 ## Full-resolution surface products
 
-New `surface-f64-v1` runs bind `runtime.surface_reduction: full-blocks-v1`
-when the template or a target exceeds 512 triangles on Torch or 262,144
-on KeOps. The bound applies to each side of a product. Torch builds small
-dense tiles. KeOps streams each block without a dense pair matrix. Both
+New `surface-f64-v1` runs default to `full-blocks-v2` in
+`runtime.surface_reduction`. The bound on each side of a product is
+512 triangles on Torch or 262,144 on KeOps. Torch builds small dense
+tiles. KeOps streams each block without a dense pair matrix. Both
 evaluate all triangle pairs, including off-diagonal self interactions,
 for Current and Varifold. Fixed target descriptors can also be constructed
 in batches. The fixed target norm remains tied to the input arrays.
+
+Version 2 computes Gaussian weights on CPU from coordinate differences
+before squaring, including for a single tile. This avoids cancellation
+from subtracting large squared coordinates. It cannot restore precision
+already lost in the input coordinates. Near zero, the adapter can pair
+exactly matching triangle centres stored in different orders. An unresolved
+negative squared discrepancy stops the calculation. Prepared runs with
+`full-blocks-v1` or no recorded reduction retain their original code.
 
 The first-order adapter accumulates derivatives during the forward pass
 and releases intermediate graphs between blocks. For a self product it
@@ -26,6 +34,9 @@ above 16 million grid sites route the pair to the full direct product.
 Very small grid discrepancies (at most 10⁻⁹ of the grid target norm)
 also require direct evaluation. Keep target norms separate, record the
 route and reason, and propagate invalid results and device failures.
+Changing the kernel width invalidates the fixed target. Both routes
+require a positive finite Varifold target norm and a nonnegative finite
+squared discrepancy.
 CPU checks cover full direct products, analytical backward assembly and
 routing. Verify native CUDA, memory use and stability trajectories in
 isolation before deploying a new solver profile.

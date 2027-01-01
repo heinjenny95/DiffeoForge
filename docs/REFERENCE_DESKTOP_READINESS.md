@@ -46,8 +46,11 @@ The estimate uses the larger of two stages.
 
 - Fitting includes one copy of each full mesh, triangle centres, normals,
   Varifold weights where applicable, and the template vertex trajectory
-  for each specimen and time point. The Torch route also includes a dense
-  kernel matrix for a single surface block or the whole operand if unblocked.
+  for each specimen and time point. Float64 production includes the fixed
+  target copies retained for consistency checks. The new v2 CPU estimate reserves
+  seven scalars per pair in one dense tile for coordinate differences,
+  squares and their sum. Older profiles budget one dense matrix. For an
+  unblocked run the estimate uses the whole operand.
 - Point-to-surface QC budgets one spatial tree at a time in each direction.
   The allowance uses 48 bytes per vertex and 180 per triangle for the
   indexed mesh, including the parent and worker copies, connectivity,
@@ -59,7 +62,8 @@ largest planned block size. It excludes device workspace and the rest of
 the computation. The planner does not query the GPU. Check available VRAM
 and any WSL or container limits before committing to a large run.
 Gradients, controls, runtime overhead and other processes can increase
-peak use substantially.
+peak use substantially. In particular, a small standalone CPU gradient
+can require several times the space of the arrays counted here.
 
 Validation Lab compares the largest host and CUDA estimates across pending
 runs independently. Runs execute sequentially, but their exports accumulate

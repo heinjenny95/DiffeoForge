@@ -90,6 +90,40 @@ def verified_history(source, inventory, checkpoint, report=None):
                               directory, field_bytes)
 
 
+def _checked_distances(arrays, width, count, iteration):
+    """Bind the saved matrix to the controls and momenta at this observation."""
+    import numpy as np
+
+    from diffeoforge._atlas_distance_metric import distance_matrix
+
+    try:
+        computed = distance_matrix(arrays["momenta"], arrays["control_points"], width)
+    except (TypeError, ValueError, ArithmeticError, np.linalg.LinAlgError) as exc:
+        if "distances" in arrays:
+            raise ConfigurationError(
+                f"Cannot reproduce the saved distance matrix at {iteration}."
+            ) from exc
+        # Native snapshots may retain only the fields when the metric failed.
+        return None
+    if computed.shape != (count, count):
+        raise ConfigurationError("Saved distance field has the wrong number of specimens.")
+    if "distances" not in arrays:
+        return computed
+
+    # Allow for differences between the host and native BLAS implementations.
+    # Scale the absolute allowance with the cohort, including in very small units.
+    # The original matrix remains authoritative for strict threshold comparisons.
+    saved = arrays["distances"]
+    if (saved.shape != computed.shape or saved.dtype.kind != "f"
+            or not np.isfinite(saved).all() or np.any(saved < 0)
+            or not np.array_equal(saved, saved.T) or np.any(np.diag(saved) != 0)
+            or not np.allclose(saved, computed, rtol=1e-10, atol=1e-13 * np.max(computed))):
+        raise ConfigurationError(
+            f"Saved distance matrix at {iteration} disagrees with the retained fields."
+        )
+    return saved
+
+
 def verify_distance_decisions(folder, history, labels, step, state):
     """Replay the recorded percentages from retained matrices without fitting.
 
@@ -104,7 +138,6 @@ def verify_distance_decisions(folder, history, labels, step, state):
     from diffeoforge._atlas_distance_metric import (
         WINDOW_ITERATIONS,
         compare_distances,
-        distance_matrix,
     )
 
     recent = {}
@@ -120,18 +153,9 @@ def verify_distance_decisions(folder, history, labels, step, state):
                             arrays[name], state["parameters"][name]
                     ) for name in ("momenta", "control_points")):
                         raise ConfigurationError("Saved distance field and checkpoint differ.")
-                    if "distances" in arrays:
-                        distances = arrays["distances"]
-                    else:
-                        # Same fallback as native restore for fields saved
-                        # before the matrix was retained separately.
-                        try:
-                            distances = distance_matrix(
-                                arrays["momenta"], arrays["control_points"],
-                                history["deformation_kernel_width"],
-                            )
-                        except (TypeError, ValueError, ArithmeticError, np.linalg.LinAlgError):
-                            distances = None
+                    distances = _checked_distances(
+                        arrays, history["deformation_kernel_width"], len(labels), k,
+                    )
             except ConfigurationError:
                 raise
             except (OSError, EOFError, KeyError, ValueError, zipfile.BadZipFile) as exc:

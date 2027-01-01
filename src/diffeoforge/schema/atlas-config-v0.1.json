@@ -1543,7 +1543,7 @@
           "enum": ["float32", "float64"]
         },
         "production_profile": {"const": "surface-f64-v1"},
-        "surface_reduction": {"const": "full-blocks-v1"},
+        "surface_reduction": {"enum": ["full-blocks-v1", "full-blocks-v2"]},
         "numerical_profile": {
           "type": "object",
           "additionalProperties": false,

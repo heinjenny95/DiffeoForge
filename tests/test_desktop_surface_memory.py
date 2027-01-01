@@ -1,7 +1,9 @@
 """Full-size planning must remain bounded and separate from fit acceptance."""
 
 from dataclasses import replace
+from types import SimpleNamespace
 
+import pytest
 from test_desktop_reference_production_readiness import _preflight
 
 from diffeoforge import reference_surface_blocks as blocks
@@ -70,3 +72,39 @@ def test_long_template_trajectory_and_serial_study_planning(tmp_path):
     assert plan.largest(plan) == plan
     another = memory.SurfaceMemory(10, 200)
     assert plan.largest(another) == memory.SurfaceMemory(plan.host_bytes, 200)
+
+
+def test_full_cohort_counts_frozen_target_copies_and_cpu_pair_workspace():
+    config = {
+        "runtime": {"device": "cpu", "kernel_backend": "torch", "production_profile": PROFILE,
+                    "precision": "float64", "surface_reduction": blocks.PROFILE},
+        "model": {"deformation": {"timepoints": 3}, "attachment": {"type": "varifold"}},
+    }
+    plan = memory._plan(config, (50, 100), [(500, 1000)] * 8, blocked=True)
+    geometry = (50 + 8 * 500) * 24 + (100 + 8 * 1000) * 80
+    trajectory = 8 * 3 * 50 * 24
+    copies = 8 * (500 + 1000) * 24
+    assert plan.host_bytes == geometry + trajectory + copies + 7 * 512**2 * 8
+
+
+@pytest.mark.parametrize("faces", [128, 1024])
+def test_cpu_workspace_follows_new_or_retained_reduction(faces):
+    runtime = dict(device="cpu", kernel_backend="torch", production_profile=PROFILE,
+                   precision="float64")
+    config = {"runtime": runtime, "model": {"deformation": {"timepoints": 3}}}
+    mesh = SimpleNamespace(points=faces // 2, cells=faces)
+    preflight = SimpleNamespace(config=config, template=mesh, subjects=[mesh])
+    manifest = {
+        "effective_config": config,
+        "inputs": [{"role": role, "geometry": vars(mesh)} for role in ("template", "subject")],
+    }
+    fixed = 2 * (mesh.points * 24 + faces * 80) + 3 * mesh.points * 24
+    fixed += (mesh.points + faces) * 24
+    tile = min(faces, blocks.TORCH_TILE) ** 2 * 8
+    assert memory.surface_memory(preflight).host_bytes == fixed + 7 * tile
+    assert "surface_reduction" not in runtime
+    assert memory.resume_surface_memory(manifest).host_bytes == fixed + faces**2 * 8
+    for profile, scalars in ((blocks.PREVIOUS, 1), (blocks.PROFILE, 7)):
+        runtime["surface_reduction"] = profile
+        assert memory.surface_memory(preflight).host_bytes == fixed + scalars * tile
+        assert memory.resume_surface_memory(manifest).host_bytes == fixed + scalars * tile

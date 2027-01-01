@@ -63,6 +63,10 @@ def test_direct_trial_then_grid_restores_matching_norm_and_cache():
         trial(Array(np.eye(3)*n), t, t, k)
         assert t._df_target[-1] == (3. if n == 1 else 2.)
     assert events == calls == ["grid", "direct", "grid", "direct"]
+    k.kernel_width = .5
+    with pytest.raises(ValueError, match="width changed"):
+        trial(Array(np.eye(3)), t, t, k)
+    k.kernel_width = 1.
     t.points[0, 0] += .1
     with pytest.raises(ValueError, match="Fixed surface"):
         trial(Array(np.eye(3)), t, t, k)
@@ -75,3 +79,10 @@ def test_direct_trial_then_grid_restores_matching_norm_and_cache():
     with pytest.raises(FloatingPointError):
         fail(Array(np.eye(3)), t, t, k)
     assert calls[-1] == "grid" and t._df_target is old
+    for norm, value in [(0., .1), (-1., .1), (2., -.01), (np.inf, .1)]:
+        fail = guard.guarded_varifold(
+            direct, calculator("grid", norm, value), lambda *_: None,
+        )
+        with pytest.raises(FloatingPointError):
+            fail(Array(np.eye(3)), t, t, k)
+        assert calls[-1] == "grid" and t._df_target is old

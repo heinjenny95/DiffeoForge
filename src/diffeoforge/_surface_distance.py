@@ -5,6 +5,21 @@ import numpy as np
 _MAX_PAIRS = 1 << 15
 
 
+def _scale_exponent(*arrays):
+    """Keep squared coordinate differences in range with room for sums."""
+    # A power of two preserves the significands. Leave ordinary meshes
+    # untouched, including their historical order of arithmetic.
+    largest = max(max(abs(float(a.max())), abs(float(a.min())))
+                  for a in arrays if a.size)
+    if not np.isfinite(largest):
+        raise ValueError("Nonfinite surface coordinates")
+    if largest == 0:
+        return 0
+    exponent = int(np.frexp(largest)[1])
+    # Leave as much dynamic range as possible for smaller triangles.
+    return exponent - max(-450, min(450, exponent))
+
+
 def _dot(left, right):
     return np.einsum("ij,ij->i", left, right)
 
@@ -14,7 +29,17 @@ def _triangle_squared(points, triangles):
     a, b, c = triangles.transpose(1, 0, 2)
     ab, ac, bc = b - a, c - a, c - b
     ap, bp, cp = points - a, points - b, points - c
-    normal = np.cross(ab, ac)
+    # Condition the normal per face. A distant query or an unused
+    # outlier vertex must not shrink a normal on an unrelated triangle.
+    span = np.maximum(np.abs(ab), np.abs(ac)).max(axis=1)
+    extreme = (span > 2.**120) | ((span > 0) & (span < 2.**-120))
+    if extreme.any():
+        if ((span > 0) & (span < 2.**-500)).any():
+            raise FloatingPointError("Mixed triangle scales exceed squared-distance range")
+        shift = np.where(extreme, -np.frexp(span)[1], 0)[:, None]
+        normal = np.cross(np.ldexp(ab, shift), np.ldexp(ac, shift))
+    else:
+        normal = np.cross(ab, ac)
     area2 = _dot(normal, normal)
     # Begin with the vertex regions. A degenerate face contributes the union
     # of its nonempty closed edges, even when two vertices coincide.
@@ -32,7 +57,14 @@ def _triangle_squared(points, triangles):
         residual = relative[region] - edge[region] * fraction[:, None]
         best[region] = np.minimum(best[region], _dot(residual, residual))
     height = _dot(normal[interior], ap[interior])
-    best[interior] = height * height / area2[interior]
+    # Divide before squaring only where the historical order can
+    # overflow or round a nonzero squared height to zero.
+    unstable = (np.abs(height) > 2.**500) | (np.abs(height) < 2.**-500)
+    area = area2[interior]
+    if unstable.any():
+        height[unstable] /= np.sqrt(area[unstable])
+        area[unstable] = 1.
+    best[interior] = height * height / area
     return best
 
 
@@ -139,10 +171,15 @@ def distances(points, vertices, faces):
             or faces.ndim != 2 or faces.shape[1] != 3 or not len(faces)
             or faces.dtype.kind not in "iu" or faces.min() < 0 or faces.max() >= len(vertices)):
         raise ValueError("Invalid point-to-surface query")
-    with np.errstate(over="raise", divide="raise", invalid="raise"):
+    with np.errstate(over="raise", under="raise", divide="raise", invalid="raise"):
+        exponent = _scale_exponent(points, vertices)
+        if exponent:
+            points = np.ldexp(points, -exponent)
+            vertices = np.ldexp(vertices, -exponent)
         levels, ordered = _hierarchy(vertices, faces)
         output = np.empty(len(points), dtype=np.float64)
         for start in range(0, len(points), _MAX_PAIRS):
             batch = slice(start, start + _MAX_PAIRS)
             output[batch] = _batch(points[batch], vertices, ordered, levels)
-        return np.sqrt(output)
+        result = np.sqrt(output)
+        return np.ldexp(result, exponent) if exponent else result

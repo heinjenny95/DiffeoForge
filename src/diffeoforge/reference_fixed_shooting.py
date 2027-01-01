@@ -143,6 +143,65 @@ def _host_working_directory(command):
     return anchor
 
 
+def _shooting_xml(run):
+    """Keep the original XML bytes for both verification and replay."""
+    from diffeoforge.config import ConfigurationError
+
+    xml = {}
+    for name in ("engine/model.xml", "engine/optimization_parameters.xml"):
+        path = run / name
+        if path.parent.is_symlink() or path.is_symlink() or not path.is_file():
+            raise ConfigurationError(f"Fixed Shooting input missing or linked: {name}")
+        xml[name] = path.read_bytes()
+    return xml
+
+
+def _verified_shooting_config(config, run, seed, *, xml=None):
+    """Reconcile the candidate YAML with profiles bound at preparation."""
+    from diffeoforge.config import ConfigurationError
+    from diffeoforge.reference_production import active, verify_source
+    from diffeoforge.strict_json import load_strict_json_object
+
+    # A candidate is written before preparation binds its surface reduction
+    # and joint search. Replay only the values sealed by its learned seed. A new
+    # default must never be inferred for an existing field.
+    if "source_manifest_sha256" in seed:
+        path = run / "manifest.json"
+        if path.is_symlink() or not path.is_file():
+            raise ConfigurationError("Fixed Shooting source manifest missing or linked")
+        raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != seed["source_manifest_sha256"]:
+            raise ConfigurationError("Fixed Shooting source manifest changed")
+        manifest = load_strict_json_object(raw, path, label="Fixed Shooting source manifest")
+        effective = manifest["effective_config"]
+        protected = manifest["protected_artifacts"]
+        inputs = dict(_shooting_xml(run) if xml is None else xml)
+        name = "engine/sitecustomize.py"
+        adapter = run / name
+        # A historical run can omit the adapter only if it never declared one.
+        if active(effective) or adapter.exists() or adapter.is_symlink() or any(
+            row["path"] == name for row in protected
+        ):
+            if adapter.is_symlink() or not adapter.is_file():
+                raise ConfigurationError(f"Fixed Shooting input missing or linked: {name}")
+            inputs[name] = adapter.read_bytes()
+        for name, payload in inputs.items():
+            rows = [r for r in protected if r["path"] == name]
+            if (len(rows) != 1 or rows[0].get("bytes") != len(payload)
+                    or rows[0].get("sha256") != hashlib.sha256(payload).hexdigest()):
+                raise ConfigurationError(f"Fixed Shooting incompatible protected input: {name}")
+        verify_source(run, effective, exact=True)
+        for section, key in (
+            ("runtime", "surface_reduction"), ("optimization", "line_search_profile"),
+        ):
+            profile = effective[section].get(key)
+            settings = config.get(section, {})
+            if profile is not None and key not in settings:
+                config = {**config, section: {**settings, key: profile}}
+    verify_source(run, config)
+    return config
+
+
 def shoot(
     config,
     seed_root: Path,
@@ -162,9 +221,10 @@ def shoot(
         raise ValueError("Shooting needs at least two timepoints")
     run = Path(seed["source_run_directory"])
     reject_experimental_shooting(config, run)
-    from diffeoforge.reference_production import active, shooting_source, verify_source
+    from diffeoforge.reference_production import active, shooting_source
 
-    verify_source(run, config)
+    xml = _shooting_xml(run)
+    config = _verified_shooting_config(config, run, seed, xml=xml)
     if "python_child_isolation" in config.get("project", {}).get("parameter_provenance", {}):
         from copy import deepcopy
 
@@ -189,7 +249,7 @@ def shoot(
         if sha256_file(path) != bound["sha256"]:
             raise ValueError("Fixed Shooting source changed")
         shutil.copyfile(path, source / name)
-    model_bytes = (run / "engine/model.xml").read_bytes()
+    model_bytes = xml["engine/model.xml"]
     transport = None
     ordered = False
     if material_grid:
@@ -232,9 +292,7 @@ def shoot(
         model.find("./template/object/filename").text = "../source/ordered-grid.vtk"
         shooting = ET.tostring(model, encoding="utf-8", xml_declaration=True)
     (engine / "model.xml").write_bytes(shooting)
-    shutil.copyfile(
-        run / "engine/optimization_parameters.xml", engine / "optimization_parameters.xml"
-    )
+    (engine / "optimization_parameters.xml").write_bytes(xml["engine/optimization_parameters.xml"])
     if use_rk2 is not None:
         import xml.etree.ElementTree as ET
 

@@ -235,6 +235,11 @@ def _binding(snapshot: Study, state: ValidationStudyRunState) -> dict:
         frozen, inputs.input_directory, inputs.template, run.parent,
         inputs.initial_control_points, inputs.initial_momenta,
     )
+    from diffeoforge.reference_surface_blocks import reconcile_prepared_surface
+
+    expected_config = reconcile_prepared_surface(
+        run, expected_config, report.manifest["effective_config"],
+    )
     if any(
         report.manifest["effective_config"][key] != expected_config[key]
         for key in ("input", "model", "optimization", "runtime")

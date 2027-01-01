@@ -1,6 +1,8 @@
 """Bound full-resolution surface products without dropping any interactions."""
 
-PROFILE = "full-blocks-v1"
+PREVIOUS = "full-blocks-v1"
+PROFILE = "full-blocks-v2"
+PROFILES = (PREVIOUS, PROFILE)
 KEOPS_TILE = 262_144
 TORCH_TILE = 512
 
@@ -13,25 +15,48 @@ def needs_blocks(config, template, subjects):
     from diffeoforge.reference_production import active
 
     return active(config) and (
-        config["runtime"].get("surface_reduction") == PROFILE
+        config["runtime"].get("surface_reduction") in PROFILES
         or max(m.cells for m in (template, *subjects)) > tile_size(config)
     )
 
 
 def bind_surface_blocks(config, template, subjects):
     """Call on fresh plans/preparations only. Resumes use their original adapter."""
-    if needs_blocks(config, template, subjects):
-        config["runtime"]["surface_reduction"] = PROFILE
+    from diffeoforge.reference_production import active
+
+    # Even a single tile needs the stable arithmetic for far-off coordinates
+    # and identical geometry stored in a different triangle order.
+    if active(config):
+        config["runtime"].setdefault("surface_reduction", PROFILE)
+
+
+def reconcile_prepared_surface(run, frozen, effective):
+    """Verify a preparation-only binding without changing a cached study plan."""
+    from diffeoforge.reference_production import active, verify_source
+
+    profile = effective["runtime"].get("surface_reduction")
+    if not active(frozen) or profile is None or "surface_reduction" in frozen["runtime"]:
+        return frozen
+    # Historical runs remain on their own recorded adapter. Verify its
+    # settings and implementation before admitting the one added key.
+    verify_source(run, effective, exact=True)
+    return {**frozen, "runtime": {**frozen["runtime"], "surface_reduction": profile}}
 
 
 def native_source(config):
-    if config["runtime"].get("surface_reduction") != PROFILE:
+    profile = config["runtime"].get("surface_reduction")
+    if profile not in PROFILES:
         return ""
-    return (
-        f"\n# {PROFILE}\n_DF_TILE = {tile_size(config)}\n"
+    source = (
+        f"\n# {profile}\n_DF_TILE = {tile_size(config)}\n"
         f"_DF_FACE_BATCH = {KEOPS_TILE}\n"
         + _SOURCE
     )
+    if profile == PREVIOUS:
+        return source
+    if config["runtime"].get("kernel_backend") == "torch":
+        source += _TORCH_DIFFERENCES
+    return source + _PAIRED_CHECK
 
 
 # This extension runs inside the pinned Deformetrica Python 3.8 process.
@@ -136,4 +161,59 @@ def product(left, right, kernel):
 
 def source_product(left, right, kernel):
     return _df_full_product(left, right, kernel, _df_single_source)
+'''
+
+
+_TORCH_DIFFERENCES = r'''
+def _df_single_product(left, right, kernel):
+    # Subtract first. Squaring absolute positions then subtracting their
+    # products can lose even the sign of a squared distance far from zero.
+    x, u, a = left
+    y, v, b = right
+    d = (x[:, None, :] - y[None, :, :]) / float(kernel.kernel_width)
+    weights = torch.exp(-torch.sum(d * d, dim=2))
+    if a is None:
+        return torch.sum(u * (weights @ v))
+    dot = u @ v.t()
+    return torch.dot(a, (weights * dot.square()) @ b)
+
+
+_df_single_source = _df_single_product
+'''
+
+
+_PAIRED_CHECK = r'''
+_df_ordered_norm = paired_norm
+
+
+def paired_norm(left, right, width):
+    if left[0].shape != right[0].shape:
+        return None
+    # The ordinary near-zero path assumes matching triangle order. Match
+    # exactly permuted centres before evaluating the cancellation-safe sum.
+    x, y = left[0].detach().numpy(), right[0].detach().numpy()
+    if not np.array_equal(x, y):
+        i, j = np.lexsort(x.T), np.lexsort(y.T)
+        if np.array_equal(x[i], y[j]):
+            order = np.empty_like(i)
+            order[i] = j
+            right = tuple(t[order] if t is not None else None for t in right)
+    return _df_ordered_norm(left, right, width)
+
+
+_df_signed_metric = metric
+
+
+def metric(kind):
+    compute = _df_signed_metric(kind)
+    def checked(*args, **kwargs):
+        result = compute(*args, **kwargs)
+        if float(result.detach()) < 0:
+            raise ValueError("Unresolved negative squared surface discrepancy")
+        return result
+    return checked
+
+
+MultiObjectAttachment.current_distance = staticmethod(metric("current"))
+MultiObjectAttachment.varifold_distance = staticmethod(metric("varifold"))
 '''

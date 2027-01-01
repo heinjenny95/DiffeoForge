@@ -247,19 +247,55 @@ def test_recheck_bound_matrices_refuses_a_false_stability_decision(tmp_path):
 
     labels = tuple("abcd")
     matrix = np.ones((4, 4)) - np.eye(4)
+    vertices = np.array([[1., 1., 1.], [1., -1., -1.], [-1., 1., -1.], [-1., -1., 1.]])
     for i, d in ((0, 100.), (200, 101.)):
-        np.savez(tmp_path / f"{i}.npz", distances=d * matrix)
+        np.savez(tmp_path / f"{i}.npz", distances=d * matrix, control_points=np.zeros((1, 3)),
+                 momenta=vertices[:, None, :] * (d / np.sqrt(8.)))
     change = compare_distances(100 * matrix, 101 * matrix, labels)
     row = dict(**change, iteration=200, previous_iteration=0, window_iterations=200,
                checkpoint={"path": "200.npz"})
     row["long_window"] = dict(row)
     first = dict(iteration=0, previous_iteration=None, checkpoint={"path": "0.npz"},
                  long_window=dict(previous_iteration=None))
-    history = {"observations": [first, row]}
+    history = {"observations": [first, row], "deformation_kernel_width": 1.}
     verify_distance_decisions(tmp_path, history, labels, 203, {})
     row.update(cohort_percent=np.nextafter(1., 0.), stable=True)
     with pytest.raises(ConfigurationError, match="differ from the retained matrices"):
         verify_distance_decisions(tmp_path, history, labels, 203, {})
+
+
+@pytest.mark.parametrize("scale", [1., 1.e-30])
+@pytest.mark.parametrize("changed", [0, 200, 400])
+def test_stale_matrix_cannot_hide_drift_in_a_stability_window(tmp_path, scale, changed):
+    from diffeoforge._atlas_distance_metric import compare_distances, distance_matrix
+    from diffeoforge.reference_morphospace_history import verify_distance_decisions
+
+    labels = tuple("abc")
+    points = np.zeros((1, 3))
+    momenta = scale * np.eye(3)[:, None, :]
+    matrix = distance_matrix(momenta, points, 1.)
+    rows = []
+    for k in (0, 200, 400):
+        name = f"{k}.npz"
+        parameters = dict(momenta=momenta, control_points=points)
+        np.savez(tmp_path / name, distances=matrix, **parameters)
+        windows = []
+        for lag in (200, 400):
+            change = compare_distances(matrix if k else None, matrix, labels)
+            change["stable"] = change["stable"] and k >= lag
+            windows.append(dict(previous_iteration=max(0, k - lag) if k else None,
+                                window_iterations=min(k, lag), **change))
+        rows.append(dict(iteration=k, checkpoint={"path": name}, objective=-1.,
+                         weighted_fit_error=1., **windows[0], long_window=windows[1]))
+    history = dict(observations=rows, deformation_kernel_width=1.)
+    state = dict(parameters=parameters, attachment=-1., regularity=0.)
+    verify_distance_decisions(tmp_path, history, labels, 400, state)
+    drift = dict(momenta=1.1 * momenta, control_points=points)
+    np.savez(tmp_path / f"{changed}.npz", distances=matrix, **drift)
+    if changed == 400:
+        state["parameters"] = drift
+    with pytest.raises(ConfigurationError, match="disagrees with the retained fields"):
+        verify_distance_decisions(tmp_path, history, labels, 400, state)
 
 
 @pytest.mark.parametrize("protocol", [4, 5])

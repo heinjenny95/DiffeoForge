@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from diffeoforge.reference_surface_blocks import PROFILE, needs_blocks, tile_size
+from diffeoforge.reference_production import active
+from diffeoforge.reference_surface_blocks import PROFILE, PROFILES, bind_surface_blocks, tile_size
 from diffeoforge.report import PreflightResult
 
 _MIB = 1024**2
@@ -75,6 +76,10 @@ def _plan(config, template, subjects, *, blocked: bool) -> SurfaceMemory:
     columns = 6 if config["model"].get("attachment", {}).get("type") == "current" else 7
     geometry = sum(points * 3 * scalar + faces * (3 * 8 + columns * scalar)
                    for points, faces in meshes)
+    if active(config):
+        # target_terms retains independent copies of both original arrays
+        # to detect in-place changes. All targets can be resident together.
+        geometry += sum(points * 3 * scalar + faces * 3 * 8 for points, faces in subjects)
     flow = len(subjects) * times * template[0] * 3 * scalar
     rows = min(largest, tile_size(config)) if blocked else largest
     gpu = 0
@@ -84,7 +89,10 @@ def _plan(config, template, subjects, *, blocked: bool) -> SurfaceMemory:
         # Varifold) area. KeOps never needs a dense face-by-face matrix.
         gpu = 2 * rows * columns * scalar
     elif runtime.get("kernel_backend") == "torch":
-        scratch = rows * rows * scalar  # One dense kernel matrix.
+        # Only v2 retains xyz differences, their squares and a reduced
+        # scalar per pair. Older adapters budget one dense matrix.
+        pair_scalars = 7 if runtime.get("surface_reduction") == PROFILE else 1
+        scratch = rows * rows * scalar * pair_scalars
 
     # Full-resolution point-to-surface QC runs separately. Budget both
     # copies of the largest mesh, its spatial tree and the retained partner.
@@ -104,10 +112,14 @@ def _plan(config, template, subjects, *, blocked: bool) -> SurfaceMemory:
 
 def surface_memory(preflight: PreflightResult) -> SurfaceMemory:
     template = preflight.template
+    # Apply preparation's default to a private copy. Resumes use only
+    # the reduction recorded in their effective configuration.
+    config = {**preflight.config, "runtime": dict(preflight.config["runtime"])}
+    bind_surface_blocks(config, template, preflight.subjects)
     return _plan(
-        preflight.config, (template.points, template.cells),
+        config, (template.points, template.cells),
         [(s.points, s.cells) for s in preflight.subjects],
-        blocked=needs_blocks(preflight.config, template, preflight.subjects),
+        blocked=config["runtime"].get("surface_reduction") in PROFILES,
     )
 
 
@@ -128,5 +140,5 @@ def resume_surface_memory(manifest) -> SurfaceMemory:
 
     return _plan(
         config, numbers(template), [numbers(m) for role, m in meshes if role == "subject"],
-        blocked=config["runtime"].get("surface_reduction") == PROFILE,
+        blocked=config["runtime"].get("surface_reduction") in PROFILES,
     )

@@ -32,13 +32,13 @@ def matching_controls(field, expected):
 
 def validate(config):
     from diffeoforge.config import ConfigurationError
-    from diffeoforge.reference_surface_blocks import PROFILE as blocks
+    from diffeoforge.reference_surface_blocks import PROFILES as blocks
 
     runtime = config.get("runtime", {})
     if "surface_reduction" in runtime and (
-        not active(config) or runtime["surface_reduction"] != blocks
+        not active(config) or runtime["surface_reduction"] not in blocks
     ):
-        raise ConfigurationError("Invalid full surface reduction profile")
+        raise ConfigurationError("Invalid surface reduction for historical or incompatible runs")
     if "production_profile" in runtime and (
         not active(config) or runtime.get("precision") != "float64"
         or "numerical_profile" in runtime

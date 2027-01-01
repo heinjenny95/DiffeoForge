@@ -67,7 +67,9 @@ def guarded_varifold(direct, grid, notify):
         left = bounds(points.detach().numpy())
         slot = entries.get(id(target))
         if slot is None:
-            slot = {"object": target, "bounds": bounds(target.points)}
+            slot = {"object": target, "bounds": bounds(target.points), "width": width}
+        elif width != slot["width"]:
+            raise ValueError("Attachment width changed during grid qualification")
         elif (target is not slot["object"]
               or slot["points"].dtype != target.points.dtype
               or slot["cells"].dtype != target.connectivity.dtype
@@ -83,12 +85,12 @@ def guarded_varifold(direct, grid, notify):
             target._df_target = slot.get(key)
             try:
                 result = metric(points, source, target, kernel)
-                if not math.isfinite(float(result.detach())):
+                if not math.isfinite(float(result.detach())) or float(result.detach()) < 0:
                     raise FloatingPointError("Invalid Varifold result")
                 entry = target._df_target
                 # Both kernels already save immutable geometry in this record.
                 # Reuse it instead of retaining a third full geometry copy.
-                if entry is None or not math.isfinite(float(entry[-1])):
+                if entry is None or not math.isfinite(float(entry[-1])) or float(entry[-1]) <= 0:
                     raise FloatingPointError("Invalid fixed target norm")
                 slot.update(points=entry[1], cells=entry[2])
                 slot[key] = entry
@@ -100,8 +102,6 @@ def guarded_varifold(direct, grid, notify):
 
         if reason is None:
             result = invoke("grid", grid)
-            if float(result.detach()) < 0:
-                raise FloatingPointError("Negative grid discrepancy")
             if float(result.detach()) > 1.e-9 * float(target._df_target[-1]):
                 notify(target, "grid", None)
                 return result
