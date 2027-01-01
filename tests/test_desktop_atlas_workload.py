@@ -153,6 +153,37 @@ def test_validation_includes_costly_tail_even_after_fast_completed_run(tmp_path,
     assert seen == [altered]
 
 
+def test_smaller_uneven_resample_and_large_surface_exports_are_visible(tmp_path, monkeypatch):
+    pytest.importorskip("PySide6")
+    from diffeoforge.desktop import reference_validation_dialog as ui
+
+    pf = collect_preflight(DEMO)
+    first = replace(
+        pf, template=replace(pf.template, points=10000, cells=20000),
+        subjects=tuple(replace(s, cells=12000) for s in pf.subjects),
+    )
+    a, b = tmp_path / "uneven.vtk", tmp_path / "small.vtk"
+    inputs = replace(pf.inputs, subjects=(a, b))
+    runs = [SimpleNamespace(status="pending", config_path=tmp_path / f"{i}.yaml")
+            for i in range(2)]
+    snapshot = SimpleNamespace(study_directory=tmp_path, runs=runs)
+    monkeypatch.setattr(ui, "collect_preflight", lambda path: first)
+    monkeypatch.setattr(ui, "load_config", lambda path: deepcopy(pf.config))
+    monkeypatch.setattr(ui, "validate_input_paths", lambda config, path: inputs)
+    monkeypatch.setattr(ui, "inspect_vtk", lambda path: replace(
+        pf.subjects[0], path=str(path), cells=9000 if path == a else 1000,
+    ))
+    # More than ten copies of each input fit, but the time series does not.
+    free = first.total_input_bytes * 21
+    monkeypatch.setattr(ui.shutil, "disk_usage", lambda path: SimpleNamespace(free=free))
+    dialog = ui.ReferenceValidationDialog
+    text = dialog._preflight_text(
+        dialog, snapshot, mode="training", cancelled=threading.Event(),
+    )
+    assert "Uneven mesh sizes" in text and "uneven.vtk" in text
+    assert "may exceed the free disk space" in text
+
+
 def test_live_warning_on_unlimited_run_is_advisory_and_clears(monkeypatch):
     pytest.importorskip("PySide6")
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")

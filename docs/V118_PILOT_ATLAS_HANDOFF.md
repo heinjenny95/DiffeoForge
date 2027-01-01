@@ -75,3 +75,19 @@ These tests establish software behavior, not biological validity, better fits
 for every cohort, cross-platform qualification or a runtime guarantee. Owner
 anatomical acceptance, parameter sensitivity and the full-cohort result remain
 separate. Local build/install evidence is recorded separately.
+
+## Current safeguards for new runs
+
+When opening a completed pilot's atlas setup for individual initialization,
+DiffeoForge checks the saved study record before preparing the run. The model
+parameters, template, controls, ordered momentum rows and specimen identities
+must still match the recorded handoff. Keep the setup in the study's
+`selected` folder. Choose review and stopping options through atlas setup.
+Changing them leaves the pilot model and starting fields intact.
+
+Linked settings are saved as separate files. Repeated changes can produce a
+short `atlas-setup-*.yaml` name to stay within filesystem limits. If saving
+fails, correct the storage problem and retry. A conflicting file is never
+replaced. Existing prepared runs still verify their own protected inputs
+when resuming offline. Historical standalone configurations without a final
+pilot review record retain their earlier input checks.

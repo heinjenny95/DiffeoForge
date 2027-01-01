@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import errno
 import hashlib
 import html
 import json
@@ -109,6 +110,21 @@ class ReferenceValidationStudyError(ReferenceValidationError):
 
 class _ValidationEvidenceError(ReferenceValidationStudyError, StudyEvidenceError):
     """A saved validation result or report cannot be verified."""
+
+
+class _LedgerWriteFailure(ReferenceValidationStudyError):
+    """Do not append a second, possibly contradictory, terminal event."""
+
+
+def _resource_failure(error: Exception) -> str | None:
+    if isinstance(error, MemoryError):
+        return "Insufficient memory. Free memory before resuming the study."
+    if isinstance(error, OSError) and (
+        error.errno in {errno.ENOSPC, errno.ENOMEM, getattr(errno, "EDQUOT", -1)}
+        or getattr(error, "winerror", None) in {8, 14, 39, 112, 1455}
+    ):
+        return f"Insufficient resources. Check free disk space and memory before resuming. {error}"
+    return None
 
 
 class _Controller(Protocol):
@@ -228,8 +244,10 @@ def _link_or_copy_bound(source: Path, destination: Path, expected_sha256: str) -
 def _load_events(root: Path) -> tuple[dict[str, Any], ...]:
     path = root / VALIDATION_EVENTS
     try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError as error:
+        # A filename or error string may contain Unicode line separators.
+        # In a JSONL ledger only an actual newline ends a record.
+        lines = path.read_text(encoding="utf-8").removesuffix("\n").split("\n")
+    except (OSError, UnicodeError) as error:
         raise ReferenceValidationStudyError(
             f"Could not read validation event ledger: {error}"
         ) from error
@@ -271,7 +289,9 @@ def _load_events(root: Path) -> tuple[dict[str, Any], ...]:
 
 
 def _append_event(root: Path, event: str, payload: Mapping[str, object]) -> dict[str, Any]:
-    events = _load_events(root) if (root / VALIDATION_EVENTS).exists() else ()
+    path = root / VALIDATION_EVENTS
+    creating = event == "study_created"
+    events = () if creating else _load_events(root)
     record: dict[str, Any] = {
         "event_version": VALIDATION_EVENT_VERSION,
         "sequence": len(events),
@@ -282,14 +302,27 @@ def _append_event(root: Path, event: str, payload: Mapping[str, object]) -> dict
     }
     record["event_hash"] = _canonical_hash(record)
     try:
-        with (root / VALIDATION_EVENTS).open("a", encoding="utf-8", newline="\n") as handle:
-            handle.write(_canonical_json(record) + "\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-    except OSError as error:
-        raise ReferenceValidationStudyError(
-            f"Could not append validation event: {error}"
-        ) from error
+        # The writer lease is bound to the identity of this file. Keep its
+        # inode and roll back only this append if storage fails. Unbuffered
+        # writes prevent a second flush on close from restoring a partial row.
+        data = (_canonical_json(record) + "\n").encode()
+        with path.open("x+b" if creating else "r+b", buffering=0) as handle:
+            start = handle.seek(0, os.SEEK_END)
+            if start:
+                handle.seek(-1, os.SEEK_END)
+                if handle.read(1) != b"\n":
+                    data = b"\n" + data
+            try:
+                if handle.write(data) != len(data):
+                    raise OSError("Short validation journal write")
+                os.fsync(handle.fileno())
+            except BaseException:
+                handle.truncate(start)
+                os.fsync(handle.fileno())
+                raise
+    except (OSError, MemoryError) as error:
+        detail = _resource_failure(error) or str(error)
+        raise _LedgerWriteFailure(f"Could not append validation event: {detail}") from error
     return record
 
 
@@ -1800,7 +1833,10 @@ class ReferenceValidationStudyRunner(_ReferenceStudyRunner):
                             "error": "Validation execution was cancelled safely.",
                         },
                     )
+            except _LedgerWriteFailure:
+                raise
             except Exception as error:
+                resource = _resource_failure(error)
                 terminal = _append_event(
                     self.study_directory,
                     "run_failed",
@@ -1812,12 +1848,14 @@ class ReferenceValidationStudyRunner(_ReferenceStudyRunner):
                             if request.destination.exists()
                             else None
                         ),
-                        "error": str(error),
+                        "error": resource or str(error),
                     },
                 )
-                if isinstance(error, ReferenceValidationStudyError):
+                if resource or isinstance(error, ReferenceValidationStudyError):
                     if event_callback is not None:
                         event_callback(terminal)
+                    if resource:
+                        raise ReferenceValidationStudyError(resource) from error
                     raise
             if event_callback is not None:
                 event_callback(terminal)

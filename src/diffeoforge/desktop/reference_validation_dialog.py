@@ -30,6 +30,7 @@ from diffeoforge.desktop.activity import ActivityPool
 from diffeoforge.desktop.info_disclosure import InfoDisclosure
 from diffeoforge.desktop.notifications import notify
 from diffeoforge.desktop.reference_holdout_review import ReferenceHoldoutReviewDialog
+from diffeoforge.desktop.reference_production_readiness import _template_export
 from diffeoforge.desktop.reference_runtime_estimate import (
     cohort_workload,
     estimate_reference_runtime,
@@ -805,8 +806,9 @@ class ReferenceValidationDialog(QDialog):
 
         typical = lower = upper = 0.0
         unlimited = False
-        setup = repeated = None
+        setup = repeated = uneven = None
         protected_input_bytes = 0
+        flow_bytes = 0
         subject_registrations = 0
         maximum_iterations = 0
         for index, run in enumerate(pending):
@@ -826,6 +828,17 @@ class ReferenceValidationDialog(QDialog):
                 setup = work
             if repeated is None or work.repeated_pairs > repeated.repeated_pairs:
                 repeated = work
+            if work.uneven and (uneven is None or work.fixed_pairs > uneven.fixed_pairs):
+                uneven = work
+            # A large template is repeated for each subject and each time
+            # point. A multiple of input bytes alone can miss most output.
+            _, projected = _template_export(
+                subjects=inputs.subject_count,
+                timepoints=int(config["model"]["deformation"]["timepoints"]),
+                points=pf.template.points, cells=pf.template.cells,
+                source_bytes=pf.template.bytes,
+            )
+            flow_bytes += projected
             if config["project"].get("atlas_stop", {}).get("unlimited_iterations"):
                 unlimited = True
             else:
@@ -841,8 +854,7 @@ class ReferenceValidationDialog(QDialog):
             for path in (inputs.initial_control_points, inputs.initial_momenta):
                 if path is not None:
                     protected_input_bytes += path.stat().st_size
-        disk_typical = protected_input_bytes * 5.0
-        disk_upper = protected_input_bytes * 10.0
+        disk_allowance = max(protected_input_bytes * 10, protected_input_bytes + flow_bytes)
         free = shutil.disk_usage(snapshot.study_directory).free
         label = (
             "training/resampling atlas estimation"
@@ -857,10 +869,11 @@ class ReferenceValidationDialog(QDialog):
             f"({self._format_duration(lower)} to {self._format_duration(upper)}, "
             "low-confidence planning range)."
         )
-        warnings = "".join(
-            warning + "\n" for warning in dict.fromkeys((setup.warning, repeated.warning))
-            if warning
-        )
+        warnings = "".join(warning + "\n" for warning in dict.fromkeys(
+            item.warning for item in (setup, repeated, uneven) if item and item.warning
+        ))
+        if free < disk_allowance:
+            warnings += "The pending runs may exceed the free disk space.\n"
         text = (
             f"DiffeoForge is about to start {len(pending)} immutable Deformetrica "
             f"runs for {label}.\n\n"
@@ -868,9 +881,8 @@ class ReferenceValidationDialog(QDialog):
             f"Largest costs among pending runs · {setup.fixed_pairs:,} triangle pairs "
             f"at setup · {repeated.repeated_pairs:,} per full surface evaluation.\n"
             f"{warnings}"
-            f"Disk planning: roughly {self._format_bytes(disk_typical)}, with an upper "
-            f"planning allowance near {self._format_bytes(disk_upper)}; "
-            f"{self._format_bytes(free)} is currently free.\n\n"
+            f"Allow about {self._format_bytes(disk_allowance)} for pending runs, "
+            f"including surface exports. {self._format_bytes(free)} is currently free.\n\n"
             "The first iteration can remain visually quiet for several minutes. Once "
             "Deformetrica logs iterations, this window will show the active run, exact "
             "iteration and separate run/study elapsed time. Iteration-cap projections "

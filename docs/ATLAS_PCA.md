@@ -45,6 +45,13 @@ The result provides projection, inverse projection, and training-data
 reconstruction. Arrays are read-only evidence copies. At full centered rank,
 the training feature matrix reconstructs within floating-point tolerance.
 
+Identical values in a feature column retain their exact common value as
+the mean. This avoids creating apparent variance by repeatedly summing a
+rounded decimal. For nearly constant columns with a large shared offset,
+the software checks that a stored Float64 mean can represent the centre
+to within the centring tolerance. If it cannot, PCA is unavailable.
+Check the source units and offsets before interpreting scores.
+
 ## Validation
 
 Tests compare explained variances to covariance-matrix eigenvalues, verify full

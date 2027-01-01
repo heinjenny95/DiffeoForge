@@ -13,6 +13,36 @@ class PCAUnavailableError(ValueError):
     """A valid cohort cannot produce PCA under the current analysis limits."""
 
 
+def _feature_mean(values: np.ndarray) -> np.ndarray:
+    """Keep constant columns exact and check the exported Float64 origin."""
+    low, high = values.min(axis=0), values.max(axis=0)
+    with np.errstate(over="ignore", invalid="ignore"):
+        mean = values.mean(axis=0)
+        # Summing the same decimal n times may shift it by an ulp, inventing
+        # a non-zero component even when every observation is identical.
+        fixed = low == high
+        mean[fixed] = low[fixed]
+        span = high - low
+        # Only revisit columns dominated by a common offset. A stored mean
+        # must reproduce the centering used in both fitting and projection.
+        tol = math.sqrt(np.finfo(np.float64).eps)
+        suspect = ~fixed & ((span <= tol * np.abs(mean)) | ~np.isfinite(mean))
+        if suspect.any():
+            shift = values[:, suspect] - low[suspect]
+            offset = shift.mean(axis=0)
+            mean[suspect] = low[suspect] + offset
+            residual = (mean[suspect] - low[suspect]) - offset
+            if (not np.isfinite(residual).all()
+                    or np.max(np.abs(residual)) > tol * np.max(span)):
+                raise PCAUnavailableError(
+                    "The common offset is too large to represent the PCA mean "
+                    "accurately in Float64. Check the input coordinates and units."
+                )
+    if not np.isfinite(mean).all():
+        raise PCAUnavailableError("The PCA mean is outside the Float64 range")
+    return mean
+
+
 def _readonly(values: np.ndarray) -> np.ndarray:
     result = np.array(values, dtype=np.float64, copy=True)
     result.setflags(write=False)
@@ -192,7 +222,7 @@ def principal_component_analysis(
         if retained_components < 1 or retained_components > maximum_components:
             raise ValueError(f"n_components must be between 1 and {maximum_components}")
 
-    mean = np.mean(values, axis=0)
+    mean = _feature_mean(values)
     centered = values - mean
     _, all_singular_values, all_components = np.linalg.svd(
         centered,

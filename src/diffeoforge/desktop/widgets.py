@@ -1210,8 +1210,14 @@ class _AtlasInspectionWorker(QRunnable):
 
     @Slot()
     def run(self) -> None:
-        with mesh_filter_cancellation(self.cancelled.is_set):
-            self._inspect()
+        try:
+            with mesh_filter_cancellation(self.cancelled.is_set):
+                self._inspect()
+        except MemoryError:
+            self.signals.failed.emit("Insufficient memory. Free memory before retrying.")
+        except Exception as error:
+            # Every asynchronous exit needs a terminal signal to unlock the UI.
+            self.signals.failed.emit(f"{type(error).__name__}: {error}")
 
 
 class _ResultReviewWorker(_AtlasInspectionWorker):
@@ -1239,22 +1245,16 @@ class _ResultReviewWorker(_AtlasInspectionWorker):
         )
 
     def _inspect(self) -> None:
-        try:
-            review = (
-                review_desktop_reference_result(
-                    self.directory,
-                    progress_callback=lambda completed, total, message: self.signals.progress.emit(
-                        (completed, total, message)
-                    ),
-                )
-                if self.reference
-                else review_modern_result(self.directory)
+        review = (
+            review_desktop_reference_result(
+                self.directory,
+                progress_callback=lambda completed, total, message: self.signals.progress.emit(
+                    (completed, total, message)
+                ),
             )
-        except Exception as error:
-            # This is an asynchronous task boundary: an unexpected import error
-            # must also release the UI instead of silently abandoning a busy state.
-            self.signals.failed.emit(f"{type(error).__name__}: {error}")
-            return
+            if self.reference
+            else review_modern_result(self.directory)
+        )
         if self.reference and not review.pca_pending and review.pca_review_sha256:
             self.signals.progress.emit((0, 0, "Saving readable copies in Results"))
             self.results_folder = prepare_results_folder(review)

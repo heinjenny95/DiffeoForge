@@ -49,10 +49,12 @@ from diffeoforge.reference_validation_study import (
     _append_event,
     _archived_parent_for_verification,
     _copy_bound,
+    _LedgerWriteFailure,
     _link_or_copy_bound,
     _load_events,
     _ReferenceStudyRunner,
     _relative,
+    _resource_failure,
     _safe_path,
     _verified_run_evidence,
     _verify_attempts,
@@ -1153,7 +1155,10 @@ class ReferenceHoldoutStudyRunner(_ReferenceStudyRunner):
                             "error": "Holdout execution was cancelled safely.",
                         },
                     )
+            except _LedgerWriteFailure as error:
+                raise ReferenceHoldoutStudyError(str(error)) from error
             except Exception as error:
+                resource = _resource_failure(error)
                 terminal = _append_event(
                     self.study_directory,
                     "run_failed",
@@ -1165,12 +1170,14 @@ class ReferenceHoldoutStudyRunner(_ReferenceStudyRunner):
                             if request.destination.exists()
                             else None
                         ),
-                        "error": str(error),
+                        "error": resource or str(error),
                     },
                 )
-                if isinstance(error, ReferenceHoldoutStudyError):
+                if resource or isinstance(error, ReferenceHoldoutStudyError):
                     if event_callback is not None:
                         event_callback(terminal)
+                    if resource:
+                        raise ReferenceHoldoutStudyError(resource) from error
                     raise
             if event_callback is not None:
                 event_callback(terminal)

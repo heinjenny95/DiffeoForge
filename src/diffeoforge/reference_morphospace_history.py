@@ -90,6 +90,80 @@ def verified_history(source, inventory, checkpoint, report=None):
                               directory, field_bytes)
 
 
+def verify_distance_decisions(folder, history, labels, step, state):
+    """Replay the recorded percentages from retained matrices without fitting.
+
+    Keep just the two required lag windows. This catches old decisions at a
+    rounding boundary without changing or silently replacing their history.
+    """
+    import math
+    import zipfile
+
+    import numpy as np
+
+    from diffeoforge._atlas_distance_metric import (
+        WINDOW_ITERATIONS,
+        compare_distances,
+        distance_matrix,
+    )
+
+    recent = {}
+    for row in history["observations"]:
+        k = row["iteration"]
+        checkpoint = row["checkpoint"]
+        distances = None
+        if checkpoint is not None:
+            path = folder / checkpoint["path"]
+            try:
+                with np.load(path, allow_pickle=False) as arrays:
+                    if k == step and any(not np.array_equal(
+                            arrays[name], state["parameters"][name]
+                    ) for name in ("momenta", "control_points")):
+                        raise ConfigurationError("Saved distance field and checkpoint differ.")
+                    if "distances" in arrays:
+                        distances = arrays["distances"]
+                    else:
+                        # Same fallback as native restore for fields saved
+                        # before the matrix was retained separately.
+                        try:
+                            distances = distance_matrix(
+                                arrays["momenta"], arrays["control_points"],
+                                history["deformation_kernel_width"],
+                            )
+                        except (TypeError, ValueError, ArithmeticError, np.linalg.LinAlgError):
+                            distances = None
+            except ConfigurationError:
+                raise
+            except (OSError, EOFError, KeyError, ValueError, zipfile.BadZipFile) as exc:
+                raise ConfigurationError("Unreadable joint distance field.") from exc
+        if k == step and (row["objective"] != state["attachment"] + state["regularity"]
+                          or row["weighted_fit_error"] != -state["attachment"]):
+            raise ConfigurationError("Saved objective and joint checkpoint differ.")
+        recent = {i: d for i, d in recent.items() if i >= k - LONG_WINDOW_ITERATIONS}
+        windows = ((WINDOW_ITERATIONS, row), (LONG_WINDOW_ITERATIONS, row["long_window"]))
+        for window, item in windows:
+            previous = recent.get(item["previous_iteration"])
+            if previous is None or distances is None:
+                if item.get("status") == "measured":
+                    raise ConfigurationError("Measured change lacks usable distance fields.")
+                continue
+            check = compare_distances(previous, distances, labels)
+            stable = check["stable"] and item["window_iterations"] == window
+            if (item["status"] != check["status"] or item["stable"] != stable
+                    or (check["status"] == "measured" and any(
+                        not math.isclose(a, b, rel_tol=1e-10, abs_tol=1e-12)
+                        for a, b in zip(
+                            [item["cohort_percent"], *item["subject_percent"]],
+                            [check["cohort_percent"], *check["subject_percent"]], strict=True,
+                        )
+                    ))):
+                raise ConfigurationError(
+                    f"Saved distance measures or decision at {k} differ from the retained "
+                    "matrices. Preserve the source and verify the original stopping rule."
+                )
+        recent[k] = distances
+
+
 def _long_windows(rows, stage, width, labels, window):
     """Add longer comparisons when an older policy recorded only the short window."""
     import numpy as np

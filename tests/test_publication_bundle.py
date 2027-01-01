@@ -38,6 +38,36 @@ from diffeoforge.scientific_report import (  # noqa: E402
 FIXED_TIME = "2026-08-30T12:00:00+00:00"
 
 
+@pytest.mark.parametrize("publication", [False, True])
+def test_export_does_not_publish_when_final_result_allocation_fails(
+    tmp_path, monkeypatch, publication,
+):
+    from diffeoforge import publication_bundle, scientific_report
+
+    run = _reference_run_with_pca(tmp_path, created_at=FIXED_TIME)
+    target = tmp_path / "export"
+    before = set(tmp_path.iterdir())
+    module, name = (
+        (publication_bundle, "PublicationBundleArtifact") if publication
+        else (scientific_report, "ScientificReportArtifact")
+    )
+    original = getattr(module, name)
+
+    def fail_at_publication(directory, manifest):
+        if directory == target:
+            raise MemoryError("out of memory")
+        return original(directory, manifest)
+
+    monkeypatch.setattr(module, name, fail_at_publication)
+    with pytest.raises(MemoryError, match="out of memory"):
+        if publication:
+            write_publication_bundle(run, target, created_at=FIXED_TIME)
+        else:
+            report = collect_scientific_atlas_report(run, created_at=FIXED_TIME)
+            scientific_report.write_scientific_atlas_report(report, target)
+    assert set(tmp_path.iterdir()) == before
+
+
 @pytest.mark.parametrize("reason,mode,incomplete", [
     ("line_search_exhausted", "morphospace_stability", True),
     ("iteration_limit", "morphospace_stability", True),

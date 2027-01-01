@@ -126,7 +126,9 @@ def implementation(config):
         from diffeoforge.reference_morphospace_native import NATIVE_SOURCE, REPORT_VERSION
         from diffeoforge.reference_morphospace_stopping import metric_source
 
-        source += solver_source(config) + optimizer_source(config) + metric_source()
+        # Observer-only changes have their own digest and do not identify
+        # the arithmetic producing the saved gradient or optimizer history.
+        source += solver_source(config) + optimizer_source(config) + metric_source(historical=True)
         source += NATIVE_SOURCE + str(REPORT_VERSION)
     source += "atlas-point-to-surface-v2"
     return hashlib.sha256(source.encode()).hexdigest()

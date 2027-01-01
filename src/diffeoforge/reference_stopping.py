@@ -26,6 +26,7 @@ CHECKPOINT = "deformetrica-state.p"
 # The preceding observer used the same field files, snapshots, thresholds
 # and first-hit decisions. Its only missing behavior was the liveness guard.
 _PRE_GUARD_OBSERVER = "1feaa7ad42e1d38bf1ce2a3b5e9d09dbd71795d5b0aa6d243d9f9d61d3213dad"
+_PRE_STRICT_OBSERVER = "1752a8177044e09c8b4fa997613d2da3a02fcd94bc40f1511fb1cfb5ff3cbe18"
 
 
 def _revision():
@@ -54,9 +55,10 @@ def _revision():
 
 
 def _implementation():
+    from diffeoforge.reference_morphospace_stopping import metric_source
     from diffeoforge.reference_stopping_native import SOURCE
 
-    return hashlib.sha256(SOURCE.encode()).hexdigest()
+    return hashlib.sha256((SOURCE + metric_source()).encode()).hexdigest()
 
 
 def stopping_context(config, labels, run_id, *, parent=None, seed_sha256=None):
@@ -155,6 +157,10 @@ def verify_terminal(run, manifest):
     _require(history and history["terminal"] and all(
         terminal.get(k) == v for k, v in history["terminal"].items()
     ), "Terminal records disagree.")
+    _check_joint_checkpoint(
+        manifest, run / "output" / CHECKPOINT, terminal["checkpoint_sha256"],
+        terminal["iteration"], history, run / "output",
+    )
     _require(report["primary"] == primary
              and all(report["criteria"].get(k) == v for k, v in rules.items()),
              "Primary rule or thresholds changed.")
@@ -306,8 +312,42 @@ def stage_stopping(source, destination, evidence, config, run_id, artifacts):
         if independent(previous):
             _require(previous["monitor"] == config["project"]["atlas_stop"]["monitor"],
                      "Monitoring cannot be changed within a continuation chain.")
+            _check_joint_checkpoint(
+                manifest, evidence.checkpoint_path, evidence.checkpoint_sha256, k,
+                evidence.morphospace_history.report, destination / "resume",
+            )
             seed_hash = _stage_seed(source, destination, manifest, evidence, k, artifacts)
     return stopping_context(config, labels, run_id, parent=parent, seed_sha256=seed_hash)
+
+
+def _check_joint_checkpoint(manifest, checkpoint, digest, iteration, history, fields):
+    """Verify optimizer identity before launching any joint continuation.
+
+    An interruption before the first new write may retain the exact protected
+    parent checkpoint. Otherwise the stopping block must name this run.
+    """
+    from diffeoforge.reference_joint_curvature import PROFILE as curvature
+    from diffeoforge.reference_morphospace_history import verify_distance_decisions
+    from diffeoforge.reference_snapshot_checkpoint import read_blocks
+
+    cfg = manifest["effective_config"]
+    labels = manifest_subject_labels(manifest)
+    state = read_blocks(
+        checkpoint, digest, iteration, optimizer_model_signature(cfg, labels), len(labels),
+        curvature=cfg["optimization"].get("line_search_profile") == curvature,
+    )
+    meta = state["stopping"]
+    inherited = any(
+        entry["path"] == "resume/source-checkpoint.p" and entry["sha256"] == digest
+        for entry in manifest["protected_artifacts"]
+    )
+    if not inherited:
+        _require(isinstance(meta, dict) and type(meta.get("version")) is int
+                 and meta["version"] == 1
+                 and type(meta.get("iteration")) is int and meta["iteration"] == iteration
+                 and meta.get("run_id") == manifest["run_id"],
+                 "Joint checkpoint belongs to a different run or iteration.")
+    verify_distance_decisions(fields, history, labels, iteration, state)
 
 
 def _stage_seed(source, destination, manifest, evidence, k, artifacts):
@@ -334,7 +374,8 @@ def _stage_seed(source, destination, manifest, evidence, k, artifacts):
         _require(k == evidence.morphospace_history.origin_iteration,
                  "Missing first-hit evidence after the joint origin.")
         return None
-    _require(report["context"]["implementation_sha256"] in (_implementation(), _PRE_GUARD_OBSERVER),
+    _require(report["context"]["implementation_sha256"] in (
+        _implementation(), _PRE_GUARD_OBSERVER, _PRE_STRICT_OBSERVER),
              "Incompatible stopping implementation. Preserve the original version.")
     if not report["policy"]["monitor"]:
         return None

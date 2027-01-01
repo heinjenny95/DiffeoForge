@@ -48,6 +48,12 @@ surfaces and distance matrices. Check both the 200- and 400-step windows
 at the same accepted iteration. A short timing measurement or better
 average surface error cannot establish comparable stable morphospaces.
 
+Keep experimental grid approximations to the surface attachment separate
+from this comparison. A CPU check of projected values and gradients on
+small patches tests the projection arithmetic. It cannot establish the
+accuracy of the compiled GPU kernels or the final full-cohort trajectory.
+Verify both independently before using such results for inference.
+
 ## Acceptance criteria fixed before comparison
 
 The candidate is `safeguarded-ascent-v1` on the production Float64 profile.

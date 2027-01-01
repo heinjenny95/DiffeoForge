@@ -135,6 +135,15 @@ a checkpoint. A mismatch stops the worker and leaves the previous checkpoint
 intact. Keep the original run directory if this happens. Do not edit the
 signature or import checkpoints from experimental engines into a desktop run.
 
+The 1% and 2% limits are strict. Equality fails, even when a floating-point
+norm rounds the ratio just below the limit. The current observer checks
+borderline ratios against the exact binary values of the distance matrices.
+On completion and before resuming, the host replays comparisons from the
+retained matrices and checks the optimizer checkpoint against the run and
+its final recorded field when available. A previous observer's decisions
+must agree before they can be carried forward. If a disagreement blocks
+continuation, keep the old evidence intact and investigate the discrepancy.
+
 ## Read the evidence
 
 Inside the run's output directory, keep the following artifacts together

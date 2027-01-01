@@ -207,6 +207,17 @@ planning ranges, and safe-cancellation behavior. During execution it shows the
 active run, first-iteration activity, logged optimizer iteration, elapsed time,
 and a live ETA. Cancellation retains completed immutable runs.
 
+The disk allowance covers all pending configurations. It uses the larger of
+ten times the protected input size and the combined size of those inputs
+and estimated surface exports. Each run has its own template size, subject
+count and time grid. A large template can dominate the estimate even when
+all target files are small. The dialog compares this allowance with current
+free space. Copies, partial writes and other jobs may require more space.
+
+If a run exhausts memory or disk space, the study stops before starting the
+next configuration. Free the resource before following the recovery steps
+below. Preserve the journal and the original attempt.
+
 Each training, resampling, holdout and starting-template run uses its frozen
 iteration cap and optimizer convergence tolerance. A joint atlas stop rule,
 including an unlimited one, stays with the source atlas. Reaching the cap

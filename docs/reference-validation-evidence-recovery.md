@@ -5,6 +5,17 @@ whole multi-run study. A terminal backend and a terminal validation evaluation
 are separate events. In particular, a `run_failed` study event does not imply
 that Deformetrica failed: inspect the attempt's `result.json` and lifecycle log.
 
+## Storage or memory interruptions
+
+If a validation or holdout run reports insufficient memory or disk space,
+the queue stops. Free the resource before resuming. If the event ledger
+could not be flushed, check the last attempt’s `result.json` before deciding
+to rerun it. Evidence recovery can preserve completed backend work.
+
+The recovery export prepares both the JSON and its checksum before publishing
+the JSON. A power loss can still leave a checksum alone. In that case keep
+the original study intact and export again to a fresh filename.
+
 ## Surface metric during recovery
 
 Recovery retains the metric of the frozen study. Version 0.3 uses the

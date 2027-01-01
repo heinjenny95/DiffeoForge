@@ -421,6 +421,53 @@ def test_starting_fit_review_opt_in_and_legacy_opt_out_are_linked(preserved):
         choose_initial_fit_screen(target, enabled=1)
 
 
+def test_fresh_handoff_cannot_skip_a_planned_check_via_old_review_bindings(preserved):
+    config, path, _, _, _ = preserved
+    plan = initialization(config)
+    plan["initial_fit_screen"] = INITIAL_SCREEN_VERSION
+    hashes = {"check_sha256": "0" * 64, "checkpoint_sha256": "0" * 64}
+    for key, extra in (
+        ("initial_fit_screen_binding", {}),
+        ("early_review_binding", {"review_sha256": "0" * 64}),
+        ("early_review_choice_binding", {"choice_sha256": "0" * 64}),
+    ):
+        plan[key] = {**hashes, **extra}
+        edited = path.with_name(f"{key}.yaml")
+        edited.write_text(yaml.safe_dump(config), encoding="utf-8")
+        with pytest.raises(ConfigurationError, match="resume-only phase or review state"):
+            prepare_run(edited, run_id="stale-reviews")
+        del plan[key]
+
+
+def test_linked_choice_uses_short_path_and_can_retry_a_failed_write(preserved, monkeypatch):
+    from diffeoforge import atomic_io
+
+    config, path, _, _, _ = preserved
+    # Legal source name after several review changes, no room for one more suffix.
+    source = path.with_name("a" * 244 + ".yaml")
+    source.write_text(yaml.safe_dump(config), encoding="utf-8")
+    before = {p.name for p in source.parent.iterdir()}
+
+    def interrupted(destination, *_args, **_kwargs):
+        destination.write_text("partial", encoding="utf-8")
+        raise OSError("Full disk")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(atomic_io, "write_text_safely", interrupted)
+        with pytest.raises(OSError, match="Full disk"):
+            choose_early_review(source, enabled=True)
+    assert before == {p.name for p in source.parent.iterdir()}
+    linked = choose_early_review(source, enabled=True)
+    assert len(linked.name) < 100 and linked.parent == source.parent
+    assert choose_early_review(source, enabled=True) == linked
+    assert early_review_enabled(initialization(load_config(linked)))
+    assert not early_review_enabled(initialization(load_config(source)))
+    linked.write_text("Other file", encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="Existing linked atlas"):
+        choose_early_review(source, enabled=True)
+    assert linked.read_text(encoding="utf-8") == "Other file"
+
+
 def _historical_runtime(config):
     """Recreate a pre-profile project for the opaque checkpoint fixtures."""
     config["runtime"].pop("production_profile", None)
@@ -589,6 +636,52 @@ def test_direct_joint_handoff_preserves_pilot_and_prepares_native_run(
     finally:
         source.write_bytes(original)
     assert all(p.read_bytes() == data for p, data in before.items())
+
+
+def test_serial_pilot_rejects_rebound_fields_and_model_drift(completed_joint_pilot):
+    """Local model/field hashes alone cannot establish the selected joint basis."""
+    source = completed_joint_pilot.final_config_path
+    before = source.read_bytes()
+    approved = load_config(source)
+    original = validate_input_paths(approved, source)
+    pilot = initialization(approved)["pilot_indices"]
+    fields = read_deformetrica_momenta(original.initial_momenta)
+    other = sorted(set(range(len(fields))) - set(pilot))
+    assert len(pilot) >= 2 and other and not fields[other].any()
+
+    # Both legitimate starting-fit options stay available.
+    linked = choose_early_review(choose_initial_fit_screen(source, enabled=True), enabled=True)
+    assert validate_input_paths(load_config(linked), linked) == original
+    for mode in ("width", "method", "noise", "resolution", "freeze", "swapped", "nonpilot"):
+        changed = load_config(linked)
+        model = changed["model"]
+        if mode == "width":
+            model["deformation"]["kernel_width"] *= 2
+        elif mode == "method":
+            model["attachment"]["type"] = (
+                "current" if model["attachment"]["type"] == "varifold" else "varifold"
+            )
+        elif mode == "noise":
+            model["noise_std"] *= 2
+        elif mode == "resolution":
+            model["deformation"]["timepoints"] += 1
+        elif mode == "freeze":
+            changed["optimization"]["freeze_template"] = True
+        else:
+            values = fields.copy()
+            if mode == "swapped":
+                values[pilot] = values[pilot[::-1]]
+            else:
+                values[other] = 1
+            alternative = source.with_name(f"{mode}.txt")
+            _write_momenta(alternative, values)
+            model["deformation"]["initial_momenta"] = alternative.name
+            initialization(changed)["initial_momenta_sha256"] = sha256_file(alternative)
+        path = source.with_name(f"edited-{mode}.yaml")
+        path.write_text(yaml.safe_dump(changed), encoding="utf-8")
+        with pytest.raises(ConfigurationError, match="differ from the saved pilot handoff"):
+            prepare_run(path, run_id=f"changed-{mode}")
+    assert before == source.read_bytes()
 
 
 def test_direct_joint_rejects_edited_link_or_missing_recorded_review(completed_joint_pilot):

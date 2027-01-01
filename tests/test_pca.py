@@ -24,6 +24,36 @@ def _features() -> np.ndarray:
     )
 
 
+@pytest.mark.parametrize("value", [0.1, 1.1, 1e308])
+def test_constant_fields_never_invent_an_axis(value):
+    repeated = np.full((10, 4), value)
+    with pytest.raises(ValueError, match="no measurable variation"):
+        principal_component_analysis(repeated, feature_space="constant")
+
+
+def test_decimal_constant_cannot_dominate_a_real_small_signal():
+    x = np.column_stack((np.full(3, 0.1), [-1e-20, 0., 1e-20]))
+    result = principal_component_analysis(x, feature_space="constant plus signal")
+    assert result.numerical_rank == 1
+    assert result.mean[0] == 0.1
+    assert result.explained_variance[0] == pytest.approx(1e-40, abs=1e-54)
+    np.testing.assert_array_equal(result.transform(x), result.scores)
+
+
+def test_unrepresentable_mean_never_publishes_inconsistent_scores():
+    from diffeoforge.analysis.shape_space import lddmm_metric_momenta_pca
+
+    fields = np.zeros((3, 1, 3))
+    fields[:, 0, 0] = [1e16, 1e16, 1e16 + 2.]
+    with pytest.raises(ValueError, match="common offset"):
+        lddmm_metric_momenta_pca(fields, np.zeros((1, 3)), deformation_kernel_width=1)
+    with pytest.raises(ValueError, match="common offset"):
+        principal_component_analysis(fields[:, 0], feature_space="large offset")
+    fields[:, 0, 0] = [1e16 - 2., 1e16, 1e16 + 2.]
+    pca = lddmm_metric_momenta_pca(fields, np.zeros((1, 3)), deformation_kernel_width=1)
+    np.testing.assert_allclose(pca.transform(fields[:, 0]), pca.scores, atol=1e-14)
+
+
 def test_pca_matches_covariance_eigenvalues_and_sign_convention() -> None:
     features = _features()
 

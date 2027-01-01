@@ -617,9 +617,13 @@ def _prepare_run(
     seed = learned_seed(config)
     basis = seed or handoff
     direct_joint = direct_joint_start_enabled(handoff)
-    if handoff and (handoff.get("early_review_approved", False) or handoff[
-        "completed_initialization_indices"
-    ]):
+    if handoff and (
+        handoff.get("early_review_approved", False)
+        or handoff["completed_initialization_indices"]
+        or "initial_fit_screen_binding" in handoff
+        or "early_review_binding" in handoff
+        or "early_review_choice_binding" in handoff
+    ):
         raise ConfigurationError("A new atlas cannot reuse resume-only phase or review state.")
     if handoff and {
         path.name: metadata.sha256

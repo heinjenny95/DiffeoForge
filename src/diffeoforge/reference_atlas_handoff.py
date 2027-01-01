@@ -7,8 +7,10 @@ They are never substituted into an existing PCA or treated as final atlas result
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -482,6 +484,59 @@ def _pilot_model_parameters(config):
     return model
 
 
+def verify_individual_pilot_start(config, config_path, plan):
+    """Keep linked setup choices on the pilot's recorded model and ordered fields."""
+    from diffeoforge.reference_calibration_study import (
+        STUDY_MANIFEST,
+        _load_events,
+        _verified_calibration_output,
+    )
+
+    if plan["method"] != METHOD:
+        return
+    result = config["project"]["parameter_provenance"]["recommendation"]["calibration_result"]
+    path = Path(config_path).resolve()
+    root = path.parent.parent
+    # Historical standalone starts without a final review record have no
+    # associated study folder. Keep their existing seed/geometry checks.
+    if not result.get("final_pilot_completion") and (
+        path.parent.name != "selected" or not (root / STUDY_MANIFEST).is_file()
+    ):
+        return
+    if (not (root / STUDY_MANIFEST).is_file()
+            or sha256_file(root / STUDY_MANIFEST) != result["study_manifest_sha256"]):
+        raise ConfigurationError("Open the saved atlas setup inside the completed pilot study.")
+    completed = [event for event in _load_events(root) if event["event"] == "study_completed"]
+    if not completed:
+        raise ConfigurationError("The pilot has no recorded atlas setup.")
+    saved = _verified_calibration_output(
+        root, completed[-1], "final_config", "Final calibrated configuration",
+    )
+    canonical = load_config(saved)
+    original = learned_seed(canonical)
+    model = _pilot_model_parameters(config)
+    # An explicit upgrade from a historical zero start adds the pilot rows.
+    # Its original control basis and source still have to match.
+    if original and original["method"] == ZERO_METHOD and result.get("handoff_upgrade"):
+        model["deformation"].pop("initial_momenta", None)
+        model["deformation"].pop("initial_momenta_subjects", None)
+        identity = ("source_run_manifest_sha256", "control_points_sha256", "template_sha256")
+    else:
+        identity = (
+            "method", "source_run_manifest_sha256", "template_sha256", "control_points_sha256",
+            "pilot_momenta_sha256", "initial_momenta_sha256", "pilot_subject_labels",
+            "pilot_indices", "subject_labels", "subject_sha256",
+        )
+    if (not original or any(original.get(key) != plan.get(key) for key in identity)
+            or model != _pilot_model_parameters(canonical)
+            or any(config["optimization"].get(key) != canonical["optimization"].get(key)
+                   for key in ("freeze_template", "freeze_control_points"))):
+        raise ConfigurationError(
+            "Atlas model or initial fields differ from the saved pilot handoff. "
+            "Reopen the original atlas setup."
+        )
+
+
 def verify_prepared_learned_seed(run, manifest):
     """Reconcile the protected copies with the saved handoff, even on an offline resume."""
     config = manifest["effective_config"]
@@ -660,17 +715,30 @@ def choose_initial_fit_screen(config_path, *, enabled):
 
 
 def _write_linked_atlas_config(config, target):
+    from diffeoforge.atomic_io import write_text_safely
     from diffeoforge.initialization import _CONFIG_MARKER
 
-    validate_input_paths(config, target)
     rendered = _CONFIG_MARKER + "\n" + yaml.safe_dump(config, sort_keys=False, allow_unicode=True)
-    if not target.is_symlink():
-        try:
-            with target.open("x", encoding="utf-8", newline="\n") as handle:
-                handle.write(rendered)
-            return target
-        except FileExistsError:
-            pass
+    # Repeated changes to the review options append a suffix at each step.
+    # Keep sibling paths usable once a component outgrows filesystem limits.
+    if len(target.name.encode("utf-8")) > 255:
+        digest = hashlib.sha256(rendered.encode("utf-8")).hexdigest()[:24]
+        target = target.with_name(f"atlas-setup-{digest}.yaml")
+    validate_input_paths(config, target)
+    if not target.is_symlink() and not target.exists():
+        # A partial exclusive write would poison every retry of the same
+        # choice. Flush in private, then publish without replacing a winner.
+        with tempfile.TemporaryDirectory(dir=target.parent, prefix=".df-setup-") as work:
+            staged = Path(work) / "setup.yaml"
+            write_text_safely(staged, rendered, overwrite=False)
+            try:
+                if os.name == "nt":
+                    staged.rename(target)
+                else:
+                    os.link(staged, target)
+                return target
+            except FileExistsError:
+                pass
     if target.is_symlink() or target.read_text(encoding="utf-8") != rendered:
         raise ConfigurationError("Existing linked atlas configuration differs.")
     return target

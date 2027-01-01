@@ -240,6 +240,7 @@ def validate_input_paths(
         learned_seed,
         verify_cold_individual_start,
         verify_direct_joint_start,
+        verify_individual_pilot_start,
         verify_learned_seed,
         verify_preserved_subjects,
     )
@@ -331,6 +332,8 @@ def validate_input_paths(
         verify_cold_individual_start(config, result, handoff)
     elif direct_joint_start_enabled(handoff):
         verify_direct_joint_start(config, source_path, result, handoff)
+    elif handoff:
+        verify_individual_pilot_start(config, source_path, handoff)
 
     from diffeoforge.reference_atlas_stop import validate_atlas_stop
     from diffeoforge.regional_fit import validate_scope

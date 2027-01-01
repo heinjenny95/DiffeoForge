@@ -9,16 +9,19 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from diffeoforge import reference_holdout_study as holdout
 from diffeoforge import reference_validation_metrics
 from diffeoforge.atomic_io import write_text_safely
 from diffeoforge.config import load_config, validate_input_paths
 from diffeoforge.mesh import sha256_file
+from diffeoforge.reference_study_report import _publish_exclusive
 from diffeoforge.reference_validation_metrics import (
     LEGACY_METRIC_VERSION,
     collect_legacy_validation_run_evidence,
@@ -392,12 +395,26 @@ def _export(
             "Source study is unchanged; adoption requires every planned run to be terminal.",
         ],
     }
-    write_text_safely(destination, _canonical_json(value, indent=2), overwrite=False)
-    write_text_safely(
-        destination.with_suffix(destination.suffix + ".sha256"),
-        sha256_file(destination) + "\n",
-        overwrite=False,
-    )
+    # Keep both files private until they have been fully flushed. A failure
+    # preparing the checksum must not poison the destination for a retry.
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    sidecar = destination.with_suffix(destination.suffix + ".sha256")
+    with TemporaryDirectory(dir=destination.parent, prefix=".evidence-") as directory:
+        staged = Path(directory) / "evidence.json"
+        digest = Path(directory) / "evidence.sha256"
+        write_text_safely(staged, _canonical_json(value, indent=2), overwrite=False)
+        expected = sha256_file(staged) + "\n"
+        write_text_safely(digest, expected, overwrite=False)
+        owned = digest.stat()
+        _publish_exclusive(digest, sidecar)
+        try:
+            _publish_exclusive(staged, destination)
+        except BaseException:
+            # Never remove a checksum another writer substituted.
+            if (sidecar.exists() and os.path.samestat(owned, sidecar.lstat())
+                    and sidecar.read_bytes() == expected.encode()):
+                sidecar.unlink()
+            raise
     return destination
 
 

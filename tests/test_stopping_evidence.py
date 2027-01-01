@@ -110,7 +110,8 @@ def test_successor_allows_only_current_and_exact_prior_observer(tmp_path, monkey
     evidence = SimpleNamespace(terminal_status="completed", inventory={"files": []})
     report = dict(policy={"monitor": True}, states={}, hits={})
     monkeypatch.setattr(stopping, "_index", lambda *a, **k: report)
-    for digest in (previous, current):
+    for digest in (previous, "1752a8177044e09c8b4fa997613d2da3a02fcd94bc40f1511fb1cfb5ff3cbe18",
+                   current):
         output = tmp_path / digest
         (output / "engine").mkdir(parents=True)
         report["context"] = {"implementation_sha256": digest}
@@ -198,6 +199,69 @@ def _checkpoint():
     }
 
 
+def test_joint_source_rejects_mixed_fields_or_optimizer_from_another_run(tmp_path):
+    import hashlib
+
+    from diffeoforge.reference_stopping import _check_joint_checkpoint
+
+    cfg = _config(write_run_config(tmp_path))
+    payload = _checkpoint()
+    fields = payload["current_parameters"]
+    payload["diffeoforge_stopping_v1"] = dict(version=1, iteration=3, run_id="first")
+    payload[OPTIMIZER_KEY]["signature"] = optimizer_model_signature(cfg, ("a", "b"))
+    manifest = dict(effective_config=cfg, run_id="first", protected_artifacts=[],
+                    inputs=[dict(role="subject", staged_path=s) for s in ("a", "b")])
+    path = tmp_path / CHECKPOINT
+    raw = pickle.dumps(payload, protocol=4)
+    digest = hashlib.sha256(raw).hexdigest()
+    path.write_bytes(raw)
+    row = dict(iteration=3, checkpoint={"path": "x.npz"}, objective=-3.4, weighted_fit_error=3.,
+               previous_iteration=None, long_window=dict(previous_iteration=None))
+    fields = {**fields, "control_points": np.ones((2, 3))}
+    np.savez(tmp_path / "x.npz", **fields)
+
+    def check():
+        history = {"observations": [row], "deformation_kernel_width": 1.0}
+        _check_joint_checkpoint(manifest, path, digest, 3, history, tmp_path)
+
+    check()
+    manifest["run_id"] = "second"
+    with pytest.raises(ConfigurationError, match="different run"):
+        check()
+    manifest["protected_artifacts"] = [dict(path="resume/source-checkpoint.p", sha256=digest)]
+    check()  # A second interruption may leave the exact parent state untouched.
+    fields["momenta"][0] += 1.
+    np.savez(tmp_path / "x.npz", **fields)
+    with pytest.raises(ConfigurationError, match="field and checkpoint differ"):
+        check()
+    for broken in (raw[:-1], raw + raw, raw[:32]):
+        path.write_bytes(broken)
+        digest = hashlib.sha256(broken).hexdigest()
+        with pytest.raises(ConfigurationError, match="Invalid numeric"):
+            check()
+
+
+def test_recheck_bound_matrices_refuses_a_false_stability_decision(tmp_path):
+    from diffeoforge._atlas_distance_metric import compare_distances
+    from diffeoforge.reference_morphospace_history import verify_distance_decisions
+
+    labels = tuple("abcd")
+    matrix = np.ones((4, 4)) - np.eye(4)
+    for i, d in ((0, 100.), (200, 101.)):
+        np.savez(tmp_path / f"{i}.npz", distances=d * matrix)
+    change = compare_distances(100 * matrix, 101 * matrix, labels)
+    row = dict(**change, iteration=200, previous_iteration=0, window_iterations=200,
+               checkpoint={"path": "200.npz"})
+    row["long_window"] = dict(row)
+    first = dict(iteration=0, previous_iteration=None, checkpoint={"path": "0.npz"},
+                 long_window=dict(previous_iteration=None))
+    history = {"observations": [first, row]}
+    verify_distance_decisions(tmp_path, history, labels, 203, {})
+    row.update(cohort_percent=np.nextafter(1., 0.), stable=True)
+    with pytest.raises(ConfigurationError, match="differ from the retained matrices"):
+        verify_distance_decisions(tmp_path, history, labels, 203, {})
+
+
 @pytest.mark.parametrize("protocol", [4, 5])
 def test_verified_blocks_preserve_precision_and_reject_invalid_evidence(tmp_path, protocol):
     import hashlib
@@ -260,6 +324,37 @@ def test_optional_limit_preserves_secondary_rules_on_extension(tmp_path, metric)
     later = read_stopping_report(changed)
     assert later["primary"] == "gradient_1e-6"
     assert later["latest"]["initial_objective"] == original["latest"]["initial_objective"]
+    assert later["states"]["0"] == original["states"]["0"]
+    assert read_stopping_report(run) == original
+
+
+def test_prior_comparison_observer_resumes_with_verified_distances(tmp_path, monkeypatch):
+    from diffeoforge import reference_morphospace_stopping as metric
+    from diffeoforge import reference_stopping as stopping
+
+    path = _native_cohort(tmp_path, "varifold")
+    config = load_config(path)
+    config["optimization"]["max_iterations"] = 2
+    config["project"]["atlas_stop"] = independent_policy(
+        MORPHOSPACE_STABILITY, unlimited_iterations=False
+    )
+    path.write_text(yaml.safe_dump(config))
+    digest = "1752a8177044e09c8b4fa997613d2da3a02fcd94bc40f1511fb1cfb5ff3cbe18"
+    original_source = metric.metric_source
+    with monkeypatch.context() as old:
+        old.setattr(stopping, "_implementation", lambda: digest)
+        old.setattr(metric, "metric_source", lambda *, legacy=False, historical=False:
+                    original_source(legacy=legacy, historical=True))
+        run = prepare_run(path, run_id="previous-policy")
+        assert execute_run(run) == 0
+    original = read_stopping_report(run)
+    assert original["context"]["implementation_sha256"] == digest
+    extension = prepare_resume_run(run, run_id="verified-successor", iteration_limit=3,
+                                   joint_policy=original["policy"])
+    assert execute_run(extension) == 0
+    later = read_stopping_report(extension)
+    assert later["context"]["implementation_sha256"] == stopping._implementation()
+    assert later["terminal"]["iteration"] == 3
     assert later["states"]["0"] == original["states"]["0"]
     assert read_stopping_report(run) == original
 

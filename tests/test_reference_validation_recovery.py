@@ -196,6 +196,52 @@ def test_export_during_other_active_run_but_adoption_blocked(failed_evaluation) 
     assert _hashes(root) == before
 
 
+def test_export_race_preserves_competing_destination_and_discards_own_checksum(
+    failed_evaluation, monkeypatch,
+):
+    root, run_id, _, output = failed_evaluation
+    before = _hashes(root)
+    publish = recovery._publish_exclusive
+
+    def compete(source, target):
+        if target == output:
+            target.write_bytes(b"other writer")
+            raise FileExistsError("destination exists")
+        publish(source, target)
+
+    monkeypatch.setattr(recovery, "_publish_exclusive", compete)
+    with pytest.raises(FileExistsError, match="destination exists"):
+        recovery.export_reference_validation_evidence_recovery(root, run_id, output)
+    assert output.read_bytes() == b"other writer"
+    assert not output.with_suffix(output.suffix + ".sha256").exists()
+    assert _hashes(root) == before
+
+
+@pytest.mark.parametrize("error", [MemoryError, InterruptedError])
+def test_failure_writing_checksum_does_not_block_recovery_retry(
+    failed_evaluation, monkeypatch, error,
+):
+    root, run_id, _, output = failed_evaluation
+    before = _hashes(root)
+    original = recovery.write_text_safely
+
+    def fail_checksum(path, *args, **kwargs):
+        if path.suffix == ".sha256":
+            path.write_bytes(b"partial")
+            raise error("simulated failure")
+        original(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(recovery, "write_text_safely", fail_checksum)
+        with pytest.raises(error, match="simulated failure"):
+            recovery.export_reference_validation_evidence_recovery(root, run_id, output)
+    sidecar = output.with_suffix(output.suffix + ".sha256")
+    assert not output.exists() and not sidecar.exists()
+    recovery.export_reference_validation_evidence_recovery(root, run_id, output)
+    assert sidecar.read_text().strip() == sha256_file(output)
+    assert _hashes(root) == before
+
+
 def test_recovery_never_writes_in_study_or_overwrites_bundle(failed_evaluation) -> None:
     root, run_id, _, output = failed_evaluation
     with pytest.raises(ReferenceValidationStudyError, match="outside"):

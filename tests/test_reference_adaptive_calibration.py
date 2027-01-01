@@ -11,7 +11,7 @@ from test_reference_calibration_study import _metrics, _review_ready_stage
 import diffeoforge.reference_adaptive_calibration as adaptive
 import diffeoforge.reference_calibration_study as study
 from diffeoforge.adaptive_calibration import AdaptiveSearchPolicy
-from diffeoforge.config import load_config, validate_input_paths
+from diffeoforge.config import ConfigurationError, load_config, validate_input_paths
 from diffeoforge.mesh import sha256_file
 
 
@@ -247,6 +247,18 @@ def test_final_cohort_retains_selected_geometry_and_existing_pilot_initializer(
         continuation_source=snapshot,
     )
     config = load_config(path)
+    # Export precedes publication of the final configuration. The synthetic
+    # study has no receipt until we bind that file as the study writer does.
+    with pytest.raises(ConfigurationError, match="no recorded atlas setup"):
+        validate_input_paths(config, path)
+    study._append_event(
+        snapshot.study_directory,
+        "study_completed",
+        {
+            "final_config": path.relative_to(snapshot.study_directory).as_posix(),
+            "final_config_sha256": sha256_file(path),
+        },
+    )
     inputs = validate_input_paths(config, path)
     assert inputs.initial_momenta is not None
     from diffeoforge.reference_atlas_handoff import initialization

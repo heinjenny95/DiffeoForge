@@ -55,9 +55,61 @@ _REASONS = {
 _EXPORTS = {"complete", "failed", "not_started", "pending"}
 
 
-def metric_source(*, legacy=False) -> str:
+# The qualified numerical fingerprint includes the original comparison text.
+# Keep that text frozen for identifying existing optimizer states. New joint
+# decisions are separately bound by the observer digest in reference_stopping.
+_HISTORICAL_COMPARISON = '''def compare_distances(old, new, subject_labels):
+    """Compare cohort and per-subject distances in the same declared specimen order."""
+    unavailable = {
+        "status": "unavailable", "cohort_percent": None, "max_subject_percent": None,
+        "worst_subjects": [], "subject_percent": None, "stable": False,
+    }
+    labels = tuple(subject_labels)
+    n = len(labels)
+    if n < 2 or any(not isinstance(label, str) or not label for label in labels):
+        return unavailable
+    if len(set(labels)) != n:
+        return unavailable
+    if any(
+        not isinstance(matrix, np.ndarray) or matrix.shape != (n, n)
+        or matrix.dtype.kind not in "fiu"
+        or not np.isfinite(matrix).all() or np.any(matrix < 0.0)
+        or not np.array_equal(matrix, matrix.T) or np.any(np.diag(matrix) != 0.0)
+        for matrix in (old, new)
+    ):
+        return unavailable
+    old = old.astype(np.float64, copy=False)
+    new = new.astype(np.float64, copy=False)
+    with np.errstate(over="ignore", divide="ignore", invalid="ignore", under="ignore"):
+        before = np.linalg.norm(old, axis=1)
+        after = np.linalg.norm(new, axis=1)
+        if not (np.isfinite(before).all() and np.isfinite(after).all()
+                and np.all(before > 0.0) and np.all(after > 0.0)):
+            return unavailable
+        delta = new - old
+        upper = np.triu_indices(n, 1)
+        cohort = float(100.0 * (np.linalg.norm(delta[upper]) / np.linalg.norm(old[upper])))
+        subjects = 100.0 * (np.linalg.norm(delta, axis=1) / before)
+    if not math.isfinite(cohort) or not np.isfinite(subjects).all():
+        return unavailable
+    maximum = float(np.max(subjects))
+    return {
+        "status": "measured", "cohort_percent": cohort, "max_subject_percent": maximum,
+        "worst_subjects": [labels[index] for index in np.flatnonzero(subjects == maximum)],
+        "subject_percent": subjects.tolist(),
+        "stable": cohort < COHORT_THRESHOLD_PERCENT and maximum < SUBJECT_THRESHOLD_PERCENT,
+    }
+'''
+
+
+def metric_source(*, legacy=False, historical=False) -> str:
     """Return the exact source to evaluate in an isolated native runtime namespace."""
     source = files("diffeoforge").joinpath("_atlas_distance_metric.py").read_text(encoding="utf-8")
+    if legacy or historical:
+        base, sep, _ = source.partition("def compare_distances(")
+        if not sep:
+            raise RuntimeError("Unknown atlas metric layout")
+        source = base + _HISTORICAL_COMPARISON
     if legacy:
         # A continuation compares against distances measured by its original profile.
         source += "\ndistance_matrix = distance_matrix_legacy\n"

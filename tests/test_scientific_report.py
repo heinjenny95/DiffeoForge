@@ -26,6 +26,16 @@ from diffeoforge.scientific_report import (  # noqa: E402
 FIXED_TIME = "2026-08-30T12:00:00+00:00"
 
 
+def test_missing_pca_scores_block_publication(tmp_path: Path) -> None:
+    run = _reference_run_with_pca(tmp_path, created_at=FIXED_TIME)
+    report = collect_scientific_atlas_report(run)
+    report.review.artifact("pca-scores").path.unlink()
+    output = tmp_path / "report"
+    with pytest.raises(ScientificReportError):
+        write_scientific_atlas_report(report, output)
+    assert not output.exists()
+
+
 @pytest.mark.parametrize(
     "case,expected",
     [

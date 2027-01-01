@@ -31,6 +31,7 @@ from diffeoforge.analysis.pca import (
     PCAMetricIdentity,
     PCAResult,
     PCAUnavailableError,
+    _feature_mean,
     principal_component_analysis,
 )
 
@@ -118,7 +119,7 @@ def metric_principal_component_analysis(
     ):
         raise ValueError("feature_metric must be finite and symmetric")
     square_root, inverse_square_root, metric_rank = _metric_square_roots(feature_metric)
-    mean = np.mean(features, axis=0)
+    mean = _feature_mean(features)
     transformed = (features - mean) @ square_root
     maximum = min(features.shape[0] - 1, metric_rank)
     retained = _component_count(n_components, maximum)
@@ -286,7 +287,7 @@ def lddmm_metric_momenta_pca(
             projection[index] *= -1
             scores[:, index] *= -1
     return PCAResult(
-        mean=values.mean(axis=0).reshape(-1),
+        mean=_feature_mean(values.reshape(samples, -1)),
         components=components,
         projection_components=projection,
         scores=scores,

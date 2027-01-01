@@ -45,7 +45,9 @@ count scaling requires at least three eligible observations, low direct
 cost, and target sizes within a factor of 1.25. Legacy continuation timings
 are excluded because their final index includes earlier iterations.
 Validation Lab sums pending configurations separately and reports setup
-and repeated maxima across the queue.
+and repeated maxima across the queue. An uneven cohort can trigger a
+warning even if another run has both maxima. Check storage separately
+using the [pending surface export allowance](VALIDATION_LAB.md#desktop-workflow).
 
 The atlas measures the first accepted steps of the requested run in place.
 It preserves every step and adds no optimization calls. The initial interval

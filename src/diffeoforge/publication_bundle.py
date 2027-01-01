@@ -361,10 +361,11 @@ def write_publication_bundle(
         # Reopening the source repeats geometry QC and can be cancelled.
         # Keep the new directory private until those checks have passed.
         verified = _verify_publication_bundle(temporary, reverify_source=True)
+        result = PublicationBundleArtifact(target, verified.manifest)
         check_cancelled()
         publish_directory_exclusive(temporary, target)
-        return PublicationBundleArtifact(target, verified.manifest)
-    except Exception:
+        return result
+    except BaseException:
         if temporary.exists():
             shutil.rmtree(temporary)
         raise

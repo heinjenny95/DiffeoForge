@@ -1644,19 +1644,24 @@ def write_scientific_atlas_report(
             overwrite=False,
             encoding="ascii",
         )
-        # A long export can outlive a mesh edit. Check the original and fit
-        # inputs again before publication, including immutable template bytes.
+        # A long export can outlive changes to the meshes or PCA files.
+        # An unchanged manifest alone does not establish that the files remain.
         from diffeoforge.desktop.registration_release import verify_registration_surfaces
 
         try:
+            for artifact in report.review.artifacts:
+                if artifact.key.startswith("pca-"):
+                    check_cancelled()
+                    verify_result_artifact(report.review, artifact.key)
             verify_registration_surfaces(report.review)
         except ModernResultReviewError as error:
             raise ScientificReportError(str(error)) from error
         verified = _verify_scientific_atlas_report(temporary, reverify_source=False)
+        result = ScientificReportArtifact(target, verified.manifest)
         check_cancelled()
         publish_directory_exclusive(temporary, target)
-        return ScientificReportArtifact(target, verified.manifest)
-    except Exception:
+        return result
+    except BaseException:
         if temporary.exists():
             shutil.rmtree(temporary)
         raise

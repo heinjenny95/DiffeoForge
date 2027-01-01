@@ -196,6 +196,15 @@ def compare_distances(old, new, subject_labels):
     old = old.astype(np.float64, copy=False)
     new = new.astype(np.float64, copy=False)
     with np.errstate(over="ignore", divide="ignore", invalid="ignore", under="ignore"):
+        # A common binary shift preserves the relative change. Without it,
+        # squaring finite distances can yield an infinite denominator or
+        # silently turn a small but significant difference into zero.
+        maximum_distance = max(float(old.max()), float(new.max()))
+        if not math.isfinite(maximum_distance) or maximum_distance == 0:
+            return unavailable
+        if not 1e-100 <= maximum_distance <= 1e100:
+            shift = -math.frexp(maximum_distance)[1]
+            old, new = np.ldexp(old, shift), np.ldexp(new, shift)
         before = np.linalg.norm(old, axis=1)
         after = np.linalg.norm(new, axis=1)
         if not (np.isfinite(before).all() and np.isfinite(after).all()
@@ -207,6 +216,38 @@ def compare_distances(old, new, subject_labels):
         subjects = 100.0 * (np.linalg.norm(delta, axis=1) / before)
     if not math.isfinite(cohort) or not np.isfinite(subjects).all():
         return unavailable
+
+    def strict_percent(x, y, percent, threshold):
+        # Near the strict boundary, rounding two independent norms can
+        # turn exact equality into a pass. Sum squared binary64 ratios as
+        # integers, using a common denominator for every term. The ordinary
+        # fast path above needs no exact arithmetic away from the boundary.
+        scale = 1
+        total = 0
+        limit = int(threshold)
+        for a, b in zip(x, y):  # noqa: B905 - embedded Python 3.8, matched shapes above
+            left, da = float(a).as_integer_ratio()
+            right, db = float(b).as_integer_ratio()
+            unit = max(da, db, scale)
+            if unit > scale:
+                total *= (unit // scale) ** 2
+                scale = unit
+            left *= scale // da
+            right *= scale // db
+            total += (100 * (right - left)) ** 2 - (limit * left) ** 2
+        if total == 0:
+            return threshold
+        if total < 0 and percent >= threshold:
+            return float(np.nextafter(threshold, 0.0))
+        if total > 0 and percent <= threshold:
+            return float(np.nextafter(threshold, math.inf))
+        return percent
+
+    margin = max(1e-12, len(upper[0]) * 8.0 * np.finfo(float).eps)
+    if abs(cohort - COHORT_THRESHOLD_PERCENT) <= margin:
+        cohort = strict_percent(old[upper], new[upper], cohort, COHORT_THRESHOLD_PERCENT)
+    for i in np.flatnonzero(np.abs(subjects - SUBJECT_THRESHOLD_PERCENT) <= margin):
+        subjects[i] = strict_percent(old[i], new[i], subjects[i], SUBJECT_THRESHOLD_PERCENT)
     maximum = float(np.max(subjects))
     return {
         "status": "measured", "cohort_percent": cohort, "max_subject_percent": maximum,

@@ -149,11 +149,12 @@ def read_blocks(path, expected, iteration, signature, subjects, *, curvature=Fal
         steps = {k: _number(v) for k, v in opt["step"].items()}
         if (type(iteration) is not int or iteration < 0
                 or type(payload["current_iteration"]) is not int
-                or payload["current_iteration"] != iteration or opt["iteration"] != iteration
+                or payload["current_iteration"] != iteration
+                or type(opt["iteration"]) is not int or opt["iteration"] != iteration
                 or opt["signature"] != signature or opt["parameters_sha256"] != _signature(free)
                 or set(free).intersection(fixed)
                 or set(parameters) != {"landmark_points", "control_points", "momenta"}
-                or set(free) != set(gradients) or set(free) != set(steps)
+                or not free or set(free) != set(gradients) or set(free) != set(steps)
                 or any(steps[k] <= 0 or gradients[k].shape != v.shape for k, v in free.items())
                 or any(parameters[k].shape[1:] != (3,)
                        for k in ("landmark_points", "control_points"))

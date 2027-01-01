@@ -46,6 +46,38 @@ def test_one_of_one_hundred_specimens_blocks_automatic_stability():
     assert change["stable"] is False
 
 
+@pytest.mark.parametrize("scale", [1., 2.0**-555, 2.0**503])
+@pytest.mark.parametrize("size", [4, 10])
+def test_strict_cohort_equality_with_multiple_pairs_and_extreme_units(scale, size):
+    # Six changes of 1 over six distances of 100 have ratio 1%, although
+    # the ratio of rounded norms can evaluate to 0.9999999999999999%.
+    off_diagonal = (np.ones((size, size)) - np.eye(size)) * scale
+    labels = tuple(map(str, range(size)))
+    worker = {}
+    exec(metric_source(), worker)
+    for compare in (compare_distances, worker["compare_distances"]):
+        for distance in (100.5, 101., 101.5):
+            change = compare(off_diagonal * 100, off_diagonal * distance, labels)
+            assert change["status"] == "measured"
+            assert change["stable"] is (distance < 101.)
+            assert change["cohort_percent"] == pytest.approx(distance - 100)
+            if distance == 101.:
+                assert change["cohort_percent"] == 1.
+
+
+def test_individual_exact_equality_is_not_a_pass_for_six_equal_distances():
+    # Move the central specimen among six equally distant neighbours.
+    # The cohort change passes but its individual change is exactly 2%.
+    old = np.array([0.] + [-100.] * 3 + [100.] * 3)
+    new = old.copy()
+    new[0] = 2.
+    change = compare_distances(np.abs(old[:, None] - old), np.abs(new[:, None] - new),
+                               tuple("abcdefg"))
+    assert change["cohort_percent"] < 1.
+    assert change["max_subject_percent"] == 2.
+    assert change["stable"] is False
+
+
 def test_scale_changes_survive_and_require_both_strict_thresholds():
     matrix = np.array([[0, 100], [100, 0]], dtype=np.uint64)
     labels = ("a", "b")

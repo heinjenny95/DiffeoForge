@@ -98,7 +98,8 @@ def adapter_source(config, subject_labels, *, reference=None, require_saved=Fals
             "        _df_st_extend(estimator, session, state)\n"
         ).replace("protocol=_df_opt_pickle.HIGHEST_PROTOCOL", "protocol=4")
     return (
-        hooks + "\n" + metric_source(legacy=not active(config)) + optimizer + NATIVE_SOURCE
+        hooks + "\n" + metric_source(legacy=not active(config), historical=not observer)
+        + optimizer + NATIVE_SOURCE
         + f"\n{VERSION_MARKER}\n_df_ms_history_sha256 = {history_sha256!r}\n"
         + f"\n_df_opt_signature = {optimizer_model_signature(config, labels)!r}\n"
         + f"_df_opt_restore = {optimizer_state!r}\n"
