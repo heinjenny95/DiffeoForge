@@ -32,8 +32,10 @@ from diffeoforge.reference_parameters import REFERENCE_PARAMETER_PROFILES
 from diffeoforge.reference_runtime import (
     MANAGED_WSL_DISTRIBUTION,
     launcher_label,
-    project_gpu_probe as probe_reference_gpu,
     select_preferred_reference_launcher,
+)
+from diffeoforge.reference_runtime import (
+    project_gpu_probe as probe_reference_gpu,
 )
 from diffeoforge.report import (
     default_preflight_report_path,
@@ -105,6 +107,8 @@ class ProjectSetupResult:
     notices: tuple[str, ...]
     preprocessing_report_path: Path | None = None
     warnings: tuple[str, ...] = ()
+    acceleration_fallback: str | None = None
+    reopened: bool = False
 
     @property
     def engine_label(self) -> str:
@@ -168,6 +172,7 @@ def load_existing_reference_project(config_path: Path | str) -> ProjectSetupResu
     return ProjectSetupResult(
         engine=DesktopEngine.DEFORMETRICA_REFERENCE,
         config_path=resolved,
+        reopened=True,
         template_path=inputs.template,
         subject_count=inputs.subject_count,
         report_path=report_path,
@@ -707,6 +712,10 @@ def _create_reference_project(
         preprocessing_report_path=preprocessing_report_path,
         notices=tuple(notices),
         warnings=tuple(initialized.preflight.notices),
+        acceleration_fallback=(
+            gpu_probe.summary if reference_device == "cpu" and gpu_probe is not None
+            and request.reference_acceleration == "auto" else None
+        ),
     )
 
 

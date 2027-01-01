@@ -93,6 +93,7 @@ from diffeoforge.reference_calibration_study import (
     record_reference_calibration_stage_review,
 )
 from diffeoforge.result_report import collect_run_report
+from diffeoforge.runs import run_file_io_path, run_io_path
 
 _OPTIMIZER_CHECK_PREFIXES = ("qualification-", "continue-")
 MARK_IMPROVEMENT = "show where this needs improvement"
@@ -232,6 +233,7 @@ def collect_calibration_qc_pairs(
     original_hashes = {r["filename"]: r["sha256"] for r in manifest["inputs"]["subjects"]}
     output_hashes = {str(r["path"]): str(r["sha256"]) for r in output_inventory}
     output = (run_directory / "output").resolve()
+    output_io = run_io_path(output)
     atlas_path: Path | None = None
     reconstructions: dict[str, Path] = {}
     from diffeoforge.config import load_config
@@ -240,9 +242,10 @@ def collect_calibration_qc_pairs(
     for record in output_inventory:
         relative = PurePosixPath(str(record["path"]))
         name = relative.name
-        path = output.joinpath(*relative.parts).resolve()
-        if not path.is_file() or not path.is_relative_to(output):
+        resolved = output_io.joinpath(*relative.parts).resolve()
+        if not resolved.is_file() or not resolved.is_relative_to(output_io):
             continue
+        path = output / resolved.relative_to(output_io)
         if (f"__EstimatedParameters__Template_{object_id}__" in name
                 or name.endswith(f"__EstimatedParameters__Template_{object_id}.vtk")
                 or fixed_state_evaluation
@@ -281,7 +284,7 @@ def collect_calibration_qc_pairs(
             pair_id="atlas",
             label="Atlas overview — initial template vs final atlas",
             original_path=template_paths[0],
-            reconstruction_path=atlas_path,
+            reconstruction_path=run_file_io_path(atlas_path),
             required=False,
             original_sha256=manifest["inputs"]["template"]["sha256"],
             reconstruction_sha256=output_hashes[atlas_path.relative_to(output).as_posix()],
@@ -292,7 +295,7 @@ def collect_calibration_qc_pairs(
             pair_id=f"subject:{name}",
             label=f"Pilot specimen — {name}",
             original_path=path,
-            reconstruction_path=reconstructions[name],
+            reconstruction_path=run_file_io_path(reconstructions[name]),
             required=True,
             original_sha256=original_hashes[name],
             reconstruction_sha256=evaluated[name]["sha256"] if evaluated else output_hashes[
@@ -2075,6 +2078,11 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         root = QVBoxLayout(self._pilot_body)
         root.setContentsMargins(0, 0, 0, 0)
         root.addWidget(self._thread_pool.indicator)
+        from diffeoforge.desktop.compute_status import ComputeStatus
+
+        self.compute_status = ComputeStatus()
+        self.compute_status.reset(getattr(getattr(parent, "project_device", None), "choice", None))
+        root.addWidget(self.compute_status)
         boundary = QLabel(
             "Run the options in this stage, then inspect every specimen before advancing."
         )
@@ -5086,6 +5094,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
     def _event(self, event: Mapping[str, object]) -> None:
         if not self._current_worker_signal():
             return
+        if getattr(self, "compute_status", None) is not None:
+            self.compute_status.pilot(event)
         if event["event"] == "time_resolution_preview":
             if self._worker is None or getattr(
                 getattr(self._worker, "runner", None), "_cancel_requested", False
@@ -5478,6 +5488,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
     def _succeeded(self, snapshot: ReferenceCalibrationStudySnapshot) -> None:
         if not self._current_worker_signal():
             return
+        if getattr(self, "compute_status", None) is not None:
+            self.compute_status.finish()
         finishing = getattr(self._worker, "finish_candidate_id", None) is not None
         action = getattr(self._worker, "guided_action", None)
         if getattr(self._worker, "shared_notice", None):
@@ -5557,6 +5569,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
     def _failed(self, message: str) -> None:
         if not self._current_worker_signal():
             return
+        if getattr(self, "compute_status", None) is not None:
+            self.compute_status.finish()
         action = getattr(self._worker, "guided_action", None)
         if getattr(self, "_time_preview", None) is not None:
             self._time_preview.clear()

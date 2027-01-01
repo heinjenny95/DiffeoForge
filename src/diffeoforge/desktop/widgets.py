@@ -59,6 +59,7 @@ from diffeoforge.desktop.calibration_comparison_widget import (
 from diffeoforge.desktop.completed_results import (
     CompletedResultRun,
 )
+from diffeoforge.desktop.compute_status import ComputeStatus, DeviceChoice
 from diffeoforge.desktop.feature_scale_dialog import FeatureScaleRulerDialog
 from diffeoforge.desktop.gpa_review_dialog import GpaAlignmentReviewDialog
 from diffeoforge.desktop.gpa_visualization import (
@@ -2962,6 +2963,8 @@ class DiffeoForgeWindow(QMainWindow):
         self.run_event_log.setMaximumBlockCount(500)
         self.run_event_log.setMaximumHeight(220)
         progress_layout.addWidget(progress_title)
+        self.run_device = ComputeStatus()
+        progress_layout.addWidget(self.run_device)
         progress_layout.addWidget(self.run_progress_bar)
         self._atlas_timing = AtlasTimingCheck()
         self.run_cost_notice = QLabel()
@@ -4915,14 +4918,16 @@ class DiffeoForgeWindow(QMainWindow):
         card.setObjectName("card")
         layout = QVBoxLayout(card)
         layout.setContentsMargins(24, 22, 24, 24)
-        heading = QLabel("Project created successfully")
-        heading.setObjectName("sectionTitle")
-        layout.addWidget(heading)
+        self.result_heading = QLabel("Project created successfully")
+        self.result_heading.setObjectName("sectionTitle")
+        layout.addWidget(self.result_heading)
         self.result_label = QLabel()
         self.result_label.setObjectName("resultSummary")
         self.result_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.result_label.setWordWrap(True)
         layout.addWidget(self.result_label)
+        self.project_device = ComputeStatus()
+        layout.addWidget(self.project_device)
         self.result_details_label = QLabel()
         self.result_details_label.setWordWrap(True)
         self.result_details_label.setTextInteractionFlags(
@@ -7454,6 +7459,8 @@ class DiffeoForgeWindow(QMainWindow):
     def _clear_engine_project_state(self) -> None:
         """Forget engine-bound UI evidence, never input data or approved alignment."""
 
+        self.project_device.reset()
+        self.run_device.reset()
         self._guided_reference_calibration_requested = False
         self._reference_calibrated_config_path = None
         self._reference_calibration_study_directory = None
@@ -9778,10 +9785,20 @@ class DiffeoForgeWindow(QMainWindow):
             return
         self._worker = None
         self._result = result
+        self.result_heading.setText(
+            "Existing project opened" if result.reopened else "Project created successfully"
+        )
+        self.project_device.reset()
+        self.run_device.reset()
         if result.engine is DesktopEngine.DEFORMETRICA_REFERENCE:
             from diffeoforge.reference_attachment_comparison import pending
 
             saved = load_config(result.config_path)
+            choice = DeviceChoice.from_project(
+                result, saved["runtime"]["device"], self.appearance.settings
+            )
+            self.project_device.reset(choice)
+            self.run_device.reset(choice)
             mode = "auto" if pending(saved) else saved["model"]["attachment"]["type"]
             index = self.reference_attachment_type_combo.findData(mode)
             self.reference_attachment_type_combo.blockSignals(True)
@@ -11572,6 +11589,10 @@ class DiffeoForgeWindow(QMainWindow):
         self.run_technical_toggle.setChecked(False)
         self.run_progress_bar.setRange(0, 0)
         self.run_progress_bar.setFormat("Starting Deformetrica")
+        if request.final_export_only:
+            self.run_device.reset()
+        else:
+            self.run_device.begin(request.request_id)
         self.run_stage_label.setText("Start atlas worker")
         self.run_optimizer_label.setText(
             self._reference_runtime_estimate_text(self._review)
@@ -11675,6 +11696,7 @@ class DiffeoForgeWindow(QMainWindow):
         request = self._reference_run_request
         if request is not None and request.request_id != event.request_id:
             return
+        self.run_device.worker(event.request_id, event.kind, event.payload)
         message: str
         if event.kind == "accepted":
             message = "Reference worker accepted the exact reviewed configuration."
@@ -11962,6 +11984,7 @@ class DiffeoForgeWindow(QMainWindow):
 
     @Slot(object)
     def _atlas_succeeded(self, result: ReferenceExecutionControllerResult) -> None:
+        self.run_device.finish()
         self.run_live_preview.clear()
         self._worker = None
         self.cancel_atlas_button.setEnabled(False)
@@ -12056,6 +12079,7 @@ class DiffeoForgeWindow(QMainWindow):
 
     @Slot(str)
     def _atlas_failed(self, message: str) -> None:
+        self.run_device.finish()
         self._reset_stopping_progress()
         self.run_live_preview.clear()
         notify(self, "Atlas needs attention", "Open the run to inspect the failure.", warning=True)

@@ -115,6 +115,11 @@ class CommonProjectionDialog(QWidget):
         self.stage = QLabel(objectName="sectionTitle")
         self.stage.setWordWrap(True)
         layout.addWidget(self.stage)
+        from diffeoforge.desktop.compute_status import ComputeStatus
+
+        self.compute_status = ComputeStatus()
+        self.compute_status.reset(getattr(getattr(parent, "compute_status", None), "choice", None))
+        layout.addWidget(self.compute_status)
         self.progress_bar = QProgressBar()
         self.progress_bar.setAccessibleName("Common fit progress")
         layout.addWidget(self.progress_bar)
@@ -645,6 +650,7 @@ class CommonProjectionDialog(QWidget):
         )
 
     def _stop_live(self):
+        self.compute_status.finish()
         if self._live_token is None:
             return
         self._live_token = None
@@ -657,6 +663,7 @@ class CommonProjectionDialog(QWidget):
                 or "token" in row and row["token"] is not self._live_token):
             return
         if row.get("event") == "preview_started":
+            self.compute_status.begin(row["request_id"])
             ref = self.choice.get("approved_reference")
             if not ref:
                 return
@@ -671,6 +678,10 @@ class CommonProjectionDialog(QWidget):
             return
         event = row.get("worker_event") or {}
         payload = event.get("payload") or {}
+        if event:
+            self.compute_status.worker(event.get("request_id"), event.get("kind"), payload)
+        elif row.get("event") in {"qualification_phase", "qualification_progress"}:
+            self.compute_status.finish()
         iteration = payload.get("iteration")
         step = 1 if self.operation == "projection" else 2
         phase = payload.get("phase") if event.get("kind") == "phase" else None

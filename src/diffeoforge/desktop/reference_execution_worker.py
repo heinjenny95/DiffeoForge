@@ -11,6 +11,7 @@ import time
 from collections.abc import Iterator, Mapping, Sequence
 from typing import Protocol, TextIO
 
+from diffeoforge.desktop.compute_device import launch_evidence
 from diffeoforge.desktop.pipe_input import (
     UnbufferedUtf8LineInput as _UnbufferedUtf8LineInput,
 )
@@ -276,10 +277,14 @@ def run_reference_execution_worker(
                 "Cancelled after immutable preparation; Deformetrica was not started.",
             )
 
+        # A successor may have a larger protected budget than its original config.
+        config = verify_prepared_run(run_directory)["effective_config"]
+        device = config["runtime"]["device"]
         emit(
             "phase",
             {
                 "phase": "execute",
+                **({} if request.final_export_only else {"configured_device": device}),
                 "message": (
                     "Writing saved atlas trajectories and reconstructions (no optimization)."
                     if request.final_export_only else
@@ -292,9 +297,6 @@ def run_reference_execution_worker(
                 ),
             },
         )
-        # A continuation may have a larger protected effective budget than its
-        # unchanged original source-config. Observe the actual successor settings.
-        config = verify_prepared_run(run_directory)["effective_config"]
         maximum_iterations = atlas_iteration_limit(config)
         policy = config["project"].get("atlas_stop", {})
         stop_mode = policy.get("mode")
@@ -320,6 +322,16 @@ def run_reference_execution_worker(
             config.get("project", {}).get("parameter_provenance", {}).get("pilot_review")
         )
 
+        device_fields = None
+
+        def execution_device():
+            nonlocal device_fields
+            if device_fields is None:
+                # The started record is flushed before the first process callback.
+                evidence = launch_evidence(run_directory, device)
+                device_fields = {"execution_device": evidence} if evidence else {}
+            return device_fields
+
         def observe_line(line: str) -> None:
             nonlocal last_iteration, review_wait_started, review_wait_seconds, review_finished
             nonlocal export_started, last_morphospace_iteration, last_stopping_iteration
@@ -327,6 +339,10 @@ def run_reference_execution_worker(
                 # execute_run delivers and verifies the backend cancellation.
                 # Raising here would bypass that handshake on the next log line.
                 return
+            # A first-time KeOps build can precede the first objective by minutes.
+            # Report a verified launch on its first output, not GPU activity.
+            if device_fields is None and execution_device():
+                observe_activity(time.monotonic() - started, None, None)
             if STOPPING_PREFIX in line:
                 if not joint:
                     return
@@ -403,6 +419,7 @@ def run_reference_execution_worker(
             if progress is not None:
                 last_iteration = progress.iteration
                 payload = progress.as_dict()
+                payload.update(execution_device())
                 if stop_mode == OPTIMIZER_CONVERGENCE:
                     payload["optimizer_convergence_tolerance"] = tolerance
                 emit("progress", payload)
@@ -422,6 +439,7 @@ def run_reference_execution_worker(
                 "activity",
                 {
                     "state": state,
+                    **({} if state == "exporting" else execution_device()),
                     "elapsed_seconds": elapsed_seconds,
                     "maximum_iterations": maximum_iterations,
                     "latest_message": (

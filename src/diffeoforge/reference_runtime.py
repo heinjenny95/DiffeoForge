@@ -468,7 +468,7 @@ def launcher_label(launcher: Mapping[str, str]) -> str:
         distribution = str(launcher.get("distribution", ""))
         if distribution == MANAGED_WSL_DISTRIBUTION:
             if launcher.get("executable") == MANAGED_GPU_EXECUTABLE:
-                return "DiffeoForge Deformetrica 4.3 · NVIDIA r4"
+                return "DiffeoForge Deformetrica 4.3 · NVIDIA GPU kernels"
             return "Bundled DiffeoForge Deformetrica 4.3 runtime"
         return f"Detected Deformetrica 4.3 runtime ({distribution})"
     if launcher_type == "native":

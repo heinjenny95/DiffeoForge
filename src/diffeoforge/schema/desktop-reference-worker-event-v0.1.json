@@ -59,6 +59,15 @@
     }
   ],
   "$defs": {
+    "execution_device": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode"],
+      "properties": {
+        "mode": {"enum": ["cpu", "cuda"]},
+        "name": {"type": "string", "maxLength": 96}
+      }
+    },
     "criterion_id": {
       "type": "string", "maxLength": 64,
       "pattern": "^(deformetrica_1e-(4|6)|gradient_[0-9]+([.][0-9]+)?(e[+-]?[0-9]+)?|morphospace_stability|iteration_target_[1-9][0-9]*)$"
@@ -151,6 +160,7 @@
       "additionalProperties": false,
       "required": ["phase", "message"],
       "properties": {
+        "configured_device": {"enum": ["cpu", "cuda"]},
         "phase": {
           "enum": [
             "verify_request",
@@ -179,6 +189,7 @@
         "estimate_status"
       ],
       "properties": {
+        "execution_device": {"$ref": "#/$defs/execution_device"},
         "iteration": {"type": "integer", "minimum": 0},
         "maximum_iterations": {"type": ["integer", "null"], "minimum": 1},
         "log_likelihood": {"type": "number"},
@@ -239,6 +250,7 @@
         "last_iteration"
       ],
       "properties": {
+        "execution_device": {"$ref": "#/$defs/execution_device"},
         "state": {
           "enum": ["computing_first_iteration", "optimizing", "exporting"]
         },
