@@ -23,6 +23,9 @@ SUMMARY = "Stopping criteria summary.csv"
 STATES = "stopping-states"
 SEED = "stopping-seed.json"
 CHECKPOINT = "deformetrica-state.p"
+# The preceding observer used the same field files, snapshots, thresholds
+# and first-hit decisions. Its only missing behavior was the liveness guard.
+_PRE_GUARD_OBSERVER = "1feaa7ad42e1d38bf1ce2a3b5e9d09dbd71795d5b0aa6d243d9f9d61d3213dad"
 
 
 def _revision():
@@ -331,7 +334,7 @@ def _stage_seed(source, destination, manifest, evidence, k, artifacts):
         _require(k == evidence.morphospace_history.origin_iteration,
                  "Missing first-hit evidence after the joint origin.")
         return None
-    _require(report["context"]["implementation_sha256"] == _implementation(),
+    _require(report["context"]["implementation_sha256"] in (_implementation(), _PRE_GUARD_OBSERVER),
              "Incompatible stopping implementation. Preserve the original version.")
     if not report["policy"]["monitor"]:
         return None

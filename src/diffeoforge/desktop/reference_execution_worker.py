@@ -495,6 +495,21 @@ def run_reference_execution_worker(
             failure = read_failure(run_directory)
             if failure:
                 raise RuntimeError(f"{failure['message']} [{failure['reason']}]")
+            if joint and policy.get("unlimited_iterations"):
+                ledger = read_stopping_report(run_directory) or {}
+                end = ledger.get("terminal") or {}
+                problem = {
+                    "missing_distances": "Three consecutive distance matrices were unusable.",
+                    "missing_comparisons": "An entire additional window had no valid comparison.",
+                }.get(end.get("monitor_error"))
+                if (problem and ledger.get("failed") and end.get("reason") == "backend_failure"
+                        and end.get("export") == "not_started" and end.get("criterion") is None
+                        and type(end.get("iteration")) is int):
+                    raise RuntimeError(
+                        f"Morphospace monitoring stopped at iteration {end['iteration']}. "
+                        f"{problem} Stability is unconfirmed. Check specimen identities, "
+                        "momenta and control points before resuming."
+                    )
             raise RuntimeError(
                 f"Deformetrica finished with return code {return_code} and "
                 f"status {report.result['status']!r}"

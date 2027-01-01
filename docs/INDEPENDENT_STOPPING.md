@@ -13,6 +13,22 @@ stops remain active. If an optional budget expires first, record an iteration-li
 check the two windows. A budget shorter than 400 accepted steps cannot
 establish stability from a fresh start.
 
+For an open-ended stability run, the observer checks that the distance
+measurements remain usable. It stops with a technical failure if three
+successive scheduled matrices after the joint origin are unusable. For a
+fresh run the earliest such stop is at step 75. A missing or zero baseline
+alone does not trigger this check. If intermittent gaps prevent every
+complete comparison for an additional 400 steps after both windows are
+due, the observer also stops. A valid measurement outside the thresholds
+does not count as a missing comparison.
+
+The stopping ledger records `terminal.monitor_error` as `missing_distances`
+or `missing_comparisons` for these failures. Stability remains unconfirmed
+and no final mesh export begins. Preserve the run directory and inspect
+the specimen order, momenta, control points and distance evidence before
+attempting a verified continuation. Capped runs and runs monitoring
+stability as a secondary rule keep their own stopping policies.
+
 This recommendation targets the pairwise distances used in morphometrics.
 In the four-surface synthetic controls, both windows first passed at 925
 accepted steps for Current and Varifold. The respective scaled gradient
@@ -112,6 +128,12 @@ Use only your own trusted native checkpoints. The reference runtime restores
 Python pickle files. A checksum detects accidental changes but cannot establish
 the trustworthiness of a foreign project. The host numeric reader accepts a
 restricted Float64 representation for inspection and reconstruction.
+
+The generated joint worker checks that the optimizer and the stopping
+history have the same model signature at startup and again before replacing
+a checkpoint. A mismatch stops the worker and leaves the previous checkpoint
+intact. Keep the original run directory if this happens. Do not edit the
+signature or import checkpoints from experimental engines into a desktop run.
 
 ## Read the evidence
 

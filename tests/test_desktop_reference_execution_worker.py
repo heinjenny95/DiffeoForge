@@ -133,6 +133,47 @@ def test_failed_worker_reports_specific_guard_reason(tmp_path, monkeypatch):
     assert "different gradient" in events[-1].payload["message"]
 
 
+@pytest.mark.parametrize(("issue", "message"), [
+    ("missing_distances", "Three consecutive distance matrices"),
+    ("missing_comparisons", "An entire additional window"),
+    ("unexpected", "return code 1"),
+])
+def test_unbounded_worker_reports_technical_measurement_failure(
+    tmp_path, monkeypatch, issue, message,
+):
+    from diffeoforge.reference_atlas_stop import independent_policy
+
+    request = _request(tmp_path)
+    config = load_config(request.config_path)
+    config["project"]["atlas_stop"] = independent_policy("morphospace_stability")
+    monkeypatch.setattr(execution_worker, "verify_prepared_run",
+                        lambda _: {"effective_config": config})
+    monkeypatch.setattr(execution_worker, "collect_preflight", lambda *_a, **_k: object())
+    monkeypatch.setattr(execution_worker, "assess_reference_production_readiness",
+                        lambda _: SimpleNamespace(production_scale=False, ready=True, blockers=()))
+
+    def prepare(*_args, **_kwargs):
+        request.destination.mkdir(parents=True)
+        return request.destination
+
+    monkeypatch.setattr(execution_worker, "prepare_run", prepare)
+    monkeypatch.setattr(execution_worker, "execute_run", lambda *_a, **_k: 1)
+    monkeypatch.setattr(execution_worker, "collect_run_report",
+                        lambda _: SimpleNamespace(checks=(), result={"status": "failed"}))
+    monkeypatch.setattr(execution_worker, "read_stopping_report", lambda _: {
+        "failed": True, "terminal": dict(
+            monitor_error=issue, reason="backend_failure", export="not_started",
+            criterion=None, iteration=75,
+        ),
+    })
+    code, events, _stderr = _run(request)
+    assert code == 1 and events[-1].payload["outcome"] == "failed"
+    assert message in events[-1].payload["message"]
+    if issue != "unexpected":
+        assert "iteration 75" in events[-1].payload["message"]
+        assert "Stability is unconfirmed" in events[-1].payload["message"]
+
+
 @pytest.mark.parametrize(("mode", "unlimited_iterations", "joint"), [
     (None, False, False),
     ("optimizer_convergence", False, False),

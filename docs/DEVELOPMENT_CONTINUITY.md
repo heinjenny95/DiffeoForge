@@ -33,8 +33,31 @@ Project review counts the centred Deformetrica grid on the template alone.
 An explicit control file still takes precedence. The uncalibrated time
 estimate charges each fixed target norm once and each deformed source norm
 and cross-product per subject per objective evaluation. Line searches can
-require multiple evaluations. Pilot timings remain empirical. A stability
-run without an iteration cap still has no predicted total duration.
+require multiple evaluations. A stability run without an iteration cap
+has no predicted total duration. It still shows the entire cohort's pair
+counts before launch.
+
+The desktop warns if direct setup or repeated work reaches the respective
+cost for 250 equal 8,000-face meshes, or the largest target is at least
+8,000 faces and twice as large as the smallest. These are planning notices.
+They do not change the independent storage and checkpoint rules. Pilot
+count scaling requires at least three eligible observations, low direct
+cost, and target sizes within a factor of 1.25. Legacy continuation timings
+are excluded because their final index includes earlier iterations.
+Validation Lab sums pending configurations separately and reports setup
+and repeated maxima across the queue.
+
+The atlas measures the first accepted steps of the requested run in place.
+It preserves every step and adds no optimization calls. The initial interval
+includes preparation. A five-minute gap without an objective prompts a check
+of live resources. Logged index differences separate later step timing from
+startup even after resume. The desktop flags rates of at least 60 seconds
+per step, or at least three times a capped planning rate and 15 seconds per
+step. A projection for 100 steps gives a cost scale only. It requires a
+rolling rate and at least five steps since the first log, so a long initial
+line search alone cannot generate an hours estimate. These notices do
+not cancel, pause or certify a run. Verify actual throughput and peak memory
+on the intended hardware before scheduling a large study.
 
 The worker can reuse current VTK or surface inspection records after checking
 file content, reader rules, quality definitions and header. It still applies

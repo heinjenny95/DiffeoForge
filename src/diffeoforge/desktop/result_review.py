@@ -109,10 +109,13 @@ class ModernResultReview:
     atlas_stop_label: str | None = None
     stopping_criteria: str | None = None
     atlas_stop_mode: str | None = None
+    registration_geometry: str | None = None
 
     @property
     def registration_source(self) -> dict[str, str]:
         return {
+            **({"registration_geometry": self.registration_geometry}
+               if self.registration_geometry is not None else {}),
             **({"registration_metric": self.registration_qc_definition["version"]}
                if self.registration_qc_definition is not None else {}),
             "run_manifest_sha256": self.workflow_manifest_sha256,

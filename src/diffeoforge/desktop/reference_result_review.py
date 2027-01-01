@@ -12,6 +12,7 @@ from typing import Any
 
 from diffeoforge.analysis.method_labels import shape_method_label
 from diffeoforge.anatomy_retention import atlas_retention_targets
+from diffeoforge.atlas_crossings import check_cancelled
 from diffeoforge.atlas_surface_qc import LEGACY_VERSION, definition
 from diffeoforge.atomic_io import write_text_safely
 from diffeoforge.desktop.atlas_qc import (
@@ -19,7 +20,7 @@ from diffeoforge.desktop.atlas_qc import (
     VERTEX_LABEL,
     WORKFLOW,
     metric_definition,
-    surface_version,
+    surface_protocol,
 )
 from diffeoforge.desktop.atlas_stop_text import (
     RULE_DETAILS,
@@ -255,7 +256,9 @@ def _qc_metadata(review: ModernResultReview) -> dict:
     if metric is None:
         return {}
     version = metric["version"] if review.registration_qc_definition is not None else None
-    if surface_version(review.run_directory, default=version) != version:
+    if surface_protocol(
+        review.run_directory, default=version, new_screen=review.registration_geometry is not None
+    ) != (version, review.registration_geometry):
         raise ModernResultReviewError("Atlas QC method changed. Reopen the verified result.")
     return {"distance_definition": metric}
 
@@ -600,6 +603,7 @@ def load_finalized_registration_qc_review(
         any(payload_source.get(key) != value for key, value in review.registration_source.items())
         or payload_source.get("registration_metric")
         != review.registration_source.get("registration_metric")
+        or payload_source.get("registration_geometry") != review.registration_geometry
     ):
         raise ModernResultReviewError(
             "Finalized registration-QC review belongs to different atlas evidence"
@@ -729,14 +733,24 @@ def review_reference_result(
     qc_only: bool = False,
     legacy_qc: bool = False,
     legacy_surface: bool = False,
+    _distance_only: bool = False,
     _qc_cache: dict | None = None,
 ) -> ModernResultReview:
     """Verify one Deformetrica run and its deterministic, source-bound PCA snapshot."""
 
     run = Path(run_directory).expanduser().resolve()
-    version = None if legacy_qc else (LEGACY_VERSION if legacy_surface else surface_version(run))
+    check_cancelled()
+    if _distance_only:
+        # Replay an existing v2 report without adding a review it never received.
+        from diffeoforge.atlas_surface_qc import VERSION
+
+        version, geometry = VERSION, None
+    elif legacy_qc or legacy_surface:
+        version, geometry = (None if legacy_qc else LEGACY_VERSION), None
+    else:
+        version, geometry = surface_protocol(run)
     surface = version is not None
-    if legacy_qc or legacy_surface:
+    if legacy_qc or legacy_surface or _distance_only:
         # Reproduce historical comparison bundles without writing a PCA.
         create_pca_if_missing = False
     bundle_directory = (
@@ -802,18 +816,23 @@ def review_reference_result(
     try:
         # The pre- and post-PCA views in a single open share only identical,
         # freshly verified atlas evidence. Never cache across open operations.
-        if _qc_cache and _qc_cache["report"] == report and _qc_cache["surface"] == version:
+        if (_qc_cache and _qc_cache["report"] == report
+                and _qc_cache["surface"] == (version, geometry)):
             qc_metrics = _qc_cache["metrics"]
         else:
             qc_metrics = _collect_reference_calibration_metrics_from_report(
                 report, progress_callback=progress_callback, atlas_surface=surface,
                 legacy_surface=version == LEGACY_VERSION,
+                screen_crossings=geometry is not None,
             )
             if _qc_cache is not None:
-                _qc_cache.update(report=report, metrics=qc_metrics, surface=version)
+                _qc_cache.update(report=report, metrics=qc_metrics, surface=(version, geometry))
+    except InterruptedError:
+        raise
     except (OSError, RuntimeError, TypeError, ValueError) as error:
         qc_unavailable_reason = str(error)
 
+    check_cancelled()
     if progress_callback is not None:
         progress_callback(0, 0, "Assembling verified result review")
     inventory = manifest.get("artifacts", ())
@@ -1030,6 +1049,13 @@ def review_reference_result(
             or any(measurements.get(name, {}).get("p95") != value for name, value in ranked)
         ):
             raise ModernResultReviewError("Incomplete or inconsistent atlas surface distances.")
+        if geometry is not None:
+            crossings = qc_metrics.crossings_by_subject
+            if not isinstance(crossings, dict) or set(crossings) != set(measurements):
+                raise ModernResultReviewError("Incomplete atlas crossing evidence.")
+            measurements = {
+                name: dict(row, crossings=crossings[name]) for name, row in measurements.items()
+            }
         registration_qc = tuple(
             RegistrationQCItem(
                 rank=index,
@@ -1105,6 +1131,7 @@ def review_reference_result(
             registration_qc=registration_qc,
             registration_qc_metric_label=SURFACE_LABEL if surface else VERTEX_LABEL,
             registration_qc_definition=definition(version) if surface else None,
+            registration_geometry=geometry,
             pca_pending=True,
             pca_blocked_reason=qc_unavailable_reason,
         )
@@ -1517,6 +1544,7 @@ def review_reference_result(
         registration_qc=registration_qc,
         registration_qc_metric_label=SURFACE_LABEL if surface else VERTEX_LABEL,
         registration_qc_definition=definition(version) if surface else None,
+        registration_geometry=geometry,
         pca_excluded_subjects=tuple(cohort["excluded_subjects"]) if cohort is not None else (),
     )
 
@@ -1525,7 +1553,9 @@ def _bind_reference_qc(review: ModernResultReview, *, initialize: bool) -> Moder
     """Freeze the original review binding, even if another PCA is made later."""
     surface = review.registration_qc_definition is not None
     protocol = ({
-        "version": 2,
+        "version": 3 if review.registration_geometry else 2,
+        **({"registration_geometry": review.registration_geometry}
+           if review.registration_geometry else {}),
         "distance_definition": review.registration_qc_definition,
         **_surface_screening(review),
     } if surface else {"version": 1})
@@ -1534,7 +1564,7 @@ def _bind_reference_qc(review: ModernResultReview, *, initialize: bool) -> Moder
     sources = {"atlas": review.workflow_manifest_path, "legacy-pca": legacy}
     if initialize and not marker.exists() and not marker.is_symlink():
         version = review.registration_qc_definition["version"] if surface else None
-        if surface_version(review.run_directory) != version:
+        if surface_protocol(review.run_directory) != (version, review.registration_geometry):
             raise ModernResultReviewError("Atlas QC changed during measurement. Reopen the atlas.")
         if any(review.run_directory.glob("analysis/reference-pca-qc-*")):
             raise ModernResultReviewError("The saved PCA cohort lacks its visual-review workflow.")
@@ -1584,6 +1614,7 @@ def _review_qc_selected_reference(run, *, publish, progress_callback=None, legac
     )
     if not pending.registration_qc:
         return pending
+    check_cancelled()
     pending = _bind_reference_qc(pending, initialize=publish)
     try:
         decisions, inspections = load_visual_review_draft(pending)
@@ -1618,6 +1649,7 @@ def _review_qc_selected_reference(run, *, publish, progress_callback=None, legac
     if bundle.is_symlink():
         raise ModernResultReviewError("The saved QC-selected PCA path is symbolic.")
     if not bundle.exists():
+        check_cancelled()
         if not publish:
             return replace(pending, pca_blocked_reason="Open the atlas in DF to prepare its PCA.")
         if progress_callback is not None:

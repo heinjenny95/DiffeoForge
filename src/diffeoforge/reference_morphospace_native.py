@@ -16,6 +16,20 @@ REPORT_VERSION = 2
 VERSION_MARKER = f"_df_ms_report_version = {REPORT_VERSION}"
 LIVE_PREFIX = "DiffeoForge morphospace stability: "
 
+# An assembled engine can be staged separately from the configuration used
+# to generate it. Check the actual bindings before any objective call and
+# again inside the atomic dump, before publishing a resumable state.
+_CHECK_IDENTITY = '''
+def _df_check_joint_identity():
+    if _df_st_context["model_signature"] != _df_opt_signature:
+        raise RuntimeError(
+            "The atlas optimizer and stopping history belong to different models. "
+            "Keep the original checkpoint and prepare a matching engine.")
+
+
+_df_check_joint_identity()
+'''
+
 
 def manifest_subject_labels(manifest):
     """Recover the same ordered subject IDs as the generated native dataset."""
@@ -73,14 +87,15 @@ def adapter_source(config, subject_labels, *, reference=None, require_saved=Fals
         if (not active(config) or not stopping or stopping.get("version") != 1
                 or stopping["model_signature"] != optimizer_model_signature(config, labels)):
             raise ValueError("Missing or incompatible independent stopping context")
-        observer = stopping_source(policy, stopping["iteration_limit"], stopping)
+        observer = stopping_source(policy, stopping["iteration_limit"], stopping) + _CHECK_IDENTITY
         # Add the extension before the original, atomic checkpoint serialization.
         # Keep the protected Phase 11 payload byte-identical outside this opt-in.
         marker = "        state[_df_opt_key] = payload\n"
         if optimizer.count(marker) != 1:
             raise RuntimeError("Unknown optimizer checkpoint structure")
         optimizer = optimizer.replace(
-            marker, marker + "        _df_st_extend(estimator, session, state)\n"
+            marker, marker + "        _df_check_joint_identity()\n"
+            "        _df_st_extend(estimator, session, state)\n"
         ).replace("protocol=_df_opt_pickle.HIGHEST_PROTOCOL", "protocol=4")
     return (
         hooks + "\n" + metric_source(legacy=not active(config)) + optimizer + NATIVE_SOURCE

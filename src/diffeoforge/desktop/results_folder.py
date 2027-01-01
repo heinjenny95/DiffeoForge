@@ -15,10 +15,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from diffeoforge.atlas_crossings import check_cancelled
 from diffeoforge.desktop.atlas_stop_text import incomplete_atlas_warning
 from diffeoforge.desktop.registration_release import (
     load_visual_review_draft,
     require_registration_release,
+    verify_registration_surfaces,
 )
 from diffeoforge.desktop.result_review import ModernResultArtifact, ModernResultReview
 from diffeoforge.desktop.results_files import result_files
@@ -78,6 +80,7 @@ def _source(path: Path, root: Path) -> Path:
 
 
 def _check_release(review: ModernResultReview) -> dict[str, str]:
+    verify_registration_surfaces(review)
     decisions, inspections = load_visual_review_draft(review)
     require_registration_release(review, decisions, inspections)
     # require_registration_release rechecks all manifest hashes and the QC draft.
@@ -132,6 +135,7 @@ def _size_and_digest(item: _Source) -> tuple[int, str]:
 def _matches(folder: Path, files: dict[str, _Source]) -> bool:
     """Never adopt different content or follow a replaced directory or file."""
     for name, item in files.items():
+        check_cancelled()
         path = folder / name
         size, digest = _size_and_digest(item)
         try:
@@ -197,6 +201,7 @@ def _publish(
     with tempfile.TemporaryDirectory(prefix=".saving-", dir=parent) as tmp:
         stage = Path(tmp) / "copy"
         for name, item in files.items():
+            check_cancelled()
             path = stage / name
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("xb") as target:

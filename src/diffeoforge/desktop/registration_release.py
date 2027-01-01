@@ -6,6 +6,8 @@ import json
 from collections.abc import Mapping
 from datetime import UTC, datetime
 
+from diffeoforge.atlas_crossings import VERSION as CROSSINGS
+from diffeoforge.atlas_crossings import check_cancelled
 from diffeoforge.atomic_io import write_text_safely
 from diffeoforge.desktop.reference_result_review import (
     finalize_registration_qc_review,
@@ -13,13 +15,70 @@ from diffeoforge.desktop.reference_result_review import (
     load_registration_qc_draft,
     registration_qc_directory,
 )
-from diffeoforge.desktop.result_review import ModernResultReview, ModernResultReviewError
+from diffeoforge.desktop.result_review import (
+    ModernResultReview,
+    ModernResultReviewError,
+    verify_result_artifact,
+)
 from diffeoforge.mesh import sha256_file
 from diffeoforge.registration_screening import inspection_threshold
 
 RELEASE_NAME = "registration-results-release.json"
 LEGACY_POLICY = "flagged-registration-visual-approval-v1"
 POLICY = "flagged-registration-visual-review-v2"
+
+
+def _crossing_reasons(review, reasons):
+    """Keep the geometry gate independent of the distance rank and full-cohort fence."""
+    if review.registration_geometry is None:
+        if any((row.surface_qc or {}).get("crossings") for row in review.registration_qc):
+            raise ModernResultReviewError("Unexpected crossing evidence under a historical rule")
+        return {}
+    if review.registration_geometry != CROSSINGS or not review.registration_qc_definition:
+        raise ModernResultReviewError("Unsupported atlas crossing rule")
+    templates = set()
+    try:
+        for item in review.registration_qc:
+            row = item.surface_qc["crossings"]
+            template = row["template_pairs"]
+            total = row["reconstruction_pairs"]
+            added = row["additional_pairs"]
+            lost = row["resolved_pairs"]
+            count = row["additional_faces"]
+            examples = row["additional_pair_examples_zero_based"]
+            templates.add((template, row["template_pairs_sha256"]))
+            if (
+                row["version"] != CROSSINGS
+                or row["estimated_template_sha256"] != review.artifact("estimated-template").sha256
+                or row["reconstruction_sha256"]
+                != review.artifact(item.reconstruction_artifact_key).sha256
+                or any(type(n) is not int or n < 0 for n in (template, total, added, lost, count))
+                or added > total or lost > template or template + added - lost != total
+                or count > 2 * added or (added > 0 and count < 2)
+                or len(examples) != min(added, 8)
+                or any(len(bytes.fromhex(row[k])) != 32 for k in (
+                    "template_pairs_sha256", "reconstruction_pairs_sha256"
+                ))
+                or len(templates) != 1
+            ):
+                raise ValueError("Inconsistent crossing counts or source")
+            if total:
+                reason = (
+                    f"{total:,} crossing triangle pairs. {added:,} new relative to the "
+                    f"estimated template, involving {count:,} faces."
+                )
+                previous = reasons.get(item.subject_name, "")
+                reasons[item.subject_name] = (previous + " " + reason).strip()
+    except (KeyError, TypeError, ValueError) as error:
+        raise ModernResultReviewError("Missing or invalid atlas crossing evidence") from error
+    return {
+        "geometry_rule": CROSSINGS,
+        "geometry_boundary": (
+            "Inspect each reconstruction with transverse triangle crossings. Count material "
+            "face pairs against the estimated template. Coplanar contacts and touches are "
+            "excluded. Multiple pairs can describe one region. No automatic exclusion."
+        ),
+    }
 
 
 def registration_inspection_plan(review: ModernResultReview) -> dict:
@@ -44,6 +103,7 @@ def registration_inspection_plan(review: ModernResultReview) -> dict:
                 f"the cohort upper fence {threshold:.6g} (Q3 + 1.5 x IQR)."
             )
     return {
+        **_crossing_reasons(review, reasons),
         "rule": "upper-tukey-fence-linear-quartiles-v1",
         "metric": review.registration_qc_metric_label,
         **({
@@ -60,6 +120,19 @@ def registration_inspection_plan(review: ModernResultReview) -> dict:
             "mean visually reviewed, anatomically correct or biologically validated."
         ),
     }
+
+
+def verify_registration_surfaces(review: ModernResultReview) -> None:
+    """Recheck the exact QC inputs in the worker just before publishing derived files."""
+    if review.registration_geometry is None:
+        return
+    registration_inspection_plan(review)
+    keys = ["estimated-template"]
+    for row in review.registration_qc:
+        keys.extend([row.original_artifact_key, row.reconstruction_artifact_key])
+    for key in keys:
+        check_cancelled()
+        verify_result_artifact(review, key)
 
 
 def required_registration_inspections(

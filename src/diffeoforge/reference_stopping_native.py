@@ -110,6 +110,47 @@ def _df_st_test(rule, row):
     return short["stable"] and long["stable"]
 
 
+def _df_st_monitor_issue(session):
+    """Diagnose missing measurements, never slow progress or a failed threshold."""
+    policy = session.policy
+    step = session.accepted
+    if (policy["mode"] != "morphospace_stability" or not policy.get("unlimited_iterations")
+            or step <= session.entry):
+        return None
+    interval = policy["check_interval"]
+    short, long = policy["window_iterations"], policy["long_window_iterations"]
+
+    def measured(row):
+        return (row["status"] == "measured" and row["window_iterations"] == short
+                and row["long_window"]["status"] == "measured"
+                and row["long_window"]["window_iterations"] == long)
+
+    if measured(session.observations[-1]):
+        return None
+    # A missing baseline (including an all-zero initial atlas) can make a
+    # provisional comparison unavailable for hundreds of valid steps. Check
+    # usability of the current matrices independently of any old anchors.
+    # A self-comparison is diagnostic only and never enters a stop decision.
+    if step - session.origin >= 3 * interval:
+        for at in (step, step - interval, step - 2 * interval):
+            distances = session.cache.get(at, (None, None))[1]
+            if (distances is not None and compare_distances(
+                    distances, distances, session.labels)["status"] == "measured"):
+                break
+        else:
+            return "missing_distances"
+    # Intermittent gaps can prevent a complete triplet indefinitely without
+    # ever losing three successive matrices. Allow a full window to rebuild.
+    if step - session.origin >= 2 * long:
+        for row in reversed(session.observations):
+            if row["iteration"] < step - long:
+                break
+            if (row["iteration"] - session.origin) % interval == 0 and measured(row):
+                return None
+        return "missing_comparisons"
+    return None
+
+
 def _df_st_fixed(estimator):
     model = estimator.statistical_model
     fixed = {}
@@ -263,6 +304,7 @@ class _df_st_Session(_df_ms_Session):
         self.final_times = None
         self.latest = None
         self.failed = False
+        self.monitor_error = None
         self.deferred = True
         self.previous = None
         self.hits, self.states, self.hit_rows = {}, {}, {}
@@ -412,6 +454,7 @@ class _df_st_Session(_df_ms_Session):
                            weighted_fit_error=-float(estimator.current_attachment),
                            morphospace=morph)
                 decisions = {k: _df_st_test(v, row) for k, v in _df_st_rules.items()}
+                issue = _df_st_monitor_issue(self) if scheduled else None
                 self.evaluated.update(k for k, hit in decisions.items() if hit is not None)
                 names = [k for k, hit in decisions.items() if hit and k not in self.hits]
                 if decisions[_df_st_primary]:
@@ -428,7 +471,7 @@ class _df_st_Session(_df_ms_Session):
             for key in names:
                 self.hits[key] = self.accepted
                 self.hit_rows[key] = row
-            if self.monitored and (names or self.accepted == self.start):
+            if self.monitored and (names or self.accepted == self.start or issue):
                 self.save(names)
             if (names or self.accepted == self.entry or scheduled or self.reason
                     or self.accepted % estimator.print_every_n_iters == 0):
@@ -448,6 +491,18 @@ class _df_st_Session(_df_ms_Session):
         finally:
             self.deferred = False
         self.check_interrupt()
+        if issue:
+            # The derivative, step sizes, first hits and accepted parameters
+            # are now consistent. Let the usual failure path persist them.
+            self.failed = True
+            self.monitor_error = issue
+            detail = ("three consecutive distance matrices were unusable"
+                      if issue == "missing_distances" else
+                      "no complete comparison was available for an entire additional window")
+            raise RuntimeError(
+                "Morphospace monitoring failed at iteration %d because %s. "
+                "Stability is unconfirmed. Check specimen identities, momenta and "
+                "control points before resuming." % (self.accepted, detail))
 
     def save(self, names, checkpoint_ready=False):
         index = str(self.accepted)
@@ -469,6 +524,8 @@ class _df_st_Session(_df_ms_Session):
                 self.terminal["reason"] in regular and self.reason == self.terminal["reason"]
             ) else None
             terminal = dict(self.terminal, criterion=criterion)
+            if self.monitor_error:
+                terminal["monitor_error"] = self.monitor_error
         with self.charge("storage_seconds"):
             body = _df_st_csv_payload(self, terminal)
             _df_ms_atomic(self.csv, lambda f: f.write(body))

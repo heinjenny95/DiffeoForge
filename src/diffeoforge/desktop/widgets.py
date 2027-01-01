@@ -141,6 +141,7 @@ from diffeoforge.desktop.reference_result_review import (
     review_desktop_reference_result,
     save_registration_qc_draft,
 )
+from diffeoforge.desktop.reference_runtime_estimate import AtlasTimingCheck
 from diffeoforge.desktop.reference_validation_dialog import ReferenceValidationDialog
 from diffeoforge.desktop.reference_worker_protocol import DesktopReferenceWorkerEvent
 from diffeoforge.desktop.registration_release import (
@@ -202,6 +203,7 @@ from diffeoforge.input_preflight import (
 )
 from diffeoforge.mesh import sha256_file
 from diffeoforge.mesh_check_progress import observe_mesh_checks
+from diffeoforge.mesh_filter_worker import mesh_filter_cancellation
 from diffeoforge.pca_metadata import (
     PCA_METADATA_HTML,
     PCAMetadataArtifact,
@@ -1196,7 +1198,23 @@ class _SavedReferencePreparationStatusVerificationWorker(QRunnable):
         self.signals.succeeded.emit(result)
 
 
-class _ResultReviewWorker(QRunnable):
+class _AtlasInspectionWorker(QRunnable):
+    """One cancellation scope for review, reopen and nested report verification."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.cancelled = threading.Event()
+
+    def request_cancel(self) -> None:
+        self.cancelled.set()
+
+    @Slot()
+    def run(self) -> None:
+        with mesh_filter_cancellation(self.cancelled.is_set):
+            self._inspect()
+
+
+class _ResultReviewWorker(_AtlasInspectionWorker):
     """Fully verify one completed atlas/PCA workflow outside the GUI thread."""
 
     def __init__(self, directory: Path, *, reference: bool = False,
@@ -1220,8 +1238,7 @@ class _ResultReviewWorker(QRunnable):
             "No atlas is being recomputed."
         )
 
-    @Slot()
-    def run(self) -> None:
+    def _inspect(self) -> None:
         try:
             review = (
                 review_desktop_reference_result(
@@ -1244,7 +1261,7 @@ class _ResultReviewWorker(QRunnable):
         self.signals.succeeded.emit(review)
 
 
-class _ScientificReportWorker(QRunnable):
+class _ScientificReportWorker(_AtlasInspectionWorker):
     """Create and reverify one report outside the immutable atlas run."""
 
     def __init__(self, run_directory: Path, destination: Path) -> None:
@@ -1253,8 +1270,7 @@ class _ScientificReportWorker(QRunnable):
         self.destination = destination
         self.signals = _WorkerSignals()
 
-    @Slot()
-    def run(self) -> None:
+    def _inspect(self) -> None:
         try:
             report = collect_scientific_atlas_report(self.run_directory)
             artifact = write_scientific_atlas_report(report, self.destination)
@@ -1264,7 +1280,7 @@ class _ScientificReportWorker(QRunnable):
         self.signals.succeeded.emit(artifact)
 
 
-class _PublicationBundleWorker(QRunnable):
+class _PublicationBundleWorker(_AtlasInspectionWorker):
     """Package and reverify publication artifacts outside the GUI thread."""
 
     def __init__(self, run_directory: Path, destination: Path) -> None:
@@ -1273,8 +1289,7 @@ class _PublicationBundleWorker(QRunnable):
         self.destination = destination
         self.signals = _WorkerSignals()
 
-    @Slot()
-    def run(self) -> None:
+    def _inspect(self) -> None:
         try:
             artifact = write_publication_bundle(self.run_directory, self.destination)
         except (OSError, RuntimeError, TypeError, ValueError) as error:
@@ -2946,6 +2961,13 @@ class DiffeoForgeWindow(QMainWindow):
         self.run_event_log.setMaximumHeight(220)
         progress_layout.addWidget(progress_title)
         progress_layout.addWidget(self.run_progress_bar)
+        self._atlas_timing = AtlasTimingCheck()
+        self.run_cost_notice = QLabel()
+        self.run_cost_notice.setObjectName("statusWarning")
+        self.run_cost_notice.setTextFormat(Qt.TextFormat.PlainText)
+        self.run_cost_notice.setWordWrap(True)
+        self.run_cost_notice.hide()
+        progress_layout.addWidget(self.run_cost_notice)
         from diffeoforge.desktop.pilot_live_preview import PilotLivePreviewPanel
 
         self.run_live_preview = PilotLivePreviewPanel(
@@ -11366,12 +11388,11 @@ class DiffeoForgeWindow(QMainWindow):
         self.run_mode_label.setText("Compute Deformetrica atlas")
         self.run_subtitle_label.setText(
             "Run the exact reviewed configuration in a contained child process and observe "
-            "Deformetrica iterations, objective values, elapsed time, and a live computation-"
-            "time estimate."
+            "Deformetrica iterations, objective values, elapsed time and measured step times."
         )
         self.run_boundary_label.setText(
-            "A broad pre-run planning range is shown before launch and recalibrated from "
-            "observed optimizer timing. It is not a convergence guarantee. Cancellation "
+            "DF times the first full-cohort steps and keeps them. Step time cannot predict "
+            "how many iterations will be needed. Cancellation "
             "preserves terminal evidence and a checkpoint when Deformetrica produced one."
         )
         if readiness is None or not readiness.ready:
@@ -11383,6 +11404,8 @@ class DiffeoForgeWindow(QMainWindow):
             self.start_atlas_button.setEnabled(False)
             return None
         production_readiness = review.production_readiness
+        workload = production_readiness.surface_workload if production_readiness else None
+        self._show_run_cost_notice(workload.warning if workload else "")
         if production_readiness is not None:
             try:
                 production_readiness = production_readiness.refresh_disk_space()
@@ -11456,6 +11479,7 @@ class DiffeoForgeWindow(QMainWindow):
         )
         self.run_readiness_detail_label.setText(
             (production_readiness.storage_summary + "\n" if production_readiness else "")
+            + (workload.summary + "\n" if workload else "")
             + f"Deformetrica installation: {launcher_label(request.launcher)}\n"
             "This check was read-only. The destination and all reviewed inputs are checked "
             "again inside the worker immediately before preparation."
@@ -11657,6 +11681,7 @@ class DiffeoForgeWindow(QMainWindow):
                 self.run_live_preview.set_run(request.destination, request.request_id)
             elif phase in {"finalize", "verify_result"}:
                 self.run_live_preview.clear()
+                self.run_cost_notice.hide()
             self.run_stage_label.setText({
                 "verify_request": "Check launch", "preflight": "Check inputs",
                 "prepare": "Prepare run",
@@ -11734,6 +11759,7 @@ class DiffeoForgeWindow(QMainWindow):
                 event.payload.get("resources")
             )
             if state == "exporting":
+                self.run_cost_notice.hide()
                 message = latest_message
                 self.run_stage_label.setText("Export atlas meshes")
                 self.run_progress_bar.setRange(0, 0)
@@ -11762,6 +11788,7 @@ class DiffeoForgeWindow(QMainWindow):
                     f"Elapsed: {self._format_duration(elapsed)}. Joint fitting has not started."
                 )
             elif state == "computing_first_iteration":
+                self._show_run_cost_notice(self._atlas_timing.waiting(elapsed))
                 message = (
                     "Computing the first objective and gradient."
                 )
@@ -11777,6 +11804,8 @@ class DiffeoForgeWindow(QMainWindow):
                 )
             else:
                 last_iteration = event.payload["last_iteration"]
+                if delay := self._atlas_timing.waiting(elapsed):
+                    self._show_run_cost_notice(delay)
                 maximum = event.payload["maximum_iterations"]
                 limit = " · no iteration limit" if maximum is None else f" of {maximum}"
                 message = f"Last logged iteration {last_iteration}{limit}"
@@ -11818,6 +11847,11 @@ class DiffeoForgeWindow(QMainWindow):
                 else self._format_duration(float(eta_value))
             )
             rate_value = event.payload["seconds_per_iteration"]
+            estimate = getattr(self._review, "runtime_estimate", None)
+            notice = self._atlas_timing.observe(
+                iteration, elapsed, rate_value, getattr(estimate, "seconds_per_iteration", None),
+            )
+            self._show_run_cost_notice(notice)
             rate_text = (
                 "warming up" if rate_value is None else f"{float(rate_value):.2f} s/iteration"
             )
@@ -11907,7 +11941,13 @@ class DiffeoForgeWindow(QMainWindow):
                 "Cancellation requested — waiting for confirmed backend shutdown."
             )
 
+    def _show_run_cost_notice(self, message: str) -> None:
+        self.run_cost_notice.setText(message)
+        self.run_cost_notice.setVisible(bool(message))
+
     def _reset_stopping_progress(self):
+        self._atlas_timing = AtlasTimingCheck()
+        self._show_run_cost_notice("")
         self.run_criteria.hide()
         self.run_criteria.toggle_button.setChecked(False)
         self.run_criteria.content_widget.clear()
@@ -12381,6 +12421,11 @@ class DiffeoForgeWindow(QMainWindow):
 
     @Slot(str)
     def _completed_result_review_failed(self, message: str) -> None:
+        if self._close_after_worker:
+            self._worker = None
+            self._close_after_worker = False
+            self.close()
+            return
         notify(self, "Result review needs attention", "Open the results for details.", warning=True)
         self._worker = None
         self._replace_result_review(None)
@@ -13151,6 +13196,12 @@ class DiffeoForgeWindow(QMainWindow):
             if plan["threshold"] is not None
             else f"{plan['metric']} · Fewer than 4 specimens. Review all specimens. "
         )
+        if plan.get("geometry_rule"):
+            screening += (
+                "Self-crossings also require review. Pair counts exclude simple contacts. "
+            )
+        elif review.engine_route == "deformetrica_reference":
+            screening += "Historical distance screen. Self-crossings were not checked. "
         self.registration_release_status_label.setText(
             f"Required review: {reviewed_required} / {len(required)} reviewed; "
             f"{len(review.registration_qc) - len(self._registration_visual_inspections)} "
@@ -13776,7 +13827,11 @@ class DiffeoForgeWindow(QMainWindow):
         review: ProjectReviewResult | None,
     ) -> str:
         if review is not None and review.atlas_stop_mode == MORPHOSPACE_STABILITY_UNLIMITED:
-            return "Joint fitting has no iteration limit. Live timing reports the observed rate."
+            workload = getattr(review.production_readiness, "surface_workload", None)
+            return (
+                "Joint fitting has no iteration limit. Live timing reports the observed rate."
+                + ("\n" + workload.summary if workload else "")
+            )
         estimate = None if review is None else review.runtime_estimate
         if estimate is None:
             return (
@@ -13786,7 +13841,7 @@ class DiffeoForgeWindow(QMainWindow):
         evidence = (
             f"calibrated from {estimate.pilot_observation_count} completed pilot runs"
             if estimate.basis == "same-project_pilot_observations"
-            else "engineering heuristic; no same-project pilot timing was available"
+            else "engineering heuristic without comparable pilot timing"
         )
         return (
             "Pre-run complete-workflow planning estimate "
@@ -14089,9 +14144,11 @@ class DiffeoForgeWindow(QMainWindow):
             ),
         ):
             self._close_after_worker = True
+            if isinstance(self._worker, _AtlasInspectionWorker):
+                self._worker.request_cancel()
             if isinstance(self._worker, _ResultReviewWorker):
                 self.run_state_label.setText(
-                    "The window will remain open until result verification finishes."
+                    "Stopping result checks at the next safe point. The saved atlas is retained."
                 )
             elif isinstance(self._worker, _ReferencePCADeformationWorker):
                 self._worker.request_cancel()

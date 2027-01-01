@@ -21,8 +21,11 @@ expressed it as a percentage of the diagonal of the target mesh's
 axis-aligned bounding box. We flagged specimens for visual inspection when
 their absolute P95 exceeded the upper quartile of the cohort by more than
 1.5 times the interquartile range. For cohorts of fewer than four specimens,
-all reconstructions required inspection. Flags determined the need for
-review and did not exclude specimens automatically.
+all reconstructions required inspection. For new reviews we also screened
+the estimated template and each reconstruction for transverse crossings.
+Every reconstruction containing such a crossing required visual review.
+Flags determined the need for inspection and did not exclude specimens
+automatically.
 
 ## Exact definition
 
@@ -82,7 +85,7 @@ computed. In particular, a one-sided defect does not get diluted by
 pooling the two directions.
 
 For a cohort of $m\ge4$ specimens, compute $Q_1=Q_{0.25}$ and
-$Q_3=Q_{0.75}$ across its $m$ **absolute** values of $P$. The flag for
+$Q_3=Q_{0.75}$ across its $m$ **absolute** values of $P$. The distance flag for
 specimen $s$ is
 
 $$
@@ -97,9 +100,44 @@ Sampling reduces sensitivity to vertex placement. The estimate can still
 depend on face order, the sampled locations and differences in the
 piecewise-planar geometry.
 
+## Local geometry
+
+The `atlas-transverse-crossings-v1` check runs on full-resolution material
+triangles independently of P95. The estimated template and each reconstruction
+must share the same ordered triangle indices. A crossing requires the two
+triangles to straddle each other's plane strictly and their plane cuts to
+overlap along a segment of positive length. Point or edge touches, coplanar
+overlaps and adjacency alone do not count. A shared vertex can coexist with
+a true crossing elsewhere in those triangles.
+
+Closed bounding boxes prune disjoint triangle pairs. A conservative plane-side
+test rejects clear noncrossings. For the remaining pairs, convert the six
+binary64 points to integers on a common power-of-two scale and compare the
+line intervals with rational arithmetic. The check concerns the coordinates
+as stored. Rounding during mesh export can change the classification of nearly
+touching surfaces. This check cannot establish anatomical correspondence or
+certify a diffeomorphism.
+
+Compare sets of face pairs against the **estimated** template. A fit can lose
+one crossing and gain another while the total stays constant. The review
+records both counts, added and lost pairs, faces involved in additions, up to
+eight examples of added zero-based pairs and hashes of the complete pair sets
+and source meshes. Several crossing pairs can describe a single region.
+Look at the fit and its surroundings before recording your decision.
+
+If a measurement fails, the required review stays incomplete. Limits per
+surface are the larger of one million or 500 times the face count for child
+box tests, two million exact pair tests and 500,000 retained crossings.
+The screen never reports a partial count as complete. Closing the window requests
+cooperative cancellation of mesh checks. Allow an active file read or atomic
+publication to finish before exiting.
+
 ## Files and compatibility
 
-* The v2 review workflow marker stores the distance definition, full
+* The v3 review workflow marker binds the additional crossing rule to the
+  existing v2 distance definition. Older v2 reviews retain their distance-only
+  scope. Their results cannot establish that a crossing check was performed.
+  Both marker versions store the distance definition, full
   screening plan, both directional percentiles, replicate values and seeds,
   target diagonal, symmetric distance, percentage, threshold and flags.
   Drafts, finalized reviews, release records and report exports retain the

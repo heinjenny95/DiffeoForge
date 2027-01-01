@@ -239,6 +239,7 @@ def _reference_review(config_path: Path, config_sha256: str) -> ProjectReviewRes
         ),
     )
     production_readiness = assess_reference_production_readiness(preflight)
+    surface_work = production_readiness.surface_workload
     config = preflight.config
     joint = independent_available(config)
     rebind = joint and not independent(config["project"].get("atlas_stop"))
@@ -646,6 +647,12 @@ def _reference_review(config_path: Path, config_sha256: str) -> ProjectReviewRes
             "File size of the reviewed meshes; not a RAM or computation-time forecast.",
         ),
         ReviewItem(
+            "Direct surface comparisons",
+            surface_work.summary,
+            "Fixed target norms are cached. A line search can require several evaluations "
+            "per accepted iteration. Counts exclude deformation and export.",
+        ),
+        ReviewItem(
             "Compute cost",
             (
                 f"roughly {_duration(runtime_estimate.typical_seconds)} typical "
@@ -656,6 +663,9 @@ def _reference_review(config_path: Path, config_sha256: str) -> ProjectReviewRes
             (
                 "Live progress shows elapsed time, observed rate, and stability measurements."
                 if unlimited else
+                "Scaled from comparable same-project pilot timings. Actual runtime depends "
+                "on line searches and the stopping rule."
+                if runtime_estimate.confidence == "pilot_calibrated" else
                 "Low-confidence engineering planning estimate from mesh faces, cohort size, "
                 "time points, control spacing, acceleration, threads, and an expected early-stop "
                 "window. It is replaced by observed timing during the run."
@@ -694,7 +704,7 @@ def _reference_review(config_path: Path, config_sha256: str) -> ProjectReviewRes
         *((
             "The computation-time range is an uncalibrated planning heuristic. Actual runtime "
             "depends on GPU/CPU hardware, line search, stopping behavior, and numerical workload.",
-        ) if not unlimited else ()),
+        ) if runtime_estimate is not None and runtime_estimate.confidence == "very_low" else ()),
         *production_readiness.blockers,
         *production_readiness.warnings,
     )

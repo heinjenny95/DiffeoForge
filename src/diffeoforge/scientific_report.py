@@ -21,8 +21,9 @@ from io import StringIO
 from pathlib import Path
 from typing import Any, Literal
 
+from diffeoforge.atlas_crossings import check_cancelled
 from diffeoforge.atomic_io import write_text_safely
-from diffeoforge.desktop.atlas_qc import SURFACE_COLUMNS, metric_definition
+from diffeoforge.desktop.atlas_qc import CROSSING_COLUMNS, SURFACE_COLUMNS, metric_definition
 from diffeoforge.desktop.atlas_stop_text import incomplete_atlas_warning
 from diffeoforge.desktop.reference_result_review import (
     _bind_reference_qc,
@@ -89,6 +90,7 @@ class SubjectQC:
         return (
             self.threshold is None
             or self.inspection_priority
+            or (self.surface_qc or {}).get("crossings", {}).get("reconstruction_pairs", 0) > 0
             or self.researcher_decision in {"uncertain", "fail"}
         )
 
@@ -200,6 +202,8 @@ class ScientificAtlasReport:
             },
             "registration_qc": {
                 "metric": self.residual_metric,
+                **({"registration_geometry": self.review.registration_geometry}
+                   if self.review.registration_geometry else {}),
                 "distance_definition": metric_definition(self.review),
                 "subject_count": len(self.subjects),
                 "review_required_count": sum(item.review_required for item in self.subjects),
@@ -266,7 +270,7 @@ def _canonical_json(value: object) -> str:
 
 def _review_atlas(
     run_directory: Path | str, *, bundle_directory: Path | None = None,
-    legacy_qc: bool = False, legacy_surface: bool = False,
+    legacy_qc: bool = False, legacy_surface: bool = False, distance_only: bool = False,
 ) -> ModernResultReview:
     run = Path(run_directory).expanduser().resolve()
     try:
@@ -277,7 +281,7 @@ def _review_atlas(
         if bundle_directory is not None:
             return review_reference_result(
                 run, create_pca_if_missing=False, bundle_directory=bundle_directory,
-                legacy_qc=legacy_qc, legacy_surface=legacy_surface,
+                legacy_qc=legacy_qc, legacy_surface=legacy_surface, _distance_only=distance_only,
             )
         from diffeoforge.desktop.reference_result_review import review_current_reference_result
 
@@ -382,6 +386,7 @@ def _load_decisions(
     if not isinstance(bound, Mapping) or (
         any(bound.get(key) != value for key, value in review.registration_source.items())
         or bound.get("registration_metric") != review.registration_source.get("registration_metric")
+        or bound.get("registration_geometry") != review.registration_geometry
         or (
             (review.registration_qc_definition is not None or "distance_definition" in payload)
             and payload.get("distance_definition") != metric_definition(review)
@@ -680,6 +685,13 @@ def _registration_methods(review: ModernResultReview) -> str:
         )
     else:
         raise ScientificReportError("Unrecognized registration distance definition")
+    if review.registration_geometry:
+        description += (
+            " Full-resolution transverse self-crossings also required visual review. "
+            "New crossing pairs were identified by triangle indices relative to the estimated "
+            "template. Touches and coplanar contacts were excluded. Pair counts can reflect "
+            "multiple triangles in one region."
+        )
     return (
         f"{description} The visual review screen used the absolute P95 in mesh coordinates. "
         "Values strictly above Q3 + 1.5 × IQR (linearly interpolated quartiles) were flagged. "
@@ -1252,11 +1264,21 @@ def render_scientific_report_html(report: ScientificAtlasReport) -> str:
         "<th>Target diagonal</th><th>P95 (% of diagonal)</th>"
         if any(item.surface_qc is not None for item in report.subjects) else ""
     )
+    if report.review.registration_geometry:
+        surface_header += (
+            "<th>Template crossing pairs</th><th>Fit crossing pairs</th>"
+            "<th>New pairs</th><th>Faces in new pairs</th>"
+        )
 
     def surface_cells(item: SubjectQC) -> str:
         if item.surface_qc is None:
             return ""
-        return "".join(f"<td>{item.surface_qc[key]:.8g}</td>" for key in SURFACE_COLUMNS)
+        cells = "".join(f"<td>{item.surface_qc[key]:.8g}</td>" for key in SURFACE_COLUMNS)
+        if report.review.registration_geometry:
+            cells += "".join(
+                f"<td>{item.surface_qc['crossings'][k]}</td>" for k in CROSSING_COLUMNS
+            )
+        return cells
 
     subject_rows = "".join(
         "<tr>"
@@ -1433,6 +1455,45 @@ def _artifact_record(root: Path, path: Path) -> dict[str, object]:
     }
 
 
+def _subject_csv(report: ScientificAtlasReport) -> str:
+    definition = metric_definition(report.review) or {}
+    return _csv_text(
+        (
+            "rank",
+            "subject",
+            "residual",
+            "inspection_priority",
+            "threshold",
+            "researcher_decision",
+            "review_required",
+            "metric",
+            "metric_version",
+            *SURFACE_COLUMNS,
+            *(CROSSING_COLUMNS if report.review.registration_geometry else ()),
+        ),
+        [
+            (
+                item.rank,
+                item.subject,
+                format(item.residual, ".17g"),
+                str(item.inspection_priority).lower(),
+                "" if item.threshold is None else format(item.threshold, ".17g"),
+                item.researcher_decision,
+                str(item.review_required).lower(),
+                report.residual_metric,
+                definition.get("version", ""),
+                *(
+                    "" if item.surface_qc is None else format(item.surface_qc[key], ".17g")
+                    for key in SURFACE_COLUMNS
+                ),
+                *(tuple(item.surface_qc["crossings"][k] for k in CROSSING_COLUMNS)
+                  if report.review.registration_geometry else ()),
+            )
+            for item in report.subjects
+        ],
+    )
+
+
 def write_scientific_atlas_report(
     report: ScientificAtlasReport,
     destination: Path | str | None = None,
@@ -1451,7 +1512,6 @@ def write_scientific_atlas_report(
     temporary.mkdir()
     try:
         payload = report.as_manifest()
-        definition = metric_definition(report.review) or {}
         write_text_safely(
             temporary / SCIENTIFIC_REPORT_JSON,
             _canonical_json(payload),
@@ -1469,38 +1529,7 @@ def write_scientific_atlas_report(
         )
         write_text_safely(
             temporary / SCIENTIFIC_SUBJECTS_CSV,
-            _csv_text(
-                (
-                    "rank",
-                    "subject",
-                    "residual",
-                    "inspection_priority",
-                    "threshold",
-                    "researcher_decision",
-                    "review_required",
-                    "metric",
-                    "metric_version",
-                    *SURFACE_COLUMNS,
-                ),
-                [
-                    (
-                        item.rank,
-                        item.subject,
-                        format(item.residual, ".17g"),
-                        str(item.inspection_priority).lower(),
-                        "" if item.threshold is None else format(item.threshold, ".17g"),
-                        item.researcher_decision,
-                        str(item.review_required).lower(),
-                        report.residual_metric,
-                        definition.get("version", ""),
-                        *(
-                            "" if item.surface_qc is None else format(item.surface_qc[key], ".17g")
-                            for key in SURFACE_COLUMNS
-                        ),
-                    )
-                    for item in report.subjects
-                ],
-            ),
+            _subject_csv(report),
             overwrite=False,
         )
         write_text_safely(
@@ -1533,6 +1562,8 @@ def write_scientific_atlas_report(
             "source": {
                 "run_directory": str(report.review.run_directory),
                 "distance_definition": metric_definition(report.review),
+                **({"registration_geometry": report.review.registration_geometry}
+                   if report.review.registration_geometry else {}),
                 "validation_study": (
                     None
                     if report.sensitivity is None
@@ -1613,8 +1644,18 @@ def write_scientific_atlas_report(
             overwrite=False,
             encoding="ascii",
         )
+        # A long export can outlive a mesh edit. Check the original and fit
+        # inputs again before publication, including immutable template bytes.
+        from diffeoforge.desktop.registration_release import verify_registration_surfaces
+
+        try:
+            verify_registration_surfaces(report.review)
+        except ModernResultReviewError as error:
+            raise ScientificReportError(str(error)) from error
+        verified = _verify_scientific_atlas_report(temporary, reverify_source=False)
+        check_cancelled()
         publish_directory_exclusive(temporary, target)
-        return _verify_scientific_atlas_report(target, reverify_source=False)
+        return ScientificReportArtifact(target, verified.manifest)
     except Exception:
         if temporary.exists():
             shutil.rmtree(temporary)
@@ -1679,7 +1720,14 @@ def _verify_scientific_atlas_report(
                 isinstance(definition, dict)
                 and definition.get("version") == "atlas-point-to-surface-v1"
             ),
+            distance_only=(
+                isinstance(definition, dict)
+                and definition.get("version") == "atlas-point-to-surface-v2"
+                and "registration_geometry" not in source
+            ),
         )
+        if source.get("registration_geometry") != review.registration_geometry:
+            raise ScientificReportError("Scientific report crossing screen differs")
         if not legacy and definition != metric_definition(review):
             raise ScientificReportError("Scientific report registration metric differs")
         if atlas_evidence != {
@@ -1710,7 +1758,7 @@ def _verify_scientific_atlas_report(
             raise ScientificReportError(f"Scientific report artifact changed: {path.name}")
     if reverify_source:
         # Reopen the recorded bundle and review, never a later desktop selection.
-        recomputed = _compose_report(
+        rebuilt = _compose_report(
             review,
             validation_study=source.get("validation_study"),
             sensitivity_assessment=source.get("sensitivity_assessment"),
@@ -1721,7 +1769,8 @@ def _verify_scientific_atlas_report(
             created_at=manifest["created_at"],
             load_current=False,
             historical_claims=manifest["artifact_version"] in ("0.1", "0.2"),
-        ).as_manifest()
+        )
+        recomputed = rebuilt.as_manifest()
         if legacy:
             # Compare the recomputed evidence in the recorded v0.1 schema.
             # Keep every original distance, decision and priority in the comparison.
@@ -1764,6 +1813,12 @@ def _verify_scientific_atlas_report(
             stored.get(key) != recomputed[key] for key in keys
         ):
             raise ScientificReportError("Scientific report claims or evidence differ from sources")
+        if review.registration_geometry:
+            # A matching file inventory alone cannot establish that the exported
+            # subject rows represent the measurements in the bound JSON.
+            table = root / SCIENTIFIC_SUBJECTS_CSV
+            if not table.is_file() or table.read_bytes() != _subject_csv(rebuilt).encode("utf-8"):
+                raise ScientificReportError("Registration QC table differs from source review")
     return ScientificReportArtifact(root, manifest)
 
 

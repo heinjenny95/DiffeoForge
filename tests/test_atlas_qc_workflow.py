@@ -58,7 +58,8 @@ def test_surface_workflow_stores_per_subject_distances_and_absolute_fence(tmp_pa
     assert review.registration_source["registration_metric"] == atlas_surface_qc.VERSION
     marker = run / "reviews" / WORKFLOW
     saved = read(marker)
-    assert saved["version"] == 2
+    assert saved["version"] == 3
+    assert saved["registration_geometry"] == review.registration_geometry
     assert saved["distance_definition"] == atlas_surface_qc.definition()
     plan = registration_inspection_plan(review)
     assert saved["screening"] == plan

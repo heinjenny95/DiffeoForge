@@ -7,6 +7,7 @@ import re
 import unicodedata
 
 from diffeoforge.analysis.pca_artifacts import legacy_pca_csv, pca_csv_label
+from diffeoforge.desktop.atlas_qc import CROSSING_COLUMNS
 from diffeoforge.desktop.atlas_stop_text import incomplete_atlas_warning
 from diffeoforge.desktop.result_review import (
     ModernResultArtifact,
@@ -145,6 +146,8 @@ def result_files(
                 csv_number_cell((item.surface_qc or {}).get("p95_percent")),
                 "No" if subject in excluded else "Yes",
                 names[subject],
+                *(tuple(csv_number_cell(item.surface_qc["crossings"][key])
+                        for key in CROSSING_COLUMNS) if review.registration_geometry else ()),
             )
         )
     files["Quality control.csv"] = csv_table_text(
@@ -156,6 +159,8 @@ def result_files(
             "P95 (% of target diagonal)",
             "Included in PCA",
             "Reconstruction",
+            *(("Template crossing pairs", "Fit crossing pairs", "New crossing pairs",
+               "Faces in new crossing pairs") if review.registration_geometry else ()),
         ),
         rows,
     ).encode("utf-8")

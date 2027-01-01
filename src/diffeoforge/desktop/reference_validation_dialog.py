@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import shutil
-import statistics
 import sys
 import threading
 from collections.abc import Callable
@@ -31,8 +30,12 @@ from diffeoforge.desktop.activity import ActivityPool
 from diffeoforge.desktop.info_disclosure import InfoDisclosure
 from diffeoforge.desktop.notifications import notify
 from diffeoforge.desktop.reference_holdout_review import ReferenceHoldoutReviewDialog
-from diffeoforge.desktop.reference_runtime_estimate import estimate_reference_runtime
+from diffeoforge.desktop.reference_runtime_estimate import (
+    cohort_workload,
+    estimate_reference_runtime,
+)
 from diffeoforge.desktop.validation_preparation import check_cancelled
+from diffeoforge.mesh import MeshMetadata, inspect_vtk
 from diffeoforge.reference_holdout_study import (
     HOLDOUT_DIRECTORY_NAME,
     HOLDOUT_ELIGIBLE_STATUSES,
@@ -46,7 +49,7 @@ from diffeoforge.reference_validation_study import (
     ReferenceValidationStudySnapshot,
     load_reference_validation_study,
 )
-from diffeoforge.report import collect_preflight
+from diffeoforge.report import PreflightResult, collect_preflight
 from diffeoforge.validation_progress import validation_progress, wall_seconds
 
 _RUN_TERMINALS = (
@@ -787,44 +790,57 @@ class ReferenceValidationDialog(QDialog):
         pending = [run for run in snapshot.runs if run.status != "completed"]
         if not pending:
             return ""
-        first_preflight = collect_preflight(pending[0].config_path)
-        estimate = estimate_reference_runtime(first_preflight)
-        completed_durations = [
-            float(run.evidence.runtime_seconds)
-            for run in snapshot.runs
-            if run.evidence is not None and run.evidence.runtime_seconds is not None
-        ]
-        if completed_durations:
-            per_run = statistics.median(completed_durations)
-            typical = per_run * len(pending)
-            lower = typical * 0.65
-            upper = typical * 1.8
-            estimate_basis = "measured completed runs from this validation"
-        else:
-            typical = estimate.typical_seconds * len(pending)
-            lower = estimate.lower_seconds * len(pending)
-            upper = estimate.upper_seconds * len(pending)
-            estimate_basis = (
-                "same-project pilot observations"
-                if estimate.confidence == "pilot_calibrated"
-                else "a deliberately broad engineering estimate"
-            )
+        # A later resample can contain much larger meshes than the first one.
+        # Reuse counts only for this planning display. Each actual launch still
+        # verifies protected content and topology via the normal worker path.
+        check_cancelled(cancelled)
+        first = collect_preflight(pending[0].config_path)
+        geometry = {Path(m.path): m for m in (first.template, *first.subjects)}
+
+        def metadata(path: Path) -> MeshMetadata:
+            check_cancelled(cancelled)
+            if path not in geometry:
+                geometry[path] = inspect_vtk(path)
+            return geometry[path]
+
+        typical = lower = upper = 0.0
+        unlimited = False
+        setup = repeated = None
         protected_input_bytes = 0
         subject_registrations = 0
         maximum_iterations = 0
-        for run in pending:
+        for index, run in enumerate(pending):
             check_cancelled(cancelled)
-            config = load_config(run.config_path)
-            inputs = validate_input_paths(config, run.config_path)
+            if index == 0:
+                pf = first
+            else:
+                config = load_config(run.config_path)
+                inputs = validate_input_paths(config, run.config_path)
+                pf = PreflightResult(
+                    run.config_path, config, inputs, metadata(inputs.template),
+                    tuple(metadata(path) for path in inputs.subjects), (),
+                )
+            config, inputs = pf.config, pf.inputs
+            work = cohort_workload(pf)
+            if setup is None or work.fixed_pairs > setup.fixed_pairs:
+                setup = work
+            if repeated is None or work.repeated_pairs > repeated.repeated_pairs:
+                repeated = work
+            if config["project"].get("atlas_stop", {}).get("unlimited_iterations"):
+                unlimited = True
+            else:
+                estimate = estimate_reference_runtime(pf)
+                typical += estimate.typical_seconds
+                lower += estimate.lower_seconds
+                upper += estimate.upper_seconds
             subject_registrations += inputs.subject_count
             maximum_iterations = max(
                 maximum_iterations, int(config["optimization"]["max_iterations"])
             )
-            protected_input_bytes += inputs.template.stat().st_size + sum(
-                path.stat().st_size for path in inputs.subjects
-            )
-            if inputs.initial_control_points is not None:
-                protected_input_bytes += inputs.initial_control_points.stat().st_size
+            protected_input_bytes += pf.total_input_bytes
+            for path in (inputs.initial_control_points, inputs.initial_momenta):
+                if path is not None:
+                    protected_input_bytes += path.stat().st_size
         disk_typical = protected_input_bytes * 5.0
         disk_upper = protected_input_bytes * 10.0
         free = shutil.disk_usage(snapshot.study_directory).free
@@ -833,14 +849,25 @@ class ReferenceValidationDialog(QDialog):
             if mode == "training"
             else "fixed-template heldout registration"
         )
+        timing = (
+            "At least one pending run has no iteration limit. Total time is open-ended."
+            if unlimited else
+            f"Up to {maximum_iterations} iterations per run. Planning time across all "
+            f"pending configurations is roughly {self._format_duration(typical)} "
+            f"({self._format_duration(lower)} to {self._format_duration(upper)}, "
+            "low-confidence planning range)."
+        )
+        warnings = "".join(
+            warning + "\n" for warning in dict.fromkeys((setup.warning, repeated.warning))
+            if warning
+        )
         text = (
             f"DiffeoForge is about to start {len(pending)} immutable Deformetrica "
             f"runs for {label}.\n\n"
-            f"Workload: {subject_registrations} total subject registrations; each run "
-            f"may use up to {maximum_iterations} optimizer iterations.\n"
-            f"Planning time: typically about {self._format_duration(typical)}, with a "
-            f"broad range of {self._format_duration(lower)} to "
-            f"{self._format_duration(upper)} ({estimate_basis}).\n"
+            f"{subject_registrations} subject registrations. {timing}\n"
+            f"Largest costs among pending runs · {setup.fixed_pairs:,} triangle pairs "
+            f"at setup · {repeated.repeated_pairs:,} per full surface evaluation.\n"
+            f"{warnings}"
             f"Disk planning: roughly {self._format_bytes(disk_typical)}, with an upper "
             f"planning allowance near {self._format_bytes(disk_upper)}; "
             f"{self._format_bytes(free)} is currently free.\n\n"

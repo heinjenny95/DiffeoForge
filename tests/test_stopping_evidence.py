@@ -98,6 +98,30 @@ def test_missing_terminal_ledger_is_not_a_success(tmp_path):
         verify_terminal(run, manifest)
 
 
+def test_successor_allows_only_current_and_exact_prior_observer(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    from diffeoforge import reference_stopping as stopping
+
+    previous = "1feaa7ad42e1d38bf1ce2a3b5e9d09dbd71795d5b0aa6d243d9f9d61d3213dad"
+    current = stopping._implementation()
+    assert previous != current
+    evidence = SimpleNamespace(terminal_status="completed", inventory={"files": []})
+    report = dict(policy={"monitor": True}, states={}, hits={})
+    monkeypatch.setattr(stopping, "_index", lambda *a, **k: report)
+    for digest in (previous, current):
+        output = tmp_path / digest
+        (output / "engine").mkdir(parents=True)
+        report["context"] = {"implementation_sha256": digest}
+        artifacts = []
+        stopping._stage_seed(tmp_path, output, {}, evidence, 0, artifacts)
+        assert json.loads(artifacts[0].read_text()) == report
+    report["context"] = {"implementation_sha256": "0" * 64}
+    with pytest.raises(ConfigurationError, match="Incompatible stopping implementation"):
+        stopping._stage_seed(tmp_path, tmp_path, {}, evidence, 0, [])
+
+
 @pytest.mark.parametrize("cancelled,reason", [(True, "interrupted"), (False, "backend_failure")])
 def test_hard_exit_closes_only_the_unsealed_live_table(tmp_path, cancelled, reason):
     from diffeoforge.reference_stopping import SUMMARY
@@ -254,6 +278,36 @@ def _native_cohort(tmp_path, metric):
                                          use_rk2=True)
     path.write_text(yaml.safe_dump(cfg))
     return path
+
+
+def test_identical_targets_stop_unmeasurable_atlas_and_restore_accepted_state(tmp_path):
+    """Identical moving fields yield zero distances, despite a changing objective."""
+    path = _native_cohort(tmp_path, "varifold")
+    (tmp_path / "meshes/subject-a.vtk").write_bytes(
+        (tmp_path / "meshes/subject-b.vtk").read_bytes()
+    )
+    cfg = load_config(path)
+    cfg["project"]["atlas_stop"] = independent_policy(MORPHOSPACE_STABILITY)
+    path.write_text(yaml.safe_dump(cfg))
+    run = prepare_run(path, run_id="zero-distances")
+    assert execute_run(run) != 0
+    before = read_stopping_report(run)
+    assert before["terminal"]["monitor_error"] == "missing_distances"
+    assert before["terminal"]["iteration"] == 75
+    assert before["terminal"]["export"] == "not_started"
+    assert before["primary"] not in before["hits"]
+    snapshot = verified_snapshot(run, 75)
+    assert snapshot["state"]["measurement"]["iteration"] == 75
+    # A retry cannot invent a useful baseline or turn this into stability.
+    retry = prepare_resume_run(run, run_id="restore")
+    assert execute_run(retry) != 0
+    after = read_stopping_report(retry)
+    assert after["terminal"]["monitor_error"] == "missing_distances"
+    assert after["terminal"]["iteration"] == 100
+    assert after["primary"] not in after["hits"]
+    assert verified_snapshot(retry, 75)["state"] == snapshot["state"]
+    assert verified_snapshot(retry, 100)["initial_objective"] == snapshot["initial_objective"]
+    assert read_stopping_report(run) == before
 
 
 @pytest.mark.parametrize("metric", ["current", "varifold"])

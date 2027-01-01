@@ -10,6 +10,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from diffeoforge.config import resolve_output_directory
+from diffeoforge.desktop.reference_runtime_estimate import (
+    SurfaceWorkload,
+    cohort_workload,
+    surface_workload,
+)
 from diffeoforge.report import PreflightResult
 
 if TYPE_CHECKING:
@@ -59,6 +64,7 @@ class ReferenceProductionReadiness:
     reserve_name: str
     recovery_blockers: tuple[str, ...]
     warnings: tuple[str, ...]
+    surface_workload: SurfaceWorkload | None = None
 
     @property
     def storage_summary(self) -> str:
@@ -141,6 +147,7 @@ def assess_reference_production_readiness(
     template_faces = int(preflight.template.cells)
     timepoints = int(config["model"]["deformation"]["timepoints"])
     checkpoint_interval = int(config["optimization"]["save_every_n_iterations"])
+    workload = cohort_workload(preflight)
     production_scale = bool(
         subject_count >= PRODUCTION_SUBJECT_THRESHOLD
         and max(maximum_subject_faces, template_faces) >= PRODUCTION_FACE_THRESHOLD
@@ -167,6 +174,8 @@ def assess_reference_production_readiness(
 
     blockers: list[str] = []
     warnings: list[str] = []
+    if workload.warning:
+        warnings.append(workload.warning)
     if production_scale:
         if checkpoint_interval > MAX_PRODUCTION_CHECKPOINT_INTERVAL:
             blockers.append(
@@ -194,6 +203,7 @@ def assess_reference_production_readiness(
         observed_free_bytes=free_bytes,
         output_root=output_root,
         reserve_name="run-plus-resume reserve",
+        surface_workload=workload,
         recovery_blockers=tuple(blockers),
         warnings=tuple(warnings),
     )
@@ -223,6 +233,10 @@ def assess_reference_resume_production_readiness(
     timepoints = int(config["model"]["deformation"]["timepoints"])
     checkpoint_interval = int(config["optimization"]["save_every_n_iterations"])
     maximum_subject_faces = max(subject_faces)
+    workload = surface_workload(template_faces, [
+        (str(item.get("staged_path") or f"Specimen {i + 1}"), subject_faces[i])
+        for i, item in enumerate(subjects)
+    ])
     production_scale = bool(
         subject_count >= PRODUCTION_SUBJECT_THRESHOLD
         and max(maximum_subject_faces, template_faces) >= PRODUCTION_FACE_THRESHOLD
@@ -250,6 +264,8 @@ def assess_reference_resume_production_readiness(
 
     blockers: list[str] = []
     warnings: list[str] = []
+    if workload.warning:
+        warnings.append(workload.warning)
     if production_scale:
         if checkpoint_interval > MAX_PRODUCTION_CHECKPOINT_INTERVAL:
             blockers.append(
@@ -277,6 +293,7 @@ def assess_reference_resume_production_readiness(
         observed_free_bytes=free_bytes,
         output_root=output_root,
         reserve_name="immutable-successor reserve",
+        surface_workload=workload,
         recovery_blockers=tuple(blockers),
         warnings=tuple(warnings),
     )

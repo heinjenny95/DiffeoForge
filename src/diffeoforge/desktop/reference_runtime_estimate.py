@@ -4,12 +4,136 @@ from __future__ import annotations
 
 import math
 import statistics
+from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 from diffeoforge.report import PreflightResult
 
 _REFERENCE_PAIR_EVALUATIONS_PER_SECOND = 200_000_000.0
 _KEOPS_GPU_KERNEL_TIME_FACTOR = 0.12
+
+# These are advisory workload equivalents of 250 surfaces with 8,000 faces.
+# The existing checkpoint cadence contract is separate and stays unchanged.
+_FIXED_PAIR_NOTICE = 250 * 8_000**2
+_REPEATED_PAIR_NOTICE = 2 * _FIXED_PAIR_NOTICE
+
+
+@dataclass(frozen=True)
+class SurfaceWorkload:
+    """Direct full-resolution pair counts, independent of the stopping rule."""
+
+    fixed_pairs: int
+    repeated_pairs: int
+    largest: tuple[str, ...]
+    largest_share: float
+    uneven: bool
+
+    @property
+    def costly(self) -> bool:
+        return (self.fixed_pairs >= _FIXED_PAIR_NOTICE
+                or self.repeated_pairs >= _REPEATED_PAIR_NOTICE)
+
+    @property
+    def summary(self) -> str:
+        return (f"{self.fixed_pairs:,} triangle pairs at setup · "
+                f"{self.repeated_pairs:,} per full surface evaluation")
+
+    @property
+    def warning(self) -> str:
+        if not (self.costly or self.uneven):
+            return ""
+        names = ", ".join(self.largest)
+        reason = "Heavy surface workload" if self.costly else "Uneven mesh sizes"
+        return (
+            f"{reason}. {names} account{'s' if len(self.largest) == 1 else ''} for "
+            f"{self.largest_share:.1%} of fixed target pairs. "
+            "Pilot timing may miss this cost. Check the first full-cohort timings "
+            "before leaving the run unattended."
+        )
+
+
+def surface_workload(
+    template_faces: int, subjects: Sequence[tuple[str, int]],
+) -> SurfaceWorkload:
+    """One cached norm per target, one source norm and cross term per specimen."""
+    ranked = sorted(subjects, key=lambda item: -item[1])
+    sizes = [size for _, size in ranked]
+    fixed = sum(n * n for n in sizes)
+    leaders = ranked[:2] if len(ranked) > 2 else ranked[:1]
+    return SurfaceWorkload(
+        fixed, template_faces * sum(template_faces + n for n in sizes),
+        tuple(Path(name).name for name, _ in leaders),
+        sum(n * n for _, n in leaders) / fixed,
+        sizes[0] >= 8_000 and sizes[0] >= 2 * sizes[-1],
+    )
+
+
+def cohort_workload(preflight: PreflightResult) -> SurfaceWorkload:
+    return surface_workload(
+        preflight.template.cells, [(s.path, s.cells) for s in preflight.subjects],
+    )
+
+
+@dataclass
+class AtlasTimingCheck:
+    """Measure the actual job, keeping all accepted steps and the original budget."""
+
+    first: tuple[int, float] | None = None
+    latest: tuple[int, float] | None = None
+
+    def observe(
+        self, iteration: int, elapsed: float, recent: float | None,
+        expected: float | None,
+    ) -> str:
+        if self.first is None or self.latest is None:
+            self.first = self.latest = iteration, elapsed
+            return ""
+        if iteration <= self.latest[0] or elapsed < self.latest[1]:
+            return ""
+        self.latest = iteration, elapsed
+        # Before the regular rolling estimate warms up, use the actual deltas
+        # between logged objectives. The first log includes setup and possibly
+        # individual initialization. Resumes and sparse logs need index deltas.
+        steps = iteration - self.first[0]
+        rate = recent if recent is not None else (elapsed - self.first[1]) / steps
+        if not math.isfinite(rate) or rate <= 0.0:
+            return ""
+        slow = expected is not None and rate >= max(15.0, 3.0 * expected)
+        if rate < 60.0 and not slow:
+            return ""
+        detail = "Slower than the planning rate" if slow else "Long joint steps"
+        basis = "first step" if steps == 1 else f"first {steps} steps"
+        if recent is not None:
+            basis = "recent rate"
+        # A first accepted step may contain several full line-search trials.
+        # Warn immediately, but do not extrapolate that one-off cost.
+        context = (
+            f"At this rate 100 steps take {rate / 36:.1f} h. "
+            if recent is not None and steps >= 5
+            else "Early step times can vary. "
+        )
+        return (
+            f"{detail} · {rate:.1f} s/step ({basis}, including line searches). "
+            f"{context}"
+            "Check the workload before leaving this run unattended."
+        )
+
+    def waiting(self, elapsed: float) -> str:
+        """A missing first log or a long interval is not evidence of failure."""
+        last = self.latest
+        gap = elapsed - (last[1] if last else 0.0)
+        if gap < 300.0:
+            return ""
+        if last is None:
+            return (
+                f"No joint objective logged after {gap / 60:.0f} min including setup. "
+                "Check the event log and resources. A large first evaluation can take time."
+            )
+        return (
+            f"{gap / 60:.0f} min since the last joint objective. Check the event log "
+            "and resources. A line search can evaluate the full cohort several times."
+        )
 
 
 @dataclass(frozen=True)
@@ -82,10 +206,9 @@ def estimate_reference_runtime(
 
     template_faces = int(preflight.template.cells)
     subject_faces = tuple(int(subject.cells) for subject in preflight.subjects)
-    # One objective evaluation per estimated step. Each subject has its own
-    # deformed template. The unchanged target self-products are cached.
-    pair_evaluations = template_faces * sum(template_faces + faces for faces in subject_faces)
-    initial_target_pairs = sum(faces * faces for faces in subject_faces)
+    work = cohort_workload(preflight)
+    pair_evaluations = work.repeated_pairs
+    initial_target_pairs = work.fixed_pairs
 
     timepoints = int(deformation["timepoints"])
     trajectory_factor = 0.70 + 0.30 * (timepoints / 10.0)
@@ -139,9 +262,21 @@ def estimate_reference_runtime(
         else 0
     )
     calibrated_samples: list[tuple[float, int]] = []
-    if pilot_subject_count > 0 and isinstance(observations, list):
+    # Legacy timings have no per-subject geometry. Count scaling can conceal
+    # a large excluded mesh. Only use it on similarly sized, low-cost cohorts.
+    comparable = (
+        not work.costly and not work.uneven
+        and max(subject_faces) <= 1.25 * min(subject_faces)
+    )
+    if comparable and 0 < pilot_subject_count <= subject_count and isinstance(observations, list):
         for observation in observations:
             if not isinstance(observation, dict):
+                continue
+            # A continuation reports a cumulative index but only the new
+            # segment's duration. An export-only recovery has no step timing.
+            if str(observation.get("candidate_id", "")).startswith(
+                ("continue-", "recovery-", "export-")
+            ):
                 continue
             try:
                 duration = float(observation["runtime_seconds"])

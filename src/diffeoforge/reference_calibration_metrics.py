@@ -8,6 +8,7 @@ collector. Neither measurement is the Deformetrica attachment objective.
 from __future__ import annotations
 
 import math
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -50,6 +51,7 @@ class AtlasSurfaceMetrics:
     surface_by_subject: dict[str, dict]
     distortion_p95: float
     invalid_face_count: int
+    crossings_by_subject: dict[str, dict] | None = None
 
 
 @dataclass(frozen=True)
@@ -322,6 +324,7 @@ def _collect_reference_calibration_metrics_from_report(
     progress_callback: Callable[[int, int, str], None] | None = None,
     atlas_surface: bool = False,
     legacy_surface: bool = False,
+    screen_crossings: bool = False,
 ) -> ReferenceCalibrationRunMetrics | AtlasSurfaceMetrics:
     """Derive QC from the full report already verified in this open operation."""
     run = report.run_directory
@@ -407,6 +410,31 @@ def _collect_reference_calibration_metrics_from_report(
     ):
         raise ConfigurationError("Estimated atlas changed during calibration")
     assess_surface(atlas)
+    crossings = None
+    if screen_crossings:
+        from diffeoforge.atlas_crossings import CrossingScreen
+
+        if not atlas_surface or legacy_surface:
+            raise ConfigurationError("Crossing review requires current surface QC")
+        # Heartbeat from the existing result worker, throttled even for large grids.
+        def heartbeat(done, label):
+            last = None
+
+            def progress():
+                nonlocal last
+                now = time.monotonic()
+                if progress_callback is not None and (last is None or now - last >= 1):
+                    progress_callback(done, len(subjects), f"Checking self-crossings · {label}")
+                    last = now
+
+            progress()
+            return progress
+
+        screen = CrossingScreen(
+            atlas, atlas_metadata.sha256, progress=heartbeat(0, "estimated template")
+        )
+        inventory = {row["path"]: row for row in report.inventory}
+        crossings = {}
     del atlas
     if progress_callback is not None:
         progress_callback(0, len(subjects), "Checking registration geometry")
@@ -417,10 +445,21 @@ def _collect_reference_calibration_metrics_from_report(
         surface_by_subject = {}
 
         def surface_pairs():
-            for name in names:
+            for done, name in enumerate(names):
                 # The exact reconstruction assessed for area and topology
                 # supplies the complete opposing triangles for this pair.
-                mesh = read_vtk_polydata(by_subject[name])
+                if screen_crossings:
+                    path = by_subject[name]
+                    metadata, mesh = read_vtk_polydata_with_metadata(path)
+                    record = inventory[path.relative_to(run / "output").as_posix()]
+                    if (metadata.sha256 != record["sha256"]
+                            or metadata.bytes != record["bytes"]):
+                        raise ConfigurationError("Reconstruction changed during geometry review")
+                    crossings[name] = screen.measure(
+                        mesh, metadata.sha256, progress=heartbeat(done, name)
+                    )
+                else:
+                    mesh = read_vtk_polydata(by_subject[name])
                 assess_surface(mesh)
                 yield subjects[name], mesh
 
@@ -483,6 +522,7 @@ def _collect_reference_calibration_metrics_from_report(
     if atlas_surface:
         _run_duration(report)
         return AtlasSurfaceMetrics(
+            crossings_by_subject=crossings,
             subject_residual_p95=tuple(subject_residuals),
             surface_by_subject=surface_by_subject,
             distortion_p95=distortion,

@@ -19,6 +19,7 @@ from io import StringIO
 from pathlib import Path
 from typing import Any
 
+from diffeoforge.atlas_crossings import check_cancelled
 from diffeoforge.atomic_io import write_text_safely
 from diffeoforge.desktop.result_review import ModernResultArtifact, verify_result_artifact
 from diffeoforge.mesh import sha256_file
@@ -284,6 +285,7 @@ def write_publication_bundle(
         )
         copied: list[dict[str, object]] = []
         for artifact in report.review.artifacts:
+            check_cancelled()
             role = _publication_role(
                 artifact,
                 include_reconstructions=include_reconstructions,
@@ -356,8 +358,12 @@ def write_publication_bundle(
             overwrite=False,
             encoding="ascii",
         )
+        # Reopening the source repeats geometry QC and can be cancelled.
+        # Keep the new directory private until those checks have passed.
+        verified = _verify_publication_bundle(temporary, reverify_source=True)
+        check_cancelled()
         publish_directory_exclusive(temporary, target)
-        return _verify_publication_bundle(target, reverify_source=True)
+        return PublicationBundleArtifact(target, verified.manifest)
     except Exception:
         if temporary.exists():
             shutil.rmtree(temporary)
@@ -415,6 +421,7 @@ def _verify_publication_bundle(
     if expected_files != actual_files:
         raise PublicationBundleError("Publication exact file inventory differs")
     for record in records:
+        check_cancelled()
         path = _safe_artifact_path(root, record["path"])
         if (
             not path.is_file()

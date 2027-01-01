@@ -141,7 +141,8 @@ def test_new_policy_requires_bound_joint_context():
                              stopping={"version": 1, "model_signature": "wrong"})
 
 
-def _joint(monkeypatch, path, mode, *, monitor=True, tol=None, cap=3, value=0., step=1.):
+def _joint(monkeypatch, path, mode, *, monitor=True, tol=None, cap=3, value=0., step=1.,
+           unlimited=False):
     """Use a frozen template/control and a one-coordinate concave objective."""
     class Base:
         def update(self):
@@ -203,9 +204,10 @@ def _joint(monkeypatch, path, mode, *, monitor=True, tol=None, cap=3, value=0., 
     monkeypatch.setattr(solver, "UPDATE_SHA256", digest)
     monkeypatch.setattr(atlas, "UPDATE_SHA256", digest)
     cfg = _config(independent_policy(mode, tolerance=tol, monitor=monitor,
-                                     unlimited_iterations=False))
+                                     unlimited_iterations=unlimited))
     labels = ("left", "right")
-    context = dict(version=1, iteration_limit=cap, atlas_id="atlas", run_id="one",
+    context = dict(version=1, iteration_limit=None if unlimited else cap,
+                   atlas_id="atlas", run_id="one",
                    seed_sha256=None, model_signature=optimizer_model_signature(cfg, labels))
     source = render_adapter(
         solver.adapter_source(cfg, labels),
@@ -394,6 +396,105 @@ def test_failed_snapshot_is_visible_and_reference_survives(monkeypatch, tmp_path
     original = path / observer.STATE_DIRECTORY / "iteration-0" / "deformetrica-state.p"
     assert hashlib.sha256(original.read_bytes()).hexdigest() == (
         result["states"]["0"]["checkpoint_sha256"])
+
+
+def _scheduled_fit(est, scope, missing, *, maximum=900):
+    """Keep optimizing, varying only the diagnostic and a shared translation."""
+    est.save_every_n_iters = 97
+    metric = scope["distance_matrix"]
+
+    def search(estimator, gradient, direction, check_interrupt):
+        i = estimator.current_iteration + 1
+        assert i <= maximum, "Unbounded optimizer failed to notice missing measurements"
+        p = np.full((2, 1, 3), 0.001 * i)
+        p[0, 0, 0] += 1.
+        return ({"momenta": p}, float(i), 0., gradient, estimator.step.copy()), None
+
+    def measure(*args):
+        if missing(est.current_iteration):
+            raise ValueError("Synthetic unavailable deformation metric")
+        return metric(*args)
+
+    scope["_df_sg_search"] = search
+    scope["distance_matrix"] = measure
+
+
+@pytest.mark.parametrize("monitor", [True, False])
+def test_unlimited_unmeasurable_atlas_preserves_complete_failed_state(
+    tmp_path, monkeypatch, monitor,
+):
+    path = tmp_path / "atlas"
+    est, scope = _joint(monkeypatch, path, "morphospace_stability", monitor=monitor,
+                        unlimited=True)
+    _scheduled_fit(est, scope, lambda i: i > 0, maximum=75)
+    with pytest.raises(RuntimeError, match="three consecutive distance matrices"):
+        est.update()
+    report = json.loads((path / observer.REPORT_NAME).read_text())
+    end = report["terminal"]
+    assert report["failed"] and end["iteration"] == report["latest"]["iteration"] == 75
+    assert end["reason"] == "backend_failure" and end["export"] == "not_started"
+    assert end["monitor_error"] == "missing_distances"
+    assert end["criterion"] is None and report["primary"] not in report["hits"]
+    state = Path(est.state_file).read_bytes()
+    assert hashlib.sha256(state).hexdigest() == end["checkpoint_sha256"]
+    saved = pickle.loads(state)
+    assert saved["current_iteration"] == saved[observer.CHECKPOINT_KEY]["iteration"] == 75
+    assert saved[observer.CHECKPOINT_KEY]["previous_objective"] == 74.
+    assert saved[OPTIMIZER_KEY]["step"] == {"momenta": 1.}
+    assert saved[OPTIMIZER_KEY]["gradient"]["momenta"][0, 0, 0] == 1.
+    assert ("75" in report["states"]) == monitor
+    if monitor:
+        retained = path / observer.STATE_DIRECTORY / "iteration-75" / "deformetrica-state.p"
+        assert retained.read_bytes() == state
+    with (path / observer.CSV_NAME).open(encoding="utf-8", newline="") as stream:
+        criterion = next(r for r in csv.DictReader(stream) if r["criterion"] == report["primary"])
+        assert criterion["status"] == "evaluation_failed"
+
+
+def test_unlimited_bad_anchor_and_intermittent_loss_allow_recovery(monkeypatch, tmp_path):
+    est, scope = _joint(monkeypatch, tmp_path / "atlas", "morphospace_stability", unlimited=True)
+    # Origin has zero momenta. Two lost observations delay the first full
+    # long comparison until 475. Losing another later pair must reset cleanly.
+    _scheduled_fit(est, scope, lambda i: i in (25, 50, 100, 125))
+    result = _result(est)
+    assert result["terminal"]["reason"] == "morphospace_stable"
+    assert result["hits"][result["primary"]] == 475
+    assert "monitor_error" not in result["terminal"]
+    assert result["terminal"]["iteration"] == 475
+
+
+def test_unlimited_intermittent_unmeasurable_triplets_cannot_loop(monkeypatch, tmp_path):
+    path = tmp_path / "atlas"
+    est, scope = _joint(monkeypatch, path, "morphospace_stability", unlimited=True)
+    # A missing matrix at every third tick prevents every 0/200/400 triplet.
+    _scheduled_fit(est, scope, lambda i: i % 75 == 0, maximum=800)
+    with pytest.raises(RuntimeError, match="entire additional window"):
+        est.update()
+    report = json.loads((path / observer.REPORT_NAME).read_text())
+    assert report["terminal"]["monitor_error"] == "missing_comparisons"
+    assert report["terminal"]["iteration"] == 800
+    assert report["primary"] not in report["hits"]
+
+
+@pytest.mark.parametrize("mode", ["morphospace_stability", "iteration_target"])
+def test_unavailable_secondary_or_capped_measurements_keep_limit(monkeypatch, tmp_path, mode):
+    est, scope = _joint(monkeypatch, tmp_path / "atlas", mode, cap=100)
+    _scheduled_fit(est, scope, lambda i: True)
+    result = _result(est)
+    assert result["terminal"]["reason"] == "iteration_limit"
+    assert result["terminal"]["iteration"] == 100
+    assert not result["failed"] and "monitor_error" not in result["terminal"]
+
+
+def test_unlimited_measured_unstable_progress_has_no_implicit_cap(monkeypatch, tmp_path):
+    est, scope = _joint(monkeypatch, tmp_path / "atlas", "morphospace_stability", unlimited=True)
+    _scheduled_fit(est, scope, lambda i: False)
+    metric = scope["distance_matrix"]
+    scope["distance_matrix"] = lambda *a: metric(*a) * (1. + min(est.current_iteration, 450))
+    result = _result(est)
+    assert result["terminal"]["reason"] == "morphospace_stable"
+    assert result["terminal"]["iteration"] == 850
+    assert result["hits"][result["primary"]] == 850
 
 
 @pytest.fixture

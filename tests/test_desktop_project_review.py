@@ -68,6 +68,8 @@ def test_reference_review_uses_effective_preflight_parameters(tmp_path: Path) ->
     assert evidence["Attachment / template scale"] == "10.000%"
     assert evidence["Deformation / template scale"] == "15.000%"
     assert evidence["Compute cost"] == "Open-ended joint optimization"
+    assert "triangle pairs at setup" in evidence["Direct surface comparisons"]
+    assert "per full surface evaluation" in evidence["Direct surface comparisons"]
     assert review.runtime_estimate is None
     capped = choose_atlas_stop(setup.config_path, MORPHOSPACE_STABILITY, unlimited_iterations=False)
     capped_review = review_project(capped, setup.engine)

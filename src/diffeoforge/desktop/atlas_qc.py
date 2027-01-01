@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from diffeoforge.atlas_crossings import VERSION as CROSSINGS
 from diffeoforge.atlas_surface_qc import LEGACY_VERSION, VERSION, definition
 from diffeoforge.desktop.result_review import ModernResultReviewError
 
@@ -14,6 +15,9 @@ VERTEX_LABEL = "nearest-vertex p95 (proxy)"
 SURFACE_COLUMNS = (
     "target_to_reconstruction_p95", "reconstruction_to_target_p95", "target_diagonal",
     "p95_percent",
+)
+CROSSING_COLUMNS = (
+    "template_pairs", "reconstruction_pairs", "additional_pairs", "additional_faces",
 )
 
 
@@ -50,6 +54,12 @@ def uses_surface_qc(run: Path, *, default: bool = True) -> bool:
 
 
 def surface_version(run: Path, *, default: str | None = VERSION) -> str | None:
+    return surface_protocol(run, default=default)[0]
+
+
+def surface_protocol(
+    run: Path, *, default: str | None = VERSION, new_screen: bool = True,
+) -> tuple[str | None, str | None]:
     """Only unscreened cohorts default to the new protocol.
 
     Earlier workflows have no metric identifier. A draft can also predate
@@ -62,14 +72,19 @@ def surface_version(run: Path, *, default: str | None = VERSION) -> str | None:
     if marker.is_symlink() or marker.exists():
         payload = _record(marker)
         if payload.get("version") == 1 and "distance_definition" not in payload:
-            methods.add(None)
+            methods.add((None, None))
+        elif (payload.get("version") == 3 and payload.get("registration_geometry") == CROSSINGS
+              and payload.get("distance_definition") == definition()):
+            methods.add((VERSION, CROSSINGS))
         elif payload.get("version") == 2 and payload.get("distance_definition") == definition():
-            methods.add(VERSION)
+            methods.add((VERSION, None))
         elif (payload.get("version") == 2
               and payload.get("distance_definition") == definition(LEGACY_VERSION)):
-            methods.add(LEGACY_VERSION)
+            methods.add((LEGACY_VERSION, None))
         else:
             raise ModernResultReviewError("Unsupported saved atlas QC distance definition.")
+        if payload.get("version") != 3 and "registration_geometry" in payload:
+            raise ModernResultReviewError("Unsupported saved atlas QC geometry definition.")
     records = [folder / name for name in (
         "registration-qc-draft.json", "registration-qc-finalized.json",
         "registration-results-release.json",
@@ -92,10 +107,15 @@ def surface_version(run: Path, *, default: str | None = VERSION) -> str | None:
                     (not version and (not isinstance(saved, dict)
                                       or saved.get("version") != "nearest-vertex-v1"))):
                 raise ModernResultReviewError("Saved atlas QC distance definition changed.")
-        methods.add(version)
+        geometry = source.get("registration_geometry")
+        if "registration_geometry" in source and (version != VERSION or geometry != CROSSINGS):
+            raise ModernResultReviewError("Unsupported saved atlas QC geometry definition.")
+        methods.add((version, geometry))
     if len(methods) > 1:
         raise ModernResultReviewError("Conflicting saved atlas QC methods. Check the review.")
-    return methods.pop() if methods else default
+    return methods.pop() if methods else (
+        default, CROSSINGS if default == VERSION and new_screen else None,
+    )
 
 
 def measurement_text(item):
@@ -103,9 +123,17 @@ def measurement_text(item):
     if not item.surface_qc:
         return ""
     evidence = item.surface_qc
+    geometry = evidence.get("crossings")
+    extra = ""
+    if geometry is not None:
+        extra = (
+            f"Crossing triangle pairs · estimated template {geometry['template_pairs']:,} · "
+            f"fit {geometry['reconstruction_pairs']:,} · new {geometry['additional_pairs']:,}\n"
+        )
     return (
         f"Point-to-surface P95 {item.residual_p95:.6g} "
         f"({evidence['p95_percent']:.4g}% of target diagonal)\n"
         f"Original → fit {evidence['target_to_reconstruction_p95']:.6g} · "
         f"Fit → original {evidence['reconstruction_to_target_p95']:.6g}\n"
+        f"{extra}"
     )
