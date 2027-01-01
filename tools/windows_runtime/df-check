@@ -1,0 +1,37 @@
+#!/opt/diffeoforge/reference/bin/python -I
+"""Exercise the numerical libraries with the actual managed interpreter."""
+
+import os
+import sys
+import tempfile
+from importlib.metadata import version
+from pathlib import Path
+
+
+def main():
+    if sys.version_info[:3] != (3, 8, 20) or os.getuid() == 0:
+        raise RuntimeError("Expected the managed Python and an unprivileged WSL account")
+    if version("deformetrica") != "4.3.0":
+        raise RuntimeError("Unexpected Deformetrica version")
+    os.environ.update(OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", USE_CUDA="0", MPLBACKEND="Agg")
+    with tempfile.TemporaryDirectory(dir=Path.home()) as scratch:
+        os.environ["MPLCONFIGDIR"] = scratch
+        import numpy as np
+        import torch
+        import vtk
+        from deformetrica.__main__ import main as entry
+
+        values = torch.from_numpy(np.array([2.0, 3.0], dtype=np.float64)).requires_grad_()
+        (values * values).sum().backward()
+        if (
+            not callable(entry)
+            or not vtk.vtkVersion.GetVTKVersion()
+            or torch.__version__ != "1.6.0+cpu"
+            or values.grad.tolist() != [4.0, 6.0]
+        ):
+            raise RuntimeError("Managed numerical library check failed")
+    print("DF_REFERENCE_CPU_OK")
+
+
+if __name__ == "__main__":
+    main()

@@ -11,23 +11,31 @@ runtime depends on the package.
 
 ## Windows
 
-1. Choose the installer ending in `Windows-CPU-x86_64-Setup.exe` for a 64-bit
-   Intel or AMD PC. Setup accepts Windows 10 build 17763 or later, including
-   Windows 11. This is the installer minimum. The computing environment also
-   requires a working Windows Subsystem for Linux 2 (WSL 2).
-2. Check whether your installer includes the runtime. **The standard engineering
-   installer contains the desktop only.** If you need to run fits, ask the
-   package provider for the matching runtime. Enabling WSL alone does not
-   install Deformetrica.
-3. If your package includes the managed runtime, enable WSL 2 first and
-   restart if prompted. Run Setup under the account you will use for research.
-   Choose the current-user installation. Open **DiffeoForge** from Start.
+**For the internal CPU test, use the file ending in
+`Windows-x64-CPU-with-Deformetrica-Setup.exe`.** It contains the desktop,
+Deformetrica 4.3.0, Python and their CPU dependencies. Use an Intel or AMD
+x64 PC running Windows 11 or Windows 10 build 19041 or newer. The older
+`Windows-CPU-x86_64-Setup.exe` contains the desktop only.
+
+1. Open the bundled installer normally from your Windows account. Read both
+   licences. The test installer is unsigned. If your organisation blocks it,
+   consult IT and leave Windows protections enabled.
+2. The engine runs in Windows Subsystem for Linux 2 (WSL 2). If Setup offers
+   to enable WSL, Windows may need administrator approval and an internet
+   connection to Microsoft. Save your work, restart Windows if requested
+   and reopen the same EXE. The installer will never restart the PC itself.
+   See [Microsoft's WSL requirements](https://learn.microsoft.com/windows/wsl/install).
+3. Keep Setup open while it imports and verifies the engine. A matching
+   installation can be reused. Open **DiffeoForge** from Start and select
+   CPU. The first pilot can spend several minutes compiling numerical
+   kernels. Your existing GPU runtime is separate from this CPU package.
 4. Check runtime readiness in the application before starting a fit. If
    verification fails, run `wsl --list --verbose` in PowerShell. A managed
    installation should list `DiffeoForge-Reference-4.3` with version `2`.
    An older private setup may detect a different distribution. Keep the
    diagnostic message and ask the provider for help before changing it.
-   Unregistering a distribution deletes its contents.
+   Removing the desktop leaves the runtime in place. Unregistering a
+   distribution deletes its contents.
 
 ## macOS
 

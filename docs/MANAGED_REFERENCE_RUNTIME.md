@@ -1,13 +1,16 @@
 # Managed Deformetrica reference runtime
 
-Status: **implemented launcher selection and verification; bundled runtime
-payload and public redistribution remain release gates**
+**Internal Windows CPU package.** The [build procedure](../tools/windows_runtime/README.md)
+combines an existing desktop freeze with a separate, hash-checked WSL 2 archive.
+The [installation guide](DESKTOP_INSTALLATION.md) distinguishes the two installers.
+Clean-machine qualification and public redistribution remain open.
 
 ## End-user contract
 
-The supported Windows product must require no separate Docker, Python, Conda,
-Deformetrica, XML, or command-line installation. DiffeoForge owns the complete
-reference-runtime lifecycle and exposes only these user states:
+The bundled package requires no separate Docker, Python, Conda or Deformetrica
+installation. Setup installs the engine for the current Windows user. It retains
+the distribution on uninstall and preserves conflicting or incomplete installations.
+The intended user states are
 
 - **Ready** — the exact Deformetrica 4.3.0 runtime is verified;
 - **Repair required** — the managed runtime or WSL prerequisite is missing or

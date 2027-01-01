@@ -1,0 +1,127 @@
+"""Build a separate internal CPU installer from a verified Windows desktop freeze.
+
+Preserves the original desktop-only plan. Records its identity, the new packaging
+sources and the embedded runtime separately. Never signs, runs or publishes Setup.
+"""
+
+import argparse
+import json
+import re
+import subprocess
+from pathlib import Path
+
+from prepare_inputs import HERE, LICENSE, digest, verified
+
+SETUP = HERE.parents[1] / "distribution/windows/DiffeoForge.iss"
+
+
+def read(path):
+    return json.loads(path.read_bytes())
+
+
+def check_freeze(plan):
+    inputs = plan["inputs"]
+    evidence = inputs["evidence"]
+    bundle = Path(inputs["bundle"]["directory"])
+    folder = Path(evidence["directory"])
+    names = {
+        "freeze-evidence": "freeze_evidence_sha256",
+        "freeze-dependency-metadata": "dependency_evidence_sha256",
+        "freeze-sbom.cdx": "sbom_sha256",
+    }
+    for name, field in names.items():
+        key = evidence[field]
+        verified(folder / f"{name}.json", key)
+        if (folder / f"{name}.sha256").read_text().split()[0] != key:
+            raise ValueError(f"Evidence checksum mismatch: {name}")
+    freeze = read(folder / "freeze-evidence.json")
+    if (
+        freeze["source"]["commit_sha"] != plan["source"]["commit_sha"]
+        or freeze["runtime_packages"]["diffeoforge"] != plan["source"]["application_version"]
+        or inputs["bundle"]["freeze_evidence_sha256"] != evidence["freeze_evidence_sha256"]
+    ):
+        raise ValueError("Desktop identity mismatch")
+    files = set()
+    for row in freeze["bundle"]["files"]:
+        path = Path(row["path"])
+        if path.anchor or ".." in path.parts or path in files:
+            raise ValueError("Unexpected desktop file path")
+        verified(bundle / path, row["sha256"])
+        files.add(path)
+    for name in ("freeze-evidence.json", "freeze-evidence.sha256"):
+        verified(bundle / name, digest(folder / name))
+        files.add(Path(name))
+    for path in bundle.rglob("*"):
+        if path.is_symlink() or path.resolve(strict=True) != path.absolute():
+            raise ValueError(f"Linked desktop file: {path.name}")
+        if path.is_file():
+            relative = path.relative_to(bundle)
+            if relative not in files:
+                raise ValueError(f"Untracked desktop file: {relative}")
+            files.remove(relative)
+    if files:
+        raise ValueError("Missing desktop files")
+
+
+def compile_setup(args):
+    plan = read(verified(args.plan, args.plan_sha256))
+    verified(args.compiler, args.compiler_sha256)
+    verified(args.archive, args.runtime_sha256)
+    verified(args.license, LICENSE)
+    inputs = plan["inputs"]
+    verified(Path(inputs["license"]["path"]), inputs["license"]["sha256"])
+    check_freeze(plan)
+    version = plan["source"]["application_version"]
+    commit = plan["source"]["commit_sha"]
+    if not re.fullmatch(r"[a-z0-9.]+", version) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ValueError("Invalid source identity")
+    name = f"DiffeoForge-{version}-Windows-x64-CPU-with-Deformetrica-Setup"
+    args.output.mkdir()
+    defines = {
+        "AppVersion": version,
+        "SourceCommit": commit,
+        "BundleDir": inputs["bundle"]["directory"],
+        "EvidenceDir": inputs["evidence"]["directory"],
+        "LicenseFile": inputs["license"]["path"],
+        "OutputDir": args.output.resolve(),
+        "OutputBaseFilename": name,
+        "ReferenceRuntimeArchive": args.archive.resolve(),
+        "ReferenceRuntimeSha256": args.runtime_sha256,
+        "ReferenceRuntimeLicenseFile": args.license.resolve(),
+    }
+    command = [args.compiler.resolve(), "/Qp"]
+    command.extend(f"/D{key}={value}" for key, value in defines.items())
+    sources = [SETUP, SETUP.with_name("install-reference-runtime.ps1")]
+    hashes = {p.name: digest(p) for p in sources}
+    with (args.output / "compiler.log").open("xb") as log:
+        subprocess.run(
+            [*command, SETUP], check=True, stdout=log, stderr=subprocess.STDOUT, cwd=SETUP.parent
+        )
+    for path in sources:
+        verified(path, hashes[path.name])
+    exe = args.output / f"{name}.exe"
+    sha = digest(exe)
+    result = {
+        "desktop": plan["source"],
+        "original_desktop_plan_sha256": args.plan_sha256,
+        "compiler_sha256": args.compiler_sha256,
+        "packaging": hashes,
+        "runtime_sha256": args.runtime_sha256,
+        "deformetrica_license_sha256": LICENSE,
+        "filename": exe.name,
+        "bytes": exe.stat().st_size,
+        "sha256": sha,
+        "scope": "Internal Windows CPU setup. No signature or clean-machine qualification.",
+    }
+    (args.output / "build.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    (args.output / "SHA256SUMS.txt").write_text(f"{sha}  {exe.name}\n", encoding="utf-8")
+    print(f"{sha}  {exe.name}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for key in ("plan", "compiler", "archive", "license", "output"):
+        parser.add_argument("--" + key, required=True, type=Path)
+    for key in ("plan", "compiler", "runtime"):
+        parser.add_argument(f"--{key}-sha256", required=True)
+    compile_setup(parser.parse_args())

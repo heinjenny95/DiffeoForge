@@ -1,7 +1,13 @@
 from __future__ import annotations
 
+import hashlib
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).parents[1]
 CONTRACT = (
@@ -41,15 +47,227 @@ def test_inno_installer_requires_hash_and_license_for_optional_runtime_payload()
     assert "DEFORMETRICA-LICENSE.txt" in script
     assert "install-reference-runtime.ps1" in script
     assert "-ExpectedSha256" in script
-    assert "runhidden waituntilterminated" in script
+    assert "PrepareToInstall" in script
+    assert "ExecAndLogOutput" in script
 
 
 def test_runtime_installer_helper_never_overwrites_an_existing_distribution() -> None:
     script = INSTALLER_HELPER.read_text(encoding="utf-8")
+    assert "$Distribution = 'DiffeoForge-Reference-4.3'" in script
+    assert "[Security.Cryptography.SHA256]::Create()" in script
+    assert "'--import', $Distribution" in script
+    assert "--unregister" not in script
+    assert "Remove-Item" not in script
+    assert "Get-Command wsl.exe" not in script
 
-    assert '$Distribution -cne "DiffeoForge-Reference-4.3"' in script
-    assert "Get-FileHash" in script
-    assert "--import $Distribution" in script
-    assert "The existing managed runtime is damaged" in script
-    assert "it was not overwritten" in script
-    assert "--unregister $Distribution" in script
+
+# This program runs instead of wsl.exe, even if the machine has WSL installed.
+# Never add a user-selectable WSL executable override to the shipped helper.
+_FAKE = r"""
+import json
+import os
+import sys
+from pathlib import Path
+
+args = sys.argv[1:]
+if sys.platform == "win32":
+    import ctypes
+
+    raw = ctypes.windll.kernel32.GetCommandLineW
+    raw.restype = ctypes.c_wchar_p
+    assert f'"{args[0]}"' not in raw(), "WSL treats quoted switches as Linux commands"
+base = Path(__file__).parent
+mode = os.environ["DF_FAKE_CASE"]
+name = "DiffeoForge-Reference-4.3"
+with (base / "calls.jsonl").open("a", encoding="utf-8") as handle:
+    handle.write(json.dumps(args) + "\n")
+sys.stderr.buffer.write(b"warning from private runtime, never log this\n")
+if args == ["--list", "--quiet"]:
+    if mode in ("prompt", "hang"):
+        import time
+
+        assert sys.stdin.buffer.read(1) == b""
+        sys.stdout.buffer.write("Press any key to install Windows Subsystem for Linux".encode(
+            "utf-16-le"))
+        sys.stdout.buffer.flush()
+        if mode == "hang":
+            time.sleep(60)
+        sys.exit(0)
+    failures = {
+        "update": "wsl.exe --install / wsl.exe --update",
+        "kernel": "0x800701bc",
+        "virtualization": "0x80370102: wsl.exe --install --no-distribution",
+        "repair": "REGDB_E_CLASSNOTREG: wsl.exe --install",
+    }
+    if mode in failures:
+        sys.stderr.buffer.write(failures[mode].encode("utf-16-le"))
+        sys.exit(1)
+    if mode == "empty-localized":
+        sys.stdout.buffer.write((
+            "Consultez 'wsl.exe --list --online' pour voir les distributions\r\n"
+            "et utilisez 'wsl.exe --install <Distro>' pour installer.\r\n"
+        ).encode("utf-16-le"))
+        sys.exit(1)
+    if mode == "empty-symbolic":
+        sys.stderr.buffer.write("WSL_E_DEFAULT_DISTRO_NOT_FOUND".encode("utf-16-le"))
+        sys.exit(1)
+    if mode == "warning":
+        sys.stderr.write("Optional update: wsl.exe --update")
+    if mode in ("disabled", "existing-disabled"):
+        sys.stderr.buffer.write("0x8007019e".encode("utf-16-le"))
+        sys.exit(1)
+    if mode == "unknown":
+        sys.exit(5)
+    if mode == "empty":
+        sys.stdout.buffer.write("WSL has no installed distributions.\r\n".encode("utf-16"))
+        sys.exit(1)
+    if mode == "none":
+        sys.exit(0)
+    if mode in ("partial", "imported-bad", "conflict", "prerequisite"):
+        name += "-old"
+    sys.stdout.buffer.write(("Ubuntu\r\n" + name + "\r\n").encode("utf-16-le"))
+elif args[0] == "--import":
+    assert args[1] == name and args[4:] == ["--version", "2"]
+    assert Path(args[3]).read_bytes() == b"public payload"
+    if mode == "prerequisite":
+        sys.stderr.write("HCS_E_HYPERV_NOT_INSTALLED")
+        sys.exit(1)
+    target = Path(args[2])
+    target.mkdir()
+    (target / "sentinel").write_bytes(b"keep")
+    sys.exit(2 if mode == "partial" else 0)
+elif args == ["--list", "--verbose"]:
+    state = "1" if mode == "wsl1" else "2"
+    row = "* " + name + "    Beendet    " + state + "\r\n"
+    sys.stdout.buffer.write(("  NAME    STATUS   VERSION\r\n" + row).encode("utf-16-le"))
+elif args[:3] == ["-d", name, "--exec"]:
+    if args[3:] == ["/bin/cat", "/opt/diffeoforge/reference/.diffeoforge-runtime"]:
+        if mode == "existing-kernel":
+            sys.stderr.write("WSL_E_WSL2_KERNEL_FILE_NOT_FOUND")
+            sys.exit(1)
+        marker = "wrong" if mode in ("foreign", "imported-bad") else name + "/4.3.0/1"
+        sys.stdout.buffer.write(marker.encode() + (b"" if mode == "short-marker" else b"\n"))
+    elif args[3:] == ["/opt/diffeoforge/reference/bin/deformetrica", "--help"]:
+        print("usage: deformetrica [-h] {estimate,compute,initialize,finalize,gui} ...")
+        print("version " + ("4.3.0.post1" if mode == "version" else "4.3.0"))
+    elif args[3:] == ["/opt/diffeoforge/reference/bin/df-check"]:
+        print("DF_REFERENCE_CPU_OK", file=sys.stderr if mode == "stderr" else sys.stdout)
+        if mode == "trailing":
+            print("unexpected")
+        sys.exit(1 if mode == "bad-cpu" else 0)
+    else:
+        sys.exit(77)
+else:
+    sys.exit(78)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows PowerShell 5.1 runtime contract")
+@pytest.mark.parametrize(("mode", "expected", "last_call"), [
+    ("none", 0, "df-check"),
+    ("empty", 0, "df-check"),
+    ("empty-localized", 0, "df-check"),
+    ("empty-symbolic", 0, "df-check"),
+    ("existing", 0, "df-check"),
+    ("warning", 0, "df-check"),
+    ("existing-kernel", 12, ".diffeoforge-runtime"),
+    ("existing-disabled", 12, "--quiet"),
+    ("update", 12, "--quiet"),
+    ("kernel", 12, "--quiet"),
+    ("virtualization", 12, "--quiet"),
+    ("repair", 12, "--quiet"),
+    ("disabled", 10, "--quiet"),
+    ("prompt", 10, "--quiet"),
+    ("hang", 10, "--quiet"),
+    ("junction", 13, None),
+    ("missing", 10, None),
+    ("unknown", 12, "--quiet"),
+    ("conflict", 11, "--quiet"),
+    ("wsl1", 11, "--verbose"),
+    ("foreign", 11, ".diffeoforge-runtime"),
+    ("short-marker", 11, ".diffeoforge-runtime"),
+    ("version", 11, "--help"),
+    ("stderr", 11, "df-check"),
+    ("trailing", 11, "df-check"),
+    ("bad-cpu", 11, "df-check"),
+    ("partial", 12, "2"),
+    ("prerequisite", 12, "2"),
+    ("imported-bad", 12, ".diffeoforge-runtime"),
+    ("bad-hash", 13, None),
+    ("wrong-root", 13, None),
+    ("traversal", 13, None),
+])
+def test_powershell_runtime_helper(tmp_path, mode, expected, last_call):
+    local = tmp_path / "Lokal Käfer [test]"
+    local.mkdir()
+    archive = local / "runtime package.tar.gz"
+    archive.write_bytes(b"public payload")
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    root = local / "DiffeoForge/runtimes"
+    target = root / "DiffeoForge-Reference-4.3"
+    if mode == "junction":
+        import _winapi
+
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        _winapi.CreateJunction(str(outside), str(local / "DiffeoForge"))
+    if mode in ("existing", "conflict", "existing-disabled"):
+        target.mkdir(parents=True)
+        (target / "sentinel").write_bytes(b"keep")
+
+    # Rewrite a disposable copy instead of changing PATH or the real user's profile.
+    script = INSTALLER_HELPER.read_text(encoding="utf-8")
+    assert script.count("[IO.Path]::Combine($system, 'wsl.exe')") == 1
+    script = script.replace("[IO.Path]::Combine($system, 'wsl.exe')", "$env:DF_FAKE_EXE")
+    script = script.replace("[Environment]::GetFolderPath('LocalApplicationData')", "$env:DF_LOCAL")
+    script = script.replace("$start.Arguments = ", "$start.Arguments = '-I -B -S fake.py ' + ")
+    if mode == "hang":
+        script = script.replace("'--quiet') 20", "'--quiet') 2")
+    assert "$wsl = $env:DF_FAKE_EXE" in script
+    assert "wsl.exe'" not in script
+    helper = tmp_path / "test.ps1"
+    helper.write_text(script, encoding="utf-8")
+    (tmp_path / "fake.py").write_text(_FAKE, encoding="utf-8")
+    result = subprocess.run(
+        [
+            "powershell.exe", "-NoProfile", "-NoLogo", "-NonInteractive",
+            "-ExecutionPolicy", "Bypass", "-File", str(helper),
+            "-Archive", str(local / ".." / local.name / archive.name
+                            if mode == "traversal" else archive),
+            "-ExpectedSha256", "0" * 64 if mode == "bad-hash" else digest,
+            "-InstallRoot", str(local if mode == "wrong-root" else root),
+        ],
+        env={
+            **os.environ,
+            "DF_FAKE_CASE": mode,
+            "DF_LOCAL": str(local),
+            "DF_FAKE_EXE": str(tmp_path / "absent.exe") if mode == "missing" else sys.executable,
+        },
+        cwd=tmp_path, capture_output=True, timeout=30,
+    )
+    assert result.returncode == expected, (result.stdout, result.stderr)
+    assert b"private runtime" not in result.stderr + result.stdout
+    if mode in ("virtualization", "prerequisite"):
+        assert b"Virtual Machine Platform" in result.stderr
+    if mode in ("update", "kernel", "existing-kernel"):
+        assert b"wsl --update" in result.stderr
+    if mode in ("repair", "existing-disabled"):
+        assert b"repair" in result.stderr.lower()
+    trace = tmp_path / "calls.jsonl"
+    if mode == "junction":
+        assert not list(outside.iterdir())
+    if last_call is None:
+        assert not trace.exists()
+        return
+    calls = [json.loads(row) for row in trace.read_text(encoding="utf-8").splitlines()]
+    assert calls[-1][-1].endswith(last_call), calls
+    imports = [args for args in calls if args[0] == "--import"]
+    first_install = mode in ("none", "empty", "empty-localized", "empty-symbolic")
+    if first_install or mode in ("partial", "imported-bad", "prerequisite"):
+        assert imports == [["--import", target.name, str(target), str(archive), "--version", "2"]]
+    else:
+        assert not imports
+    if first_install or mode in (
+        "existing", "conflict", "existing-disabled", "partial", "imported-bad"
+    ):
+        assert (target / "sentinel").read_bytes() == b"keep"

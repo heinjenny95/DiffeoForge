@@ -425,7 +425,7 @@ def test_verification_rejects_input_change_and_requires_external_plan_hash(
         )
 
 
-def test_inno_script_is_offline_and_only_runs_guarded_runtime_setup() -> None:
+def test_inno_script_has_no_application_launch_or_unconditional_runtime_setup() -> None:
     script = (ROOT / "distribution" / "windows" / "DiffeoForge.iss").read_text(encoding="utf-8")
 
     for directive in (
@@ -451,11 +451,13 @@ def test_inno_script_is_offline_and_only_runs_guarded_runtime_setup() -> None:
     ):
         assert f"#ifndef {define}" in script
         assert f"#error {define} compiler define is required" in script
-    assert script.count("[Run]") == 1
+    assert "[Run]" not in script
     runtime_guard = script.index("#ifdef ReferenceRuntimeArchive", script.index("[Icons]"))
-    assert runtime_guard < script.index("[Run]") < script.rindex("#endif")
-    assert "install-reference-runtime.ps1" in script[script.index("[Run]") :]
-    assert 'Filename: "{app}\\DiffeoForge.exe"' not in script[script.index("[Run]") :]
+    assert runtime_guard < script.index("[Code]") < script.rindex("#endif")
+    code = script[script.index("[Code]") :]
+    assert "install-reference-runtime.ps1" in code
+    assert "PrepareToInstall" in code
+    assert "DiffeoForge.exe" not in code
     assert "[UninstallRun]" not in script
     assert "download" not in script.lower()
     assert "http" not in script[script.index("[Files]") :]
