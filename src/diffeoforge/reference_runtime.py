@@ -22,6 +22,8 @@ from diffeoforge.subprocess_policy import hidden_windows_process_kwargs
 EXPECTED_DEFORMETRICA_VERSION = "4.3.0"
 MANAGED_WSL_DISTRIBUTION = "DiffeoForge-Reference-4.3"
 MANAGED_WSL_EXECUTABLE = "/opt/diffeoforge/reference/bin/deformetrica"
+MANAGED_GPU_EXECUTABLE = "/home/df/df-gpu-r4/bin/deformetrica"
+GPU_PACKAGE_ID = "99e18bc6b91c3da9712982d835940ada8962ff4a6bdecacceaa5454215f91190"
 _VERSION_PATTERN = re.compile(r"(?<![0-9])4\.3\.0(?![0-9])")
 
 
@@ -113,7 +115,7 @@ def probe_wsl_launcher(
     executable = normalized.get("executable", "")
     managed = (
         distribution == MANAGED_WSL_DISTRIBUTION
-        and executable == MANAGED_WSL_EXECUTABLE
+        and executable in {MANAGED_WSL_EXECUTABLE, MANAGED_GPU_EXECUTABLE}
     )
     if os.name != "nt":
         return ReferenceRuntimeProbe(
@@ -211,6 +213,27 @@ def probe_wsl_launcher(
         None,
         managed,
     )
+
+
+def project_gpu_probe(launcher: Mapping[str, str]) -> ReferenceGpuProbe:
+    """Consider the optional GPU environment only when creating a new project."""
+    if launcher != managed_wsl_launcher() or os.name != "nt":
+        return probe_reference_gpu(launcher)
+    gpu = {**launcher, "executable": MANAGED_GPU_EXECUTABLE}
+    root = PurePosixPath(MANAGED_GPU_EXECUTABLE).parent.parent
+    guidance = "Use CPU or run Setup again with NVIDIA support and an up-to-date driver."
+    try:
+        receipt = _run_wsl(
+            ["-d", MANAGED_WSL_DISTRIBUTION, "--exec", "/bin/cat", str(root / "packages.sha256")]
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ReferenceGpuProbe(gpu, False, "GPU installation check timed out.", guidance=guidance)
+    if receipt.returncode or receipt.stdout != GPU_PACKAGE_ID.encode("ascii"):
+        return ReferenceGpuProbe(gpu, False, "No verified NVIDIA add-on.", guidance=guidance)
+    engine = probe_wsl_launcher(gpu)
+    if not engine.ready:
+        return ReferenceGpuProbe(gpu, False, engine.summary, guidance=guidance)
+    return probe_reference_gpu(gpu)
 
 
 def probe_reference_gpu(
@@ -327,7 +350,15 @@ def probe_reference_gpu(
             "The Deformetrica GPU probe did not return valid JSON.",
             guidance="Use CPU execution or repair the WSL reference runtime.",
         )
-    available = bool(observed.get("available")) and bool(observed.get("nvcc"))
+    if not isinstance(observed, dict):
+        return ReferenceGpuProbe(normalized, False, "Invalid GPU probe data.")
+    available = (
+        observed.get("available") is True
+        and observed.get("smoke_ok") is True
+        and type(observed.get("device_count")) is int
+        and observed["device_count"] > 0
+        and all(observed.get(key) for key in ("nvcc", "gcc12", "gxx12"))
+    )
     device_name = (
         str(observed["device_name"]) if observed.get("device_name") is not None else None
     )
@@ -436,6 +467,8 @@ def launcher_label(launcher: Mapping[str, str]) -> str:
     if launcher_type == "wsl":
         distribution = str(launcher.get("distribution", ""))
         if distribution == MANAGED_WSL_DISTRIBUTION:
+            if launcher.get("executable") == MANAGED_GPU_EXECUTABLE:
+                return "DiffeoForge Deformetrica 4.3 · NVIDIA r4"
             return "Bundled DiffeoForge Deformetrica 4.3 runtime"
         return f"Detected Deformetrica 4.3 runtime ({distribution})"
     if launcher_type == "native":

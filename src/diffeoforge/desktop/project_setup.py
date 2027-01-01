@@ -32,7 +32,7 @@ from diffeoforge.reference_parameters import REFERENCE_PARAMETER_PROFILES
 from diffeoforge.reference_runtime import (
     MANAGED_WSL_DISTRIBUTION,
     launcher_label,
-    probe_reference_gpu,
+    project_gpu_probe as probe_reference_gpu,
     select_preferred_reference_launcher,
 )
 from diffeoforge.report import (
@@ -585,6 +585,8 @@ def _create_reference_project(
     gpu_probe = None
     if request.reference_acceleration in {"auto", "gpu"}:
         gpu_probe = probe_reference_gpu(launcher)
+        if gpu_probe.available:
+            launcher = dict(gpu_probe.launcher)
     if request.reference_acceleration == "gpu" and (
         gpu_probe is None or not gpu_probe.available
     ):
