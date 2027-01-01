@@ -1,4 +1,4 @@
-# Internal Windows CPU setup
+# Internal Windows setup r4
 
 Use [Desktop installation](../../docs/DESKTOP_INSTALLATION.md) for the laptop
 test. These steps build its single installer. The desktop freeze and the
@@ -34,10 +34,13 @@ independently when transferring the archive to the Windows builder.
 Use Python 3.11 or newer on Windows x64, the verified Inno Setup 7 compiler
 and a trusted, previously validated desktop plan with its original freeze,
 evidence and license paths. Supply their previously recorded SHA-256 values.
-Use the license from the fetch cache. Select a fresh output directory.
+Use the Deformetrica license from the fetch cache. Set `$cudaLicense` to
+the unmodified LICENSE from the pinned CUDA 12.0.1 nvcc redistribution.
+The compiler helper checks its SHA-256 and includes the terms in the
+agreement shown before setup begins. Select a fresh output directory.
 
 ```powershell
-python tools/windows_runtime/compile_setup.py --plan $plan --plan-sha256 $planHash --compiler $iscc --compiler-sha256 $compilerHash --archive $archive --runtime-sha256 $runtimeHash --license $license --output $output
+python tools/windows_runtime/compile_setup.py --plan $plan --plan-sha256 $planHash --compiler $iscc --compiler-sha256 $compilerHash --archive $archive --runtime-sha256 $runtimeHash --license $license --cuda-license $cudaLicense --output $output
 ```
 
 Keep `build.json` with the internal build records. The EXE contains the
@@ -45,15 +48,25 @@ runtime archive, PowerShell helper and license. Setup checks the archive
 again at import and verifies Deformetrica and CPU computation. The first
 pilot can spend several minutes compiling local kernels.
 
-The r3 setup checks available storage against lower bounds for the RC1
+The r4 setup checks available storage against lower bounds for the RC1
 desktop files, temporary compressed archive and unpacked runtime on their
 respective drives. Recalculate the byte counts in `RequiredBytes` and its
 test fixture before changing these payloads. Extra space is needed for
 the Linux filesystem, caches and any Windows components.
 
-Before distribution, verify installation on clean Windows including WSL
+The optional GPU helper checks device 0 through the CUDA driver in WSL
+(compute capabilities 6.0 to 9.0). It downloads six size- and SHA-256-pinned
+archives from NVIDIA and PyPI. The separate per-user environment keeps
+the CPU Python installation intact. Only the GPU compiler subprocess
+clears the project PYTHONPATH to keep solver hooks out of CMake. Two
+Deformetrica reductions (float32 and float64) must pass in staging and
+at the final path before writing the receipt. Keep the package identity in
+`reference_runtime.py` synchronized with the pin set. Existing projects
+keep their engine even when installed hardware changes.
+
+Before public distribution, verify installation on clean Windows including WSL
 activation, restart and retry, a pilot, an atlas and reopening its QC. Test
 repair, upgrade and removal with an existing user distribution. The runtime
 survives desktop removal. Complete third-party license, dependency, signing
-and release review separately. This path produces an unsigned CPU test
-installer and makes no GPU or public release claim.
+and release review separately. This path produces an unsigned test
+installer. Verify each supported GPU family on its target hardware.

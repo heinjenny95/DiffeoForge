@@ -11,21 +11,34 @@ runtime depends on the package.
 
 ## Windows
 
-**Use the file ending in `Windows-x64-CPU-with-Deformetrica-Setup-r3.exe`.**
+**Use the file ending in `Windows-x64-Auto-with-Deformetrica-Setup-r4.exe`.**
 It includes the desktop, Deformetrica 4.3.0, Python and the CPU libraries.
 Use an Intel or AMD x64 PC running Windows 11 or Windows 10 build 19041 or newer.
 
 Save the installer in your local Downloads folder and double-click it
-from the Windows account you will use for DiffeoForge. Read both licences.
+from the Windows account you will use for DiffeoForge. Read the licences.
 Choose **Agree and install** to use the standard settings. **Options**
 lets you change the folder and shortcuts. Setup may ask you to review a
 previous installation folder. The test installer is unsigned. If your
 organisation blocks it, consult IT and leave Windows protections enabled.
 
-Setup checks the CPU engine automatically. When **DiffeoForge is ready**
-appears, open DiffeoForge from Start and select CPU. The first fit can
-take several minutes to compile numerical kernels. Removing the desktop
-leaves the CPU engine in place.
+If you already use r3, let active jobs finish, close DiffeoForge and run
+the new setup from the same account. Keep the existing engine and projects.
+
+Setup verifies the CPU engine first. If WSL 2 exposes a supported NVIDIA
+GPU, Setup can download about 985 MB from NVIDIA and PyPI. Allow 7 GiB of
+free space for this step. You can skip the download through **Options**.
+Setup checks the packages and tests two calculations on the GPU. The final
+screen reports whether acceleration is ready. If the download or GPU test
+fails, the CPU engine remains usable. Run Setup again to retry.
+
+Open DiffeoForge and leave **Automatic** selected for a **new project**.
+The app tests the GPU before choosing an engine. If that check fails, it
+chooses the CPU and explains why. **Require NVIDIA GPU kernels** stops
+project creation if the check fails. **CPU only** skips GPU probing.
+Existing projects keep their recorded engine. A running fit never switches
+devices automatically. The first fit can take several minutes to compile
+local kernels. Removing the desktop leaves the engines in place.
 
 ### If Windows needs attention
 

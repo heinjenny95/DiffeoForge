@@ -45,7 +45,7 @@ def test_runtime_is_checked_before_copying_the_desktop():
     assert files.index("install-reference-runtime.ps1") < files.index("{#BundleDir}")
     assert files.index("dontcopy noencryption nocompression") < files.index("{#BundleDir}")
     assert "GetSHA256OfFile(ReferenceRuntimeArchive)" in SCRIPT
-    verify = CODE.split("function VerifyOrImportRuntime", 1)[1].split("PrepareToInstall")[0]
+    verify = CODE.split("function VerifyOrImportRuntime", 1)[1].split("procedure GPUOutput")[0]
     assert verify.count("ExtractTemporaryFile(") == 2
     assert "if not ExecAndLogOutput(" in verify
     assert r"{sys}\WindowsPowerShell\v1.0\powershell.exe" in verify
@@ -55,7 +55,11 @@ def test_runtime_is_checked_before_copying_the_desktop():
     prepare = CODE.split("function PrepareToInstall", 1)[1]
     assert prepare.index("Code := VerifyOrImportRuntime") < prepare.index("case Code of")
     assert prepare.count("Result := ''") == 1
-    assert "0: Result := ''" in prepare
+    assert "0: begin\n        Result := '';\n        TryOptionalGPU;" in prepare
+    assert prepare.count("TryOptionalGPU") == 1
+    gpu = CODE.split("procedure TryOptionalGPU;", 1)[1].split("function RequiredBytes")[0]
+    assert gpu.index("WizardIsTaskSelected('skipgpu')") < gpu.index("ExecAndLogOutput(")
+    assert "except" in gpu and "GPUOutcome := 'check'" in gpu
     for symbol, number in [
         ("WslMissing", 10), ("ExistingRuntimeConflict", 11),
         ("ImportFailed", 12), ("InvalidRuntimeInput", 13), ("PlatformDisabled", 14),
@@ -143,6 +147,8 @@ def test_optional_iscc_syntax_and_wrong_digest(tmp_path):
     for defines, success in [
         ([], True),
         ([*runtime, f"/DReferenceRuntimeSha256={digest}"], True),
+        ([*runtime, f"/DReferenceRuntimeSha256={digest}",
+          f"/DCudaLicenseFile={ROOT / 'LICENSE'}", f"/DRuntimeTermsFile={ROOT / 'LICENSE'}"], True),
         ([*runtime, "/DReferenceRuntimeSha256=" + "0" * 64], False),
         (runtime, False),
         ([runtime[0], f"/DReferenceRuntimeSha256={digest}"], False),

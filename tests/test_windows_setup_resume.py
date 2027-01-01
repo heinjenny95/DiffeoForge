@@ -37,6 +37,7 @@ WizardSizePercent=115
     + r"""
 [Tasks]
 Name: "desktopicon"; Description: "Test shortcut"; Flags: unchecked
+Name: "skipgpu"; Description: "Skip GPU"; Flags: unchecked
 [Code]
 var
   Receipt, QueuedCommand: String;
@@ -107,7 +108,7 @@ begin
   InitialDir := ExpandConstant('{tmp}\My custom path');
   WizardForm.DirEdit.Text := InitialDir;
   WizardForm.GroupEdit.Text := 'My group';
-  WizardSelectTasks('desktopicon');
+  WizardSelectTasks('desktopicon,skipgpu');
   Check(WizardIsTaskSelected('desktopicon'), 'select shortcut');
   SimulatedSilent := True;
   Check(not SaveChoices, 'silent');
@@ -137,7 +138,7 @@ begin
   SimulatedTime := SimulatedTime + 100;
   WizardForm.DirEdit.Text := ExpandConstant('{tmp}\other');
   WizardForm.GroupEdit.Text := 'other';
-  WizardSelectTasks('!desktopicon');
+  WizardSelectTasks('!desktopicon,!skipgpu');
   TermsAccepted := False;
   Check(LoadChoices and Resuming and (Receipt = ''), 'resume and consume');
   RestoreChoices;
@@ -145,6 +146,7 @@ begin
   Check(TermsAccepted, 'restore licenses');
   Check((WizardDirValue = InitialDir) and (WizardGroupValue = 'My group'), 'restore path');
   Check(WizardIsTaskSelected('desktopicon'), 'restore shortcut');
+  Check(WizardIsTaskSelected('skipgpu'), 'restore optional download choice');
   Check(SkipTestPage(wpLicense) and not SkipTestPage(wpReady) and
     SkipTestPage(wpInfoBefore) and not SkipTestPage(wpPreparing), 'restore pages');
   SetTestPage(wpReady);
@@ -198,6 +200,11 @@ end;
 
 
 FAKE_RUNTIME = r"""
+procedure TryOptionalGPU;
+begin
+  GPUOutcome := 'device';
+end;
+
 function StorageIssue: String;
 begin
   Result := '';

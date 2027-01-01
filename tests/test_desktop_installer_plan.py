@@ -459,11 +459,16 @@ def test_inno_script_has_no_application_launch_or_unconditional_runtime_setup() 
     assert "PrepareToInstall" in code
     assert "DiffeoForge.exe" not in code
     assert "[UninstallRun]" not in script
-    # Windows may need the network for optional components. Setup itself
-    # must still contain the runtime and must not fetch external files.
+    # CPU installation remains self-contained. Only the optional CUDA helper
+    # may fetch additional numerical packages after the CPU check.
     notice = "may download components from Microsoft"
     assert code.count(notice) == 1
-    assert "download" not in script.replace(notice, "").lower()
+    cpu = code.split("function VerifyOrImportRuntime", 1)[1].split("procedure GPUOutput")[0]
+    assert "download" not in cpu.lower() and "install-gpu" not in cpu
+    assert 'Source: "{#ReferenceRuntimeArchive}"' in script
+    assert "Setup downloads about 985 MB from NVIDIA and PyPI" in code
+    assert "if WizardIsTaskSelected('skipgpu') then GPUOutcome := 'skip'" in code
+    assert "DF_GPU=" in code and "CPU ready." in code
     assert "http" not in script[script.index("[Files]") :]
     assert all(
         term not in script.lower()

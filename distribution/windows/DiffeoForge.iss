@@ -50,7 +50,11 @@ VersionInfoVersion={#GetVersionNumbersString(DesktopExecutable)}
 VersionInfoProductVersion={#GetVersionNumbersString(DesktopExecutable)}
 VersionInfoTextVersion={#AppVersion}
 VersionInfoProductTextVersion={#AppVersion}
+#ifdef CudaLicenseFile
+AppVerName=DiffeoForge {#AppDisplayVersion} (Windows x64, Setup r4)
+#else
 AppVerName=DiffeoForge {#AppDisplayVersion} (Windows CPU x86-64)
+#endif
 AppPublisher=DiffeoForge contributors
 AppPublisherURL=https://github.com/heinjenny95/DiffeoForge
 AppSupportURL=https://github.com/heinjenny95/DiffeoForge/issues
@@ -77,10 +81,18 @@ DisableProgramGroupPage=auto
 AllowNoIcons=yes
 LicenseFile={#LicenseFile}
 #ifdef ReferenceRuntimeArchive
+#ifdef CudaLicenseFile
+InfoBeforeFile={#RuntimeTermsFile}
+#else
 InfoBeforeFile={#ReferenceRuntimeLicenseFile}
 #endif
+#endif
 Uninstallable=yes
+#ifdef CudaLicenseFile
+UninstallDisplayName=DiffeoForge {#AppDisplayVersion} (Windows x64, Setup r4)
+#else
 UninstallDisplayName=DiffeoForge {#AppDisplayVersion} (Windows CPU x86-64)
+#endif
 UninstallDisplayIcon={app}\DiffeoForge.exe
 SetupIconFile={#BundleDir}\_internal\diffeoforge\desktop\assets\app-icon.ico
 SetupLogging=yes
@@ -106,8 +118,8 @@ OutputBaseFilename={#OutputBaseFilename}
 #ifdef ReferenceRuntimeArchive
 [Messages]
 WizardReady=Install DiffeoForge
-ReadyLabel1=Includes Deformetrica 4.3.0 for CPU calculations on this PC.
-ReadyLabel2a=For education, research or evaluation only. Choose Agree and install to accept both licenses below. Choose Options to change the folder or shortcuts.
+ReadyLabel1=Includes Deformetrica 4.3.0. Setup checks this PC before installation.
+ReadyLabel2a=For education, research or evaluation only. Agree and install accepts the applicable licenses below. Use Options to change setup choices.
 ReadyLabel2b=Setup could not display the required licenses. Close Setup and obtain a complete installer.
 ButtonInstall=&Agree and install
 FinishedHeadingLabel=DiffeoForge is ready
@@ -117,11 +129,17 @@ FinishedLabelNoIcons=The CPU engine passed its checks. Open DiffeoForge in your 
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"; Flags: unchecked
+#ifdef ReferenceRuntimeArchive
+Name: "skipgpu"; Description: "Skip the optional NVIDIA download (keep existing engines)"; GroupDescription: "Calculation engine:"; Flags: unchecked
+#endif
 
 [Files]
 #ifdef ReferenceRuntimeArchive
 ; Put prerequisites first so solid compression does not require scanning the desktop.
 Source: "install-reference-runtime.ps1"; DestDir: "{app}\runtime"; Flags: ignoreversion
+#ifdef CudaLicenseFile
+Source: "install-gpu.py"; Flags: dontcopy noencryption
+#endif
 Source: "{#ReferenceRuntimeArchive}"; DestName: "diffeoforge-reference-runtime.tar.gz"; Flags: dontcopy noencryption nocompression
 #endif
 Source: "{#BundleDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -134,6 +152,9 @@ Source: "{#EvidenceDir}\freeze-sbom.cdx.sha256"; DestDir: "{app}\evidence"; Flag
 Source: "{#LicenseFile}"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 #ifdef ReferenceRuntimeArchive
 Source: "{#ReferenceRuntimeLicenseFile}"; DestDir: "{app}\licenses"; DestName: "DEFORMETRICA-LICENSE.txt"; Flags: ignoreversion
+#ifdef CudaLicenseFile
+Source: "{#CudaLicenseFile}"; DestDir: "{app}\licenses"; DestName: "CUDA-LICENSE.txt"; Flags: ignoreversion
+#endif
 #endif
 
 [Icons]
@@ -170,6 +191,7 @@ var
   PendingRestart, Resuming, ManualRestart, ResumePosted: Boolean;
   StepsDone: Integer;
   SavedChoices: TArrayOfString;
+  GPUOutcome: String;
 
 procedure GetSystemTimeAsFileTime(var Value: Int64);
   external 'GetSystemTimeAsFileTime@kernel32.dll stdcall';
@@ -240,7 +262,8 @@ begin
   if WizardSilent or not PendingRestart or not TermsAccepted then Exit;
   Data := IntToStr(NowSeconds) + '|' + IntToStr(StepsDone) + '|' +
     WizardDirValue + '|' + WizardGroupValue + '|' + IntToStr(Ord(WizardNoIcons)) + '|' +
-    IntToStr(Ord(WizardIsTaskSelected('desktopicon'))) + '|' + ExpandConstant('{srcexe}');
+    IntToStr(Ord(WizardIsTaskSelected('desktopicon')) +
+      2 * Ord(WizardIsTaskSelected('skipgpu'))) + '|' + ExpandConstant('{srcexe}');
   Result := RegWriteStringValue(HKCU, ResumeKey, ResumeName, Data + '|' +
     GetSHA256OfUnicodeString(Data + '|' + GetSHA256OfFile(ExpandConstant('{srcexe}'))));
 end;
@@ -262,7 +285,8 @@ begin
   if (SavedAt > CurrentTime) or (SavedAt < CurrentTime - 259200) or
      (Steps < 1) or (Steps > 7) or (SavedChoices[2] = '') or
      ((SavedChoices[4] <> '0') and (SavedChoices[4] <> '1')) or
-     ((SavedChoices[5] <> '0') and (SavedChoices[5] <> '1')) then Exit;
+     ((SavedChoices[5] <> '0') and (SavedChoices[5] <> '1') and
+      (SavedChoices[5] <> '2') and (SavedChoices[5] <> '3')) then Exit;
   Prefix := Copy(RecordText, 1, Length(RecordText) - 64);
   if SavedChoices[7] <> GetSHA256OfUnicodeString(Prefix + GetSHA256OfFile(SavedChoices[6])) then Exit;
   if CurrentTime - (UptimeMillis div 1000) <= SavedAt then begin
@@ -316,7 +340,11 @@ begin
   DesktopTerms := Trim(WizardForm.LicenseMemo.Lines.Text);
   EngineTerms := Trim(WizardForm.InfoBeforeMemo.Lines.Text);
   if (DesktopTerms = '') or (EngineTerms = '') then Exit;
-  Result := 'Setup checks Windows Subsystem for Linux 2 (WSL 2) and asks before changing Windows.' +
+  if WizardIsTaskSelected('skipgpu') then
+    Result := 'Setup will skip the optional NVIDIA download.'
+  else
+    Result := 'On supported NVIDIA PCs, Setup downloads about 985 MB from NVIDIA and PyPI under the included terms. If the GPU check fails, you can still use the CPU.';
+  Result := Result + NewLine + 'Setup checks Windows Subsystem for Linux 2 (WSL 2) and asks before changing Windows.' +
     NewLine + 'The engine stays on this PC if you remove DiffeoForge.' +
     NewLine + NewLine + Directory;
   if Group <> '' then Result := Result + NewLine + Group;
@@ -362,7 +390,7 @@ begin
   SettingsButton.Caption := 'Open &Windows Update';
   SettingsButton.OnClick := @OpenWindowsUpdate;
   SettingsButton.Visible := False;
-  RuntimeProgress := CreateOutputMarqueeProgressPage('Setting up the CPU engine',
+  RuntimeProgress := CreateOutputMarqueeProgressPage('Setting up Deformetrica',
     'Keep Setup open while it checks the included runtime.');
   if Resuming then RestoreChoices
   else Customize := NeedsFolderReview;
@@ -372,8 +400,10 @@ function ShouldSkipPage(PageID: Integer): Boolean;
 begin
   // Inno creates task controls only when visiting the page, after InitializeWizard.
   if Resuming and (PageID = wpSelectTasks) then begin
-    if SavedChoices[5] = '1' then WizardSelectTasks('desktopicon')
-    else WizardSelectTasks('!desktopicon');
+    if SavedChoices[5] = '3' then WizardSelectTasks('desktopicon,skipgpu')
+    else if SavedChoices[5] = '2' then WizardSelectTasks('!desktopicon,skipgpu')
+    else if SavedChoices[5] = '1' then WizardSelectTasks('desktopicon,!skipgpu')
+    else WizardSelectTasks('!desktopicon,!skipgpu');
   end;
   // The Ready page presents both full licenses. Options takes the user
   // back to Inno's own validated folder and shortcut pages on request.
@@ -424,7 +454,7 @@ begin
   W := WizardForm.PreparingPage.ClientWidth;
   H := WizardForm.CancelButton.Height;
   SupportDetails.SetBounds(0, Y, W, WizardForm.PreparingPage.ClientHeight - Y - H - ScaleY(12));
-  SupportDetails.Text := 'DiffeoForge CPU setup r3 on Windows ' + GetWindowsVersionString + #13#10 +
+  SupportDetails.Text := 'DiffeoForge setup r4 on Windows ' + GetWindowsVersionString + #13#10 +
     RuntimeDiagnostic;
   SupportDetails.Visible := True;
   Y := SupportDetails.Top + SupportDetails.Height + ScaleY(8);
@@ -440,6 +470,17 @@ procedure CurPageChanged(CurPageID: Integer);
 var
   Details: String;
 begin
+  if (CurPageID = wpFinished) and (GPUOutcome <> '') then begin
+    if GPUOutcome = 'ready' then Details := 'NVIDIA GPU and CPU checks passed. New projects can use GPU acceleration automatically.'
+    else if GPUOutcome = 'skip' then Details := 'CPU ready. You skipped the NVIDIA download.'
+    else if GPUOutcome = 'device' then Details := 'CPU ready. No supported NVIDIA GPU was visible to WSL 2.'
+    else if GPUOutcome = 'space' then Details := 'CPU ready. Free 7 GB and run Setup again for NVIDIA acceleration.'
+    else if GPUOutcome = 'download' then Details := 'CPU ready. The GPU download failed verification or could not finish. Check your connection and retry Setup.'
+    else if GPUOutcome = 'conflict' then Details := 'CPU ready. An existing GPU folder could not be verified and was left untouched.'
+    else Details := 'CPU ready. The GPU check failed. Check your NVIDIA driver and rerun Setup to retry.';
+    WizardForm.FinishedLabel.Caption := Details + #13#10 + 'Open DiffeoForge to get started.';
+    WizardForm.FinishedLabel.AdjustHeight;
+  end;
   // Inno always stops on wpReady before showing the window. Resume once
   // after it becomes visible. Never advance the restart or error page.
   if CurPageID = wpReady then begin
@@ -606,6 +647,50 @@ begin
   end;
 end;
 
+procedure GPUOutput(const Line: String; const Error, FirstLine: Boolean);
+begin
+  if Error then Exit;
+  if Pos('DF_PROGRESS=', Line) = 1 then begin
+    Log(Line);
+    RuntimeProgress.SetText(Copy(Line, 13, 110), 'CPU ready. GPU setup may take several minutes.');
+  end;
+  if Pos('DF_GPU=', Line) = 1 then GPUOutcome := Copy(Line, 8, 24);
+end;
+
+procedure TryOptionalGPU;
+var
+  Code: Integer;
+  Space, Total: Int64;
+begin
+#ifdef CudaLicenseFile
+  GPUOutcome := 'check';
+  try
+    if WizardIsTaskSelected('skipgpu') then GPUOutcome := 'skip'
+    else if GetSpaceOnDisk64(ExpandConstant('{localappdata}'), Space, Total) and
+            (Space < 7516192768) then GPUOutcome := 'space'
+    else begin
+      RuntimeProgress.SetText('Checking NVIDIA acceleration in WSL 2...', 'CPU ready.');
+      RuntimeProgress.Show;
+      try
+        RuntimeProgress.Animate;
+        ExtractTemporaryFile('install-gpu.py');
+        if not ExecAndLogOutput(ExpandConstant('{sys}\wsl.exe'),
+          '-d DiffeoForge-Reference-4.3 --exec /opt/diffeoforge/reference/bin/python -I -B ./install-gpu.py',
+          ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code, @GPUOutput) then
+          GPUOutcome := 'check'
+        else if Code <> 0 then GPUOutcome := 'check';
+      finally
+        RuntimeProgress.Hide;
+      end;
+    end;
+  except
+    Log(GetExceptionMessage);
+    GPUOutcome := 'check';
+  end;
+  Log('Optional NVIDIA engine: ' + GPUOutcome);
+#endif
+end;
+
 function RequiredBytes(const Drive, AppDrive, TempDrive, EngineDrive: String;
   NeedDesktop, NeedArchive, NeedImage: Boolean): Int64;
 begin
@@ -673,7 +758,10 @@ begin
       if Result = '' then Code := VerifyOrImportRuntime;
     end;
     case Code of
-      0: Result := '';
+      0: begin
+        Result := '';
+        TryOptionalGPU;
+      end;
       WslMissing: Result := OfferWindowsStep(1);
       PlatformDisabled: Result := OfferWindowsStep(2);
       WslUpdateNeeded: if Result = '' then Result := 'The WSL update did not restore the CPU engine. Ask IT to check WSL 2.';
