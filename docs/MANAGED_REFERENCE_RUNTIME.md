@@ -15,7 +15,17 @@ The intended user states are
 - **Ready** — the exact Deformetrica 4.3.0 runtime is verified;
 - **Repair required** — the managed runtime or WSL prerequisite is missing or
   differs; or
-- **Restart required** — Windows must complete first-time WSL activation.
+- **Restart required** — Windows must complete activation of WSL or Virtual
+  Machine Platform. The bundled r2 installer asks before changing either.
+
+Setup offers **Restart now** after a successful Windows prerequisite step.
+It defaults to a manual restart. The automatic path registers one launch
+in the current user's RunOnce key for a local installer under their profile.
+Both paths use the same one-use record of the interactive choices. Setup
+checks the original EXE path, digest, restart and three-day expiry. The
+record does not authorize another elevation. If activation still fails,
+check the reported Windows error and involve IT before retrying.
+Existing distributions and incomplete import folders are preserved.
 
 The stable managed launcher is:
 

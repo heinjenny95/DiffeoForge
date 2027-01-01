@@ -56,7 +56,7 @@ def test_runtime_is_checked_before_copying_the_desktop():
     assert "0: Result := ''" in prepare
     for symbol, number in [
         ("WslMissing", 10), ("ExistingRuntimeConflict", 11),
-        ("ImportFailed", 12), ("InvalidRuntimeInput", 13),
+        ("ImportFailed", 12), ("InvalidRuntimeInput", 13), ("PlatformDisabled", 14),
     ]:
         assert f"{symbol} = {number};" in CODE
         assert f"{symbol}: Result := " in prepare
@@ -64,19 +64,45 @@ def test_runtime_is_checked_before_copying_the_desktop():
     assert "Result := RuntimeDiagnostic" in prepare
 
 
-def test_only_windows_wsl_can_elevate_after_explicit_opt_in():
-    offer = CODE.split("function OfferWsl", 1)[1].split("function VerifyOrImportRuntime")[0]
-    assert "WslMissing: Result := OfferWsl" in CODE
-    assert r"Wsl := ExpandConstant('{sys}\wsl.exe')" in offer
+def test_only_confirmed_windows_prerequisites_can_elevate_after_explicit_opt_in():
+    offer = CODE.split("function OfferWindowsStep", 1)[1].split("function VerifyOrImportRuntime")[0]
+    assert "WslMissing: Result := OfferWindowsStep(1)" in CODE
+    assert "PlatformDisabled: Result := OfferWindowsStep(2)" in CODE
+    assert r"Tool := ExpandConstant('{sys}\wsl.exe')" in offer
+    assert r"Tool := ExpandConstant('{sys}\dism.exe')" in offer
+    assert "Args := '--install --no-distribution';" in offer
+    dism = "/Online /Enable-Feature /FeatureName:VirtualMachinePlatform /All /NoRestart"
+    assert f"Args := '{dism}';" in offer
     assert CODE.count("ShellExec(") == CODE.count("'runas'") == 1
+    assert offer.index("(StepsDone and Step)") < offer.index("if WizardSilent")
     assert offer.index("if WizardSilent") < offer.index("MB_DEFBUTTON2") < offer.index(
         "<> IDYES then Exit"
-    ) < offer.index("ShellExec('runas', Wsl, '--install --no-distribution'")
+    ) < offer.index("ShellExec('runas', Tool, Args,")
     assert "(Code <> 0) and (Code <> 3010)" in offer
-    assert "WslRequested := True" in offer and "Result := RestartInstructions" in offer
-    assert "NeedsRestart := False" in CODE
-    for forbidden in ("NeedsRestart := True", "RunOnce", "shutdown", "--unregister"):
+    assert offer.index("(Code <> 0)") < offer.index("PendingRestart := True")
+    assert "if PendingRestart then begin\n      NeedsRestart := True;" in CODE
+    for forbidden in ("shutdown", "Restart-Computer", "ExitWindowsEx", "--unregister", "HKLM"):
         assert forbidden.casefold() not in CODE.casefold()
+
+
+def test_resume_is_one_use_and_limited_to_the_previous_interactive_setup():
+    assert "WizardForm.PreparingErrorBitmapImage.Visible := False" in CODE
+    assert "WizardForm.PreparingNoRadio.Checked := True" in CODE
+    assert "ManualRestart := HasSwitch('/NORESTART')" in CODE
+    assert "Saved and WizardForm.PreparingYesRadio.Checked and CanReopen" in CODE
+    assert CODE.count("RegWriteStringValue(HKCU, OnceKey") == 1
+    assert "not RegValueExists(HKCU, OnceKey, OnceName)" in CODE
+    assert "Length(ResumeCommand) <= 260" in CODE
+    assert "if HasSwitch('/DFResume') and not Resuming then Result := False" in CODE
+    read = CODE.split("function LoadChoices", 1)[1].split("function InitializeSetup")[0]
+    assert read.index("GetSHA256OfFile") < read.index("RegDeleteValue(") < read.index(
+        "Resuming := True"
+    )
+    save = CODE.split("function SaveChoices", 1)[1].split("function LoadChoices")[0]
+    assert "not RuntimeConsent.Values[0]" in save
+    assert "not WizardForm.LicenseAcceptedRadio.Checked" in save
+    assert "WizardDirValue" in save and "WizardGroupValue" in save
+    assert "WizardNoIcons" in save and "WizardIsTaskSelected('desktopicon')" in save
 
 
 def test_optional_iscc_syntax_and_wrong_digest(tmp_path):

@@ -89,6 +89,7 @@ ChangesAssociations=no
 ChangesEnvironment=no
 #ifdef ReferenceRuntimeArchive
 CloseApplications=no
+SetupMutex=DiffeoForge.WindowsCPU.Setup
 #else
 CloseApplications=yes
 #endif
@@ -142,13 +143,109 @@ const
   ExistingRuntimeConflict = 11;
   ImportFailed = 12;
   InvalidRuntimeInput = 13;
-  RestartInstructions = 'Close Setup, save your work and restart Windows. Then open this same installer again from your regular Windows account.';
+  PlatformDisabled = 14;
+  ResumeKey = 'Software\DiffeoForge\Setup';
+  ResumeName = 'WindowsCPU';
+  OnceKey = 'Software\Microsoft\Windows\CurrentVersion\RunOnce';
+  OnceName = 'DiffeoForge CPU setup';
+  RestartInstructions = 'Restart Windows to finish enabling the CPU engine.';
+  ManualInstructions = 'After restarting, open this same installer from your usual account.';
 
 var
   RuntimeConsent: TInputOptionWizardPage;
   RuntimeProgress: TOutputProgressWizardPage;
   RuntimeDiagnostic: String;
-  WslRequested: Boolean;
+  PendingRestart, Resuming, ManualRestart, ResumePosted: Boolean;
+  StepsDone: Integer;
+  SavedChoices: TArrayOfString;
+
+procedure GetSystemTimeAsFileTime(var Value: Int64);
+  external 'GetSystemTimeAsFileTime@kernel32.dll stdcall';
+function UptimeMillis: Int64;
+  external 'GetTickCount64@kernel32.dll stdcall';
+function DriveType(Root: String): Integer;
+  external 'GetDriveTypeW@kernel32.dll stdcall';
+
+function NowSeconds: Int64;
+begin
+  GetSystemTimeAsFileTime(Result);
+  Result := Result div 10000000;
+end;
+
+function HasSwitch(const Name: String): Boolean;
+var
+  I: Integer;
+begin
+  Result := True;
+  for I := 1 to ParamCount do
+    if CompareText(ParamStr(I), Name) = 0 then Exit;
+  Result := False;
+end;
+
+function ResumeCommand: String;
+begin
+  Result := '"' + ExpandConstant('{srcexe}') + '" /DFResume';
+end;
+
+function CanReopen: Boolean;
+var
+  Path, Profile: String;
+begin
+  Path := ExpandConstant('{srcexe}');
+  Profile := AddBackslash(ExpandConstant('{%USERPROFILE}'));
+  Result := not ManualRestart and (Length(Profile) > 3) and
+    (CompareText(Copy(Path, 1, Length(Profile)), Profile) = 0) and
+    (DriveType(AddBackslash(ExtractFileDrive(Path))) = 3) and
+    (Pos('"', Path) = 0) and (Length(ResumeCommand) <= 260) and
+    not RegValueExists(HKCU, OnceKey, OnceName);
+end;
+
+// Only an interactive install that reached this checkpoint after accepting
+// both licenses can resume. Bind the selections to this exact installer.
+function SaveChoices: Boolean;
+var
+  Data: String;
+begin
+  Result := False;
+  if WizardSilent or not PendingRestart or not RuntimeConsent.Values[0] or
+     not WizardForm.LicenseAcceptedRadio.Checked then Exit;
+  Data := IntToStr(NowSeconds) + '|' + IntToStr(StepsDone) + '|' +
+    WizardDirValue + '|' + WizardGroupValue + '|' + IntToStr(Ord(WizardNoIcons)) + '|' +
+    IntToStr(Ord(WizardIsTaskSelected('desktopicon'))) + '|' + ExpandConstant('{srcexe}');
+  Result := RegWriteStringValue(HKCU, ResumeKey, ResumeName, Data + '|' +
+    GetSHA256OfUnicodeString(Data + '|' + GetSHA256OfFile(ExpandConstant('{srcexe}'))));
+end;
+
+function LoadChoices: Boolean;
+var
+  RecordText, Prefix: String;
+  SavedAt, CurrentTime: Int64;
+  Steps: Integer;
+begin
+  Result := True;
+  if not RegQueryStringValue(HKCU, ResumeKey, ResumeName, RecordText) then Exit;
+  SavedChoices := StringSplit(RecordText, ['|'], stAll);
+  if GetArrayLength(SavedChoices) <> 8 then Exit;
+  if (SavedChoices[6] <> ExpandConstant('{srcexe}')) or (Length(SavedChoices[7]) <> 64) then Exit;
+  SavedAt := StrToInt64Def(SavedChoices[0], 0);
+  CurrentTime := NowSeconds;
+  Steps := StrToIntDef(SavedChoices[1], 0);
+  if (SavedAt > CurrentTime) or (SavedAt < CurrentTime - 259200) or
+     (Steps < 1) or (Steps > 3) or (SavedChoices[2] = '') or
+     ((SavedChoices[4] <> '0') and (SavedChoices[4] <> '1')) or
+     ((SavedChoices[5] <> '0') and (SavedChoices[5] <> '1')) then Exit;
+  Prefix := Copy(RecordText, 1, Length(RecordText) - 64);
+  if SavedChoices[7] <> GetSHA256OfUnicodeString(Prefix + GetSHA256OfFile(SavedChoices[6])) then Exit;
+  if CurrentTime - (UptimeMillis div 1000) <= SavedAt then begin
+    MsgBox('Windows still needs to restart. Save your work and choose Restart from the Start menu.', mbInformation, MB_OK);
+    Result := False;
+    Exit;
+  end;
+  // Consume the receipt once, before any further prerequisite checks.
+  if not RegDeleteValue(HKCU, ResumeKey, ResumeName) then Exit;
+  StepsDone := Steps;
+  Resuming := True;
+end;
 
 function InitializeSetup: Boolean;
 begin
@@ -161,7 +258,24 @@ begin
     MsgBox('Open Setup normally from the Windows account that will use DiffeoForge. Do not select Run as administrator.', mbError, MB_OK);
     Exit;
   end;
-  Result := True;
+  ManualRestart := HasSwitch('/NORESTART');
+  try
+    Result := LoadChoices;
+  except
+    Log('Could not verify the saved installation choices.');
+    Result := True;
+  end;
+  if HasSwitch('/DFResume') and not Resuming then Result := False;
+end;
+
+procedure RestoreChoices;
+begin
+  WizardForm.DirEdit.Text := SavedChoices[2];
+  WizardForm.GroupEdit.Text := SavedChoices[3];
+  WizardForm.NoIconsCheck.Checked := SavedChoices[4] = '1';
+  WizardForm.LicenseAcceptedRadio.Checked := True;
+  RuntimeConsent.Values[0] := True;
+  Log('Resuming the verified installer after a Windows restart.');
 end;
 
 procedure InitializeWizard;
@@ -175,11 +289,85 @@ begin
   RuntimeConsent.Values[0] := False;
   RuntimeProgress := CreateOutputProgressPage('Setting up the CPU engine',
     'Keep Setup open while it checks the included runtime.');
+  if Resuming then RestoreChoices;
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  // Inno creates task controls only when visiting the page, after InitializeWizard.
+  if Resuming and (PageID = wpSelectTasks) then begin
+    if SavedChoices[5] = '1' then WizardSelectTasks('desktopicon')
+    else WizardSelectTasks('!desktopicon');
+  end;
+  Result := Resuming and ((PageID = wpWelcome) or (PageID = wpLicense) or
+    (PageID = wpInfoBefore) or (PageID = RuntimeConsent.ID) or
+    (PageID = wpSelectDir) or (PageID = wpSelectProgramGroup) or
+    (PageID = wpSelectTasks));
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+var
+  Details: String;
+begin
+  // Inno always stops on wpReady before showing the window. Resume once
+  // after it becomes visible. Never advance the restart or error page.
+  if Resuming and (CurPageID = wpReady) and not ResumePosted then begin
+    ResumePosted := True;
+    PostMessage(WizardForm.NextButton.Handle, $00F5, 0, 0);
+    Exit;
+  end;
+  if (CurPageID <> wpPreparing) or not PendingRestart then Exit;
+  WizardForm.PreparingErrorBitmapImage.Visible := False;
+  WizardForm.BackButton.Visible := False;
+  WizardForm.BackButton.Enabled := False;
+  WizardForm.PageNameLabel.Caption := 'Restart Windows to continue';
+  WizardForm.PageDescriptionLabel.Caption := 'Save your work before restarting.';
+  WizardForm.PreparingYesRadio.Checked := False;
+  WizardForm.PreparingNoRadio.Checked := True;
+  WizardForm.PreparingYesRadio.Visible := not ManualRestart;
+  if CanReopen then
+    Details := 'Choose Restart now and click Finish to restart Windows. Setup will reopen once when you sign back in to this account. If you restart later, reopen this EXE yourself.'
+  else Details := ManualInstructions;
+  WizardForm.PreparingLabel.Caption := Details + #13#10#13#10 +
+    'Keep this file in place. Setup will remember your choices for three days.';
+  WizardForm.AdjustLabelHeight(WizardForm.PreparingLabel);
+  WizardForm.PreparingYesRadio.Top := WizardForm.PreparingLabel.Top +
+    WizardForm.PreparingLabel.Height + ScaleY(12);
+  WizardForm.PreparingNoRadio.Top := WizardForm.PreparingYesRadio.Top + ScaleY(24);
+  WizardForm.PreparingYesRadio.Caption := 'Restart now';
+  WizardForm.PreparingNoRadio.Caption := 'I will restart later';
+end;
+
+function RememberRestart: Boolean;
+var
+  Saved, Queued: Boolean;
+begin
+  Result := True;
+  Saved := False;
+  Queued := False;
+  try
+    Saved := SaveChoices;
+    if Saved and WizardForm.PreparingYesRadio.Checked and CanReopen then
+      Queued := RegWriteStringValue(HKCU, OnceKey, OnceName, ResumeCommand);
+  except
+    Log('Windows could not save the requested restart settings.');
+  end;
+  if not Saved then
+    Result := MsgBox('Setup could not save your choices. ' + ManualInstructions +
+      ' You will need to review the settings again. Continue?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES
+  else if WizardForm.PreparingYesRadio.Checked and not Queued then
+    Result := MsgBox('Windows cannot reopen Setup automatically. ' + ManualInstructions +
+      ' Restart now?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
+  if not Result and Saved then RegDeleteValue(HKCU, ResumeKey, ResumeName);
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
 begin
   Result := True;
+  if (CurPageID = wpPreparing) and PendingRestart then begin
+    Result := RememberRestart;
+    Exit;
+  end;
   if CurPageID = RuntimeConsent.ID then begin
     Result := RuntimeConsent.Values[0];
     if not Result then
@@ -187,29 +375,43 @@ begin
   end;
 end;
 
-function OfferWsl: String;
+function OfferWindowsStep(Step: Integer): String;
 var
-  Wsl: String;
+  Tool, Args, Prompt, Component: String;
   Code: Integer;
 begin
-  Wsl := ExpandConstant('{sys}\wsl.exe');
-  Result := 'WSL 2 is required. Ask your Windows administrator to enable it, then reopen this installer.';
-  if WizardSilent or not FileExists(Wsl) then Exit;
-  if MsgBox('DiffeoForge needs WSL 2. Enable it now?'#13#10#13#10 +
-    'Only the Windows WSL command will request administrator permission. Windows may retrieve components from Microsoft and require a restart. ' +
-    'This step does not install Ubuntu.'#13#10#13#10 +
+  if Step = 1 then begin
+    Component := 'WSL 2';
+    Tool := ExpandConstant('{sys}\wsl.exe');
+    Args := '--install --no-distribution';
+    Prompt := 'DiffeoForge needs WSL 2. Enable it now? This step does not install Ubuntu.';
+  end else begin
+    Component := 'Virtual Machine Platform';
+    Tool := ExpandConstant('{sys}\dism.exe');
+    Args := '/Online /Enable-Feature /FeatureName:VirtualMachinePlatform /All /NoRestart';
+    Prompt := 'Windows reports that Virtual Machine Platform is turned off. Enable this Windows feature for WSL 2?';
+  end;
+  Result := Component + ' is required. Ask your Windows administrator to enable it, then reopen this installer.';
+  if (StepsDone and Step) <> 0 then begin
+    Result := Component + ' is still unavailable after restart. Check wsl --status or contact IT. Setup will not repeat this step.';
+    Exit;
+  end;
+  if WizardSilent or not FileExists(Tool) then Exit;
+  if MsgBox(Prompt + #13#10#13#10 +
+    'Windows will ask for administrator permission and may download components from Microsoft. You can choose when to restart.'#13#10#13#10 +
     'Choose No to leave Windows unchanged.', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) <> IDYES then Exit;
-  if not ShellExec('runas', Wsl, '--install --no-distribution', ExpandConstant('{sys}'),
+  if not ShellExec('runas', Tool, Args, ExpandConstant('{sys}'),
       SW_SHOWNORMAL, ewWaitUntilTerminated, Code) then begin
-    Result := Format('Windows could not start WSL setup (%d). %s', [Code, SysErrorMessage(Code)]);
+    Result := Format('Windows could not start %s setup (%d). %s', [Component, Code, SysErrorMessage(Code)]);
     Exit;
   end;
-  Log(Format('Windows WSL setup returned %d.', [Code]));
+  Log(Format('Windows %s setup returned %d.', [Component, Code]));
   if (Code <> 0) and (Code <> 3010) then begin
-    Result := Format('Windows could not enable WSL 2 (exit %d). Check Windows Update, virtualization and administrator access before trying again.', [Code]);
+    Result := Format('Windows could not enable %s (exit %d). Check Windows Update and administrator access.', [Component, Code]);
     Exit;
   end;
-  WslRequested := True;
+  StepsDone := StepsDone or Step;
+  PendingRestart := True;
   Result := RestartInstructions;
 end;
 
@@ -253,7 +455,8 @@ begin
   NeedsRestart := False;
   Result := 'The CPU engine requires interactive license acceptance.';
   if WizardSilent or not RuntimeConsent.Values[0] then Exit;
-  if WslRequested then begin
+  if PendingRestart then begin
+    NeedsRestart := True;
     Result := RestartInstructions;
     Exit;
   end;
@@ -262,14 +465,19 @@ begin
     Log(Format('Deformetrica runtime check returned %d.', [Code]));
     case Code of
       0: Result := '';
-      WslMissing: Result := OfferWsl;
+      WslMissing: Result := OfferWindowsStep(1);
+      PlatformDisabled: Result := OfferWindowsStep(2);
       ExistingRuntimeConflict: Result := 'An existing DiffeoForge-Reference-4.3 environment or folder conflicts with this build. Keep it intact and ask for help with the existing runtime.';
       ImportFailed: Result := 'The CPU engine could not be imported or verified. Check WSL 2, virtualization and free disk space before retrying.';
       InvalidRuntimeInput: Result := 'The runtime archive or destination failed verification. Check the installer checksum and the permissions on your local application data folder.';
     else
       Result := 'The CPU engine check failed. Check that Windows PowerShell and WSL 2 are available.';
     end;
-    if (Code <> 0) and (Code <> WslMissing) then begin
+    if PendingRestart then begin
+      NeedsRestart := True;
+      Exit;
+    end;
+    if (Code <> 0) and (Code <> WslMissing) and (Code <> PlatformDisabled) then begin
       if RuntimeDiagnostic <> '' then
         Result := RuntimeDiagnostic
       else

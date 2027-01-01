@@ -12,30 +12,56 @@ runtime depends on the package.
 ## Windows
 
 **For the internal CPU test, use the file ending in
-`Windows-x64-CPU-with-Deformetrica-Setup.exe`.** It contains the desktop,
+`Windows-x64-CPU-with-Deformetrica-Setup-r2.exe`.** It contains the desktop,
 Deformetrica 4.3.0, Python and their CPU dependencies. Use an Intel or AMD
 x64 PC running Windows 11 or Windows 10 build 19041 or newer. The older
 `Windows-CPU-x86_64-Setup.exe` contains the desktop only.
 
-1. Open the bundled installer normally from your Windows account. Read both
+1. Save the EXE in your local Downloads folder. Open it normally from
+   the Windows account you will use for DiffeoForge. Read both
    licences. The test installer is unsigned. If your organisation blocks it,
    consult IT and leave Windows protections enabled.
 2. The engine runs in Windows Subsystem for Linux 2 (WSL 2). If Setup offers
-   to enable WSL, Windows may need administrator approval and an internet
-   connection to Microsoft. Save your work, restart Windows if requested
-   and reopen the same EXE. The installer will never restart the PC itself.
+   to enable WSL or Virtual Machine Platform, Windows may need administrator
+   approval and an internet connection to Microsoft. On a managed PC,
+   consult IT if you cannot enable these features.
    See [Microsoft's WSL requirements](https://learn.microsoft.com/windows/wsl/install).
-3. Keep Setup open while it imports and verifies the engine. A matching
+3. If prompted, save your work. **Restart now** followed by **Finish** asks
+   Windows to restart and reopens Setup once when you sign back in. The
+   default is **I will restart later**. In that case, or if automatic
+   reopening is unavailable, restart Windows and open the same EXE yourself.
+   Keep it in the same location with the same name. The r2 installer can
+   restore your licence confirmations, destination and shortcut choices
+   once within three days. Earlier installers did not save those choices.
+4. Keep Setup open while it imports and verifies the engine. A matching
    installation can be reused. Open **DiffeoForge** from Start and select
    CPU. The first pilot can spend several minutes compiling numerical
    kernels. Your existing GPU runtime is separate from this CPU package.
-4. Check runtime readiness in the application before starting a fit. If
+5. Check runtime readiness in the application before starting a fit. If
    verification fails, run `wsl --list --verbose` in PowerShell. A managed
    installation should list `DiffeoForge-Reference-4.3` with version `2`.
    An older private setup may detect a different distribution. Keep the
    diagnostic message and ask the provider for help before changing it.
    Removing the desktop leaves the runtime in place. Unregistering a
    distribution deletes its contents.
+
+An empty distribution list is normal before the first import. You do not
+need to install Ubuntu or WSL 1. If WSL reports a virtualization problem
+even though Virtual Machine Platform is enabled, keep the exact error code.
+Run `wsl.exe --version`, `sc.exe qc vmcompute` and `sc.exe query vmcompute`
+from the same account. These commands only read the Windows configuration.
+Windows error 1060 means the service is missing. If your organisation
+permits it, check the feature state in an administrator PowerShell window.
+
+```powershell
+Get-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform | Select-Object State
+```
+
+If the state is `EnablePending`, save your work and restart Windows.
+If it is `Enabled` but `vmcompute` still returns 1060, ask IT to check
+the Windows installation. Run DiffeoForge Setup from your regular account
+after the service is available. The [WSL status check](https://github.com/microsoft/WSL/blob/2.7.7/src/windows/common/WslClient.cpp#L1099-L1105)
+alone cannot identify a firmware setting.
 
 ## macOS
 

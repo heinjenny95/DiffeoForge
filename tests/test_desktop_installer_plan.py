@@ -459,7 +459,11 @@ def test_inno_script_has_no_application_launch_or_unconditional_runtime_setup() 
     assert "PrepareToInstall" in code
     assert "DiffeoForge.exe" not in code
     assert "[UninstallRun]" not in script
-    assert "download" not in script.lower()
+    # Windows may need the network for optional components. Setup itself
+    # must still contain the runtime and must not fetch external files.
+    notice = "may download components from Microsoft"
+    assert code.count(notice) == 1
+    assert "download" not in script.replace(notice, "").lower()
     assert "http" not in script[script.index("[Files]") :]
     assert all(
         term not in script.lower()

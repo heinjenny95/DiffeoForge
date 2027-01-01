@@ -1,6 +1,7 @@
 # Windows PowerShell 5.1. Setup runs this as the installing user, never as SYSTEM.
 # Exit codes shared with DiffeoForge.iss: 10 WSL prerequisite, 11 name/path
-# conflict, 12 import/verification, 13 unsafe or invalid payload, 1 unexpected.
+# conflict, 12 import/verification, 13 unsafe or invalid payload,
+# 14 Virtual Machine Platform confirmed disabled, 1 unexpected.
 param(
     [Parameter(Mandatory = $true)][string]$Archive,
     [Parameter(Mandatory = $true)][string]$ExpectedSha256,
@@ -54,6 +55,12 @@ function Invoke-RuntimeWsl([string[]]$Arguments, [int]$TimeoutSeconds = 120) {
     # WSL management commands commonly emit UTF-16LE. Linux commands use
     # UTF-8. Capture both streams as bytes so PS 5.1 does not turn a benign
     # stderr warning into a terminating NativeCommandError.
+    $stage = switch ($Arguments[0]) {
+        '--list'   { if ($Arguments[1] -eq '--quiet') { 'WSL detection' } else { 'WSL registration' } }
+        '--status' { 'WSL 2 status' }
+        '--import' { 'WSL import' }
+        default    { 'WSL launch' }
+    }
     $client = [Diagnostics.Process]::new()
     $stdout = [IO.MemoryStream]::new()
     $stderr = [IO.MemoryStream]::new()
@@ -81,13 +88,14 @@ function Invoke-RuntimeWsl([string[]]$Arguments, [int]$TimeoutSeconds = 120) {
             # Only our command-line client. Never terminate a distribution.
             if (-not $client.HasExited) { $client.Kill() }
             if (-not $client.WaitForExit(3000)) {
-                Stop-RuntimeSetup 12 'WSL timed out. Check WSL and any pending import before retrying.'
+                Stop-RuntimeSetup 12 "$stage timed out. Check WSL and any pending import before retrying."
             }
         }
         if (-not $outTask.Wait(5000) -or -not $errTask.Wait(5000)) {
-            Stop-RuntimeSetup 12 'WSL did not finish responding. Check its status before retrying.'
+            Stop-RuntimeSetup 12 "$stage did not finish responding. Check its status before retrying."
         }
         $result = [pscustomobject]@{
+            Stage = $stage
             Code = $client.ExitCode
             Output = ConvertFrom-WslBytes $stdout
             ErrorText = ConvertFrom-WslBytes $stderr
@@ -97,7 +105,7 @@ function Invoke-RuntimeWsl([string[]]$Arguments, [int]$TimeoutSeconds = 120) {
         }
         if ($timedOut) {
             Assert-WslPrerequisites $result ($Arguments[0] -eq '--list' -and $Arguments[1] -eq '--quiet')
-            Stop-RuntimeSetup 12 'WSL timed out. Check WSL and any pending import before retrying.'
+            Stop-RuntimeSetup 12 "$stage timed out. Check WSL and any pending import before retrying."
         }
         return $result
     } finally {
@@ -107,27 +115,101 @@ function Invoke-RuntimeWsl([string[]]$Arguments, [int]$TimeoutSeconds = 120) {
     }
 }
 
-function Assert-WslPrerequisites($Result, [bool]$Initial = $false) {
-    # Never suggest installing WSL again for a failed import or a broken
-    # installation. Check stable HRESULTs/identifiers before generic advice.
-    $detail = ('{0:X8} ' -f $Result.Code) + $Result.Output + ' ' + $Result.ErrorText + ' ' + $Result.Diagnostic
-    if ($detail -match ('80370102|80370114|HCS_E_HYPERV_NOT_INSTALLED|HCS_E_SERVICE_NOT_AVAILABLE|' +
-        'WSL_E_WSL2_NEEDED|Virtual Machine Platform|virtualization')) {
-        Stop-RuntimeSetup 12 'Check firmware virtualization and the Virtual Machine Platform Windows feature. Restart Windows and check wsl --status.'
+function Assert-VirtualMachinePlatform([string]$Stage) {
+    # Win32_OptionalFeature reports 1 enabled, 2 disabled. Access can be
+    # restricted on managed computers. An inconclusive query never requests
+    # elevation or prevents WSL itself from demonstrating readiness.
+    try {
+        $features = @(CimCmdlets\Get-CimInstance -ClassName Win32_OptionalFeature -Filter "Name='VirtualMachinePlatform'" -Property Name,InstallState -OperationTimeoutSec 5 -ErrorAction Stop)
+        if ($features.Count -ne 1 -or $features[0].Name -ne 'VirtualMachinePlatform') { return }
+        $state = $features[0].InstallState
+    } catch { return }
+    if ($state -eq 2) {
+        Stop-RuntimeSetup 14 "$Stage. Windows reports that Virtual Machine Platform is disabled. Enable this Windows feature for WSL 2."
     }
-    if ($detail -match ('800701BC|WSL_E_WSL2_KERNEL_FILE_NOT_FOUND|WSL_E_KERNEL_UPDATE_REQUIRED|' +
-        'wsl(?:\.exe)?\s+--update\b|kernel component|must be updated')) {
-        Stop-RuntimeSetup 12 'WSL needs an update. Run wsl --update, restart Windows if requested and check wsl --status.'
-    }
-    if ($detail -match '80040154|REGDB_E_CLASSNOTREG|WSL_E_INSTALL_PROCESS_FAILED|repair|reinstall') {
-        Stop-RuntimeSetup 12 'Repair Windows Subsystem for Linux in Windows Settings and check wsl --status before retrying.'
-    }
-    if ($detail -match ('8007019E|WSL_E_WSL_OPTIONAL_COMPONENT_REQUIRED|optional component is not enabled|' +
-        'press any key to install Windows Subsystem for Linux|wsl(?:\.exe)?\s+--install\b')) {
-        if ($Initial -and -not (Test-Path -LiteralPath $target)) {
-            Stop-RuntimeSetup 10 'Enable WSL 2 and restart Windows if requested.'
+    if ($state -eq 1) { return 'enabled' }
+}
+
+function Get-VmComputeQueryCode {
+    # Mirror WSL's read-only service configuration check. Ignore both output
+    # streams, including translated text, service paths and account names.
+    $probe = [Diagnostics.Process]::new()
+    try {
+        $start = $probe.StartInfo
+        $start.FileName = [IO.Path]::Combine($system, 'sc.exe')
+        $start.Arguments = 'qc vmcompute'
+        $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        [void]$probe.Start()
+        $outTask = $probe.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
+        $errTask = $probe.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
+        if (-not $probe.WaitForExit(5000)) {
+            if (-not $probe.HasExited) { $probe.Kill() }
+            return
         }
-        Stop-RuntimeSetup 12 'Check wsl --status, repair the existing WSL installation and restart Windows if requested.'
+        if ($outTask.Wait(1000) -and $errTask.Wait(1000)) { return $probe.ExitCode }
+    } catch {
+        # A restricted computer may block this query and still run WSL.
+        return
+    } finally { $probe.Dispose() }
+}
+
+function Assert-WslPrerequisites($Result, [bool]$Initial = $false) {
+    # Only emit labels assigned here and allowlisted identifiers. Never copy
+    # arbitrary WSL diagnostics (including paths and Linux output) into Setup.
+    $exitCode = '0x{0:X8}' -f $Result.Code
+    $detail = "$exitCode " + $Result.Output + ' ' + $Result.ErrorText + ' ' + $Result.Diagnostic
+    $platform = '0x80370102|0x80370114|HCS_E_HYPERV_NOT_INSTALLED|HCS_E_SERVICE_NOT_AVAILABLE|WSL_E_WSL2_NEEDED'
+    $kernel = '0x800701BC|WSL_E_WSL2_KERNEL_FILE_NOT_FOUND|WSL_E_KERNEL_UPDATE_REQUIRED'
+    $repair = '0x80040154|REGDB_E_CLASSNOTREG|WSL_E_INSTALL_PROCESS_FAILED'
+    $missing = '0x8007019E|WSL_E_WSL_OPTIONAL_COMPONENT_REQUIRED'
+    $access = '0x80070005|0x800704EC|E_ACCESSDENIED'
+    $stage = $Result.Stage
+    $virtualizationHint = $detail -match '\baka\.ms/enablevirtualization\b'
+    if ($stage -eq 'WSL 2 status') {
+        # WSL emits this warning even if the user simply lacks permission
+        # to query vmcompute. WSL 1-only guidance is unrelated to WSL 2.
+        if ($detail -match "\b($platform)\b") {
+            $stage += " ($($Matches[1]))"
+        } elseif (-not $virtualizationHint) { return }
+        $query = Get-VmComputeQueryCode
+        if ($query -eq 1060) {
+            Stop-RuntimeSetup 12 "$stage. Windows reports that Hyper-V Host Compute Service (vmcompute) is missing (1060). Ask IT to repair Virtual Machine Platform and WSL 2 before retrying."
+        }
+        if ($query -eq 5) { $script:vmComputeNote = ' Windows denied the vmcompute query (5).' }
+        return
+    }
+    if ($detail -match "\b($platform|$kernel|$repair|$missing|$access)\b") {
+        $id = $Matches[1]
+        $stage += " ($id)"
+    } else {
+        $id = ''
+        if ($Result.Code -ne 0) { $stage += " (exit $exitCode)" }
+    }
+    if ($id -match $access) {
+        Stop-RuntimeSetup 12 "$stage. Windows denied access. Ask IT to check WSL 2 permissions and device policy."
+    }
+    if ($id -match $kernel -or (-not $id -and $detail -match 'wsl(?:\.exe)?\s+--update\b')) {
+        Stop-RuntimeSetup 12 "$stage. Update WSL with wsl --update or contact IT. Restart Windows if requested."
+    }
+    if ($id -match $repair) {
+        Stop-RuntimeSetup 12 "$stage. Repair Windows Subsystem for Linux in Windows Settings and check wsl --status."
+    }
+    # The translated text can mention --install even when WSL is already
+    # installed. A hypervisor error does not by itself identify a BIOS issue.
+    if ($id -match $platform -or (-not $id -and $virtualizationHint)) {
+        $state = Assert-VirtualMachinePlatform $stage
+        $feature = if ($state -eq 'enabled') { 'Virtual Machine Platform is enabled.' } else { 'Ask IT to check Virtual Machine Platform.' }
+        Stop-RuntimeSetup 12 "$stage. WSL 2 cannot start. $feature$vmComputeNote Ask IT to check Hyper-V Host Compute Service (vmcompute) and WSL 2 policy."
+    }
+    if ($id -match $missing -or $detail -match ('optional component is not enabled|' +
+        'press any key to install Windows Subsystem for Linux|wsl(?:\.exe)?\s+--install\b(?!\s+--no-distribution)')) {
+        if ($Initial -and -not (Test-Path -LiteralPath $target)) {
+            Stop-RuntimeSetup 10 "$stage. Enable WSL 2 and restart Windows if requested."
+        }
+        Stop-RuntimeSetup 12 "$stage. Check wsl --status and repair the existing WSL installation."
     }
 }
 
@@ -162,6 +244,7 @@ function Assert-ManagedRuntime([int]$FailureCode) {
     }
 }
 
+$script:vmComputeNote = ''
 $stream = $null
 try {
     $local = [Environment]::GetFolderPath('LocalApplicationData')
@@ -204,10 +287,10 @@ try {
         $message -match 'wsl(?:\.exe)?\s+--install\b'
     if (($message -match $empty -or $guidance) -and $names -notcontains $Distribution) {
         $names = @()
-    } elseif ($list.Code -ne 0 -or $names.Count -eq 0 -or $list.Output -match '--install|--update|Press any key') {
+    } elseif ($list.Code -ne 0 -or $list.Output -match '--install|--update|Press any key') {
         Assert-WslPrerequisites $list ($names -notcontains $Distribution)
         if ($list.Code -ne 0) {
-            Stop-RuntimeSetup 12 'Cannot list distributions. Check wsl --status and retry after WSL is ready.'
+            Stop-RuntimeSetup 12 ('WSL detection failed (exit 0x{0:X8}). Check wsl --status and contact IT if needed.' -f $list.Code)
         }
     }
     if ($names -contains $Distribution) {
@@ -216,15 +299,23 @@ try {
         exit 0
     }
 
+    if (Test-Path -LiteralPath $target) {
+        Stop-RuntimeSetup 11 'WSL lists no matching distribution, but its runtime folder already exists. Preserve it and ask IT to check the previous import.'
+    }
+    # Only a confirmed disabled feature or missing service blocks preflight.
+    # The import itself tests WSL 2 when the status report is ambiguous.
+    $null = Assert-VirtualMachinePlatform 'Before WSL import'
+    $status = Invoke-RuntimeWsl @('--status') 20
+    Assert-WslPrerequisites $status
     [void][IO.Directory]::CreateDirectory($InstallRoot)
     Assert-LocalRuntimePath $target
     if (Test-Path -LiteralPath $target) {
-        Stop-RuntimeSetup 11 'An unregistered runtime folder already exists. Preserve it and review the previous installation.'
+        Stop-RuntimeSetup 11 'The runtime folder appeared during setup. Preserve it and check the previous installation.'
     }
     $import = Invoke-RuntimeWsl @('--import', $Distribution, $target, $Archive, '--version', '2') 2700
     if ($import.Code -ne 0) {
         Assert-WslPrerequisites $import
-        Stop-RuntimeSetup 12 'Runtime import failed. Check free space, WSL status and any partial registration before retrying.'
+        Stop-RuntimeSetup 12 ('WSL import failed (exit 0x{0:X8}). Check free space, WSL status and any partial registration before retrying.' -f $import.Code)
     }
     Assert-ManagedRuntime 12
     Write-Output 'Installed and verified the DiffeoForge reference CPU runtime.'

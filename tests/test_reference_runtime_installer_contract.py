@@ -97,6 +97,12 @@ if args == ["--list", "--quiet"]:
         "update": "wsl.exe --install / wsl.exe --update",
         "kernel": "0x800701bc",
         "virtualization": "0x80370102: wsl.exe --install --no-distribution",
+        "disabled-platform": "Wsl/Service/CreateInstance/CreateVm/HCS/HCS_E_HYPERV_NOT_INSTALLED",
+        "enabled-platform": "Wsl/Service/CreateInstance/CreateVm/HCS/HCS_E_HYPERV_NOT_INSTALLED",
+        "virtualization-unrelated": "This has nothing to do with virtualization",
+        "policy": "No access to Virtual Machine Platform. Wsl/Service/0x800704ec",
+        "missing-both": "0x8007019e: enable virtualization and run wsl.exe --install",
+        "localized-platform": "VM-Plattform aktivieren: wsl.exe --install --no-distribution",
         "repair": "REGDB_E_CLASSNOTREG: wsl.exe --install",
     }
     if mode in failures:
@@ -111,6 +117,12 @@ if args == ["--list", "--quiet"]:
     if mode == "empty-symbolic":
         sys.stderr.buffer.write("WSL_E_DEFAULT_DISTRO_NOT_FOUND".encode("utf-16-le"))
         sys.exit(1)
+    if mode == "empty-german" or mode.startswith("status-"):
+        sys.stderr.buffer.write((
+            "Windows-Subsystem für Linux verfügt über keine installierten Distributionen.\r\n"
+            "wsl.exe --list --online und wsl.exe --install <Distro>\r\n"
+        ).encode("utf-16-le"))
+        sys.exit(1)
     if mode == "warning":
         sys.stderr.write("Optional update: wsl.exe --update")
     if mode in ("disabled", "existing-disabled"):
@@ -121,15 +133,45 @@ if args == ["--list", "--quiet"]:
     if mode == "empty":
         sys.stdout.buffer.write("WSL has no installed distributions.\r\n".encode("utf-16"))
         sys.exit(1)
-    if mode == "none":
+    if mode in ("none", "first-disabled", "first-denied", "first-unknown", "first-other",
+                "first-ambiguous", "first-disabled-late"):
         sys.exit(0)
     if mode in ("partial", "imported-bad", "conflict", "prerequisite"):
         name += "-old"
     sys.stdout.buffer.write(("Ubuntu\r\n" + name + "\r\n").encode("utf-16-le"))
+elif args == ["--status"]:
+    message = "Standardversion: 2\r\n"
+    if mode in ("status-enabled", "status-disabled", "status-denied", "status-unknown",
+                "status-missing", "status-hcs-denied", "status-hcs", "status-blocked"):
+        message += (
+            "WSL2 kann nicht gestartet werden, da die Virtualisierung auf diesem Computer "
+            "nicht aktiviert ist.\r\nwsl.exe --install --no-distribution\r\n"
+            "https://aka.ms/enablevirtualization\r\n"
+        )
+    if mode == "status-id":
+        sys.stderr.buffer.write("Wsl/Service/HCS_E_HYPERV_NOT_INSTALLED".encode("utf-16-le"))
+        sys.exit(1)
+    if mode == "status-wsl1":
+        message += (
+            "WSL1 wird nicht unterstützt. WSL_E_WSL_OPTIONAL_COMPONENT_REQUIRED\r\n"
+            "wsl.exe --install --no-distribution\r\n"
+        )
+    if mode == "status-unsupported":
+        sys.exit(87)
+    sys.stdout.buffer.write(message.encode("utf-16-le"))
+elif args == ["qc", "vmcompute"]:
+    print("private service configuration 1060")
+    if mode in ("status-denied", "status-hcs-denied"):
+        sys.exit(5)
+    if mode in ("status-missing", "status-id"):
+        sys.exit(1060)
+    if mode == "status-unknown":
+        sys.exit(87)
+    sys.exit(0)
 elif args[0] == "--import":
     assert args[1] == name and args[4:] == ["--version", "2"]
     assert Path(args[3]).read_bytes() == b"public payload"
-    if mode == "prerequisite":
+    if mode in ("prerequisite", "first-disabled-late", "status-hcs", "status-hcs-denied"):
         sys.stderr.write("HCS_E_HYPERV_NOT_INSTALLED")
         sys.exit(1)
     target = Path(args[2])
@@ -144,6 +186,9 @@ elif args[:3] == ["-d", name, "--exec"]:
     if args[3:] == ["/bin/cat", "/opt/diffeoforge/reference/.diffeoforge-runtime"]:
         if mode == "existing-kernel":
             sys.stderr.write("WSL_E_WSL2_KERNEL_FILE_NOT_FOUND")
+            sys.exit(1)
+        if mode == "launch-disabled":
+            sys.stderr.write("Wsl/Service/CreateVm/HCS/0x80370114")
             sys.exit(1)
         marker = "wrong" if mode in ("foreign", "imported-bad") else name + "/4.3.0/1"
         sys.stdout.buffer.write(marker.encode() + (b"" if mode == "short-marker" else b"\n"))
@@ -161,6 +206,31 @@ else:
     sys.exit(78)
 """
 
+# In production the query is read-only. In these tests the host's WSL status
+# and optional Windows features must never influence the result.
+_FAKE_CIM = r"""
+function Get-TestFeature($ClassName, $Filter, $Property, $OperationTimeoutSec, $ErrorAction) {
+    if ($ClassName -ne 'Win32_OptionalFeature' -or $Filter -ne "Name='VirtualMachinePlatform'") {
+        exit 80
+    }
+    $script:Queries += 1
+    $disabled = [pscustomobject]@{Name='VirtualMachinePlatform'; InstallState=2}
+    switch ($env:DF_FAKE_CASE) {
+        { $_ -in 'enabled-platform', 'status-enabled', 'status-hcs', 'status-hcs-denied' } {
+            return [pscustomobject]@{Name='VirtualMachinePlatform'; InstallState=1}
+        }
+        { $_ -in 'first-denied', 'status-denied' } { throw 'private runtime' }
+        'first-unknown' { return [pscustomobject]@{Name='VirtualMachinePlatform'; InstallState=4} }
+        'first-other' { return [pscustomobject]@{Name='Other'; InstallState=2} }
+        'first-ambiguous' { return @($disabled, $disabled) }
+        'first-disabled-late' { if ($script:Queries -gt 1) { return $disabled } }
+        { $_ -in 'first-disabled', 'missing-both', 'disabled-platform', 'launch-disabled',
+                 'existing', 'conflict', 'status-disabled' } { return $disabled }
+    }
+}
+$script:Queries = 0
+"""
+
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows PowerShell 5.1 runtime contract")
 @pytest.mark.parametrize(("mode", "expected", "last_call"), [
@@ -168,6 +238,24 @@ else:
     ("empty", 0, "df-check"),
     ("empty-localized", 0, "df-check"),
     ("empty-symbolic", 0, "df-check"),
+    ("empty-german", 0, "df-check"),
+    ("status-enabled", 0, "df-check"),
+    ("status-disabled", 14, "--quiet"),
+    ("status-denied", 0, "df-check"),
+    ("status-unknown", 0, "df-check"),
+    ("status-missing", 12, "vmcompute"),
+    ("status-id", 12, "vmcompute"),
+    ("status-hcs", 12, "2"),
+    ("status-hcs-denied", 12, "2"),
+    ("status-blocked", 0, "df-check"),
+    ("status-wsl1", 0, "df-check"),
+    ("status-unsupported", 0, "df-check"),
+    ("first-disabled", 14, "--quiet"),
+    ("first-disabled-late", 14, "2"),
+    ("first-denied", 0, "df-check"),
+    ("first-unknown", 0, "df-check"),
+    ("first-other", 0, "df-check"),
+    ("first-ambiguous", 0, "df-check"),
     ("existing", 0, "df-check"),
     ("warning", 0, "df-check"),
     ("existing-kernel", 12, ".diffeoforge-runtime"),
@@ -175,6 +263,13 @@ else:
     ("update", 12, "--quiet"),
     ("kernel", 12, "--quiet"),
     ("virtualization", 12, "--quiet"),
+    ("virtualization-unrelated", 12, "--quiet"),
+    ("policy", 12, "--quiet"),
+    ("localized-platform", 12, "--quiet"),
+    ("disabled-platform", 14, "--quiet"),
+    ("enabled-platform", 12, "--quiet"),
+    ("missing-both", 10, "--quiet"),
+    ("launch-disabled", 14, ".diffeoforge-runtime"),
     ("repair", 12, "--quiet"),
     ("disabled", 10, "--quiet"),
     ("prompt", 10, "--quiet"),
@@ -219,12 +314,18 @@ def test_powershell_runtime_helper(tmp_path, mode, expected, last_call):
     script = INSTALLER_HELPER.read_text(encoding="utf-8")
     assert script.count("[IO.Path]::Combine($system, 'wsl.exe')") == 1
     script = script.replace("[IO.Path]::Combine($system, 'wsl.exe')", "$env:DF_FAKE_EXE")
+    assert script.count("[IO.Path]::Combine($system, 'sc.exe')") == 1
+    script = script.replace("[IO.Path]::Combine($system, 'sc.exe')", "$env:DF_SERVICE_EXE")
     script = script.replace("[Environment]::GetFolderPath('LocalApplicationData')", "$env:DF_LOCAL")
+    assert script.count(r"CimCmdlets\Get-CimInstance") == 1
+    script = script.replace(r"CimCmdlets\Get-CimInstance", "Get-TestFeature")
+    script = script.replace("$stream = $null", _FAKE_CIM + "\n$stream = $null")
     script = script.replace("$start.Arguments = ", "$start.Arguments = '-I -B -S fake.py ' + ")
     if mode == "hang":
         script = script.replace("'--quiet') 20", "'--quiet') 2")
     assert "$wsl = $env:DF_FAKE_EXE" in script
     assert "wsl.exe'" not in script
+    assert "sc.exe'" not in script
     helper = tmp_path / "test.ps1"
     helper.write_text(script, encoding="utf-8")
     (tmp_path / "fake.py").write_text(_FAKE, encoding="utf-8")
@@ -242,11 +343,44 @@ def test_powershell_runtime_helper(tmp_path, mode, expected, last_call):
             "DF_FAKE_CASE": mode,
             "DF_LOCAL": str(local),
             "DF_FAKE_EXE": str(tmp_path / "absent.exe") if mode == "missing" else sys.executable,
+            "DF_SERVICE_EXE": (
+                str(tmp_path / "absent.exe") if mode == "status-blocked" else sys.executable
+            ),
         },
         cwd=tmp_path, capture_output=True, timeout=30,
     )
     assert result.returncode == expected, (result.stdout, result.stderr)
     assert b"private runtime" not in result.stderr + result.stdout
+    assert b"private service" not in result.stderr + result.stdout
+    assert len(result.stderr) <= 350
+    if expected == 14:
+        assert b"Virtual Machine Platform is disabled" in result.stderr
+    if last_call == "vmcompute" or mode in ("first-disabled", "status-disabled"):
+        assert not root.exists()
+    if last_call == "vmcompute":
+        assert b"WSL 2 status" in result.stderr
+        assert b"vmcompute" in result.stderr and b"1060" in result.stderr
+    if mode == "status-id":
+        assert b"HCS_E_HYPERV_NOT_INSTALLED" in result.stderr
+    if mode in ("enabled-platform", "status-hcs", "status-hcs-denied"):
+        assert b"Virtual Machine Platform is enabled" in result.stderr
+        assert b"vmcompute" in result.stderr
+        assert b"firmware" not in result.stderr.lower()
+    if mode == "status-hcs-denied":
+        assert b"vmcompute query (5)" in result.stderr
+    if mode in ("enabled-platform", "disabled-platform"):
+        assert b"WSL detection (HCS_E_HYPERV_NOT_INSTALLED)" in result.stderr
+    if mode in ("prerequisite", "first-disabled-late", "status-hcs", "status-hcs-denied"):
+        assert b"WSL import (HCS_E_HYPERV_NOT_INSTALLED)" in result.stderr
+    if mode == "launch-disabled":
+        assert b"WSL launch (0x80370114)" in result.stderr
+    if mode == "policy":
+        assert b"0x800704ec" in result.stderr
+        assert b"denied access" in result.stderr
+    if mode == "virtualization-unrelated":
+        assert b"Virtual Machine Platform" not in result.stderr
+    if mode == "virtualization":
+        assert b"0x80370102" in result.stderr
     if mode in ("virtualization", "prerequisite"):
         assert b"Virtual Machine Platform" in result.stderr
     if mode in ("update", "kernel", "existing-kernel"):
@@ -262,11 +396,29 @@ def test_powershell_runtime_helper(tmp_path, mode, expected, last_call):
     calls = [json.loads(row) for row in trace.read_text(encoding="utf-8").splitlines()]
     assert calls[-1][-1].endswith(last_call), calls
     imports = [args for args in calls if args[0] == "--import"]
-    first_install = mode in ("none", "empty", "empty-localized", "empty-symbolic")
-    if first_install or mode in ("partial", "imported-bad", "prerequisite"):
+    queries = [args for args in calls if args[0] == "qc"]
+    if mode in ("status-enabled", "status-denied", "status-missing", "status-id",
+                "status-hcs", "status-hcs-denied", "status-unknown"):
+        assert queries == [["qc", "vmcompute"]]
+        assert calls[1:3] == [["--status"], ["qc", "vmcompute"]]
+    else:
+        assert not queries
+    first_install = mode in (
+        "none", "empty", "empty-localized", "empty-symbolic", "empty-german",
+        "first-denied", "first-other", "first-ambiguous", "first-unknown",
+        "status-wsl1", "status-unsupported", "status-unknown", "status-blocked",
+        "status-denied", "status-enabled",
+    )
+    if first_install or mode in (
+        "partial", "imported-bad", "prerequisite", "first-disabled-late",
+        "status-hcs", "status-hcs-denied",
+    ):
+        assert calls[:2] == [["--list", "--quiet"], ["--status"]]
         assert imports == [["--import", target.name, str(target), str(archive), "--version", "2"]]
     else:
         assert not imports
+        if last_call != "vmcompute":
+            assert ["--status"] not in calls
     if first_install or mode in (
         "existing", "conflict", "existing-disabled", "partial", "imported-bad"
     ):

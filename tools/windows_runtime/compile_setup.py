@@ -75,7 +75,7 @@ def compile_setup(args):
     commit = plan["source"]["commit_sha"]
     if not re.fullmatch(r"[a-z0-9.]+", version) or not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("Invalid source identity")
-    name = f"DiffeoForge-{version}-Windows-x64-CPU-with-Deformetrica-Setup"
+    name = f"DiffeoForge-{version}-Windows-x64-CPU-with-Deformetrica-Setup-r2"
     args.output.mkdir()
     defines = {
         "AppVersion": version,
