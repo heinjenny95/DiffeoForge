@@ -12,12 +12,13 @@ import pytest
 
 ROOT = Path(__file__).parents[1]
 SCRIPT = (ROOT / "distribution/windows/DiffeoForge.iss").read_text(encoding="utf-8")
-SETUP = r"""
+SETUP = (
+    r"""
 [Setup]
 AppName=DF resume test
 AppVersion=1
-DefaultDirName={tmp}\DF
-DefaultGroupName=DF
+DefaultDirName={tmp}\DiffeoForge
+DefaultGroupName=DiffeoForge
 UsePreviousAppDir=no
 UsePreviousGroup=no
 UsePreviousTasks=no
@@ -26,8 +27,14 @@ Uninstallable=no
 SetupArchitecture=x64
 OutputBaseFilename=probe
 OutputDir=.
-LicenseFile=dummy.txt
-InfoBeforeFile=dummy.txt
+LicenseFile=desktop.txt
+InfoBeforeFile=engine.txt
+DisableDirPage=no
+WizardSizePercent=115
+"""
+    + "[Messages]"
+    + SCRIPT.split("[Messages]", 1)[1].split("#endif", 1)[0]
+    + r"""
 [Tasks]
 Name: "desktopicon"; Description: "Test shortcut"; Flags: unchecked
 [Code]
@@ -37,6 +44,7 @@ var
   SimulatedTime: Int64;
   SimulatedSilent: Boolean;
   Posted: Integer;
+  CheckCount, FirstCode, NextCode, LastOffer, OfferCount: Integer;
 
 function FakeQuery(Root: Integer; Key, Name: String; var Value: String): Boolean;
 begin
@@ -75,6 +83,7 @@ begin
   end;
 end;
 """
+)
 
 CHECKS = r"""
 procedure InitializeWizard;
@@ -94,9 +103,7 @@ begin
   PendingRestart := True;
   StepsDone := 1;
   Check(not SaveChoices, 'missing consent');
-  WizardForm.LicenseAcceptedRadio.Checked := True;
-  Check(not SaveChoices, 'missing second consent');
-  RuntimeConsent.Values[0] := True;
+  Check(TestNext(wpReady) and TermsAccepted, 'both agreements');
   InitialDir := ExpandConstant('{tmp}\My custom path');
   WizardForm.DirEdit.Text := InitialDir;
   WizardForm.GroupEdit.Text := 'My group';
@@ -131,16 +138,15 @@ begin
   WizardForm.DirEdit.Text := ExpandConstant('{tmp}\other');
   WizardForm.GroupEdit.Text := 'other';
   WizardSelectTasks('!desktopicon');
-  WizardForm.LicenseAcceptedRadio.Checked := False;
-  RuntimeConsent.Values[0] := False;
+  TermsAccepted := False;
   Check(LoadChoices and Resuming and (Receipt = ''), 'resume and consume');
   RestoreChoices;
   Check(SkipTestPage(wpSelectTasks), 'skip restored tasks');
-  Check(WizardForm.LicenseAcceptedRadio.Checked and RuntimeConsent.Values[0], 'restore licenses');
+  Check(TermsAccepted, 'restore licenses');
   Check((WizardDirValue = InitialDir) and (WizardGroupValue = 'My group'), 'restore path');
   Check(WizardIsTaskSelected('desktopicon'), 'restore shortcut');
   Check(SkipTestPage(wpLicense) and not SkipTestPage(wpReady) and
-    SkipTestPage(RuntimeConsent.ID) and not SkipTestPage(wpPreparing), 'restore pages');
+    SkipTestPage(wpInfoBefore) and not SkipTestPage(wpPreparing), 'restore pages');
   SetTestPage(wpReady);
   SetTestPage(wpReady);
   SetTestPage(wpPreparing);
@@ -182,7 +188,7 @@ begin
   if Result then Exit;
   Check(Posted = 1, 'ready event');
   Check(WizardIsTaskSelected('desktopicon'), 'task was not restored by Inno');
-  Check(WizardForm.LicenseAcceptedRadio.Checked and RuntimeConsent.Values[0], 'licenses');
+  Check(TermsShown and TermsAccepted, 'licenses');
   Check(WizardDirValue = ExpandConstant('{tmp}\restored'), 'destination');
   Check(WizardGroupValue = 'Restored group', 'group');
   SaveStringToFile(ExpandConstant('{src}\test.txt'), 'OK', False);
@@ -191,8 +197,112 @@ end;
 """
 
 
+FAKE_RUNTIME = r"""
+function StorageIssue: String;
+begin
+  Result := '';
+end;
+
+function VerifyOrImportRuntime: Integer;
+begin
+  CheckCount := CheckCount + 1;
+  if CheckCount = 1 then Result := FirstCode else Result := NextCode;
+  RuntimeDiagnostic := '';
+  if Result = MissingComputeService then
+    RuntimeDiagnostic := 'Windows service vmcompute missing (1060)';
+end;
+
+function OfferWindowsStep(Step: Integer): String;
+begin
+  LastOffer := Step;
+  OfferCount := OfferCount + 1;
+  Result := '';
+end;
+"""
+
+FIRST_INSTALL = r"""
+procedure InitializeWizard;
+begin
+  ConfigureWizard;
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := SkipTestPage(PageID);
+end;
+
+procedure CurPageChanged(PageID: Integer);
+begin
+  SetTestPage(PageID);
+end;
+
+function NextButtonClick(PageID: Integer): Boolean;
+var
+  RestartFlag: Boolean;
+begin
+  Result := PageID <> wpReady;
+  Check((PageID = wpWelcome) or (PageID = wpReady), 'extra obligatory page');
+  if Result then Exit;
+  Check(not TermsAccepted and TermsShown and (Posted = 0), 'no automatic agreement');
+  Check((TestPrepare(RestartFlag) <> '') and (CheckCount = 0), 'no engine before agreement');
+  Check(Pos('engine terms fixture', WizardForm.ReadyMemo.Lines.Text) > 0, 'engine license');
+  Check(Pos('desktop terms fixture', WizardForm.ReadyMemo.Lines.Text) > 0, 'desktop license');
+  Check(WizardForm.ReadyMemo.WordWrap and WizardForm.ReadyMemo.TabStop, 'keyboard license access');
+  Check(WizardForm.BackButton.Visible and not SkipTestPage(wpSelectDir), 'options available');
+  Check(Pos('Agree and install', WizardForm.NextButton.Caption) > 0, 'install action');
+  TermsShown := False;
+  Check(not TestNext(wpReady) and not TermsAccepted, 'absent licenses');
+  TermsShown := True;
+  SimulatedSilent := True;
+  Check(not TestNext(wpReady) and not TermsAccepted, 'unattended install');
+  SimulatedSilent := False;
+  Check(TestNext(wpReady) and TermsAccepted, 'one action');
+  Check(RequiredBytes('C:', 'C:', 'C:', 'C:', True, True, True) = 4371123489,
+    'full install footprint');
+  Check(RequiredBytes('D:', 'C:', 'D:', 'C:', True, True, False) = 962341062,
+    'split volume');
+  Check(RequiredBytes('C:', 'C:', 'C:', 'C:', False, False, False) = 0,
+    'existing installation and extracted archive');
+  FirstCode := MissingComputeService;
+  NextCode := 0;
+  Check((TestPrepare(RestartFlag) <> '') and not RestartFlag and
+    (OfferCount = 0) and (IssueCode = MissingComputeService), 'service failure');
+  SetTestPage(wpPreparing);
+  Check(Pos('1060', SupportDetails.Text) > 0, 'specific Windows error');
+  Check(SupportDetails.Visible and CopyButton.Visible and SettingsButton.Visible, 'IT actions');
+  Check((SupportDetails.Height > ScaleY(35)) and
+    (SettingsButton.Top + SettingsButton.Height <= WizardForm.PreparingPage.ClientHeight),
+    'diagnostic layout');
+  Check(BackButtonClick(wpPreparing) and RetryRequested, 'retry without starting over');
+  Check(not SupportDetails.Visible and not CopyButton.Visible, 'clear old diagnostic');
+  SetTestPage(wpReady);
+  SetTestPage(wpReady);
+  Check((Posted = 1) and not RetryRequested, 'no retry loop');
+  Check((TestPrepare(RestartFlag) = '') and (CheckCount = 2) and
+    (IssueCode = 0) and (OfferCount = 0), 'retry after repair');
+  CheckCount := 0;
+  FirstCode := WslUpdateNeeded;
+  Check((TestPrepare(RestartFlag) = '') and not RestartFlag and
+    (CheckCount = 2) and (LastOffer = 4) and (OfferCount = 1), 'check after update');
+  CheckCount := 0;
+  NextCode := WslUpdateNeeded;
+  Check((TestPrepare(RestartFlag) <> '') and (CheckCount = 2) and
+    (OfferCount = 2), 'no repeated update');
+  SaveStringToFile(ExpandConstant('{src}\test.txt'), 'OK', False);
+  Abort;
+end;
+"""
+
+
 def _fixture(checks):
     code = SCRIPT.split("[Code]", 1)[1].split("function OfferWindowsStep", 1)[0]
+    code += (
+        "function RequiredBytes"
+        + SCRIPT.split("function RequiredBytes", 1)[1].split("function StorageIssue", 1)[0]
+    )
+    prepare = SCRIPT.split("function PrepareToInstall", 1)[1].split("#endif", 1)[0]
+    code += FAKE_RUNTIME + "function TestPrepare" + prepare.replace("NeedsRestart", "TestRestart")
+    code = code.replace(r"{autopf}\DiffeoForge", r"{tmp}\DiffeoForge")
     # Do not even include the production startup routine or any setup actions.
     start, body = code.split("function InitializeSetup", 1)
     code = start + "procedure RestoreChoices" + body.split("procedure RestoreChoices", 1)[1]
@@ -200,6 +310,14 @@ def _fixture(checks):
     code = code.replace("function ShouldSkipPage(", "function SkipTestPage(")
     code = code.replace("procedure CurPageChanged(", "procedure SetTestPage(")
     code = code.replace("function NextButtonClick(", "function TestNext(")
+    # Keep controls and page transitions, drop all clipboard and Settings calls.
+    code = (
+        code.split("procedure CopyDetails", 1)[0]
+        + "procedure CopyDetails(Sender: TObject); begin end;\n"
+        + "procedure OpenWindowsUpdate(Sender: TObject); begin end;\n"
+        + "procedure ConfigureWizard;"
+        + code.split("procedure ConfigureWizard;", 1)[1]
+    )
     code = code.replace("WizardSilent", "SimulatedSilent")
     code = code.replace("RegQueryStringValue(", "FakeQuery(").replace(
         "RegValueExists(", "FakeExists("
@@ -223,19 +341,26 @@ def _fixture(checks):
         "ShellExec(",
         "Exec(",
         "NeedsRestart",
+        "PrepareToInstall(",
+        "ExtractTemporaryFile(",
+        "ExecAndLogOutput(",
         "ExitWindows",
+        "SendMessage(",
     ):
         assert forbidden.casefold() not in code.casefold()
     return SETUP + code + checks
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Inno Setup only runs on Windows")
-@pytest.mark.parametrize("checks", [CHECKS, RESUMED_WIZARD], ids=["restart", "reopen"])
+@pytest.mark.parametrize(
+    "checks", [FIRST_INSTALL, CHECKS, RESUMED_WIZARD], ids=["new", "restart", "reopen"]
+)
 def test_compiled_resume_logic(tmp_path, checks):
     compiler = os.environ.get("DIFFEOFORGE_TEST_ISCC")
     if not compiler:
         pytest.skip("Set DIFFEOFORGE_TEST_ISCC to the verified Inno compiler")
-    (tmp_path / "dummy.txt").write_text("Installer test fixture", encoding="utf-8")
+    for package in ("desktop", "engine"):
+        (tmp_path / f"{package}.txt").write_text(f"{package} terms fixture", encoding="utf-8")
     (tmp_path / "probe.iss").write_text(_fixture(checks), encoding="utf-8-sig")
     opts = dict(
         cwd=tmp_path, capture_output=True, timeout=30, creationflags=subprocess.CREATE_NO_WINDOW

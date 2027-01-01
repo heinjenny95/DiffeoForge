@@ -151,6 +151,14 @@ elif args == ["--status"]:
     if mode == "status-id":
         sys.stderr.buffer.write("Wsl/Service/HCS_E_HYPERV_NOT_INSTALLED".encode("utf-16-le"))
         sys.exit(1)
+    if mode == "status-kernel":
+        sys.stderr.buffer.write("WSL_E_KERNEL_UPDATE_REQUIRED".encode("utf-16-le"))
+        sys.exit(1)
+    if mode == "status-update":
+        sys.stderr.buffer.write("Bitte wsl.exe --update ausführen.".encode("utf-16-le"))
+        sys.exit(1)
+    if mode == "status-optional":
+        message += "Optionales Update: wsl.exe --update\r\n"
     if mode == "status-wsl1":
         message += (
             "WSL1 wird nicht unterstützt. WSL_E_WSL_OPTIONAL_COMPONENT_REQUIRED\r\n"
@@ -164,6 +172,10 @@ elif args == ["qc", "vmcompute"]:
     if mode in ("status-denied", "status-hcs-denied"):
         sys.exit(5)
     if mode in ("status-missing", "status-id"):
+        sys.stdout.buffer.write((
+            "[SC] OpenService FEHLER 1060:\r\n"
+            "Der angegebene Dienst ist kein installierter Dienst.\r\n"
+        ).encode("utf-16-le"))
         sys.exit(1060)
     if mode == "status-unknown":
         sys.exit(87)
@@ -243,8 +255,11 @@ $script:Queries = 0
     ("status-disabled", 14, "--quiet"),
     ("status-denied", 0, "df-check"),
     ("status-unknown", 0, "df-check"),
-    ("status-missing", 12, "vmcompute"),
-    ("status-id", 12, "vmcompute"),
+    ("status-missing", 15, "vmcompute"),
+    ("status-id", 15, "vmcompute"),
+    ("status-kernel", 16, "--status"),
+    ("status-update", 16, "--status"),
+    ("status-optional", 0, "df-check"),
     ("status-hcs", 12, "2"),
     ("status-hcs-denied", 12, "2"),
     ("status-blocked", 0, "df-check"),
@@ -258,10 +273,10 @@ $script:Queries = 0
     ("first-ambiguous", 0, "df-check"),
     ("existing", 0, "df-check"),
     ("warning", 0, "df-check"),
-    ("existing-kernel", 12, ".diffeoforge-runtime"),
+    ("existing-kernel", 16, ".diffeoforge-runtime"),
     ("existing-disabled", 12, "--quiet"),
-    ("update", 12, "--quiet"),
-    ("kernel", 12, "--quiet"),
+    ("update", 16, "--quiet"),
+    ("kernel", 16, "--quiet"),
     ("virtualization", 12, "--quiet"),
     ("virtualization-unrelated", 12, "--quiet"),
     ("policy", 12, "--quiet"),
@@ -352,14 +367,19 @@ def test_powershell_runtime_helper(tmp_path, mode, expected, last_call):
     assert result.returncode == expected, (result.stdout, result.stderr)
     assert b"private runtime" not in result.stderr + result.stdout
     assert b"private service" not in result.stderr + result.stdout
+    displayed = (result.stdout + result.stderr).lower()
+    for instruction in (b"--", b"powershell", b"cmd.exe", b"sc.exe", b"wsl.exe", b"delete"):
+        assert instruction not in displayed
     assert len(result.stderr) <= 350
     if expected == 14:
         assert b"Virtual Machine Platform is disabled" in result.stderr
-    if last_call == "vmcompute" or mode in ("first-disabled", "status-disabled"):
+    if last_call in ("vmcompute", "--status") or mode in ("first-disabled", "status-disabled"):
         assert not root.exists()
-    if last_call == "vmcompute":
+    if expected == 15:
         assert b"WSL 2 status" in result.stderr
         assert b"vmcompute" in result.stderr and b"1060" in result.stderr
+        assert b"missing" in result.stderr and b"Ask IT" in result.stderr
+        assert b"OpenService" not in result.stderr
     if mode == "status-id":
         assert b"HCS_E_HYPERV_NOT_INSTALLED" in result.stderr
     if mode in ("enabled-platform", "status-hcs", "status-hcs-denied"):
@@ -383,8 +403,13 @@ def test_powershell_runtime_helper(tmp_path, mode, expected, last_call):
         assert b"0x80370102" in result.stderr
     if mode in ("virtualization", "prerequisite"):
         assert b"Virtual Machine Platform" in result.stderr
-    if mode in ("update", "kernel", "existing-kernel"):
-        assert b"wsl --update" in result.stderr
+    if expected == 16:
+        assert b"WSL needs an update" in result.stderr
+        assert b"Setup" in result.stderr
+    if mode == "status-kernel":
+        assert b"WSL_E_KERNEL_UPDATE_REQUIRED" in result.stderr
+    if mode == "kernel":
+        assert b"0x800701bc" in result.stderr
     if mode in ("repair", "existing-disabled"):
         assert b"repair" in result.stderr.lower()
     trace = tmp_path / "calls.jsonl"
@@ -407,7 +432,7 @@ def test_powershell_runtime_helper(tmp_path, mode, expected, last_call):
         "none", "empty", "empty-localized", "empty-symbolic", "empty-german",
         "first-denied", "first-other", "first-ambiguous", "first-unknown",
         "status-wsl1", "status-unsupported", "status-unknown", "status-blocked",
-        "status-denied", "status-enabled",
+        "status-denied", "status-enabled", "status-optional",
     )
     if first_install or mode in (
         "partial", "imported-bad", "prerequisite", "first-disabled-late",
@@ -417,7 +442,7 @@ def test_powershell_runtime_helper(tmp_path, mode, expected, last_call):
         assert imports == [["--import", target.name, str(target), str(archive), "--version", "2"]]
     else:
         assert not imports
-        if last_call != "vmcompute":
+        if last_call not in ("vmcompute", "--status"):
             assert ["--status"] not in calls
     if first_install or mode in (
         "existing", "conflict", "existing-disabled", "partial", "imported-bad"

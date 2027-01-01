@@ -45,6 +45,12 @@ runtime archive, PowerShell helper and license. Setup checks the archive
 again at import and verifies Deformetrica and CPU computation. The first
 pilot can spend several minutes compiling local kernels.
 
+The r3 setup checks available storage against lower bounds for the RC1
+desktop files, temporary compressed archive and unpacked runtime on their
+respective drives. Recalculate the byte counts in `RequiredBytes` and its
+test fixture before changing these payloads. Extra space is needed for
+the Linux filesystem, caches and any Windows components.
+
 Before distribution, verify installation on clean Windows including WSL
 activation, restart and retry, a pilot, an atlas and reopening its QC. Test
 repair, upgrade and removal with an existing user distribution. The runtime

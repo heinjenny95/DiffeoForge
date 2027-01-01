@@ -25,10 +25,12 @@ def test_linux_amd64_runtime_requires_native_windows_x64_and_wsl_install_support
 def test_bundled_setup_requires_both_licenses_and_a_regular_interactive_user():
     assert "LicenseFile={#LicenseFile}" in SCRIPT
     assert "InfoBeforeFile={#ReferenceRuntimeLicenseFile}" in SCRIPT
-    assert "CreateInputOptionPage(wpInfoBefore" in CODE
-    assert "RuntimeConsent.Values[0] := False" in CODE
-    assert "Result := RuntimeConsent.Values[0]" in CODE
-    assert "if WizardSilent or not RuntimeConsent.Values[0] then Exit" in CODE
+    assert "ButtonInstall=&Agree and install" in SCRIPT
+    assert "WizardForm.LicenseMemo.Lines.Text" in CODE
+    assert "WizardForm.InfoBeforeMemo.Lines.Text" in CODE
+    assert "if WizardSilent or not TermsAccepted or not TermsShown then Exit" in CODE
+    assert "Result := TermsShown and not WizardSilent" in CODE
+    assert CODE.count("TermsAccepted := True") == 2  # Ready click and verified restart
     assert "PrivilegesRequired=lowest" in SCRIPT
     assert "#ifndef ReferenceRuntimeArchive\nPrivilegesRequiredOverridesAllowed=" in SCRIPT
     assert "#ifdef ReferenceRuntimeArchive\nCloseApplications=no" in SCRIPT
@@ -57,6 +59,7 @@ def test_runtime_is_checked_before_copying_the_desktop():
     for symbol, number in [
         ("WslMissing", 10), ("ExistingRuntimeConflict", 11),
         ("ImportFailed", 12), ("InvalidRuntimeInput", 13), ("PlatformDisabled", 14),
+        ("MissingComputeService", 15),
     ]:
         assert f"{symbol} = {number};" in CODE
         assert f"{symbol}: Result := " in prepare
@@ -73,7 +76,15 @@ def test_only_confirmed_windows_prerequisites_can_elevate_after_explicit_opt_in(
     assert "Args := '--install --no-distribution';" in offer
     dism = "/Online /Enable-Feature /FeatureName:VirtualMachinePlatform /All /NoRestart"
     assert f"Args := '{dism}';" in offer
-    assert CODE.count("ShellExec(") == CODE.count("'runas'") == 1
+    assert "WslUpdateNeeded = 16;" in CODE
+    assert "if Code = WslUpdateNeeded then begin" in CODE
+    assert "Args := '--update';" in offer
+    assert "if Result = '' then Code := VerifyOrImportRuntime;" in CODE
+    assert CODE.count("ShellExec(") == 2
+    assert CODE.count("'runas'") == offer.count("ShellExec(") == 1
+    assert "ShellExec('open', 'ms-settings:windowsupdate'," in CODE
+    assert "SW_HIDE, ewWaitUntilTerminated" in offer
+    assert "wsl --" not in CODE.lower()
     assert offer.index("(StepsDone and Step)") < offer.index("if WizardSilent")
     assert offer.index("if WizardSilent") < offer.index("MB_DEFBUTTON2") < offer.index(
         "<> IDYES then Exit"
@@ -99,8 +110,7 @@ def test_resume_is_one_use_and_limited_to_the_previous_interactive_setup():
         "Resuming := True"
     )
     save = CODE.split("function SaveChoices", 1)[1].split("function LoadChoices")[0]
-    assert "not RuntimeConsent.Values[0]" in save
-    assert "not WizardForm.LicenseAcceptedRadio.Checked" in save
+    assert "not TermsAccepted" in save
     assert "WizardDirValue" in save and "WizardGroupValue" in save
     assert "WizardNoIcons" in save and "WizardIsTaskSelected('desktopicon')" in save
 

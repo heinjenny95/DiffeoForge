@@ -16,7 +16,17 @@ The intended user states are
 - **Repair required** — the managed runtime or WSL prerequisite is missing or
   differs; or
 - **Restart required** — Windows must complete activation of WSL or Virtual
-  Machine Platform. The bundled r2 installer asks before changing either.
+  Machine Platform. The bundled installer asks before changing either.
+
+The r3 installer presents both licence texts on the first screen. A new
+standard installation requires one explicit agreement. The installer uses a
+PowerShell helper internally. Users need no terminal or separate packages.
+Setup can offer an update for a missing WSL kernel, then verify the engine
+again. The [WSL status check](https://github.com/microsoft/WSL/blob/3.0.5/src/windows/common/WslClient.cpp#L1119-L1125)
+can report a virtualization problem when Windows cannot query the compute
+service. Setup distinguishes a missing service from restricted access.
+Opening Windows Update and copying diagnostic text are separate user
+actions. The installer leaves operating system repairs to the owner or IT.
 
 Setup offers **Restart now** after a successful Windows prerequisite step.
 It defaults to a manual restart. The automatic path registers one launch

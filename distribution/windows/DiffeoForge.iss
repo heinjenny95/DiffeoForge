@@ -90,6 +90,8 @@ ChangesEnvironment=no
 #ifdef ReferenceRuntimeArchive
 CloseApplications=no
 SetupMutex=DiffeoForge.WindowsCPU.Setup
+DisableDirPage=no
+WizardSizePercent=115
 #else
 CloseApplications=yes
 #endif
@@ -103,9 +105,14 @@ OutputBaseFilename={#OutputBaseFilename}
 
 #ifdef ReferenceRuntimeArchive
 [Messages]
-WizardInfoBefore=Deformetrica 4.3.0 license
-InfoBeforeLabel=The CPU engine included with DiffeoForge has its own license. Please read it before continuing.
-InfoBeforeClickLabel=Click Next to review the runtime setup and accept or decline these terms.
+WizardReady=Install DiffeoForge
+ReadyLabel1=Includes Deformetrica 4.3.0 for CPU calculations on this PC.
+ReadyLabel2a=For education, research or evaluation only. Choose Agree and install to accept both licenses below. Choose Options to change the folder or shortcuts.
+ReadyLabel2b=Setup could not display the required licenses. Close Setup and obtain a complete installer.
+ButtonInstall=&Agree and install
+FinishedHeadingLabel=DiffeoForge is ready
+FinishedLabel=The CPU engine passed its checks. Open DiffeoForge from the Start menu.
+FinishedLabelNoIcons=The CPU engine passed its checks. Open DiffeoForge in your installation folder.
 #endif
 
 [Tasks]
@@ -144,6 +151,8 @@ const
   ImportFailed = 12;
   InvalidRuntimeInput = 13;
   PlatformDisabled = 14;
+  MissingComputeService = 15;
+  WslUpdateNeeded = 16;
   ResumeKey = 'Software\DiffeoForge\Setup';
   ResumeName = 'WindowsCPU';
   OnceKey = 'Software\Microsoft\Windows\CurrentVersion\RunOnce';
@@ -152,9 +161,12 @@ const
   ManualInstructions = 'After restarting, open this same installer from your usual account.';
 
 var
-  RuntimeConsent: TInputOptionWizardPage;
-  RuntimeProgress: TOutputProgressWizardPage;
+  RuntimeProgress: TOutputMarqueeProgressWizardPage;
   RuntimeDiagnostic: String;
+  TermsShown, TermsAccepted, Customize, RetryRequested, PayloadExtracted: Boolean;
+  IssueCode: Integer;
+  SupportDetails: TNewMemo;
+  CopyButton, SettingsButton: TNewButton;
   PendingRestart, Resuming, ManualRestart, ResumePosted: Boolean;
   StepsDone: Integer;
   SavedChoices: TArrayOfString;
@@ -179,6 +191,24 @@ begin
   Result := True;
   for I := 1 to ParamCount do
     if CompareText(ParamStr(I), Name) = 0 then Exit;
+  Result := False;
+end;
+
+function NeedsFolderReview: Boolean;
+var
+  I: Integer;
+  Arg: String;
+begin
+  Result := True;
+  // Only bypass the normal path validation on a new, standard installation.
+  if (CompareText(WizardDirValue, ExpandConstant('{autopf}\DiffeoForge')) <> 0) or
+     (WizardGroupValue <> 'DiffeoForge') or DirExists(WizardDirValue) or
+     FileExists(WizardDirValue) then Exit;
+  for I := 1 to ParamCount do begin
+    Arg := Uppercase(ParamStr(I));
+    if (Pos('/DIR=', Arg) = 1) or (Pos('/GROUP=', Arg) = 1) or
+       (Pos('/LOADINF=', Arg) = 1) then Exit;
+  end;
   Result := False;
 end;
 
@@ -207,8 +237,7 @@ var
   Data: String;
 begin
   Result := False;
-  if WizardSilent or not PendingRestart or not RuntimeConsent.Values[0] or
-     not WizardForm.LicenseAcceptedRadio.Checked then Exit;
+  if WizardSilent or not PendingRestart or not TermsAccepted then Exit;
   Data := IntToStr(NowSeconds) + '|' + IntToStr(StepsDone) + '|' +
     WizardDirValue + '|' + WizardGroupValue + '|' + IntToStr(Ord(WizardNoIcons)) + '|' +
     IntToStr(Ord(WizardIsTaskSelected('desktopicon'))) + '|' + ExpandConstant('{srcexe}');
@@ -231,7 +260,7 @@ begin
   CurrentTime := NowSeconds;
   Steps := StrToIntDef(SavedChoices[1], 0);
   if (SavedAt > CurrentTime) or (SavedAt < CurrentTime - 259200) or
-     (Steps < 1) or (Steps > 3) or (SavedChoices[2] = '') or
+     (Steps < 1) or (Steps > 7) or (SavedChoices[2] = '') or
      ((SavedChoices[4] <> '0') and (SavedChoices[4] <> '1')) or
      ((SavedChoices[5] <> '0') and (SavedChoices[5] <> '1')) then Exit;
   Prefix := Copy(RecordText, 1, Length(RecordText) - 64);
@@ -273,23 +302,70 @@ begin
   WizardForm.DirEdit.Text := SavedChoices[2];
   WizardForm.GroupEdit.Text := SavedChoices[3];
   WizardForm.NoIconsCheck.Checked := SavedChoices[4] = '1';
-  WizardForm.LicenseAcceptedRadio.Checked := True;
-  RuntimeConsent.Values[0] := True;
+  TermsAccepted := True;
   Log('Resuming the verified installer after a Windows restart.');
+end;
+
+function UpdateReadyMemo(Space, NewLine, UserInfo, Directory, SetupType,
+  Components, Group, Tasks: String): String;
+var
+  DesktopTerms, EngineTerms: String;
+begin
+  TermsShown := False;
+  Result := '';
+  DesktopTerms := Trim(WizardForm.LicenseMemo.Lines.Text);
+  EngineTerms := Trim(WizardForm.InfoBeforeMemo.Lines.Text);
+  if (DesktopTerms = '') or (EngineTerms = '') then Exit;
+  Result := 'Setup checks Windows Subsystem for Linux 2 (WSL 2) and asks before changing Windows.' +
+    NewLine + 'The engine stays on this PC if you remove DiffeoForge.' +
+    NewLine + NewLine + Directory;
+  if Group <> '' then Result := Result + NewLine + Group;
+  if Tasks <> '' then Result := Result + NewLine + Tasks;
+  Result := Result + NewLine + NewLine + 'Deformetrica 4.3.0 license' + NewLine +
+    EngineTerms + NewLine + NewLine + 'DiffeoForge license' + NewLine + DesktopTerms;
+  TermsShown := True;
+end;
+
+procedure CopyDetails(Sender: TObject);
+begin
+  SupportDetails.SelectAll;
+  SendMessage(SupportDetails.Handle, $0301, 0, 0);
+end;
+
+procedure OpenWindowsUpdate(Sender: TObject);
+var
+  Code: Integer;
+begin
+  if not ShellExec('open', 'ms-settings:windowsupdate', '', '', SW_SHOWNORMAL,
+    ewNoWait, Code) then
+    MsgBox('Open Windows Update in Settings or contact your IT team.', mbInformation, MB_OK);
 end;
 
 procedure InitializeWizard;
 begin
-  RuntimeConsent := CreateInputOptionPage(wpInfoBefore,
-    'Set up the CPU engine', 'Deformetrica runs in Windows Subsystem for Linux 2 (WSL 2).',
-    'Setup will verify or import the included DiffeoForge-Reference-4.3 environment for your Windows account. ' +
-    'Removing the desktop leaves this environment in place. Setup will ask separately before enabling WSL.'#13#10#13#10 +
-    'Click Back to reread the license or Cancel to leave Setup.', False, False);
-  RuntimeConsent.Add('I accept the Deformetrica 4.3.0 license agreement.');
-  RuntimeConsent.Values[0] := False;
-  RuntimeProgress := CreateOutputProgressPage('Setting up the CPU engine',
+  WizardForm.ReadyMemo.WordWrap := True;
+  WizardForm.ReadyMemo.ScrollBars := ssVertical;
+  WizardForm.ReadyMemo.TabStop := True;
+  SupportDetails := TNewMemo.Create(WizardForm);
+  SupportDetails.Parent := WizardForm.PreparingPage;
+  SupportDetails.ReadOnly := True;
+  SupportDetails.WordWrap := True;
+  SupportDetails.ScrollBars := ssVertical;
+  SupportDetails.Visible := False;
+  CopyButton := TNewButton.Create(WizardForm);
+  CopyButton.Parent := WizardForm.PreparingPage;
+  CopyButton.Caption := '&Copy details for IT';
+  CopyButton.OnClick := @CopyDetails;
+  CopyButton.Visible := False;
+  SettingsButton := TNewButton.Create(WizardForm);
+  SettingsButton.Parent := WizardForm.PreparingPage;
+  SettingsButton.Caption := 'Open &Windows Update';
+  SettingsButton.OnClick := @OpenWindowsUpdate;
+  SettingsButton.Visible := False;
+  RuntimeProgress := CreateOutputMarqueeProgressPage('Setting up the CPU engine',
     'Keep Setup open while it checks the included runtime.');
-  if Resuming then RestoreChoices;
+  if Resuming then RestoreChoices
+  else Customize := NeedsFolderReview;
 end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
@@ -299,10 +375,65 @@ begin
     if SavedChoices[5] = '1' then WizardSelectTasks('desktopicon')
     else WizardSelectTasks('!desktopicon');
   end;
-  Result := Resuming and ((PageID = wpWelcome) or (PageID = wpLicense) or
-    (PageID = wpInfoBefore) or (PageID = RuntimeConsent.ID) or
-    (PageID = wpSelectDir) or (PageID = wpSelectProgramGroup) or
-    (PageID = wpSelectTasks));
+  // The Ready page presents both full licenses. Options takes the user
+  // back to Inno's own validated folder and shortcut pages on request.
+  Result := (PageID = wpWelcome) or (PageID = wpLicense) or (PageID = wpInfoBefore);
+  if PageID = wpSelectDir then
+    Result := Resuming or (not Customize and (WizardForm.CurPageID <> wpReady));
+  if (PageID = wpSelectProgramGroup) or (PageID = wpSelectTasks) then
+    Result := Resuming or not Customize or (WizardForm.CurPageID = wpReady);
+end;
+
+function BackButtonClick(CurPageID: Integer): Boolean;
+begin
+  Result := not PendingRestart;
+  if not Result then Exit;
+  if CurPageID = wpReady then Customize := True;
+  if CurPageID = wpPreparing then begin
+    RetryRequested := TermsAccepted;
+    IssueCode := 0;
+    SupportDetails.Visible := False;
+    CopyButton.Visible := False;
+    SettingsButton.Visible := False;
+  end;
+end;
+
+procedure ShowIssue;
+var
+  Header, Help: String;
+  Y, W, H: Integer;
+begin
+  Header := 'Setup needs your attention';
+  Help := 'Check the details below. After resolving the issue, choose Try again.';
+  if IssueCode = MissingComputeService then begin
+    Header := 'A Windows service is missing';
+    Help := 'Windows needs the Host Compute Service to run the CPU engine. ' +
+      'Check Windows Update for pending updates or copy the details for IT. ' +
+      'Try again after the service is available.';
+  end else if IssueCode = ExistingRuntimeConflict then begin
+    Header := 'Check the existing CPU engine';
+    Help := 'Setup kept the existing files. Copy the details for support before making changes.';
+  end;
+  WizardForm.PageNameLabel.Caption := Header;
+  WizardForm.PageDescriptionLabel.Caption := 'DiffeoForge has not finished installing.';
+  WizardForm.PreparingLabel.Caption := Help;
+  WizardForm.AdjustLabelHeight(WizardForm.PreparingLabel);
+  WizardForm.BackButton.Caption := '&Try again';
+  WizardForm.NextButton.Visible := False;
+  Y := WizardForm.PreparingLabel.Top + WizardForm.PreparingLabel.Height + ScaleY(12);
+  W := WizardForm.PreparingPage.ClientWidth;
+  H := WizardForm.CancelButton.Height;
+  SupportDetails.SetBounds(0, Y, W, WizardForm.PreparingPage.ClientHeight - Y - H - ScaleY(12));
+  SupportDetails.Text := 'DiffeoForge CPU setup r3 on Windows ' + GetWindowsVersionString + #13#10 +
+    RuntimeDiagnostic;
+  SupportDetails.Visible := True;
+  Y := SupportDetails.Top + SupportDetails.Height + ScaleY(8);
+  CopyButton.SetBounds(0, Y, (W - ScaleX(8)) div 2, H);
+  CopyButton.Visible := True;
+  SettingsButton.SetBounds(W - CopyButton.Width, Y, CopyButton.Width, H);
+  SettingsButton.Visible := (IssueCode = MissingComputeService) or
+    (IssueCode = WslMissing) or (IssueCode = PlatformDisabled) or (IssueCode = WslUpdateNeeded);
+  if WizardForm.BackButton.CanFocus then WizardForm.ActiveControl := WizardForm.BackButton;
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
@@ -311,9 +442,18 @@ var
 begin
   // Inno always stops on wpReady before showing the window. Resume once
   // after it becomes visible. Never advance the restart or error page.
-  if Resuming and (CurPageID = wpReady) and not ResumePosted then begin
-    ResumePosted := True;
-    PostMessage(WizardForm.NextButton.Handle, $00F5, 0, 0);
+  if CurPageID = wpReady then begin
+    WizardForm.BackButton.Caption := '&Options';
+    WizardForm.NextButton.Enabled := TermsShown;
+    if TermsAccepted and TermsShown and (RetryRequested or (Resuming and not ResumePosted)) then begin
+      ResumePosted := True;
+      RetryRequested := False;
+      PostMessage(WizardForm.NextButton.Handle, $00F5, 0, 0);
+    end;
+    Exit;
+  end;
+  if (CurPageID = wpPreparing) and (IssueCode <> 0) and not PendingRestart then begin
+    ShowIssue;
     Exit;
   end;
   if (CurPageID <> wpPreparing) or not PendingRestart then Exit;
@@ -368,10 +508,9 @@ begin
     Result := RememberRestart;
     Exit;
   end;
-  if CurPageID = RuntimeConsent.ID then begin
-    Result := RuntimeConsent.Values[0];
-    if not Result then
-      MsgBox('Accept the Deformetrica license to continue or cancel Setup.', mbInformation, MB_OK);
+  if CurPageID = wpReady then begin
+    Result := TermsShown and not WizardSilent;
+    if Result then TermsAccepted := True;
   end;
 end;
 
@@ -385,6 +524,11 @@ begin
     Tool := ExpandConstant('{sys}\wsl.exe');
     Args := '--install --no-distribution';
     Prompt := 'DiffeoForge needs WSL 2. Enable it now? This step does not install Ubuntu.';
+  end else if Step = 4 then begin
+    Component := 'WSL 2 update';
+    Tool := ExpandConstant('{sys}\wsl.exe');
+    Args := '--update';
+    Prompt := 'The CPU engine needs a Windows Subsystem for Linux update. Update WSL now?';
   end else begin
     Component := 'Virtual Machine Platform';
     Tool := ExpandConstant('{sys}\dism.exe');
@@ -393,17 +537,24 @@ begin
   end;
   Result := Component + ' is required. Ask your Windows administrator to enable it, then reopen this installer.';
   if (StepsDone and Step) <> 0 then begin
-    Result := Component + ' is still unavailable after restart. Check wsl --status or contact IT. Setup will not repeat this step.';
+    Result := Component + ' is still unavailable. Contact IT to check this Windows component. Setup will not repeat this step.';
     Exit;
   end;
   if WizardSilent or not FileExists(Tool) then Exit;
   if MsgBox(Prompt + #13#10#13#10 +
     'Windows will ask for administrator permission and may download components from Microsoft. You can choose when to restart.'#13#10#13#10 +
     'Choose No to leave Windows unchanged.', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) <> IDYES then Exit;
-  if not ShellExec('runas', Tool, Args, ExpandConstant('{sys}'),
-      SW_SHOWNORMAL, ewWaitUntilTerminated, Code) then begin
-    Result := Format('Windows could not start %s setup (%d). %s', [Component, Code, SysErrorMessage(Code)]);
-    Exit;
+  RuntimeProgress.SetText('Setting up ' + Component + '...', 'Wait for Windows to finish. This may take several minutes.');
+  RuntimeProgress.Show;
+  try
+    RuntimeProgress.Animate;
+    if not ShellExec('runas', Tool, Args, ExpandConstant('{sys}'),
+        SW_HIDE, ewWaitUntilTerminated, Code) then begin
+      Result := Format('Windows could not start %s setup (%d). Check administrator approval.', [Component, Code]);
+      Exit;
+    end;
+  finally
+    RuntimeProgress.Hide;
   end;
   Log(Format('Windows %s setup returned %d.', [Component, Code]));
   if (Code <> 0) and (Code <> 3010) then begin
@@ -411,6 +562,10 @@ begin
     Exit;
   end;
   StepsDone := StepsDone or Step;
+  if (Step = 4) and (Code = 0) then begin
+    Result := '';
+    Exit;
+  end;
   PendingRestart := True;
   Result := RestartInstructions;
 end;
@@ -428,12 +583,15 @@ var
   Code: Integer;
 begin
   RuntimeDiagnostic := '';
-  RuntimeProgress.SetText('Extracting the bundled CPU engine...', 'This may take several minutes.');
-  RuntimeProgress.SetProgress(0, 0);
+  RuntimeProgress.SetText('Preparing the included CPU engine...', 'This may take several minutes.');
   RuntimeProgress.Show;
   try
-    ExtractTemporaryFile('install-reference-runtime.ps1');
-    ExtractTemporaryFile('diffeoforge-reference-runtime.tar.gz');
+    RuntimeProgress.Animate;
+    if not PayloadExtracted then begin
+      ExtractTemporaryFile('install-reference-runtime.ps1');
+      ExtractTemporaryFile('diffeoforge-reference-runtime.tar.gz');
+      PayloadExtracted := True;
+    end;
     RuntimeProgress.SetText('Verifying Deformetrica 4.3.0 and preparing WSL 2...', 'Please wait for the runtime check to finish.');
     Params := '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
       ExpandConstant('{tmp}\install-reference-runtime.ps1') + '" -Archive "' +
@@ -448,45 +606,103 @@ begin
   end;
 end;
 
+function RequiredBytes(const Drive, AppDrive, TempDrive, EngineDrive: String;
+  NeedDesktop, NeedArchive, NeedImage: Boolean): Int64;
+begin
+  // Lower bounds from the qualified RC1 bundle, gzip archive and Linux files.
+  Result := 0;
+  if NeedDesktop and (Drive = AppDrive) then Result := Result + 697243183;
+  if NeedArchive and (Drive = TempDrive) then Result := Result + 962341062;
+  if NeedImage and (Drive = EngineDrive) then Result := Result + 2711539244;
+end;
+
+function StorageIssue: String;
+var
+  AppDrive, TempDrive, EngineDrive, Drive: String;
+  Space, Total, Needed: Int64;
+  I: Integer;
+begin
+  Result := '';
+  AppDrive := UpperCase(ExtractFileDrive(WizardDirValue));
+  TempDrive := UpperCase(ExtractFileDrive(ExpandConstant('{tmp}')));
+  EngineDrive := UpperCase(ExtractFileDrive(ExpandConstant('{localappdata}')));
+  for I := 1 to 3 do begin
+    if I = 1 then Drive := AppDrive
+    else if I = 2 then Drive := TempDrive
+    else Drive := EngineDrive;
+    Needed := RequiredBytes(Drive, AppDrive, TempDrive, EngineDrive,
+      not DirExists(WizardDirValue), not PayloadExtracted,
+      not DirExists(ExpandConstant('{localappdata}\DiffeoForge\runtimes\DiffeoForge-Reference-4.3')));
+    if (Length(Drive) = 2) and (Needed > 0) and
+       GetSpaceOnDisk64(AddBackslash(Drive), Space, Total) and (Space < Needed) then begin
+      Result := 'Not enough space on ' + Drive + ' Setup needs at least ' +
+        IntToStr((Needed + 1048575) div 1048576) + ' MiB free. Open Windows Settings > System > Storage, then try again.';
+      Exit;
+    end;
+  end;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Code: Integer;
 begin
   NeedsRestart := False;
   Result := 'The CPU engine requires interactive license acceptance.';
-  if WizardSilent or not RuntimeConsent.Values[0] then Exit;
+  if WizardSilent or not TermsAccepted or not TermsShown then Exit;
+  SupportDetails.Visible := False;
+  CopyButton.Visible := False;
+  SettingsButton.Visible := False;
+  IssueCode := 0;
+  Code := 1;
   if PendingRestart then begin
     NeedsRestart := True;
     Result := RestartInstructions;
     Exit;
   end;
   try
+    Result := StorageIssue;
+    if Result <> '' then begin
+      IssueCode := 1;
+      RuntimeDiagnostic := Result;
+      Exit;
+    end;
     Code := VerifyOrImportRuntime;
     Log(Format('Deformetrica runtime check returned %d.', [Code]));
+    if Code = WslUpdateNeeded then begin
+      Result := OfferWindowsStep(4);
+      if Result = '' then Code := VerifyOrImportRuntime;
+    end;
     case Code of
       0: Result := '';
       WslMissing: Result := OfferWindowsStep(1);
       PlatformDisabled: Result := OfferWindowsStep(2);
+      WslUpdateNeeded: if Result = '' then Result := 'The WSL update did not restore the CPU engine. Ask IT to check WSL 2.';
+      MissingComputeService: Result := 'The Windows Host Compute Service (vmcompute) is missing (1060). Ask IT to check Virtual Machine Platform.';
       ExistingRuntimeConflict: Result := 'An existing DiffeoForge-Reference-4.3 environment or folder conflicts with this build. Keep it intact and ask for help with the existing runtime.';
       ImportFailed: Result := 'The CPU engine could not be imported or verified. Check WSL 2, virtualization and free disk space before retrying.';
       InvalidRuntimeInput: Result := 'The runtime archive or destination failed verification. Check the installer checksum and the permissions on your local application data folder.';
     else
-      Result := 'The CPU engine check failed. Check that Windows PowerShell and WSL 2 are available.';
+      Result := 'The CPU engine check failed. Ask IT to check Windows Subsystem for Linux 2.';
     end;
     if PendingRestart then begin
       NeedsRestart := True;
       Exit;
     end;
-    if (Code <> 0) and (Code <> WslMissing) and (Code <> PlatformDisabled) then begin
+    if (Code <> 0) and (Code <> WslMissing) and (Code <> PlatformDisabled) and
+       (Code <> WslUpdateNeeded) then begin
       if RuntimeDiagnostic <> '' then
         Result := RuntimeDiagnostic
       else
         Result := Result + Format(' (exit %d)', [Code]);
     end;
   except
-    Result := 'The CPU engine could not be prepared. ' + GetExceptionMessage;
+    Log(GetExceptionMessage);
+    Code := 1;
+    Result := 'Setup could not prepare the CPU engine. Check free disk space and the permissions for this Windows account.';
   end;
   if Result <> '' then begin
+    IssueCode := Code;
+    RuntimeDiagnostic := Result;
     Log(Result);
     Result := Result + #13#10#13#10 + 'See the setup log at ' + ExpandConstant('{log}');
   end;
