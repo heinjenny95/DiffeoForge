@@ -18,7 +18,7 @@ from diffeoforge.config import ConfigurationError
 from diffeoforge.mesh import sha256_file
 from diffeoforge.reference_atlas_stop import atlas_iteration_limit
 from diffeoforge.reference_morphospace_history import read_history_seed
-from diffeoforge.runs import ConvergenceRow, run_status, verified_terminal_convergence
+from diffeoforge.runs import ConvergenceRow, run_io_path, run_status, verified_terminal_convergence
 from diffeoforge.runs import _load_convergence as _load_convergence
 
 _REPORT_MARKER = '<meta name="generator" content="DiffeoForge result report">'
@@ -199,7 +199,7 @@ def _check_output_artifact_integrity(
     run_directory: Path,
     inventory: Sequence[Mapping[str, Any]],
 ) -> EvidenceCheck:
-    output_directory = run_directory / "output"
+    output_directory = run_io_path(run_directory / "output")
     issues: list[str] = []
     declared: set[str] = set()
     if not output_directory.is_dir() or output_directory.is_symlink():

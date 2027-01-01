@@ -34,7 +34,7 @@ from diffeoforge.result_report import (
     collect_run_report,
     verified_terminal_log,
 )
-from diffeoforge.runs import _read_manifest, run_status
+from diffeoforge.runs import _read_manifest, run_io_path, run_status
 
 _ESTIMATED_TEMPLATE_MARKER = "__EstimatedParameters__Template_"
 _RECONSTRUCTION_MARKER = "__Reconstruction__"
@@ -147,7 +147,7 @@ def _safe_output_path(run: Path, relative_value: object) -> Path:
         raise ConfigurationError(
             f"Calibration output inventory contains an unsafe path: {relative}"
         )
-    candidate = run.resolve() / "output" / relative
+    candidate = run_io_path(run.resolve() / "output") / relative
     if candidate.resolve() != candidate or not candidate.is_file():
         raise ConfigurationError(f"Calibration output is missing or redirected: {relative}")
     return candidate
@@ -484,7 +484,7 @@ def _collect_reference_calibration_metrics_from_report(
                 # supplies the complete opposing triangles for this pair.
                 path = by_subject[name]
                 metadata, mesh = read_vtk_polydata_with_metadata(path)
-                record = inventory[path.relative_to(run / "output").as_posix()]
+                record = inventory[path.relative_to(run_io_path(run / "output")).as_posix()]
                 if metadata.sha256 != record["sha256"] or metadata.bytes != record["bytes"]:
                     raise ConfigurationError("Reconstruction changed during geometry review")
                 if screen_crossings:
@@ -594,7 +594,7 @@ def _collect_reference_calibration_metrics_from_report(
         invalid_face_count=invalid_faces,
         runtime_seconds=_run_duration(report),
         subject_reconstruction_count=len(reconstructions),
-        atlas_path=str(atlas_path),
+        atlas_path=str(run / "output" / str(atlas_record["path"])),
         atlas_reference=(str(atlas_record["path"]), atlas_metadata.sha256),
         notes=notes,
         subject_residual_p95=tuple(subject_residuals),

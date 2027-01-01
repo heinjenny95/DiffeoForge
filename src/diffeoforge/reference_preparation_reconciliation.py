@@ -22,7 +22,7 @@ from diffeoforge.reference_preparation_plan import (
     plan_reference_preparation,
     reference_preparation_plan_fingerprint,
 )
-from diffeoforge.runs import verify_prepared_run_against_plan
+from diffeoforge.runs import run_io_path, verify_prepared_run_against_plan
 
 SCHEMA_VERSION = "0.1"
 CHECKS = [
@@ -223,7 +223,8 @@ def _inspect_real_directory(
     *,
     verified_status: str,
 ) -> dict[str, Any]:
-    observed, unsafe = _observed_surface(path)
+    io_path = run_io_path(path)
+    observed, unsafe = _observed_surface(io_path)
     if unsafe is not None:
         return {
             "path": str(path),
@@ -242,8 +243,8 @@ def _inspect_real_directory(
             "engine_execution_started": None,
         }
     try:
-        verify_prepared_run_against_plan(path, plan)
-        manifest_path = path / "manifest.json"
+        verify_prepared_run_against_plan(io_path, plan)
+        manifest_path = io_path / "manifest.json"
         return {
             "path": str(path),
             "status": verified_status,

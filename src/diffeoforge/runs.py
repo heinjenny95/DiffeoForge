@@ -256,7 +256,7 @@ def _write_json_atomic_exclusive(path: Path, value: object) -> None:
 
     if path.exists() or path.is_symlink():
         raise FileExistsError(f"Terminal artifact already exists: {path}")
-    temporary = path.with_name(f".{path.name}.tmp-{uuid4().hex}")
+    temporary = run_io_path(path.with_name(f".{path.name}.tmp-{uuid4().hex}"))
     try:
         _write_json_exclusive(temporary, value)
         if path.exists() or path.is_symlink():
@@ -397,8 +397,18 @@ def effective_reference_config(
 
 
 def _copy_and_verify(source: Path, destination: Path, expected_hash: str) -> None:
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(source, destination)
+    try:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, destination)
+    except OSError as error:
+        if getattr(error, "winerror", None) not in {3, 206}:
+            raise
+        # Windows CopyFile2 can omit both filenames from the exception.
+        raise ConfigurationError(
+            f"Windows could not stage {source.name}. Check that the source file is "
+            f"available at {source}. If the project is deeply nested, choose a shorter "
+            f"project folder. {error}"
+        ) from error
     actual_hash = sha256_file(destination)
     if actual_hash != expected_hash:
         raise ConfigurationError(
@@ -430,12 +440,48 @@ def _artifact_record(run_directory: Path, path: Path) -> dict[str, object]:
     }
 
 
+def run_io_path(path: Path) -> Path:
+    """Address a resolved run tree without the legacy Windows path limit.
+
+    Preparation adds a run ID and random token to an already nested pilot path.
+    Backend reconstruction filenames can be just as long. Keep directory names
+    for recovery and ordinary path strings for manifests, WSL and callers.
+    Only internal I/O uses this form, with no unresolved parent components.
+    """
+    if os.name != "nt":
+        return path
+    if not path.is_absolute():
+        path = path.absolute()
+    if ".." in path.parts:
+        raise ConfigurationError("Run I/O needs a resolved absolute path.")
+    name = str(path)
+    if name.startswith(("\\\\?\\", "\\\\.\\")):
+        return path
+    if name.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + name[2:])
+    return Path("\\\\?\\" + name)
+
+
+def run_file_io_path(path: Path) -> Path:
+    """Keep normal file identities in previews when no long address is needed."""
+    if os.name == "nt" and len(str(path).encode("utf-16-le", "surrogatepass")) >= 260 * 2:
+        return run_io_path(path)
+    return path
+
+
+def _new_private_stage(output_root: Path, run_id: str) -> Path:
+    stage = run_io_path(output_root / f".diffeoforge-preparing-{run_id}-{uuid4().hex}")
+    stage.mkdir(exist_ok=False)
+    return stage
+
+
 def _safe_cleanup_temporary_run(temp_directory: Path, output_root: Path) -> None:
-    resolved_temp = temp_directory.resolve()
-    resolved_root = output_root.resolve()
+    stage = run_io_path(temp_directory)
+    resolved_temp = stage.resolve()
+    resolved_root = run_io_path(output_root.resolve())
     is_child = resolved_temp.parent == resolved_root
     has_prefix = resolved_temp.name.startswith(".diffeoforge-preparing-")
-    if is_child and has_prefix and resolved_temp.exists():
+    if stage == resolved_temp and is_child and has_prefix and resolved_temp.exists():
         shutil.rmtree(resolved_temp)
 
 
@@ -654,8 +700,7 @@ def _prepare_run(
         raise ConfigurationError(f"Run directory already exists: {final_directory}")
     output_root.mkdir(parents=True, exist_ok=True)
 
-    temp_directory = output_root / f".diffeoforge-preparing-{resolved_run_id}-{uuid4().hex}"
-    temp_directory.mkdir(exist_ok=False)
+    temp_directory = _new_private_stage(output_root, resolved_run_id)
     try:
         input_template_directory = temp_directory / "input" / "template"
         input_subject_directory = temp_directory / "input" / "subjects"
@@ -1433,7 +1478,7 @@ class _ConvergenceStream:
         if not self.late:
             return
         pending = sorted(self.late, reverse=True)
-        temporary = log_path.with_name(f".{log_path.name}.tmp-{uuid4().hex}")
+        temporary = run_io_path(log_path.with_name(f".{log_path.name}.tmp-{uuid4().hex}"))
         try:
             with (
                 log_path.open(encoding="utf-8") as original,
@@ -1478,7 +1523,7 @@ def parse_convergence(log_path: Path, csv_path: Path) -> int:
     rows = _convergence_rows(log_path)
     if csv_path.exists() or csv_path.is_symlink():
         raise FileExistsError(f"Convergence artifact already exists: {csv_path}")
-    temporary = csv_path.with_name(f".{csv_path.name}.tmp-{uuid4().hex}")
+    temporary = run_io_path(csv_path.with_name(f".{csv_path.name}.tmp-{uuid4().hex}"))
     try:
         with temporary.open("x", encoding="utf-8", newline="") as handle:
             writer = csv.writer(handle)
@@ -1646,7 +1691,7 @@ def _recover_convergence(log_path: Path, csv_path: Path) -> int:
 
 
 def _collect_stable_output_records(run_directory: Path) -> list[dict[str, object]]:
-    output_directory = run_directory / "output"
+    output_directory = run_io_path(run_directory / "output")
     observed = sorted(output_directory.rglob("*"))
     symbolic = next((path for path in observed if path.is_symlink()), None)
     if symbolic is not None:
@@ -3149,8 +3194,7 @@ def prepare_resume_run(
     final_directory = output_root / resolved_run_id
     if final_directory.exists():
         raise ConfigurationError(f"Run directory already exists: {final_directory}")
-    temp_directory = output_root / f".diffeoforge-preparing-{resolved_run_id}-{uuid4().hex}"
-    temp_directory.mkdir(exist_ok=False)
+    temp_directory = _new_private_stage(output_root, resolved_run_id)
     try:
         for relative in ("input", "config", "engine", "output", "logs", "resume"):
             (temp_directory / relative).mkdir(parents=True, exist_ok=False)
