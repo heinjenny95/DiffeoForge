@@ -1,4 +1,4 @@
-# Internal Windows setup r4
+# Internal Windows setup r5
 
 Use [Desktop installation](../../docs/DESKTOP_INSTALLATION.md) for the laptop
 test. These steps build its single installer. The desktop freeze and the
@@ -48,11 +48,18 @@ runtime archive, PowerShell helper and license. Setup checks the archive
 again at import and verifies Deformetrica and CPU computation. The first
 pilot can spend several minutes compiling local kernels.
 
-The r4 setup checks available storage against lower bounds for the RC1
-desktop files, temporary compressed archive and unpacked runtime on their
-respective drives. Recalculate the byte counts in `RequiredBytes` and its
-test fixture before changing these payloads. Extra space is needed for
-the Linux filesystem, caches and any Windows components.
+Setup checks available storage for the desktop, temporary archive and
+unpacked runtime on their respective drives. The compiler helper sets
+`SetupRevision` and calculates `DesktopPayloadBytes` from the verified
+bundle, evidence, runtime helper and licences. Recalculate the archive
+and Linux image sizes in `RequiredBytes` and its test fixture before
+changing those payloads. Allow extra space for the Linux filesystem,
+caches and any Windows components.
+
+The r5 installer retains the r4 GPU package identity and installation
+path. It tests a matching existing environment before reuse. A change
+to the installer revision alone must preserve the engine paths saved
+in existing projects.
 
 The optional GPU helper checks device 0 through the CUDA driver in WSL
 (compute capabilities 6.0 to 9.0). It downloads six size- and SHA-256-pinned

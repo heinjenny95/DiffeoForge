@@ -11,7 +11,7 @@ runtime depends on the package.
 
 ## Windows
 
-**Use the file ending in `Windows-x64-Auto-with-Deformetrica-Setup-r4.exe`.**
+**Use the file ending in `Windows-x64-Auto-with-Deformetrica-Setup-r5.exe`.**
 It includes the desktop, Deformetrica 4.3.0, Python and the CPU libraries.
 Use an Intel or AMD x64 PC running Windows 11 or Windows 10 build 19041 or newer.
 
@@ -22,8 +22,11 @@ lets you change the folder and shortcuts. Setup may ask you to review a
 previous installation folder. The test installer is unsigned. If your
 organisation blocks it, consult IT and leave Windows protections enabled.
 
-If you already use r3, let active jobs finish, close DiffeoForge and run
-the new setup from the same account. Keep the existing engine and projects.
+If you already use r3 or r4, let active jobs finish, close DiffeoForge and
+run the new setup from the same account. Keep the existing engines and
+projects. Setup r5 can verify and reuse the GPU environment installed by r4.
+The app version remains 1.0.0rc1. The installer window and Windows Installed
+apps show the setup revision.
 
 Setup verifies the CPU engine first. If WSL 2 exposes a supported NVIDIA
 GPU, Setup can download about 985 MB from NVIDIA and PyPI. Allow 7 GiB of
@@ -39,6 +42,21 @@ project creation if the check fails. **CPU only** skips GPU probing.
 Existing projects keep their recorded engine. A running fit never switches
 devices automatically. The first fit can take several minutes to compile
 local kernels. Removing the desktop leaves the engines in place.
+
+### Check which device is running
+
+The project summary shows the saved choice. During each pilot fit and
+atlas run, the line by the progress bar changes from checking the device
+to **GPU verified** or **CPU verified** when the backend starts. A first
+objective measurement confirms that fitting has begun. **GPU kernels**
+shows the NVIDIA model used for the KeOps calculations. Model tensors
+remain on the CPU. **CPU only** means the fit uses the CPU. This line
+reports the mode for the current fit, not system-wide utilization.
+
+If Automatic chose the CPU, the desktop remembers the reason locally for
+the unchanged project. Older projects may have no recorded reason. If
+the worker cannot confirm the device, the line says **Compute device
+unconfirmed**. Inspect the run details before drawing timing conclusions.
 
 ### If Windows needs attention
 

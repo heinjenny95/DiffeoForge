@@ -264,7 +264,11 @@ begin
   Check(not TestNext(wpReady) and not TermsAccepted, 'unattended install');
   SimulatedSilent := False;
   Check(TestNext(wpReady) and TermsAccepted, 'one action');
+#ifdef CudaLicenseFile
+  Check(RequiredBytes('C:', 'C:', 'C:', 'C:', True, True, True) = 4371880306,
+#else
   Check(RequiredBytes('C:', 'C:', 'C:', 'C:', True, True, True) = 4371123489,
+#endif
     'full install footprint');
   Check(RequiredBytes('D:', 'C:', 'D:', 'C:', True, True, False) = 962341062,
     'split volume');
@@ -276,6 +280,9 @@ begin
     (OfferCount = 0) and (IssueCode = MissingComputeService), 'service failure');
   SetTestPage(wpPreparing);
   Check(Pos('1060', SupportDetails.Text) > 0, 'specific Windows error');
+#ifdef CudaLicenseFile
+  Check(Pos('setup r5', SupportDetails.Text) > 0, 'support revision');
+#endif
   Check(SupportDetails.Visible and CopyButton.Visible and SettingsButton.Visible, 'IT actions');
   Check((SupportDetails.Height > ScaleY(35)) and
     (SettingsButton.Top + SettingsButton.Height <= WizardForm.PreparingPage.ClientHeight),
@@ -360,15 +367,23 @@ def _fixture(checks):
 
 @pytest.mark.skipif(os.name != "nt", reason="Inno Setup only runs on Windows")
 @pytest.mark.parametrize(
-    "checks", [FIRST_INSTALL, CHECKS, RESUMED_WIZARD], ids=["new", "restart", "reopen"]
+    ("checks", "automatic"),
+    [(FIRST_INSTALL, False), (FIRST_INSTALL, True), (CHECKS, True), (RESUMED_WIZARD, True)],
+    ids=["cpu", "auto", "restart", "reopen"],
 )
-def test_compiled_resume_logic(tmp_path, checks):
+def test_compiled_resume_logic(tmp_path, checks, automatic):
     compiler = os.environ.get("DIFFEOFORGE_TEST_ISCC")
     if not compiler:
         pytest.skip("Set DIFFEOFORGE_TEST_ISCC to the verified Inno compiler")
     for package in ("desktop", "engine"):
         (tmp_path / f"{package}.txt").write_text(f"{package} terms fixture", encoding="utf-8")
-    (tmp_path / "probe.iss").write_text(_fixture(checks), encoding="utf-8-sig")
+    probe = _fixture(checks)
+    if automatic:
+        probe = (
+            '#define CudaLicenseFile "fixture"\n#define SetupRevision "r5"\n'
+            '#define DesktopPayloadBytes 698000000\n' + probe
+        )
+    (tmp_path / "probe.iss").write_text(probe, encoding="utf-8-sig")
     opts = dict(
         cwd=tmp_path, capture_output=True, timeout=30, creationflags=subprocess.CREATE_NO_WINDOW
     )

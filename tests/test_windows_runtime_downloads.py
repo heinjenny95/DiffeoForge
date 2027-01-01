@@ -69,7 +69,9 @@ def test_installer_rejects_modified_freeze_and_untracked_files(tool, tmp_path):
         "freeze_evidence_sha256": evidence["freeze_evidence_sha256"],
     }
     plan = {"source": source, "inputs": {"evidence": evidence, "bundle": inputs}}
-    compile_setup.check_freeze(plan)
+    assert compile_setup.check_freeze(plan) == sum(
+        p.stat().st_size for p in tmp_path.rglob("*") if p.is_file()
+    )
     (bundle / "extra").write_bytes(b"unexpected")
     with pytest.raises(ValueError, match="Untracked desktop file"):
         compile_setup.check_freeze(plan)
@@ -77,6 +79,47 @@ def test_installer_rejects_modified_freeze_and_untracked_files(tool, tmp_path):
     (bundle / "main.exe").write_bytes(b"changed")
     with pytest.raises(ValueError, match="Integrity"):
         compile_setup.check_freeze(plan)
+
+
+def test_automatic_installer_revision_and_disk_check(tool, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import compile_setup
+
+    output = tmp_path / "output"
+    name = "DiffeoForge-1.0.0rc1-Windows-x64-Auto-with-Deformetrica-Setup-r5.exe"
+    fixture = tmp_path / "fixture"
+    fixture.write_bytes(b"fixture")
+    digest = sha(fixture.read_bytes())
+    plan = tmp_path / "plan.json"
+    plan.write_bytes(encoded({
+        "source": {"commit_sha": "1" * 40, "application_version": "1.0.0rc1"},
+        "inputs": {
+            "bundle": {"directory": str(tmp_path)}, "evidence": {"directory": str(tmp_path)},
+            "license": {"path": str(fixture), "sha256": digest},
+        },
+    }))
+    monkeypatch.setattr(compile_setup, "LICENSE", digest)
+    monkeypatch.setattr(compile_setup, "CUDA_LICENSE", digest)
+    monkeypatch.setattr(compile_setup, "check_freeze", lambda _: 1234)
+    helper = compile_setup.SETUP.with_name("install-reference-runtime.ps1")
+    footprint = 1234 + helper.stat().st_size + 3 * fixture.stat().st_size
+
+    def fake_compiler(command, **kwargs):
+        assert "/DSetupRevision=r5" in command
+        assert f"/DOutputBaseFilename={name[:-4]}" in command
+        assert f"/DDesktopPayloadBytes={footprint}" in command
+        (output / name).write_bytes(b"fixture")
+
+    monkeypatch.setattr(compile_setup.subprocess, "run", fake_compiler)
+    compile_setup.compile_setup(SimpleNamespace(
+        plan=plan, plan_sha256=sha(plan.read_bytes()), compiler=fixture, compiler_sha256=digest,
+        archive=fixture, runtime_sha256=digest, license=fixture, cuda_license=fixture,
+        output=output,
+    ))
+    result = json.loads((output / "build.json").read_bytes())
+    assert result["setup_revision"] == "r5" and result["filename"] == name
+    assert result["desktop_payload_bytes"] == footprint
 
 
 def test_source_pins_include_literal_cpu_wheel_names(tool, tmp_path, monkeypatch):

@@ -1,4 +1,4 @@
-"""Offline r4 tests. Never call WSL, pip, CUDA or a download server."""
+"""Offline Windows setup tests. Never call WSL, pip, CUDA or a download server."""
 
 import hashlib
 import io
@@ -22,11 +22,13 @@ ROOT = Path(__file__).parents[1]
 
 @pytest.fixture
 def helper():
-    return runpy.run_path(str(ROOT / "distribution/windows/install-gpu.py"))["provision"].__globals__
+    script = ROOT / "distribution/windows/install-gpu.py"
+    return runpy.run_path(str(script))["provision"].__globals__
 
 
 def test_pins_match_desktop_receipt(helper):
     assert helper["IDENTITY"] == runtime.GPU_PACKAGE_ID
+    assert (helper["GPU"] / "bin/deformetrica").as_posix() == runtime.MANAGED_GPU_EXECUTABLE
     pins = helper["PINS"]
     assert sum(i["size"] for i in pins.values()) == 984821942
     for pin in pins.values():
@@ -34,6 +36,20 @@ def test_pins_match_desktop_receipt(helper):
         assert u.scheme == "https"
         assert u.netloc in {"developer.download.nvidia.com", "files.pythonhosted.org"}
         assert len(bytes.fromhex(pin["sha256"])) == 32
+
+
+def test_r5_rechecks_existing_r4_engine_without_downloading_or_replacing_it(staged):
+    executable = "/home/df/df-gpu-r4/bin/deformetrica"
+    assert runtime.MANAGED_GPU_EXECUTABLE == executable
+    receipt = "99e18bc6b91c3da9712982d835940ada8962ff4a6bdecacceaa5454215f91190"
+    existing = staged["GPU"]
+    existing.mkdir()
+    (existing / "packages.sha256").write_text(receipt)
+    checked = []
+    staged.update(verify=checked.append, fetch=lambda *a: pytest.fail("duplicate download"))
+    assert staged["provision"]() == "ready"
+    assert checked == [existing]
+    assert (existing / "packages.sha256").read_text() == receipt
 
 
 @pytest.mark.parametrize("data", [b"abc", b"abd", b"ab", b"abcd"])

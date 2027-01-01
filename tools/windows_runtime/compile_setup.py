@@ -13,6 +13,7 @@ from pathlib import Path
 from prepare_inputs import HERE, LICENSE, digest, verified
 
 SETUP = HERE.parents[1] / "distribution/windows/DiffeoForge.iss"
+SETUP_REVISION = "r5"
 CUDA_LICENSE = "b9ee12782ca117b887588d99ae1b8c24deb59105e05417fe28ffbd7a55896dd1"
 
 
@@ -30,11 +31,14 @@ def check_freeze(plan):
         "freeze-dependency-metadata": "dependency_evidence_sha256",
         "freeze-sbom.cdx": "sbom_sha256",
     }
+    desktop_bytes = 0
     for name, field in names.items():
         key = evidence[field]
         verified(folder / f"{name}.json", key)
         if (folder / f"{name}.sha256").read_text().split()[0] != key:
             raise ValueError(f"Evidence checksum mismatch: {name}")
+        for ext in ("json", "sha256"):
+            desktop_bytes += (folder / f"{name}.{ext}").stat().st_size
     freeze = read(folder / "freeze-evidence.json")
     if (
         freeze["source"]["commit_sha"] != plan["source"]["commit_sha"]
@@ -59,9 +63,11 @@ def check_freeze(plan):
             relative = path.relative_to(bundle)
             if relative not in files:
                 raise ValueError(f"Untracked desktop file: {relative}")
+            desktop_bytes += path.stat().st_size
             files.remove(relative)
     if files:
         raise ValueError("Missing desktop files")
+    return desktop_bytes
 
 
 def compile_setup(args):
@@ -71,13 +77,16 @@ def compile_setup(args):
     verified(args.license, LICENSE)
     verified(args.cuda_license, CUDA_LICENSE)
     inputs = plan["inputs"]
-    verified(Path(inputs["license"]["path"]), inputs["license"]["sha256"])
-    check_freeze(plan)
+    desktop_license = verified(Path(inputs["license"]["path"]), inputs["license"]["sha256"])
+    runtime_helper = SETUP.with_name("install-reference-runtime.ps1")
+    desktop_bytes = check_freeze(plan) + sum(
+        p.stat().st_size for p in (desktop_license, runtime_helper, args.license, args.cuda_license)
+    )
     version = plan["source"]["application_version"]
     commit = plan["source"]["commit_sha"]
     if not re.fullmatch(r"[a-z0-9.]+", version) or not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("Invalid source identity")
-    name = f"DiffeoForge-{version}-Windows-x64-Auto-with-Deformetrica-Setup-r4"
+    name = f"DiffeoForge-{version}-Windows-x64-Auto-with-Deformetrica-Setup-{SETUP_REVISION}"
     args.output.mkdir()
     terms = args.output.resolve() / "runtime-terms.txt"
     terms.write_text(
@@ -88,6 +97,8 @@ def compile_setup(args):
     )
     defines = {
         "AppVersion": version,
+        "SetupRevision": SETUP_REVISION,
+        "DesktopPayloadBytes": desktop_bytes,
         "SourceCommit": commit,
         "BundleDir": inputs["bundle"]["directory"],
         "EvidenceDir": inputs["evidence"]["directory"],
@@ -102,8 +113,8 @@ def compile_setup(args):
     }
     command = [args.compiler.resolve(), "/Qp"]
     command.extend(f"/D{key}={value}" for key, value in defines.items())
-    sources = [SETUP, SETUP.with_name("install-reference-runtime.ps1"),
-               SETUP.with_name("install-gpu.py"), terms, args.cuda_license, args.license]
+    sources = [SETUP, runtime_helper, SETUP.with_name("install-gpu.py"),
+               terms, args.cuda_license, args.license]
     hashes = {p.name: digest(p) for p in sources}
     with (args.output / "compiler.log").open("xb") as log:
         subprocess.run(
@@ -115,6 +126,8 @@ def compile_setup(args):
     sha = digest(exe)
     result = {
         "desktop": plan["source"],
+        "setup_revision": SETUP_REVISION,
+        "desktop_payload_bytes": desktop_bytes,
         "original_desktop_plan_sha256": args.plan_sha256,
         "compiler_sha256": args.compiler_sha256,
         "packaging": hashes,
@@ -123,7 +136,8 @@ def compile_setup(args):
         "filename": exe.name,
         "bytes": exe.stat().st_size,
         "sha256": sha,
-        "scope": "Internal Windows Setup r4, CPU plus optional CUDA. Unsigned, pending laptop test.",
+        "scope": (f"Internal Windows Setup {SETUP_REVISION}, CPU plus optional CUDA. "
+                  "Unsigned, pending laptop test."),
     }
     (args.output / "build.json").write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     (args.output / "SHA256SUMS.txt").write_text(f"{sha}  {exe.name}\n", encoding="utf-8")

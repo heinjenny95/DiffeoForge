@@ -144,11 +144,14 @@ def test_optional_iscc_syntax_and_wrong_digest(tmp_path):
         f"/DReferenceRuntimeArchive={archive}",
         f"/DReferenceRuntimeLicenseFile={ROOT / 'LICENSE'}",
     ]
+    automatic = [*runtime, f"/DReferenceRuntimeSha256={digest}",
+                 f"/DCudaLicenseFile={ROOT / 'LICENSE'}", f"/DRuntimeTermsFile={ROOT / 'LICENSE'}"]
     for defines, success in [
         ([], True),
         ([*runtime, f"/DReferenceRuntimeSha256={digest}"], True),
-        ([*runtime, f"/DReferenceRuntimeSha256={digest}",
-          f"/DCudaLicenseFile={ROOT / 'LICENSE'}", f"/DRuntimeTermsFile={ROOT / 'LICENSE'}"], True),
+        ([*automatic, "/DSetupRevision=r5", "/DDesktopPayloadBytes=698000000"], True),
+        ([*automatic, "/DSetupRevision=r5"], False),
+        ([*automatic, "/DDesktopPayloadBytes=698000000"], False),
         ([*runtime, "/DReferenceRuntimeSha256=" + "0" * 64], False),
         (runtime, False),
         ([runtime[0], f"/DReferenceRuntimeSha256={digest}"], False),

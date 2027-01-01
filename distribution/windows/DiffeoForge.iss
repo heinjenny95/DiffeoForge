@@ -25,6 +25,14 @@
 #ifndef AppDisplayVersion
   #define AppDisplayVersion AppVersion
 #endif
+#ifdef CudaLicenseFile
+  #ifndef SetupRevision
+    #error SetupRevision is required for the automatic installer
+  #endif
+  #ifndef DesktopPayloadBytes
+    #error DesktopPayloadBytes is required for the automatic installer
+  #endif
+#endif
 #ifdef ReferenceRuntimeArchive
   #ifndef ReferenceRuntimeSha256
     #error ReferenceRuntimeSha256 is required when ReferenceRuntimeArchive is supplied
@@ -51,7 +59,7 @@ VersionInfoProductVersion={#GetVersionNumbersString(DesktopExecutable)}
 VersionInfoTextVersion={#AppVersion}
 VersionInfoProductTextVersion={#AppVersion}
 #ifdef CudaLicenseFile
-AppVerName=DiffeoForge {#AppDisplayVersion} (Windows x64, Setup r4)
+AppVerName=DiffeoForge {#AppDisplayVersion} (Windows x64, Setup {#SetupRevision})
 #else
 AppVerName=DiffeoForge {#AppDisplayVersion} (Windows CPU x86-64)
 #endif
@@ -89,7 +97,7 @@ InfoBeforeFile={#ReferenceRuntimeLicenseFile}
 #endif
 Uninstallable=yes
 #ifdef CudaLicenseFile
-UninstallDisplayName=DiffeoForge {#AppDisplayVersion} (Windows x64, Setup r4)
+UninstallDisplayName=DiffeoForge {#AppDisplayVersion} (Windows x64, Setup {#SetupRevision})
 #else
 UninstallDisplayName=DiffeoForge {#AppDisplayVersion} (Windows CPU x86-64)
 #endif
@@ -454,7 +462,11 @@ begin
   W := WizardForm.PreparingPage.ClientWidth;
   H := WizardForm.CancelButton.Height;
   SupportDetails.SetBounds(0, Y, W, WizardForm.PreparingPage.ClientHeight - Y - H - ScaleY(12));
-  SupportDetails.Text := 'DiffeoForge setup r4 on Windows ' + GetWindowsVersionString + #13#10 +
+#ifdef CudaLicenseFile
+  SupportDetails.Text := 'DiffeoForge setup {#SetupRevision} on Windows ' + GetWindowsVersionString + #13#10 +
+#else
+  SupportDetails.Text := 'DiffeoForge CPU setup on Windows ' + GetWindowsVersionString + #13#10 +
+#endif
     RuntimeDiagnostic;
   SupportDetails.Visible := True;
   Y := SupportDetails.Top + SupportDetails.Height + ScaleY(8);
@@ -696,7 +708,11 @@ function RequiredBytes(const Drive, AppDrive, TempDrive, EngineDrive: String;
 begin
   // Lower bounds from the qualified RC1 bundle, gzip archive and Linux files.
   Result := 0;
+#ifdef CudaLicenseFile
+  if NeedDesktop and (Drive = AppDrive) then Result := Result + {#DesktopPayloadBytes};
+#else
   if NeedDesktop and (Drive = AppDrive) then Result := Result + 697243183;
+#endif
   if NeedArchive and (Drive = TempDrive) then Result := Result + 962341062;
   if NeedImage and (Drive = EngineDrive) then Result := Result + 2711539244;
 end;
