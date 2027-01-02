@@ -68,6 +68,20 @@ def test_settled_render_uses_every_face_navigation_alone_is_bounded(app, monkeyp
     assert len(full.layers[0].indices) == rendering.NAVIGATION_FACES + 19
 
 
+def test_pc_mesh_edges_preserve_directional_face_colors(app):
+    base = scene()
+    layer = replace(base.layers[0], color=(68, 161, 197, 255), directional_shading=True)
+
+    def render(edges):
+        display = replace(base, layers=(replace(layer, mesh_edges=edges),))
+        return rendering.render_surface_scene(display, threading.Event())
+
+    solid, mesh = render(False), render(True)
+    assert solid != mesh
+    assert solid.pixelColor(100, 100) == mesh.pixelColor(100, 100)
+    assert solid == render(False)
+
+
 def test_identical_frame_is_cached_and_cancelled_scene_never_presents(app):
     cache = rendering.SurfaceFrameCache()
     first = scene()

@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
 )
 
 from diffeoforge.desktop.appearance import canvas_palette
-from diffeoforge.desktop.axis_shape_view import AxisShapeView
+from diffeoforge.desktop.axis_shape_view import AxisShapeView, project_axis_source
 from diffeoforge.desktop.info_disclosure import InfoDisclosure
 from diffeoforge.desktop.media_comparison import MoviePreview, VideoComparison
 from diffeoforge.desktop.media_export import export_media
@@ -281,6 +281,7 @@ class VisualizationPanel(QWidget):
         self.mesh_views.images_changed.connect(self._mesh_images_changed)
         self.mesh_views.busy_changed.connect(self._view_busy)
         self._records = {}
+        self._axis_source = None
         self._map_sources = ()
         self._export_future = None
         self._view_preparing = False
@@ -664,6 +665,7 @@ class VisualizationPanel(QWidget):
         self.export.setEnabled(False)
         self.export_current.setEnabled(False)
         self._records = {}
+        self._axis_source = None
         self._map_sources = ()
         self._saved_map_pair = False
         self.map_notice.hide()
@@ -706,6 +708,7 @@ class VisualizationPanel(QWidget):
         selections = [
             combo.currentText() for combo in (self.sd_combo, self.heat_combo, self.video_combo)
         ]
+        selected_pc = self.map_pc.currentData()
         self.player.stop()
         self.player.setSource(QUrl())
         self.video_comparison.clear()
@@ -717,6 +720,13 @@ class VisualizationPanel(QWidget):
         gallery = directory / "PCA-Gallery"
         metadata = json.loads((directory / "media.json").read_text(encoding="utf-8"))
         self._records = {r["path"]: r for r in metadata["files"]}
+        # Only interactive geometry needs the original native samples. Keep all
+        # plates, movies and gallery exports bound to the selected presentation.
+        self._axis_source, rotation = project_axis_source(
+            self.base_directory, directory, metadata, self._records
+        ) or (None, None)
+        self.axis_shapes.set_project_rotation(rotation)
+        self.map_pair.set_project_rotation(rotation)
         self._source_run = Path(metadata["source_run"])
         self._map_sources = tuple(metadata.get("sources", ()))
         self._specimen_labels = metadata.get("specimen_labels", [])
@@ -758,6 +768,8 @@ class VisualizationPanel(QWidget):
         for i in range(self.sd_combo.count()):
             label = self.sd_combo.itemText(i)
             self.map_pc.addItem(label, int(label.removeprefix("PC")))
+        if selected_pc is not None and (index := self.map_pc.findData(selected_pc)) >= 0:
+            self.map_pc.setCurrentIndex(index)
         self.map_pc.blockSignals(False)
         for combo, selection in zip(
             (self.sd_combo, self.heat_combo, self.video_combo), selections, strict=True
@@ -991,8 +1003,9 @@ class VisualizationPanel(QWidget):
                 self.sd_combo.setItemData(index, path.with_name(f"{pc}-{suffix}.png"))
         self._show_image(self.sd_combo, self.sd_view)
         path = self.sd_combo.currentData()
+        directory, records = self._axis_source or (self.directory, self._records)
         available = (isinstance(path, Path)
-                     and "native-display-samples/samples.json" in self._records)
+                     and "native-display-samples/samples.json" in records)
         self.interactive_shapes.setVisible(available)
         interactive = available and self.interactive_shapes.isChecked()
         self.axis_shapes.setVisible(interactive)
@@ -1000,7 +1013,7 @@ class VisualizationPanel(QWidget):
         if interactive:
             pc = int(path.stem.split("-", 1)[0].removeprefix("PC"))
             self.axis_shapes.load(
-                self.directory, self._records, pc, path.stem.endswith("-observed")
+                directory, records, pc, path.stem.endswith("-observed")
             )
         else:
             self.axis_shapes.clear()
@@ -1019,6 +1032,7 @@ class VisualizationPanel(QWidget):
             self.heat_combo.setCurrentIndex(index)
 
     def _show_map_pair(self):
+        directory, inventory = self._axis_source or (self.directory, self._records)
         names = {Path(source["path"]).name for source in self._map_sources}
         pc = self.map_pc.currentData()
         records = {
@@ -1026,7 +1040,7 @@ class VisualizationPanel(QWidget):
         }
         available = (
             pc is not None
-            and records <= self._records.keys()
+            and records <= inventory.keys()
             and {"mean-momenta.vtk", f"pc-{pc:04d}-plus.vtk", f"pc-{pc:04d}-minus.vtk"} <= names
         )
         self.interactive_maps.setVisible(available)
@@ -1041,7 +1055,7 @@ class VisualizationPanel(QWidget):
             self._show_image(self.heat_combo, self.heat_view)
         if active and self.tabs.currentIndex() == 2:
             self._saved_map_pair = False
-            self.map_pair.load_map(self.directory, self._records, self._source_run,
+            self.map_pair.load_map(directory, inventory, self._source_run,
                                    self._map_sources, pc, self.map_type.currentData())
         else:
             self.map_pair.clear()

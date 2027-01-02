@@ -13,6 +13,18 @@ geometry, native samples, displacement measurements, scales and approvals remain
 unchanged. Already-computed, verified native movie samples are reused; a camera
 change never executes Shooting or an optimizer.
 
+**Maps → Compare endpoints** shows two linked meshes at −2 and +2 SD.
+**PC shapes → Interactive 3D** also shows the mean and offers the observed
+limits. Drag to turn the meshes together, scroll to zoom, and double-click
+to return to the project camera. Switching tabs preserves each panel’s
+camera and component. Clear either checkbox to inspect the saved figures.
+
+When a named view loads, the interactive panels reuse the original display
+samples after checking the source manifest, run, specimens, vertex mapping,
+map ranges and rotation. If the binding fails, the saved figures remain
+available. The triangle edges show the display mesh. They do not measure
+the resolution of the original specimen or the deformation field.
+
 The previous complete bundle stays visible during background preparation. The
 new bundle replaces it only after every medium verifies. Current-media and ZIP
 exports use that complete bundle; export is disabled while a view is pending.

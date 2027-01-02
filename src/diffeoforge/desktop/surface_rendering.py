@@ -16,6 +16,7 @@ from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPalette, QPen
 
 NAVIGATION_FACES = 1_500
 NAVIGATION_EDGES = 6_000
+_MESH_EDGE = "#6e9992"
 
 
 def draw_marker_label(painter: QPainter, point: QPointF, text: str, palette: QPalette) -> None:
@@ -39,6 +40,7 @@ class SurfaceLayer:
     face_colors: np.ndarray | None = None
     wire_width: float = 1.05
     directional_shading: bool = False
+    mesh_edges: bool = False
 
 
 @dataclass(frozen=True)
@@ -126,6 +128,8 @@ def render_surface_scene(scene: SurfaceScene, cancelled: threading.Event) -> QIm
             )
             if directional:
                 levels, tones = _directional_shades(normals, layer.color)
+                if layer.mesh_edges:
+                    painter.setPen(QPen(QColor(_MESH_EDGE), 0.35))
             else:
                 light = np.abs(normals[:, 2]) / np.maximum(np.linalg.norm(normals, axis=1), 1e-12)
                 painter.setPen(
@@ -133,14 +137,15 @@ def render_surface_scene(scene: SurfaceScene, cancelled: threading.Event) -> QIm
                     if layer.color is not None
                     else QPen(QColor(193, 87, 42, 105), 0.30)
                     if layer.orange
-                    else QPen(QColor("#6e9992"), 0.35)
+                    else QPen(QColor(_MESH_EDGE), 0.35)
                 )
             for count, index in enumerate(order):
                 if count % 128 == 0 and cancelled.is_set():
                     return None
                 if directional:
                     brush, pen = tones[levels[index]]
-                    painter.setPen(pen)
+                    if not layer.mesh_edges:
+                        painter.setPen(pen)
                     painter.setBrush(brush)
                 else:
                     shade = int(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -14,6 +15,7 @@ from PySide6.QtWidgets import QWidget
 from diffeoforge.analysis.pca_topology import SurfaceTopology
 from diffeoforge.desktop.appearance import canvas_palette
 from diffeoforge.desktop.landmark_3d_widget import camera_rotation, screen_drag_rotation
+from diffeoforge.desktop.mesh_view import checked_rotation
 from diffeoforge.desktop.surface_rendering import SurfaceFrameCache, SurfaceLayer, SurfaceScene
 from diffeoforge.mesh import sha256_file
 
@@ -31,6 +33,38 @@ def checked_file(directory, relative, record):
     ):
         raise ValueError(f"Saved display material changed: {path.name}")
     return path
+
+
+def project_axis_source(base, directory, metadata, records):
+    """Return original sample inventory and camera for a verified rotated gallery."""
+    if base is None or base == directory or "view_source_sha256" not in metadata:
+        return None
+    try:
+        path = base / "media.json"
+        if path.is_symlink():
+            return None
+        manifest = path.read_bytes()
+        if hashlib.sha256(manifest).hexdigest() != metadata["view_source_sha256"]:
+            return None
+        original = json.loads(manifest)
+        if any(original[k] != metadata[k] for k in ("source_run", "sources", "specimen_labels")):
+            return None
+        native = {item["path"]: item for item in original["files"]}
+        ids = "proxy-source-vertex-ids.npy"
+        if native[ids]["sha256"] != records[ids]["sha256"]:
+            return None
+
+        def scales(folder, inventory):
+            path = checked_file(folder, "rendering.json", inventory["rendering.json"])
+            render = json.loads(path.read_bytes())
+            return render["displacement_range"], render["normal_component_range"]
+
+        if scales(base, native) != scales(directory, records):
+            return None
+        return (base, native), checked_rotation(metadata["mesh_view"]["rotation"])
+    except (OSError, KeyError, TypeError, ValueError):
+        # A standalone gallery can still display its own verified plates.
+        return None
 
 
 def read_axis_shapes(directory, records, pc, observed):
@@ -71,7 +105,11 @@ def read_axis_shapes(directory, records, pc, observed):
             first = current
         elif not first.matches(current):
             raise ValueError("Endpoint surface topology differs")
-        layers.append(SurfaceLayer(coords, triangles, color=_SHAPE_COLOR, directional_shading=True))
+        layers.append(
+            SurfaceLayer(
+                coords, triangles, color=_SHAPE_COLOR, directional_shading=True, mesh_edges=True
+            )
+        )
     bounds = np.vstack([np.vstack((item.vertices.min(0), item.vertices.max(0))) for item in layers])
     low, high = bounds.min(0), bounds.max(0)
     return layers, (low + high) / 2, max(float(np.max(high - low)), 1e-12), None
@@ -170,7 +208,14 @@ class AxisShapeView(QWidget):
         self._captions = ()
         self._keys = ()
         self._map_scale = None
-        self._rotation = camera_rotation(-0.55, 0.30)
+        self._home_rotation = camera_rotation(-0.55, 0.30)
+        self._rotation = self._home_rotation.copy()
+        self._zoom = 1.0
+
+    def set_project_rotation(self, rotation):
+        self.clear()
+        self._home_rotation = camera_rotation(-0.55, 0.30) if rotation is None else rotation.copy()
+        self._rotation = self._home_rotation.copy()
         self._zoom = 1.0
 
     def clear(self):
@@ -321,6 +366,6 @@ class AxisShapeView(QWidget):
         event.accept()
 
     def mouseDoubleClickEvent(self, event):  # noqa: N802
-        self._rotation = camera_rotation(-0.55, 0.30)
+        self._rotation = self._home_rotation.copy()
         self._zoom = 1
         self.update()
