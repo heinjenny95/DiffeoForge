@@ -27,6 +27,7 @@ from diffeoforge.pilot_live_frames import ATLAS_VERSION, prepare, read_frame, re
 from diffeoforge.pilot_preview_configuration import (
     ASSET,
     ATLAS_DECLARATION,
+    GRID_ATLAS_DECLARATION,
     extend_engine_files,
     mark,
     mark_atlas,
@@ -53,12 +54,14 @@ def test_explicit_joint_declaration_preserves_prior_configs_and_optimizer(frozen
     before = json.dumps(config["optimization"])
     mark(config, {"attachment_comparison": {"guided": {"phase": "joint"}},
                   "inputs": {"subjects": ["a", "b", "c"]}})
-    assert config["project"]["parameter_provenance"]["pilot_live_preview"] == ATLAS_DECLARATION
+    assert config["project"]["parameter_provenance"]["pilot_live_preview"] == GRID_ATLAS_DECLARATION
     rendered = extend_engine_files(config, 3, original)
-    assert rendered[ASSET] == ATLAS_SOURCE
+    assert rendered[ASSET] == GRID_ATLAS_SOURCE
     assert rendered["sitecustomize.py"].startswith(original["sitecustomize.py"])
     assert rendered["model.xml"] == original["model.xml"]
     assert json.dumps(config["optimization"]) == before
+    config["project"]["parameter_provenance"]["pilot_live_preview"] = dict(ATLAS_DECLARATION)
+    assert extend_engine_files(config, 3, original)[ASSET] == ATLAS_SOURCE
 
     single = _joint_config()
     mark_atlas(single)

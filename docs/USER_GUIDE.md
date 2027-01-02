@@ -182,8 +182,11 @@ one displayed. The optimizer may already be further ahead.
   corresponding review is available. On the right, orange shows the target
   of the current step. During transfer this is the approved reconstruction.
   During the shared check it is the original specimen.
-- **Joint pilot** shows the template on the left and the selected
-  reconstruction against its original on the right.
+- **Joint pilot** shows the shared template above the reconstructions
+  from the same accepted iteration. Up to four specimens appear side by
+  side with their originals in orange. Use **Enlarge** to inspect one
+  specimen and **Back to overview** to return. Larger pilots use the same
+  selection rules as the atlas. Older saved trials may still show a selector.
 - **Compute atlas** follows the active specimen during individual
   initialization. During joint fitting, all specimens contribute to the
   template at the top. Below it, the preview shows up to four examples
@@ -201,7 +204,7 @@ one displayed. The optimizer may already be further ahead.
   mesh points across the specimens and both grid comparisons. Each value
   is a percentage of the diagonal of that specimen's bounding box.
 
-If drawing is slow, use **Light** in the pilot or turn off **Live preview**. This changes
+If drawing is slow, use **Light** when available or turn off **Live preview**. This changes
 only the display. Snapshots can be more than 20 seconds apart. A short fit
 may finish before the first image arrives. Previously prepared fits keep
 their original preview capabilities. See [live display details](PILOT_LIVE_RESOLUTION.md).

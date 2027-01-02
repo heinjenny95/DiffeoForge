@@ -39,7 +39,7 @@ class _Filename(QLabel):
 class AtlasPreviewGrid(QFrame):
     """Switch between the whole snapshot and a larger linked pair, without reloading."""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, template_title="Atlas template"):
         super().__init__(parent)
         self._names = ()
         self._controls = ()
@@ -47,7 +47,7 @@ class AtlasPreviewGrid(QFrame):
         self._layout = QGridLayout(self)
         self._layout.setContentsMargins(0, 0, 0, 0)
         self._layout.setSpacing(4)
-        self._title = QLabel("Atlas template", self)
+        self._title = QLabel(template_title, self)
         self._title.setObjectName("reviewValue")
         self._title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.overlay = QCheckBox("Overlay originals (orange) on reconstructions (blue)", self)

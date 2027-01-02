@@ -121,6 +121,55 @@ def test_sealed_single_observer_does_not_receive_a_grid_request(tmp_path):
     assert read_frame(binding, -1).target is binding.target
 
 
+def test_joint_pilot_requests_one_snapshot_and_restores_single_options(tmp_path, monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication, QComboBox
+    from test_pilot_live_frames import _run
+    from test_pilot_live_preview import wait
+
+    from diffeoforge.desktop.pilot_live_preview import PilotLivePreviewPanel
+
+    app = QApplication.instance() or QApplication([])
+    _, publisher, estimator, calls = _grid_run(tmp_path)
+    panel = PilotLivePreviewPanel(prefer_grid=True)
+    panel.resize(910, 520)
+    panel.resolution.setCurrentIndex(2)
+    panel.set_run(tmp_path, "joint-pilot", iteration_offset=120)
+    try:
+        wait(app, lambda: panel._attempt.binding is not None and not panel._busy)
+        assert publisher._request()["subject_indices"] == [0, 1]
+        assert publisher._request()["face_budget"] == 6_000
+        assert not any(w.isVisible() for w in panel.findChildren(QComboBox))
+        _publish(publisher, estimator)
+        panel.poll()
+        wait(app, lambda: panel.grid is not None and panel.grid.isVisible())
+        assert "iteration 128" in panel.status.text() and "2 specimens" in panel.status.text()
+        assert panel.grid.template.accessibleName() == "Joint pilot template"
+        assert calls == [0, 1]
+        assert all(canvas.isVisible() for canvas in panel.grid.canvases[:2])
+        assert not any(w.isVisible() for w in panel.findChildren(QComboBox))
+        old, frame = panel._attempt, panel._frame
+        panel.enabled.click()
+        panel.enabled.click()
+        wait(app, lambda: panel._attempt.binding is not None and not panel._busy)
+        assert panel._attempt.binding.grid_indices == (0, 1)
+        assert panel._attempt.display_id != old.display_id
+        single = tmp_path / "next"
+        single.mkdir()
+        _run(single)
+        panel.set_run(single, "single-pilot")
+        wait(app, lambda: panel._attempt.binding is not None and not panel._busy)
+        panel._loaded(old, frame)
+        assert not panel.grid.isVisible() and panel._frame is None
+        assert panel.resolution.isVisible() and not panel.subject.isVisible()
+        assert panel.resolution.currentData() == 16_000
+    finally:
+        panel.clear()
+        panel.close()
+        app.processEvents()
+
+
 def test_desktop_switches_from_fixed_target_to_one_grid_without_dropdowns(tmp_path, monkeypatch):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     pytest.importorskip("PySide6")
@@ -173,6 +222,7 @@ def test_desktop_switches_from_fixed_target_to_one_grid_without_dropdowns(tmp_pa
         panel._loaded(initial, previous)
         assert panel._attempt is current and panel._frame.iteration == 1
         assert "iteration 1" in panel.status.text() and "2 specimens" in panel.status.text()
+        assert panel.grid.template.accessibleName() == "Atlas template"
         assert not panel.canvas.isVisible() and not panel.reference.isVisible()
         assert not any(w.isVisible() for w in panel.findChildren(QComboBox))
         panel.grid.enlarge[1].click()

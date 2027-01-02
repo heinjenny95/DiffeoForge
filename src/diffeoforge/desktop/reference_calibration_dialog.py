@@ -2525,7 +2525,8 @@ class ReferenceCalibrationDialog(_FullscreenPilotDialog):
         from diffeoforge.desktop.pilot_live_preview import PilotLivePreviewPanel
 
         self._live_fit_preview = PilotLivePreviewPanel(
-            self, active=lambda: self._worker is not None and not self._view_closed
+            self, prefer_grid=True,
+            active=lambda: self._worker is not None and not self._view_closed
             and not getattr(getattr(self._worker, "runner", None), "_cancel_requested", False),
         )
         scroll_layout.addWidget(self._live_fit_preview, 1)

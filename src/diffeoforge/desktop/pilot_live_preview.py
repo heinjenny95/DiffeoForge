@@ -98,11 +98,14 @@ class PilotLivePreviewPanel(QFrame):
 
     frame_visible = Signal(bool)
 
-    def __init__(self, parent=None, *, active=lambda: True, atlas=False):
+    def __init__(self, parent=None, *, active=lambda: True, atlas=False, prefer_grid=False):
         super().__init__(parent)
         self.setObjectName("card")
         self._active = active
         self._atlas = atlas
+        # A pilot can switch between single and joint candidates in the same
+        # panel. Let the verified observer on each attempt decide its capability.
+        self._prefer_grid = prefer_grid
         self._joint = False
         self.grid = None
         self._attempt = None
@@ -234,13 +237,13 @@ class PilotLivePreviewPanel(QFrame):
         self._restore_resolution_choices()
         self._attempt = _Attempt(
             run, request_id, iteration_offset, self._preferred_budget, approved=approved,
-            grid=self._atlas,
+            grid=self._atlas or self._prefer_grid,
         )
         self.show()
         self._toggle_preview(self.enabled.isChecked())
 
     def _toggle_preview(self, checked):
-        self.options.setVisible(checked and not self._atlas)
+        self.options.setVisible(checked and not (self._atlas or self._prefer_grid))
         self.control_points.setVisible(checked)
         previous = self._attempt
         if previous is None:
@@ -260,7 +263,7 @@ class PilotLivePreviewPanel(QFrame):
             self._attempt = _Attempt(
                 previous.run, previous.request_id, previous.iteration_offset,
                 self._preferred_budget, index, previous.approved,
-                grid=self._atlas and self._initial_fit is None,
+                grid=(self._atlas or self._prefer_grid) and self._initial_fit is None,
             )
         self.status.setText("Waiting for the first accepted snapshot…")
         self._timer.start(2_000)
@@ -369,7 +372,7 @@ class PilotLivePreviewPanel(QFrame):
         self._loader.cancel()
         self._attempt = _Attempt(
             previous.run, previous.request_id, previous.iteration_offset, budget,
-            previous.subject_index, previous.approved,
+            previous.subject_index, previous.approved, grid=previous.grid,
         )
         if self._frame is None:
             self.status.setText("Preparing the selected preview resolution…")
@@ -388,11 +391,14 @@ class PilotLivePreviewPanel(QFrame):
         if binding is None:
             return
         subjects = getattr(binding, "subjects", ())
-        if self._atlas:
-            if self._joint and self._frame is None and getattr(binding, "grid_indices", ()):
+        overview = bool(getattr(binding, "grid_indices", ()))
+        if self._atlas or overview:
+            self.options.hide()
+            if self._frame is None and overview and (self._joint or not self._atlas):
                 self.status.setText(f"Fitting all {len(subjects)} specimens together. "
                                     "Waiting for an accepted snapshot…")
             return
+        self.options.show()
         if len(subjects) > 1 and not self.subject.count():
             with QSignalBlocker(self.subject):
                 self.subject.addItems(subjects)
@@ -524,7 +530,8 @@ class PilotLivePreviewPanel(QFrame):
         if self.grid is None:
             from diffeoforge.desktop.atlas_preview_grid import AtlasPreviewGrid
 
-            self.grid = AtlasPreviewGrid(self)
+            title = "Atlas template" if self._atlas else "Joint pilot template"
+            self.grid = AtlasPreviewGrid(self, template_title=title)
             self.layout().addWidget(self.grid, 1)
         self.grid.set_snapshot(frame.template, frame.specimens)
         self.control_points.setEnabled(any(len(item[3]) for item in frame.specimens))
@@ -533,7 +540,8 @@ class PilotLivePreviewPanel(QFrame):
         coverage = f"Joint fit of {total} specimens" if total > 1 else "1 specimen"
         if shown < total:
             coverage += f" · {shown} examples in the overview"
-        self.status.setText(f"Snapshot at accepted iteration {frame.iteration} · {coverage}")
+        iteration = frame.iteration + self._attempt.iteration_offset
+        self.status.setText(f"Snapshot at accepted iteration {iteration} · {coverage}")
         self.status.setToolTip(
             f"{binding.selection_note}\nThe template and all reconstructions come from the "
             f"same step. The log may be ahead. Up to {binding.face_budget:,} triangles per "

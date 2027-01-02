@@ -55,7 +55,7 @@ def mark(config, manifest):
     guided = (manifest.get("attachment_comparison") or {}).get("guided")
     if guided and guided.get("phase") == "joint":
         if len(manifest["inputs"]["subjects"]) > 1 or not config["optimization"]["freeze_template"]:
-            mark_atlas(config, grid=False)
+            mark_atlas(config)
     elif guided and supported_single(config, len(manifest["inputs"]["subjects"])):
         project["pilot_live_preview"] = dict(DECLARATION)
 

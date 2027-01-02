@@ -273,6 +273,10 @@ def prepare(
     joint = version in _ATLAS_VERSIONS
     if legacy_runtime:
         face_budget = FACE_BUDGETS[0]
+    elif grid and version == GRID_VERSION:
+        # A previous single fit can leave Detailed selected. Bound the total
+        # display work when the pilot switches to four simultaneous overlays.
+        face_budget = min(face_budget, FACE_BUDGET)
     point_limit = _LEGACY_POINT_LIMIT if legacy_runtime else face_budget * 3
     protected = {row["path"]: row["sha256"] for row in manifest["protected_artifacts"]}
     runtime = _protected_file(run, "engine/pilot_preview_runtime.py", protected, 1024 * 1024)

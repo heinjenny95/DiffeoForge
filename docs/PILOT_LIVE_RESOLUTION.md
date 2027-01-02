@@ -7,17 +7,16 @@ cannot substitute a different fit. Turning off **Live preview** releases
 the current request. The stored comparison remains available during the
 two-step check.
 
-During the joint pilot the left pane shows the current template. The
-right pane shows the selected specimen's reconstruction, with the original
-in orange. Both panels use the same camera and physical scale. Changing
-specimens clears the previous mesh immediately. The next accepted snapshot
-must match the new request and specimen. The iteration counter for each
-fixed-basis initialization is separate from the joint counter.
+New joint pilots use the same overview and selection rules as the full
+atlas. The **Joint pilot template** and every visible reconstruction come
+from one accepted iteration of the pilot. Each original appears in orange.
+Older trials prepared with a single-specimen preview keep their selector.
 
 ## Full atlas
 
 During individual initialization, the display follows the one active
-specimen and its fixed template. During joint fitting, the optimizer uses
+specimen and its fixed template. Its iteration counter is separate from the
+joint counter. During joint fitting, the optimizer uses
 the whole cohort. The preview shows the shared template above up to four
 reconstructions. All views share the same camera and physical scale.
 **Enlarge** puts one reconstruction beside the template. **Back to overview**
@@ -55,7 +54,7 @@ integration.
 
 ## Display quality
 
-The pilot live fit preview offers three display budgets per surface. Choose Light
+The single-specimen pilot preview offers three display budgets per surface. Choose Light
 (1,600 triangles), Balanced (6,000) or Detailed (16,000). Balanced is the initial
 selection for a supported new trial. The choice remains available across the
 pilot's candidates. The label reports the actual triangles shown for the fit and

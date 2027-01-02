@@ -83,6 +83,7 @@ def test_live_preview_uses_blank_pilot_area_and_exact_frame_iteration(app, tmp_p
         assert panel.isHidden()
         dialog._event(start)
         display_id = panel._attempt.display_id
+        assert panel._attempt.grid  # Request the overview if the candidate supports it.
         dialog.scroll.ensureWidgetVisible(panel, 0, 0)
         panel.poll()
         wait(app, lambda: panel.status.text().startswith("Accepted iteration 42"))
