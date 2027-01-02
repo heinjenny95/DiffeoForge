@@ -2,6 +2,7 @@
 
 from math import isfinite
 
+from PySide6.QtCore import QSignalBlocker
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -32,6 +33,7 @@ from diffeoforge.reference_atlas_stop import (
     MORPHOSPACE_STABILITY,
     MORPHOSPACE_STABILITY_UNLIMITED,
     OPTIMIZER_CONVERGENCE,
+    UNLIMITED_CHOICES,
     independent,
     independent_policy,
 )
@@ -103,10 +105,11 @@ class AtlasContinuationDialog(QDialog):
         self.limit_label = QLabel("New total iteration limit")
         form.addRow(self.limit_label, self.limit)
         self.unlimited = QCheckBox("No joint iteration limit")
-        self.unlimited.setChecked(
-            previous_limit is None if source.source_mode == MORPHOSPACE_STABILITY
-            else DEFAULT_STABILITY_UNLIMITED
-        )
+        self._uncapped = {MORPHOSPACE_STABILITY} if DEFAULT_STABILITY_UNLIMITED else set()
+        if previous_limit is None:
+            self._uncapped.add(previous_mode)
+        else:
+            self._uncapped.discard(previous_mode)
         form.addRow(self.unlimited)
         layout.addLayout(form)
 
@@ -125,12 +128,25 @@ class AtlasContinuationDialog(QDialog):
         self.tolerance.currentTextChanged.connect(self._update)
         self.deformetrica.currentIndexChanged.connect(self._update)
         self.limit.textChanged.connect(self._update)
-        self.unlimited.toggled.connect(self._update)
+        self.unlimited.toggled.connect(self._set_unlimited)
+        self._update()
+
+    def _can_uncap(self, mode):
+        return mode == MORPHOSPACE_STABILITY or (
+            self.source_policy is not None and mode in UNLIMITED_CHOICES
+        )
+
+    def _set_unlimited(self, checked):
+        mode = self.rule.currentData()
+        if checked and self._can_uncap(mode):
+            self._uncapped.add(mode)
+        else:
+            self._uncapped.discard(mode)
         self._update()
 
     def options(self):
         mode = self.rule.currentData()
-        unlimited = mode == MORPHOSPACE_STABILITY and self.unlimited.isChecked()
+        unlimited = self._can_uncap(mode) and mode in self._uncapped
         if self.source_policy is not None:
             limit = None if unlimited else int(self.limit.text())
             if limit is not None and limit <= self.source.checkpoint_iteration:
@@ -170,8 +186,10 @@ class AtlasContinuationDialog(QDialog):
         self.tolerance_label.setVisible(native)
         self.deformetrica.setVisible(mode == DEFORMETRICA_CONVERGENCE)
         self.deformetrica_label.setVisible(mode == DEFORMETRICA_CONVERGENCE)
-        self.unlimited.setVisible(quality)
-        capped = not quality or not self.unlimited.isChecked()
+        self.unlimited.setVisible(self._can_uncap(mode))
+        with QSignalBlocker(self.unlimited):
+            self.unlimited.setChecked(self._can_uncap(mode) and mode in self._uncapped)
+        capped = not self.unlimited.isChecked()
         self.limit.setEnabled(capped)
         self.limit_label.setEnabled(capped)
         self.limit.setVisible(capped)
@@ -180,14 +198,16 @@ class AtlasContinuationDialog(QDialog):
             options = self.options()
         except (ValueError, OverflowError):
             self.review.setEnabled(False)
-            self.detail.setText(
-                f"Enter a whole-number limit above {self.source.checkpoint_iteration}"
-                + (" and a positive, finite tolerance." if native else ".")
-            )
+            needed = []
+            if capped:
+                needed.append(f"a whole-number limit above {self.source.checkpoint_iteration}")
+            if native:
+                needed.append("a positive, finite tolerance")
+            self.detail.setText("Enter " + " and ".join(needed) + ".")
             return
         self.review.setEnabled(True)
         budget = (f"Up to {int(self.limit.text()) - self.source.checkpoint_iteration} more "
-                  "joint iterations. " if capped else "")
+                  "joint iterations. " if capped else "No joint iteration limit. ")
         if self.source_policy is not None:
             detail = STABILITY_CHECK if quality else RULE_DETAILS[mode]
             if not independent(self.source_policy):

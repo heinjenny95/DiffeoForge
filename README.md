@@ -54,6 +54,8 @@ You can inspect the meshes and alignment before setting up the backend.
    New joint production atlases default to **Morphospace stability** with
    **No joint iteration limit** selected. Clear it to set a cap.
    This rule assesses changes in pairwise shape distances.
+   **Deformetrica convergence** and **Gradient convergence** also offer
+   **No joint iteration limit** as an explicit choice.
    Inspect the actual stopping reason and the surface fits separately.
 4. **Compute atlas** — Start the reviewed run, follow progress and check
    why the optimizer stopped.

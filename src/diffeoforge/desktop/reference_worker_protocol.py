@@ -178,7 +178,7 @@ def validate_reference_worker_event(value: Mapping[str, Any]) -> None:
         maximum = payload["maximum_iterations"]
         if (
             payload["primary_id"] not in tracking
-            or payload["primary"] != "morphospace_stability" and maximum is None
+            or payload["primary"] == "iteration_target" and maximum is None
             or maximum is not None and iteration > maximum
             or any(not origin <= start <= iteration for start in tracking.values())
             or any(key not in tracking or not tracking[key] <= n <= iteration

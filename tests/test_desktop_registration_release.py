@@ -1016,9 +1016,10 @@ def test_joint_review_defaults_to_unlimited_stability_after_capped_project(
     assert not window._pilot_atlas_start_pending()
 
 
+@pytest.mark.parametrize("unlimited", [False, True])
 @pytest.mark.parametrize("mode", ["deformetrica_convergence", "gradient_convergence"])
 def test_joint_review_binds_tolerance_changes_even_for_an_unchanged_rule(
-    review_window, monkeypatch, mode,
+    review_window, monkeypatch, mode, unlimited,
 ):
     from types import SimpleNamespace
 
@@ -1042,6 +1043,10 @@ def test_joint_review_binds_tolerance_changes_even_for_an_unchanged_rule(
     fields = window.atlas_stop_fields
     assert not window._pilot_atlas_start_pending()
     assert fields.limit_value.text() == "1,500"
+    if unlimited:
+        fields.unlimited.click()
+        assert fields.limit_value.isHidden() and window._pilot_atlas_start_pending()
+        assert "no iteration limit" in window.atlas_stop_detail.text()
     if mode == "gradient_convergence":
         fields.gradient.setText("nan")
         assert not window.show_run_button.isEnabled()
@@ -1054,7 +1059,13 @@ def test_joint_review_binds_tolerance_changes_even_for_an_unchanged_rule(
     assert window.show_run_button.isEnabled()
     window._show_run_page()
     assert len(queued) == 1
-    assert queued[0].stop_mode == mode and queued[0].stop_tolerance == 1e-6
+    expected = f"{mode}_unlimited" if unlimited else mode
+    assert queued[0].stop_mode == expected and queued[0].stop_tolerance == 1e-6
+    if unlimited:
+        updated = replace(review, atlas_stop_mode=expected, atlas_joint_tolerance=1e-6)
+        window._review_succeeded(updated)
+        assert not window._pilot_atlas_start_pending() and fields.unlimited.isChecked()
+        assert "no iteration limit" in window._reference_runtime_estimate_text(updated)
 
 
 @pytest.mark.parametrize("preserved_pilot", [False, True])

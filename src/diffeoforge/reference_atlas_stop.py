@@ -16,6 +16,14 @@ ITERATION_TARGET = "iteration_target"
 _MODES = (OPTIMIZER_CONVERGENCE, MORPHOSPACE_STABILITY, ITERATION_TARGET)
 DEFORMETRICA_CONVERGENCE = "deformetrica_convergence"
 GRADIENT_CONVERGENCE = "gradient_convergence"
+DEFORMETRICA_CONVERGENCE_UNLIMITED = "deformetrica_convergence_unlimited"
+GRADIENT_CONVERGENCE_UNLIMITED = "gradient_convergence_unlimited"
+UNLIMITED_CHOICES = {
+    DEFORMETRICA_CONVERGENCE: DEFORMETRICA_CONVERGENCE_UNLIMITED,
+    GRADIENT_CONVERGENCE: GRADIENT_CONVERGENCE_UNLIMITED,
+    MORPHOSPACE_STABILITY: MORPHOSPACE_STABILITY_UNLIMITED,
+}
+_BASE_MODES = {choice: mode for mode, choice in UNLIMITED_CHOICES.items()}
 DEFAULT_GRADIENT_TOLERANCE = 1e-6
 DEFORMETRICA_TOLERANCES = (1e-4, 1e-6)
 INDEPENDENT_VERSION = 3
@@ -50,7 +58,7 @@ def stop_policy(mode, *, unlimited_iterations=False):
     if type(unlimited_iterations) is not bool or (
         unlimited_iterations and mode != MORPHOSPACE_STABILITY
     ):
-        raise ConfigurationError("Only automatic morphospace stopping can run without a limit.")
+        raise ConfigurationError("Uncapped legacy atlases require morphospace stability.")
     policy = {"mode": mode, **_STABILITY_WINDOWS}
     if unlimited_iterations:
         policy["unlimited_iterations"] = True
@@ -63,15 +71,15 @@ def independent(policy):
 
 
 def independent_policy(mode, *, tolerance=None, unlimited_iterations=_UNSPECIFIED, monitor=True):
-    """New stability choices are open-ended. A saved policy has its own limit semantics."""
+    """Only stability defaults to no cap. Joint convergence rules require explicit opt-in."""
     if mode not in INDEPENDENT_MODES or type(monitor) is not bool:
         raise ConfigurationError("Invalid joint stopping mode or monitoring setting.")
     if unlimited_iterations is _UNSPECIFIED:
         unlimited_iterations = mode == MORPHOSPACE_STABILITY
     if type(unlimited_iterations) is not bool or (
-        unlimited_iterations and mode != MORPHOSPACE_STABILITY
+        unlimited_iterations and mode not in UNLIMITED_CHOICES
     ):
-        raise ConfigurationError("Only automatic morphospace stopping can run without a limit.")
+        raise ConfigurationError("Only a joint convergence or stability rule can omit the limit.")
     policy = {
         "version": INDEPENDENT_VERSION, "mode": mode, "monitor": monitor, **_STABILITY_WINDOWS,
     }
@@ -114,21 +122,41 @@ def project_tolerance(config):
                       config["optimization"]["convergence_tolerance"])
 
 
+def base_mode(choice):
+    """Keep the iteration cap independent of the mathematical stopping rule."""
+    return _BASE_MODES.get(choice, choice)
+
+
+def _unlimited(policy):
+    if policy.get("unlimited_iterations") is not True:
+        return False
+    mode = policy.get("mode")
+    if not isinstance(mode, str) or mode not in UNLIMITED_CHOICES or (
+        mode != MORPHOSPACE_STABILITY and not independent(policy)
+    ):
+        raise ConfigurationError("This atlas stopping rule requires an iteration limit.")
+    return True
+
+
+def policy_choice(policy):
+    """Include the effective cap in the setup and continuation choice."""
+    return UNLIMITED_CHOICES[policy["mode"]] if _unlimited(policy) else policy.get("mode")
+
+
 def atlas_stop_choice(config):
     """Return the setup choice represented by a saved policy."""
     policy = config.get("project", {}).get("atlas_stop", {})
-    if policy.get("unlimited_iterations") is True:
-        return MORPHOSPACE_STABILITY_UNLIMITED
-    if policy.get("mode") == OPTIMIZER_CONVERGENCE:
+    choice = policy_choice(policy)
+    if choice == OPTIMIZER_CONVERGENCE:
         for preset, value in NATIVE_PRESETS.items():
             if config["optimization"]["convergence_tolerance"] == value:
                 return preset
-    return policy.get("mode")
+    return choice
 
 
 def atlas_iteration_limit(config):
     """Return the effective joint limit. Individual initialization keeps its budget."""
-    if config["project"].get("atlas_stop", {}).get("unlimited_iterations") is True:
+    if _unlimited(config["project"].get("atlas_stop", {})):
         return None
     return int(config["optimization"]["max_iterations"])
 
@@ -173,10 +201,10 @@ def validate_atlas_stop(config, *, subject_count=None):
         validate_independent_policy(policy)
         if not independent_available(config):
             raise ConfigurationError("Independent stopping requires a joint production atlas.")
-    if "unlimited_iterations" in policy and (
+    elif "unlimited_iterations" in policy and (
         policy["unlimited_iterations"] is not True or policy["mode"] != MORPHOSPACE_STABILITY
     ):
-        raise ConfigurationError("Only automatic morphospace stopping can run without a limit.")
+        raise ConfigurationError("Uncapped legacy atlases require morphospace stability.")
 
 
 def _linked_choice(config):
@@ -200,8 +228,9 @@ def choose_atlas_stop(config_path, mode, *, tolerance=None, unlimited_iterations
     if unlimited_iterations is _UNSPECIFIED:
         # A saved bounded policy omits the flag. Preserve it when reselecting
         # the same rule, including on an unversioned configuration.
-        unlimited_iterations = mode == MORPHOSPACE_STABILITY and (
-            recorded.get("mode") != mode or recorded.get("unlimited_iterations", False)
+        unlimited_iterations = (
+            recorded.get("unlimited_iterations", False) if recorded.get("mode") == mode
+            else mode == MORPHOSPACE_STABILITY
         )
     if independent_available(config):
         if recorded.get("mode") == mode and tolerance is None:
@@ -227,7 +256,7 @@ def choose_atlas_stop(config_path, mode, *, tolerance=None, unlimited_iterations
     validate_schema(config)
     validate_atlas_stop(config)
     stem = path.stem.removesuffix(f"-stop-{previous}") if previous else path.stem
-    for other in (*_MODES, *NATIVE_PRESETS, MORPHOSPACE_STABILITY_UNLIMITED):
+    for other in (*_MODES, *NATIVE_PRESETS, *UNLIMITED_CHOICES.values()):
         stem = stem.removesuffix(f"-stop-{other}")
     choice = _linked_choice(config)
     return _write_linked_atlas_config(config, path.with_name(f"{stem}-stop-{choice}.yaml"))

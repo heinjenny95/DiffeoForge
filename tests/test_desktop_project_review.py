@@ -124,6 +124,20 @@ def test_joint_review_keeps_base_and_primary_tolerances_separate(tmp_path: Path)
         assert "tolerance" not in values["Optimizer safeguards"]
         assert mode.split("_")[0].capitalize() in values["Atlas stopping rule"]
         assert "1e-06" in values["Atlas stopping rule"]
+        open_path = choose_atlas_stop(
+            chosen, mode, tolerance=1e-6, unlimited_iterations=True,
+        )
+        open_review = review_project(open_path, setup.engine)
+        assert open_review.atlas_stop_mode == f"{mode}_unlimited"
+        assert open_review.atlas_joint_tolerance == 1e-6
+        assert open_review.atlas_limit == review.atlas_limit
+        assert open_review.runtime_estimate is None
+        open_values = {item.label: item.value for item in open_review.parameters}
+        assert open_values["Atlas stopping rule"] == (
+            values["Atlas stopping rule"] + " · no iteration limit"
+        )
+        assert open_values["Optimization"].startswith("No joint iteration limit")
+        assert open_review.atlas_project_tolerance == review.atlas_project_tolerance
 
 
 def test_reference_review_exposes_data_assisted_evidence(tmp_path: Path) -> None:

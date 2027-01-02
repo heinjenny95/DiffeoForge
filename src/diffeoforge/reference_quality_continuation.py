@@ -1,4 +1,4 @@
-"""Switch a completed joint atlas to morphospace stopping at its accepted checkpoint."""
+"""Change the stopping rule of a completed joint atlas at its accepted checkpoint."""
 
 import hashlib
 import json
@@ -14,10 +14,12 @@ from diffeoforge.reference_atlas_stop import (
     MORPHOSPACE_STABILITY,
     MORPHOSPACE_STABILITY_UNLIMITED,
     OPTIMIZER_CONVERGENCE,
+    UNLIMITED_CHOICES,
     atlas_stop_available,
     independent,
     independent_available,
     independent_policy,
+    policy_choice,
     stop_policy,
     validate_independent_policy,
 )
@@ -52,12 +54,10 @@ class QualityContinuation:
 
     def __post_init__(self):
         joint = self.joint_policy
-        unlimited = self.mode == MORPHOSPACE_STABILITY_UNLIMITED
+        unlimited = self.mode in UNLIMITED_CHOICES.values()
         if joint is not None:
             validate_independent_policy(joint)
-            expected = (MORPHOSPACE_STABILITY_UNLIMITED if joint.get("unlimited_iterations")
-                        else joint["mode"])
-            if self.mode != expected:
+            if self.mode != policy_choice(joint):
                 raise ConfigurationError("Continuation mode differs from the joint policy.")
         if (
             (joint is None and self.mode not in (
@@ -80,7 +80,10 @@ class QualityContinuation:
                 )
             )
             or (
-                self.source_maximum_iterations is None and self.source_mode != MORPHOSPACE_STABILITY
+                self.source_maximum_iterations is None and (
+                    self.source_mode not in UNLIMITED_CHOICES
+                    or (joint is None and self.source_mode != MORPHOSPACE_STABILITY)
+                )
             )
             or type(self.source_tolerance) not in (int, float)
             or not isfinite(self.source_tolerance)
@@ -90,7 +93,7 @@ class QualityContinuation:
                 for value in (self.checkpoint_sha256, self.source_log_sha256)
             )
         ):
-            raise ConfigurationError("Invalid morphospace continuation settings.")
+            raise ConfigurationError("Invalid joint atlas continuation settings.")
 
     @property
     def maximum_iterations(self):
@@ -302,7 +305,7 @@ def quality_continuation_plan(
     from diffeoforge.reference_atlas_stop import atlas_iteration_limit
 
     config = manifest["effective_config"]
-    budget = None if mode == MORPHOSPACE_STABILITY_UNLIMITED else quality_iterations
+    budget = None if mode in UNLIMITED_CHOICES.values() else quality_iterations
     previous = config["project"].get("atlas_stop")
     if joint_policy is not None:
         if not independent_available(config) or not previous:

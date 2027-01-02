@@ -2,7 +2,7 @@
 
 from pathlib import PurePosixPath
 
-from diffeoforge.reference_atlas_stop import validate_stability_windows
+from diffeoforge.reference_atlas_stop import independent, validate_stability_windows
 from diffeoforge.reference_convergence_context import (
     ADAPTER_SOURCE,
     UPDATE_SHA256,
@@ -54,8 +54,10 @@ def adapter_source(config, subject_labels, *, reference=None, require_saved=Fals
             or config["optimization"]["method"] != "gradient_ascent"):
         raise ValueError("Atlas stopping evidence requires compact native GradientAscent")
     unlimited = policy.get("unlimited_iterations", False)
-    if type(unlimited) is not bool or (unlimited and policy["mode"] != "morphospace_stability"):
-        raise ValueError("Unlimited joint iterations require automatic morphospace stopping")
+    if type(unlimited) is not bool or (
+        unlimited and not independent(policy) and policy["mode"] != "morphospace_stability"
+    ):
+        raise ValueError("Uncapped legacy atlases require automatic morphospace stopping")
     labels = tuple(subject_labels)
     if len(labels) < 2 or len(set(labels)) != len(labels):
         raise ValueError("Atlas stopping evidence requires an ordered multi-specimen cohort")
@@ -79,13 +81,15 @@ def adapter_source(config, subject_labels, *, reference=None, require_saved=Fals
             require_saved = old
         hooks = ADAPTER_SOURCE + "\n_df_install_reference_dump()\n"
     observer, optimizer = "", optimizer_source(config)
-    if stopping is not None or policy.get("version") == 3:
+    if stopping is not None or independent(policy):
         from diffeoforge.reference_atlas_stop import validate_independent_policy
         from diffeoforge.reference_stopping_native import adapter_source as stopping_source
 
         validate_independent_policy(policy)
         if (not active(config) or not stopping or stopping.get("version") != 1
-                or stopping["model_signature"] != optimizer_model_signature(config, labels)):
+                or "iteration_limit" not in stopping
+                or (stopping["iteration_limit"] is None) != unlimited
+                or stopping.get("model_signature") != optimizer_model_signature(config, labels)):
             raise ValueError("Missing or incompatible independent stopping context")
         observer = stopping_source(policy, stopping["iteration_limit"], stopping) + _CHECK_IDENTITY
         # Add the extension before the original, atomic checkpoint serialization.

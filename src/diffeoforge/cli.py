@@ -139,6 +139,50 @@ def _write_stdout_bytes(payload: bytes) -> None:
     buffer.flush()
 
 
+def _add_joint_stop_options(parser: argparse.ArgumentParser) -> None:
+    from diffeoforge.reference_atlas_stop import INDEPENDENT_MODES
+
+    parser.add_argument("--joint-stop", choices=INDEPENDENT_MODES,
+                        help="Select the primary stopping rule for the joint atlas.")
+    parser.add_argument("--joint-tolerance", type=float,
+                        help="Tolerance for the selected gradient or Deformetrica rule.")
+    budget = parser.add_mutually_exclusive_group()
+    budget.add_argument("--iteration-limit", type=int, help="Absolute joint iteration limit.")
+    budget.add_argument(
+        "--unlimited", action="store_true",
+        help="Remove the joint cap for convergence or stability. Stability defaults to no cap.",
+    )
+
+
+def _joint_policy_from_args(args: argparse.Namespace) -> dict | None:
+    from diffeoforge.reference_atlas_stop import (
+        ITERATION_TARGET,
+        MORPHOSPACE_STABILITY,
+        independent_policy,
+    )
+
+    mode = args.joint_stop
+    if mode is None:
+        if args.joint_tolerance is not None or (
+            args.command == "resume" and (args.iteration_limit is not None or args.unlimited)
+        ):
+            raise ConfigurationError("Choose --joint-stop for a change of stopping policy.")
+        if not args.unlimited:
+            return None  # Keep the existing initialization or resume contract.
+        mode = MORPHOSPACE_STABILITY
+    if args.iteration_limit is None:
+        if mode == ITERATION_TARGET:
+            raise ConfigurationError("A fixed iteration target requires --iteration-limit.")
+        if args.command == "resume" and mode != MORPHOSPACE_STABILITY and not args.unlimited:
+            raise ConfigurationError("Choose --iteration-limit or --unlimited for convergence.")
+    return independent_policy(
+        mode, tolerance=args.joint_tolerance,
+        unlimited_iterations=args.unlimited or (
+            mode == MORPHOSPACE_STABILITY and args.iteration_limit is None
+        ),
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="diffeoforge",
@@ -323,10 +367,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Explicit value; otherwise 0.025 times the template diagonal.",
     )
     init_parser.add_argument("--threads", type=int, help="CPU threads (default: at most 4).")
-    init_parser.add_argument(
-        "--iteration-limit", type=int,
-        help="Cap joint morphospace fitting at this accepted iteration (default: no joint limit).",
-    )
+    _add_joint_stop_options(init_parser)
     init_parser.add_argument(
         "--device",
         choices=("cpu", "cuda"),
@@ -1265,16 +1306,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     resume_parser.add_argument("source_run", type=Path)
     resume_parser.add_argument("--run-id", help="Explicit unique successor run identifier.")
-    from diffeoforge.reference_atlas_stop import INDEPENDENT_MODES
-
-    resume_parser.add_argument("--joint-stop", choices=INDEPENDENT_MODES,
-                               help="Select a new primary rule for a completed production atlas.")
-    resume_parser.add_argument("--joint-tolerance", type=float,
-                               help="Tolerance for the selected gradient or Deformetrica rule.")
-    budget = resume_parser.add_mutually_exclusive_group()
-    budget.add_argument("--iteration-limit", type=int, help="Absolute joint iteration limit.")
-    budget.add_argument("--unlimited", action="store_true",
-                        help="No joint limit (default when choosing morphospace stability).")
+    _add_joint_stop_options(resume_parser)
     resume_parser.add_argument(
         "--prepare-only",
         action="store_true",
@@ -1696,6 +1728,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "init":
         try:
+            joint_policy = _joint_policy_from_args(args)
             units = args.units or _prompt_units()
             template = args.template or _prompt_template(args.mesh_directory)
             report_path = default_preflight_report_path(args.config)
@@ -1716,6 +1749,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 initial_control_point_spacing=args.control_point_spacing,
                 noise_std=args.noise_std,
                 joint_iteration_limit=args.iteration_limit,
+                joint_policy=joint_policy,
                 device=args.device,
                 threads=args.threads,
                 random_seed=args.random_seed,
@@ -3144,22 +3178,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "resume":
         try:
             options = {}
-            if args.joint_stop:
-                from diffeoforge.reference_atlas_stop import (
-                    MORPHOSPACE_STABILITY,
-                    independent_policy,
-                )
-
-                if args.iteration_limit is None and args.joint_stop != MORPHOSPACE_STABILITY:
-                    raise ConfigurationError("This joint rule requires --iteration-limit.")
-                options["joint_policy"] = independent_policy(
-                    args.joint_stop, tolerance=args.joint_tolerance,
-                    unlimited_iterations=args.iteration_limit is None,
-                )
+            joint_policy = _joint_policy_from_args(args)
+            if joint_policy is not None:
+                options["joint_policy"] = joint_policy
                 options["iteration_limit"] = args.iteration_limit
-            elif (args.iteration_limit is not None or args.unlimited
-                  or args.joint_tolerance is not None):
-                raise ConfigurationError("Choose --joint-stop for a change of stopping policy.")
             run_directory = prepare_resume_run(args.source_run, run_id=args.run_id, **options)
             print(f"Prepared resume run: {run_directory}")
             receipt = json.loads((run_directory / RESUME_PROVENANCE_PATH).read_text("utf-8"))

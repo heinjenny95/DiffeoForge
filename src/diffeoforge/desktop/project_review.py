@@ -254,7 +254,7 @@ def _reference_review(config_path: Path, config_sha256: str) -> ProjectReviewRes
         # A production preset from Phase 11 always tested the gradient.
         stop_mode = GRADIENT_CONVERGENCE
         tolerance = config["optimization"]["convergence_tolerance"]
-    unlimited = stop_mode == MORPHOSPACE_STABILITY_UNLIMITED
+    unlimited = policy.get("unlimited_iterations", False)
     runtime_estimate = None if unlimited else estimate_reference_runtime(preflight)
     model = config["model"]
     deformation = model["deformation"]
@@ -661,7 +661,7 @@ def _reference_review(config_path: Path, config_sha256: str) -> ProjectReviewRes
                 if runtime_estimate is not None else "Open-ended joint optimization"
             ),
             (
-                "Live progress shows elapsed time, observed rate, and stability measurements."
+                "Live progress shows elapsed time, observed rate, and stopping measurements."
                 if unlimited else
                 "Scaled from comparable same-project pilot timings. Actual runtime depends "
                 "on line searches and the stopping rule."

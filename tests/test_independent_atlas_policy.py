@@ -12,7 +12,10 @@ from diffeoforge.reference_atlas_stop import (
     MORPHOSPACE_STABILITY,
     MORPHOSPACE_STABILITY_UNLIMITED,
     OPTIMIZER_CONVERGENCE,
+    UNLIMITED_CHOICES,
+    atlas_iteration_limit,
     atlas_stop_choice,
+    base_mode,
     choose_atlas_stop,
     independent,
     independent_policy,
@@ -65,8 +68,10 @@ def test_implicit_cli_plan_and_api_leave_general_budget_and_input_untouched(tmp_
     independent_policy(MORPHOSPACE_STABILITY, unlimited_iterations=True),
     independent_policy(MORPHOSPACE_STABILITY, unlimited_iterations=False),
     independent_policy(DEFORMETRICA_CONVERGENCE, tolerance=1e-4),
+    independent_policy(DEFORMETRICA_CONVERGENCE, unlimited_iterations=True),
     independent_policy(DEFORMETRICA_CONVERGENCE, tolerance=1e-6),
     independent_policy(GRADIENT_CONVERGENCE),
+    independent_policy(GRADIENT_CONVERGENCE, tolerance=8e-7, unlimited_iterations=True),
     independent_policy(GRADIENT_CONVERGENCE, tolerance=8e-7),
     independent_policy(ITERATION_TARGET, monitor=False),
     stop_policy(OPTIMIZER_CONVERGENCE),
@@ -88,6 +93,95 @@ def test_preparation_preserves_recorded_policy_and_source(tmp_path, policy):
             source, policy["mode"], tolerance=policy.get("tolerance"),
             unlimited_iterations=policy.get("unlimited_iterations", False),
         ) == source
+
+
+@pytest.mark.parametrize("mode,tolerance", [
+    (DEFORMETRICA_CONVERGENCE, 1e-4),
+    (DEFORMETRICA_CONVERGENCE, 1e-6),
+    (GRADIENT_CONVERGENCE, 7e-7),
+])
+def test_linked_caps_keep_the_rule_tolerance_and_individual_budget(tmp_path, mode, tolerance):
+    from diffeoforge.reference_production import fingerprint, implementation
+
+    source = _production(tmp_path)
+    original = load_config(source)["optimization"]
+    bounded = choose_atlas_stop(source, mode, tolerance=tolerance)
+    before = load_config(bounded)
+    assert atlas_iteration_limit(before) == original["max_iterations"]
+    assert atlas_stop_choice(before) == mode
+    unlimited = choose_atlas_stop(bounded, mode, unlimited_iterations=True)
+    after = load_config(unlimited)
+    assert atlas_iteration_limit(after) is None
+    assert atlas_stop_choice(after) == UNLIMITED_CHOICES[mode]
+    assert base_mode(atlas_stop_choice(after)) == mode
+    assert after["project"]["atlas_stop"] == {
+        **before["project"]["atlas_stop"], "unlimited_iterations": True,
+    }
+    assert after["optimization"] == before["optimization"] == original
+    assert implementation(before) == implementation(after)
+    assert fingerprint(before) != fingerprint(after)
+    assert choose_atlas_stop(unlimited, mode) == unlimited
+    assert choose_atlas_stop(unlimited, mode, unlimited_iterations=False) == bounded
+    target = choose_atlas_stop(source, ITERATION_TARGET)
+    assert choose_atlas_stop(unlimited, ITERATION_TARGET) == target
+
+
+def test_fixed_target_requires_a_limit_even_on_direct_policy_input(tmp_path):
+    with pytest.raises(ConfigurationError):
+        independent_policy(ITERATION_TARGET, unlimited_iterations=True)
+    config = load_config(_production(tmp_path))
+    config["project"]["atlas_stop"] = dict(
+        independent_policy(ITERATION_TARGET), unlimited_iterations=True,
+    )
+    with pytest.raises(ConfigurationError):
+        validate_schema(config)
+    with pytest.raises(ConfigurationError):
+        validate_atlas_stop(config)
+    with pytest.raises(ConfigurationError):
+        atlas_iteration_limit(config)
+
+
+@pytest.mark.parametrize("source", [DEFORMETRICA_CONVERGENCE, GRADIENT_CONVERGENCE])
+@pytest.mark.parametrize("mode", [
+    DEFORMETRICA_CONVERGENCE, GRADIENT_CONVERGENCE, MORPHOSPACE_STABILITY, ITERATION_TARGET,
+])
+def test_unlimited_checkpoint_can_change_rules_and_reintroduce_a_cap(
+    tmp_path, monkeypatch, source, mode,
+):
+    import json
+    from importlib.resources import files
+
+    import jsonschema
+
+    from diffeoforge import reference_quality_continuation as continuation
+    from diffeoforge.reference_atlas_stop import policy_choice
+
+    config = load_config(_production(tmp_path))
+    config["project"]["atlas_stop"] = independent_policy(source, unlimited_iterations=True)
+    manifest = {"effective_config": config}
+    monkeypatch.setattr(continuation, "completed_atlas_checkpoint",
+                        lambda *a, **k: (476, "native_tolerance", "a" * 64))
+    policy = independent_policy(mode, unlimited_iterations=mode != ITERATION_TARGET)
+    limit = 500 if mode == ITERATION_TARGET else None
+    plan = continuation.quality_continuation_plan(
+        tmp_path, manifest, None, "b" * 64, policy_choice(policy),
+        joint_policy=policy, iteration_limit=limit,
+    )
+    assert plan.source_maximum_iterations is None
+    assert plan.maximum_iterations == limit
+    assert plan.source_mode == source
+    assert plan.resume_options() == {"iteration_limit": limit, "joint_policy": policy}
+    assert continuation.QualityContinuation(**plan.record()) == plan
+    mismatch = dict(plan.record(), additional_iterations=None if limit else 1)
+    with pytest.raises(ConfigurationError):
+        continuation.QualityContinuation(**mismatch)
+    for name in ("resume-v0.1.json", "desktop-reference-launch-request-v0.8.json"):
+        schema = json.loads(files("diffeoforge.schema").joinpath(name).read_text("utf-8"))
+        validator = jsonschema.Draft202012Validator(schema).evolve(
+            schema=schema["properties"]["quality_continuation"],
+        )
+        validator.validate(plan.record())
+        assert not validator.is_valid(mismatch)
 
 
 def test_linked_tolerances_preserve_optimizer_and_separate_equal_numbers(tmp_path):
@@ -144,7 +238,8 @@ def test_old_production_preset_must_not_relabel_a_gradient_as_deformetrica(tmp_p
     {"mode": ITERATION_TARGET}, {"mode": MORPHOSPACE_STABILITY},
     {"monitor": 1}, {"monitor": None}, {"tolerance": True}, {"tolerance": None},
     {"tolerance": 1e-5}, {"tolerance": 0}, {"tolerance": float("inf")},
-    {"project_convergence_tolerance": 1e-4}, {"unlimited_iterations": True},
+    {"project_convergence_tolerance": 1e-4}, {"unlimited_iterations": False},
+    {"unlimited_iterations": 1},
     {"long_window_iterations": 200},
 ])
 def test_reject_ambiguous_stopping_settings(tmp_path, override):

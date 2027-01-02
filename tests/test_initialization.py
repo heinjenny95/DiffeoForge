@@ -11,7 +11,14 @@ from diffeoforge.initialization import (
     detect_template,
     initialize_project,
 )
-from diffeoforge.reference_atlas_stop import MORPHOSPACE_STABILITY, independent_policy
+from diffeoforge.reference_atlas_stop import (
+    DEFORMETRICA_CONVERGENCE,
+    GRADIENT_CONVERGENCE,
+    ITERATION_TARGET,
+    MORPHOSPACE_STABILITY,
+    atlas_iteration_limit,
+    independent_policy,
+)
 
 REPOSITORY_ROOT = Path(__file__).parents[1]
 MESH_DIRECTORY = REPOSITORY_ROOT / "examples" / "synthetic" / "meshes"
@@ -167,8 +174,6 @@ def test_init_cli_creates_config_and_html_report(capsys, tmp_path: Path) -> None
 
 
 def test_optional_joint_cap_in_cli_and_generated_api_config(tmp_path):
-    from diffeoforge.reference_atlas_stop import atlas_iteration_limit
-
     cli = tmp_path / "limited.yaml"
     args = ["init", str(MESH_DIRECTORY), "--units", "unitless", "--no-report"]
     assert main([*args, "--config", str(cli), "--iteration-limit", "321"]) == 0
@@ -184,3 +189,57 @@ def test_optional_joint_cap_in_cli_and_generated_api_config(tmp_path):
     invalid = tmp_path / "invalid.yaml"
     assert main([*args, "--config", str(invalid), "--iteration-limit", "0"]) == 2
     assert not invalid.exists()
+
+
+@pytest.mark.parametrize("mode", [DEFORMETRICA_CONVERGENCE, GRADIENT_CONVERGENCE])
+def test_cli_joint_convergence_can_remove_cap_for_init_and_resume(tmp_path, monkeypatch, mode):
+    from diffeoforge import cli
+
+    args = ["init", str(MESH_DIRECTORY), "--units", "unitless", "--no-report"]
+    options = ["--joint-stop", mode, "--joint-tolerance", "1e-4"]
+    for label, budget in (("default", []), ("open", ["--unlimited"]),
+                          ("capped", ["--iteration-limit", "500"])):
+        path = tmp_path / f"{label}.yaml"
+        assert main([*args, "--config", str(path), *options, *budget]) == 0
+        cfg = load_config(path)
+        assert cfg["project"]["atlas_stop"] == independent_policy(
+            mode, tolerance=1e-4, unlimited_iterations=label == "open",
+        )
+        if label == "default":
+            assert atlas_iteration_limit(cfg) == cfg["optimization"]["max_iterations"] > 0
+        else:
+            assert atlas_iteration_limit(cfg) == (None if label == "open" else 500)
+
+    calls = []
+
+    def observe(source, **options):
+        calls.append(options)
+        raise ConfigurationError("Stop after parsing the requested continuation")
+
+    monkeypatch.setattr(cli, "prepare_resume_run", observe)
+    resume = ["resume", str(tmp_path)]
+    assert main([*resume, "--joint-stop", ITERATION_TARGET, "--unlimited"]) == 2
+    assert main([*resume, "--unlimited"]) == 2
+    assert main([*resume, *options]) == 2
+    assert not calls
+    assert main([*resume, *options, "--unlimited"]) == 2
+    assert calls == [{
+        "run_id": None, "iteration_limit": None,
+        "joint_policy": independent_policy(mode, tolerance=1e-4, unlimited_iterations=True),
+    }]
+
+
+def test_init_rejects_mismatched_caps_and_rules_before_writing(tmp_path):
+    path = tmp_path / "invalid.yaml"
+    args = ["init", str(MESH_DIRECTORY), "--units", "unitless", "--config", str(path)]
+    for flags in (["--joint-stop", ITERATION_TARGET, "--unlimited"],
+                  ["--joint-stop", MORPHOSPACE_STABILITY, "--joint-tolerance", "1e-4"],
+                  ["--joint-tolerance", "1e-4"]):
+        assert main([*args, *flags]) == 2
+        assert not path.exists()
+    with pytest.raises(ConfigurationError, match="unbounded policy"):
+        initialize_project(
+            MESH_DIRECTORY, units="unitless", config_path=path, joint_iteration_limit=500,
+            joint_policy=independent_policy(DEFORMETRICA_CONVERGENCE, unlimited_iterations=True),
+        )
+    assert not path.exists()

@@ -287,10 +287,12 @@ def test_fixed_and_gradient_hits_share_the_accepted_state_without_extra_evaluati
                                       other[OPTIMIZER_KEY][name]["momenta"])
 
 
-def _controlled_acceptances(scope):
+def _controlled_acceptances(scope, *, second_derivative=0.2):
     # A large derivative survives both tiny improvements. The second accepted
     # state crosses both change tolerances, the third crosses neither.
-    observations = iter(((-0.25, 0.1), (-0.2499999, 0.2), (-0.15, 0.3), (-0.14999999, 0.1)))
+    observations = iter((
+        (-0.25, 0.1), (-0.2499999, second_derivative), (-0.15, 0.3), (-0.14999999, 0.1),
+    ))
 
     def search(estimator, gradient, direction, check_interrupt):
         objective, derivative = next(observations)
@@ -300,6 +302,34 @@ def _controlled_acceptances(scope):
         return ({"momenta": momenta}, objective, 0., grad, estimator.step.copy()), None
 
     scope["_df_sg_search"] = search
+
+
+@pytest.mark.parametrize("mode,criterion", [
+    ("deformetrica_convergence", "deformetrica_1e-4"),
+    ("gradient_convergence", "gradient_1e-6"),
+])
+@pytest.mark.parametrize("monitor", [True, False])
+def test_joint_unlimited_ignores_only_the_cap(monkeypatch, tmp_path, mode, criterion, monitor):
+    states = []
+    for cap, unlimited in ((1, False), (1, True), (3, False)):
+        est, scope = _joint(
+            monkeypatch, tmp_path / f"{cap}-{unlimited}", mode, monitor=monitor,
+            cap=cap, unlimited=unlimited,
+        )
+        _controlled_acceptances(scope, second_derivative=1e-8)
+        report = _result(est)
+        assert report["primary"] == criterion
+        if not unlimited and cap == 1:
+            assert report["terminal"]["reason"] == "iteration_limit"
+            assert report["terminal"]["iteration"] == 1
+            assert criterion not in report["hits"]
+            continue
+        assert report["terminal"]["reason"] == "native_tolerance"
+        assert report["terminal"]["criterion"] == criterion
+        assert report["terminal"]["iteration"] == report["hits"][criterion] == 2
+        latest = {k: v for k, v in report["latest"].items() if not k.endswith("_seconds")}
+        states.append((latest, est.current_parameters["momenta"].tobytes(), est.calls))
+    assert states[0] == states[1]
 
 
 def test_transient_simultaneous_first_hits_and_separate_deformetrica_stop(monkeypatch, tmp_path):
@@ -350,8 +380,12 @@ def test_custom_gradient_convergence_precedes_the_default_with_no_zero_order_cla
 
 
 @pytest.mark.parametrize("reason", ["line_search_exhausted", "numerical_stagnation"])
-def test_failed_search_never_advances_or_certifies_convergence(monkeypatch, tmp_path, reason):
-    est, scope = _joint(monkeypatch, tmp_path / "failure", "deformetrica_convergence")
+@pytest.mark.parametrize("unlimited", [False, True])
+def test_failed_search_never_advances_or_certifies_convergence(
+    monkeypatch, tmp_path, reason, unlimited,
+):
+    est, scope = _joint(monkeypatch, tmp_path / "failure", "deformetrica_convergence",
+                        unlimited=unlimited)
     scope["_df_sg_search"] = lambda *args: (None, reason)
     result = _result(est)
     assert result["terminal"]["reason"] == reason

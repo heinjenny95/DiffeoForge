@@ -313,6 +313,7 @@ def test_atlas_progress_stays_indeterminate_without_limit(app):
     assert window.run_progress_bar.minimum() == window.run_progress_bar.maximum() == 0
     assert "1290" in window.run_state_label.text()
     assert "no iteration limit" in window.run_optimizer_label.text()
+    assert "morphospace" not in window.run_optimizer_label.text().lower()
     assert "0.40 s/iteration" in window.run_optimizer_label.text()
     window.close()
 

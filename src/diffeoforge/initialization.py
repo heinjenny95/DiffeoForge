@@ -200,6 +200,7 @@ def initialize_project(
     preprocessing: Mapping[str, Any] | None = None,
     max_iterations: int | None = None,
     joint_iteration_limit: int | None = None,
+    joint_policy: Mapping[str, Any] | None = None,
     initial_step_size: float | None = None,
     convergence_tolerance: float | None = None,
     attachment_type: str = "current",
@@ -429,6 +430,16 @@ def initialize_project(
     # Pin a new full-cohort choice in the generated file. Calibration projects
     # acquire their joint policy only at the subsequent atlas handoff.
     default_stop(provisional, len(inputs.subjects))
+    if joint_policy is not None:
+        from diffeoforge.reference_atlas_stop import validate_independent_policy
+
+        if "atlas_stop" not in provisional["project"]:
+            raise ConfigurationError("A joint stopping rule requires a full-cohort atlas.")
+        policy = dict(joint_policy)
+        validate_independent_policy(policy)
+        if joint_iteration_limit is not None and policy.get("unlimited_iterations"):
+            raise ConfigurationError("Choose a joint iteration limit or an unbounded policy.")
+        provisional["project"]["atlas_stop"] = policy
     if joint_iteration_limit is not None:
         if type(joint_iteration_limit) is not int or joint_iteration_limit < 1:
             raise ConfigurationError("The joint iteration limit must be a positive integer.")

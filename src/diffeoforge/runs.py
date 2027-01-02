@@ -1907,7 +1907,7 @@ def _load_resume_provenance(run_directory: Path) -> Mapping[str, Any] | None:
         quality = QualityContinuation(**provenance["quality_continuation"])
         if (quality.checkpoint_sha256 != checkpoint["sha256"]
                 or quality.checkpoint_iteration != checkpoint_iteration(staged_path)):
-            raise ConfigurationError("Morphospace continuation is bound to a different checkpoint.")
+            raise ConfigurationError("The joint atlas continuation uses a different checkpoint.")
     return provenance
 
 
@@ -2838,8 +2838,8 @@ def inspect_resume_source(
     """Verify resume eligibility and checkpoint integrity without changing any files."""
 
     from diffeoforge.reference_atlas_stop import (
-        MORPHOSPACE_STABILITY_UNLIMITED,
         independent,
+        policy_choice,
         validate_independent_policy,
     )
 
@@ -2848,8 +2848,7 @@ def inspect_resume_source(
         if (quality_stop is not None or optimizer_tolerance is not None
                 or (iteration_limit is not None and type(iteration_limit) is not int)):
             raise ConfigurationError("Choose only one joint stopping rule and an integer limit.")
-        quality_stop = (MORPHOSPACE_STABILITY_UNLIMITED
-                        if joint_policy.get("unlimited_iterations") else joint_policy["mode"])
+        quality_stop = policy_choice(joint_policy)
     staged = joint_policy is None and (
         optimizer_tolerance is not None or iteration_limit is not None
     )
@@ -2865,7 +2864,7 @@ def inspect_resume_source(
     if type(after_tolerance) is not bool or (after_tolerance and additional_iterations != 300):
         raise ConfigurationError("Continuation after tolerance requires an explicit +300 budget.")
     if quality_stop is not None and (additional_iterations or after_tolerance):
-        raise ConfigurationError("A morphospace continuation has its own stopping rule and budget.")
+        raise ConfigurationError("A joint atlas continuation has its own stopping rule and budget.")
     source_run = Path(source_run_directory).expanduser().resolve()
     source_manifest = _read_manifest(source_run)
     if source_manifest.get("run_id") != source_run.name:
@@ -3108,7 +3107,7 @@ def prepare_resume_run(
     )
     quality = evidence.quality_continuation
     if expected_quality_continuation is not None and expected_quality_continuation != quality:
-        raise ConfigurationError("The reviewed morphospace continuation changed.")
+        raise ConfigurationError("The reviewed joint atlas continuation changed.")
     continuation = evidence.tolerance_continuation
     if (expected_tolerance_continuation is not None
             and continuation != expected_tolerance_continuation):

@@ -113,7 +113,7 @@ def incomplete_atlas_warning(review):
 def rule_text(policy):
     label = RULE_LABELS[policy["mode"]]
     if "tolerance" in policy:
-        return f"{label} · tolerance {policy['tolerance']}"
+        label += f" · tolerance {policy['tolerance']}"
     if policy.get("unlimited_iterations"):
         return label + " · no iteration limit"
     return label

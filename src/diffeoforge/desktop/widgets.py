@@ -222,13 +222,11 @@ from diffeoforge.publication_bundle import (
     write_publication_bundle,
 )
 from diffeoforge.reference_atlas_stop import (
-    DEFORMETRICA_CONVERGENCE,
-    GRADIENT_CONVERGENCE,
-    ITERATION_TARGET,
     MORPHOSPACE_STABILITY,
-    MORPHOSPACE_STABILITY_UNLIMITED,
     NATIVE_PRESETS,
     OPTIMIZER_CONVERGENCE,
+    UNLIMITED_CHOICES,
+    base_mode,
 )
 from diffeoforge.reference_calibration import (
     PilotSubjectDeclaration,
@@ -682,10 +680,10 @@ class _PilotAtlasHandoffWorker(QRunnable):
                         path = choose_initial_fit_screen(path, enabled=self.initial_fit_review)
                         path = choose_early_review(path, enabled=self.early_review)
                 if self.stop_mode is not None:
-                    unlimited = self.stop_mode == MORPHOSPACE_STABILITY_UNLIMITED
+                    mode = base_mode(self.stop_mode)
                     path = choose_atlas_stop(
-                        path, MORPHOSPACE_STABILITY if unlimited else self.stop_mode,
-                        unlimited_iterations=unlimited, tolerance=self.stop_tolerance,
+                        path, mode, unlimited_iterations=mode != self.stop_mode,
+                        tolerance=self.stop_tolerance,
                     )
                 result = load_existing_reference_project(path)
         except (KeyError, OSError, RuntimeError, TypeError, ValueError) as error:
@@ -10745,9 +10743,8 @@ class DiffeoForgeWindow(QMainWindow):
         )
         self.atlas_stop_fields.sync()
         stop_choice = self.atlas_stop_combo.currentData()
-        if stop_choice in (DEFORMETRICA_CONVERGENCE, GRADIENT_CONVERGENCE, ITERATION_TARGET):
-            stop_detail = RULE_DETAILS[stop_choice]
-        elif stop_choice in (*NATIVE_PRESETS, OPTIMIZER_CONVERGENCE):
+        mode = base_mode(stop_choice)
+        if mode in (*NATIVE_PRESETS, OPTIMIZER_CONVERGENCE):
             stop_detail = (
                 "The historical optimizer compares the latest objective change with total "
                 "progress. The 1e-6 threshold is 100 times "
@@ -10756,11 +10753,13 @@ class DiffeoForgeWindow(QMainWindow):
                 "the cohort (<1% change) and every specimen (<2%)."
             )
         else:
-            stop_detail = RULE_DETAILS[MORPHOSPACE_STABILITY] + (
-                " Joint fitting has no iteration limit. Clear the checkbox to apply a safety cap."
-                if stop_choice == MORPHOSPACE_STABILITY_UNLIMITED else
-                " The joint iteration limit remains a safety cap."
-            )
+            stop_detail = RULE_DETAILS.get(mode, "")
+            if mode in UNLIMITED_CHOICES:
+                stop_detail += (
+                    " Joint fitting has no iteration limit. Clear the checkbox to use a safety cap."
+                    if mode != stop_choice else
+                    " The joint iteration limit remains a safety cap."
+                )
         self.atlas_stop_detail.setText(stop_detail)
         direct = self.pilot_atlas_start_combo.currentData()
         self.pilot_atlas_start_combo.setEnabled(self._worker is None)
@@ -11892,7 +11891,7 @@ class DiffeoForgeWindow(QMainWindow):
                 self.run_stage_label.setText("Optimize atlas")
                 self.run_optimizer_label.setText(
                     f"Elapsed: {self._format_duration(elapsed)} · {rate_text}\n"
-                    "Running until morphospace stability · no iteration limit"
+                    "Joint optimization · no iteration limit"
                 )
                 self.run_optimizer_label.setToolTip(self._latest_reference_resource_text)
                 if not getattr(self, "_reference_cancel_pending", False):
@@ -13858,7 +13857,7 @@ class DiffeoForgeWindow(QMainWindow):
         self,
         review: ProjectReviewResult | None,
     ) -> str:
-        if review is not None and review.atlas_stop_mode == MORPHOSPACE_STABILITY_UNLIMITED:
+        if review is not None and review.atlas_stop_mode in UNLIMITED_CHOICES.values():
             workload = getattr(review.production_readiness, "surface_workload", None)
             return (
                 "Joint fitting has no iteration limit. Live timing reports the observed rate."

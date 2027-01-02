@@ -26,6 +26,8 @@ from diffeoforge.reference_atlas_stop import (
     ITERATION_TARGET,
     MORPHOSPACE_STABILITY,
     OPTIMIZER_CONVERGENCE,
+    UNLIMITED_CHOICES,
+    base_mode,
     independent_policy,
     stop_policy,
 )
@@ -88,6 +90,48 @@ def test_joint_review_preserves_values_when_switching_rule_and_hides_irrelevant_
     assert not fields.unlimited.isChecked()
     assert choice.currentData() == MORPHOSPACE_STABILITY
     assert not fields.limit_value.isHidden() and fields.limit_value.text() == "3,000"
+    fields.close()
+
+
+@pytest.mark.parametrize("mode", [DEFORMETRICA_CONVERGENCE, GRADIENT_CONVERGENCE])
+def test_joint_review_cap_tracks_rule_and_restores_saved_tolerance(app, mode):
+    choice = QComboBox()
+    fields = AtlasStopFields(choice)
+    review = SimpleNamespace(
+        atlas_independent=True, atlas_stop_mode="morphospace_stability_unlimited",
+        atlas_joint_tolerance=None,
+    )
+    fields.configure(review)
+    fields.set_limit(500)
+    fields.kind.setCurrentIndex(fields.kind.findData(mode))
+    assert not fields.unlimited.isHidden() and not fields.unlimited.isChecked()
+    assert not fields.limit_value.isHidden() and choice.currentData() == mode
+    fields.unlimited.click()
+    expected = UNLIMITED_CHOICES[mode]
+    assert choice.currentData() == expected and fields.limit_value.isHidden()
+    if mode == GRADIENT_CONVERGENCE:
+        fields.gradient.setText("nan")
+        assert not fields.valid()
+        fields.gradient.setText("2.7e-12")
+    else:
+        fields.tolerance.setCurrentIndex(1)
+    tolerance = 2.7e-12 if mode == GRADIENT_CONVERGENCE else 1e-6
+    assert fields.joint_tolerance() == tolerance and fields.valid()
+    other = GRADIENT_CONVERGENCE if mode == DEFORMETRICA_CONVERGENCE else DEFORMETRICA_CONVERGENCE
+    fields.kind.setCurrentIndex(fields.kind.findData(other))
+    assert not fields.unlimited.isChecked() and choice.currentData() == other
+    fields.kind.setCurrentIndex(fields.kind.findData(ITERATION_TARGET))
+    assert fields.unlimited.isHidden() and not fields.limit_value.isHidden()
+    fields.kind.setCurrentIndex(fields.kind.findData(mode))
+    assert fields.unlimited.isChecked() and choice.currentData() == expected
+    review.atlas_stop_mode = expected
+    review.atlas_joint_tolerance = tolerance
+    fields.configure(review)
+    assert fields.kind.currentData() == mode and fields.unlimited.isChecked()
+    assert fields.joint_tolerance() == tolerance and fields.limit_value.isHidden()
+    fields.unlimited.click()
+    assert choice.currentData() == mode and not fields.limit_value.isHidden()
+    assert fields.limit_value.text() == "500"
     fields.close()
 
 
@@ -161,6 +205,9 @@ def test_continuation_binds_each_successor_rule_and_absolute_budget(app, old_mod
     independent_policy(MORPHOSPACE_STABILITY, unlimited_iterations=False),
     independent_policy(GRADIENT_CONVERGENCE, tolerance=7.1e-9, monitor=False),
     independent_policy(DEFORMETRICA_CONVERGENCE, tolerance=1e-6),
+    independent_policy(GRADIENT_CONVERGENCE, tolerance=7.1e-9, unlimited_iterations=True,
+                       monitor=False),
+    independent_policy(DEFORMETRICA_CONVERGENCE, tolerance=1e-6, unlimited_iterations=True),
 ])
 def test_continuation_keeps_saved_settings_until_explicit_change(app, policy):
     maximum = None if policy.get("unlimited_iterations") else 3000
@@ -198,13 +245,78 @@ def test_continuation_keeps_saved_settings_until_explicit_change(app, policy):
     dialog.close()
 
 
-@pytest.mark.parametrize("mode", INDEPENDENT_MODES)
-def test_desktop_request_rechecks_mathematical_policy_including_origin_zero(tmp_path, mode):
+@pytest.mark.parametrize("mode", [DEFORMETRICA_CONVERGENCE, GRADIENT_CONVERGENCE])
+def test_checkpoint_continuation_can_remove_only_the_selected_rules_cap(app, mode):
+    policy = independent_policy(mode, tolerance=1e-4, monitor=False)
+    source = SimpleNamespace(
+        checkpoint_iteration=500, source_tolerance=1e-4, source_mode=mode,
+        source_reason="iteration_limit", source_maximum_iterations=500,
+    )
+    dialog = AtlasContinuationDialog(source, source_policy=policy)
+    assert dialog.options() == {"iteration_limit": 800, "joint_policy": policy}
+    dialog.limit.setText("400")
+    assert not dialog.review.isEnabled()
+    dialog.unlimited.click()
+    assert dialog.review.isEnabled() and dialog.limit.isHidden()
+    expected = {"iteration_limit": None, "joint_policy": {**policy, "unlimited_iterations": True}}
+    assert dialog.options() == expected
+    if mode == GRADIENT_CONVERGENCE:
+        dialog.tolerance.setEditText("nan")
+        assert not dialog.review.isEnabled()
+        assert "limit" not in dialog.detail.text()
+        dialog.tolerance.setEditText("0.0001")
+    dialog.rule.setCurrentIndex(dialog.rule.findData(ITERATION_TARGET))
+    assert dialog.unlimited.isHidden() and not dialog.review.isEnabled()
+    dialog.limit.setText("701")
+    assert dialog.options()["iteration_limit"] == 701
+    dialog.rule.setCurrentIndex(dialog.rule.findData(mode))
+    assert dialog.unlimited.isChecked() and dialog.options() == expected
+    dialog.unlimited.click()
+    assert dialog.options() == {"iteration_limit": 701, "joint_policy": policy}
+    dialog.close()
+
+
+@pytest.mark.parametrize("mode", [DEFORMETRICA_CONVERGENCE, GRADIENT_CONVERGENCE])
+def test_review_worker_writes_reopenable_joint_rule_without_changing_original(app, tmp_path, mode):
+    from test_desktop_project_review import MESH_DIRECTORY
+
+    from diffeoforge.config import load_config
+    from diffeoforge.desktop.widgets import _PilotAtlasHandoffWorker
+    from diffeoforge.initialization import initialize_project
+
+    source = initialize_project(
+        MESH_DIRECTORY, units="unitless", config_path=tmp_path / "atlas.yaml",
+        joint_iteration_limit=500,
+    ).config_path
+    original = source.read_bytes()
+    path = source
+    for choice in (UNLIMITED_CHOICES[mode], mode):
+        worker = _PilotAtlasHandoffWorker(
+            path, choose_initialization=False, stop_mode=choice, stop_tolerance=1e-4,
+        )
+        successes, failures = [], []
+        worker.signals.succeeded.connect(successes.append)
+        worker.signals.failed.connect(failures.append)
+        worker.run()
+        assert not failures and len(successes) == 1
+        path = successes[0].config_path
+        config = load_config(path)
+        assert config["project"]["atlas_stop"] == independent_policy(
+            mode, tolerance=1e-4, unlimited_iterations=choice != mode,
+        )
+        assert config["optimization"]["max_iterations"] == 500
+        assert source.read_bytes() == original
+
+
+@pytest.mark.parametrize("choice", (*INDEPENDENT_MODES, *UNLIMITED_CHOICES.values()))
+def test_desktop_request_rechecks_mathematical_policy_including_origin_zero(tmp_path, choice):
     from test_desktop_reference_execution_worker import _request
 
+    mode = base_mode(choice)
+    budget = 420 if choice == mode else None
     plan = QualityContinuation(
-        mode, 0, 420, "native_tolerance", GRADIENT_CONVERGENCE, 100, 1e-6,
-        "a" * 64, "b" * 64, independent_policy(mode, unlimited_iterations=False),
+        choice, 0, budget, "native_tolerance", GRADIENT_CONVERGENCE, 100, 1e-6,
+        "a" * 64, "b" * 64, independent_policy(mode, unlimited_iterations=budget is None),
     )
     request = replace(
         _request(tmp_path), resume_source=tmp_path / "source", quality_continuation=plan,
@@ -212,7 +324,7 @@ def test_desktop_request_rechecks_mathematical_policy_including_origin_zero(tmp_
     serialized = request.as_dict()
     assert serialized["reference_launch_request_version"] == "0.8"
     assert DesktopReferenceLaunchRequest.from_dict(serialized) == request
-    assert plan.resume_options() == {"iteration_limit": 420, "joint_policy": plan.policy}
+    assert plan.resume_options() == {"iteration_limit": budget, "joint_policy": plan.policy}
     serialized["quality_continuation"]["joint_policy"]["mode"] = OPTIMIZER_CONVERGENCE
     with pytest.raises(DesktopReferencePrelaunchError):
         DesktopReferenceLaunchRequest.from_dict(serialized)
@@ -280,6 +392,23 @@ def test_worker_ledger_rejects_rewrites_regressions_and_impossible_live_hits():
             ledger.accept(DesktopReferenceWorkerEvent(
                 REQUEST_ID, 6, "stopping_progress", {**sample, **changed},
             ))
+
+
+@pytest.mark.parametrize("mode", INDEPENDENT_MODES)
+def test_worker_stopping_progress_requires_a_cap_only_for_fixed_target(mode):
+    sample = _sample()
+    key = {DEFORMETRICA_CONVERGENCE: "deformetrica_1e-6", GRADIENT_CONVERGENCE: "gradient_1e-6",
+           MORPHOSPACE_STABILITY: MORPHOSPACE_STABILITY,
+           ITERATION_TARGET: "iteration_target_2000"}[mode]
+    sample.update(primary=mode, primary_id=key, maximum_iterations=None)
+    if mode in (MORPHOSPACE_STABILITY, ITERATION_TARGET):
+        sample["tolerance"] = None
+    if mode == ITERATION_TARGET:
+        sample["tracking"][key] = 0
+        with pytest.raises(DesktopReferenceWorkerProtocolError):
+            DesktopReferenceWorkerEvent("ui", 3, "stopping_progress", sample)
+    else:
+        DesktopReferenceWorkerEvent("ui", 3, "stopping_progress", sample)
 
 
 def test_exact_stationarity_has_no_convergence_claim_or_continuation(tmp_path, monkeypatch):

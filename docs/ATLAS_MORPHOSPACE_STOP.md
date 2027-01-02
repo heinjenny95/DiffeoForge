@@ -45,6 +45,15 @@ tolerance saved for the run. The gradient tolerance can be customized.
 Selecting a joint rule preserves the configured tolerance for individual
 initialization fits. Previously prepared runs keep their settings.
 
+For a new production atlas or a continuation, **No joint iteration limit**
+is available with both convergence rules and morphospace stability. For
+example, choose **Deformetrica convergence**, select **1e-4** and check
+**No joint iteration limit**. Confirm that the review shows the intended
+tolerance and an open-ended budget. Selecting a convergence rule for the
+first time keeps the cap until you explicitly remove it. A saved choice
+keeps its budget. The stop may take arbitrarily long. Checkpointing and
+**Cancel safely** remain available.
+
 **Fixed iteration limit** only ends regularly at the selected accepted count.
 Mathematical stationarity or a technical stop can end any run earlier.
 Expand **Stopping criteria** to inspect the first hits. See the
@@ -69,8 +78,8 @@ the optimizer cannot find another acceptable step.
 
 | Next question | Stopping rule to choose |
 | --- | --- |
-| Would a stricter relative gain change the result? | **Deformetrica convergence** at 1e-6. Choose a total iteration limit above the saved iteration. |
-| How small is the scaled derivative? | **Gradient convergence** with its own tolerance and a total iteration limit. |
+| Would a stricter relative gain change the result? | **Deformetrica convergence** at 1e-6. Choose a total limit above the saved iteration or select **No joint iteration limit**. |
+| How small is the scaled derivative? | **Gradient convergence** with its own tolerance and an optional total iteration limit. |
 | What does the atlas look like at a particular iteration? | **Fixed iteration limit**. Enter the total iteration you want to reach. A small objective update or stable distance matrix does not end this stage early. |
 | Are distances between specimens stable? | **Morphospace stability**. Choose a total iteration limit or select **No joint iteration limit**. |
 

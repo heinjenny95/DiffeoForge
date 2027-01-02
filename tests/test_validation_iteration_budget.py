@@ -19,9 +19,12 @@ from diffeoforge.analysis.reference_convergence_visualization import (
 from diffeoforge.config import ConfigurationError, load_config
 from diffeoforge.mesh import sha256_file
 from diffeoforge.reference_atlas_stop import (
+    DEFORMETRICA_CONVERGENCE,
+    GRADIENT_CONVERGENCE,
     ITERATION_TARGET,
     MORPHOSPACE_STABILITY,
     atlas_iteration_limit,
+    independent_policy,
     stop_policy,
 )
 from diffeoforge.reference_morphospace_native import adapter_source
@@ -76,7 +79,11 @@ def test_validation_budget_reaches_native_optimizer_and_keeps_stop_evidence(atla
         assert evidence.signal == expected
 
 
-@pytest.mark.parametrize("policy", [UNLIMITED, stop_policy(ITERATION_TARGET)])
+@pytest.mark.parametrize("policy", [
+    UNLIMITED, stop_policy(ITERATION_TARGET),
+    independent_policy(DEFORMETRICA_CONVERGENCE, unlimited_iterations=True),
+    independent_policy(GRADIENT_CONVERGENCE, unlimited_iterations=True),
+])
 def test_independent_studies_do_not_inherit_joint_stopping(atlas, tmp_path, policy):
     source = load_config(atlas)
     source["project"]["atlas_stop"] = policy

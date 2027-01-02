@@ -1,5 +1,15 @@
 # Development continuity
 
+## Optional iteration limit for joint convergence
+
+New version 3 joint policies can request open-ended Deformetrica or
+gradient convergence in review and on continuation. Keep the primary rule,
+its tolerance and the presence of a cap distinct when binding or displaying
+a run. A missing flag on a saved policy retains its cap. Fixed targets
+require an iteration count. Preserve existing scientific adapters,
+checkpoint identities and separately budgeted pilot fits. See
+[joint stopping rules](INDEPENDENT_STOPPING.md).
+
 ## Guided pilot checks
 
 Use the verified effective surface reduction when checking a completed

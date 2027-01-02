@@ -174,7 +174,9 @@
           },
           "dependentSchemas": {
             "project_convergence_tolerance": {"properties": {"mode": {"const": "optimizer_convergence"}}},
-            "unlimited_iterations": {"properties": {"mode": {"const": "morphospace_stability"}}},
+            "unlimited_iterations": {"properties": {"mode": {
+              "enum": ["morphospace_stability", "deformetrica_convergence", "gradient_convergence"]
+            }}},
             "monitor": {"required": ["version"]},
             "tolerance": {"required": ["version"],
               "properties": {"mode": {"enum": ["deformetrica_convergence", "gradient_convergence"]}}}

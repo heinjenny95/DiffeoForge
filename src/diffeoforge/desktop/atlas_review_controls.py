@@ -28,6 +28,8 @@ from diffeoforge.reference_atlas_stop import (
     MORPHOSPACE_STABILITY_UNLIMITED,
     NATIVE_PRESETS,
     OPTIMIZER_CONVERGENCE,
+    UNLIMITED_CHOICES,
+    base_mode,
     independent_policy,
     stop_policy,
 )
@@ -131,7 +133,7 @@ class AtlasStopFields(QWidget):
         self.kind.currentIndexChanged.connect(self.apply)
         self.tolerance.currentIndexChanged.connect(self.apply)
         self.gradient.textChanged.connect(self.tolerance_changed)
-        self.unlimited.toggled.connect(self.apply)
+        self.unlimited.toggled.connect(self._set_unlimited)
         selection.currentIndexChanged.connect(self.sync)
         self.configure(None)
 
@@ -145,9 +147,12 @@ class AtlasStopFields(QWidget):
             self.selection.clear()
             self.kind.clear()
             self.tolerance.clear()
-            # Keep the checkbox as the user's preference while another rule is visible.
-            # sync() restores an explicit saved stability choice, including a finite cap.
-            self.unlimited.setChecked(DEFAULT_STABILITY_UNLIMITED)
+            # Keep the safety cap independent for each rule. In particular switching
+            # away from the open-ended default must not uncap a convergence test.
+            self._uncapped = {MORPHOSPACE_STABILITY} if DEFAULT_STABILITY_UNLIMITED else set()
+            self._choices = UNLIMITED_CHOICES if self.independent else {
+                MORPHOSPACE_STABILITY: MORPHOSPACE_STABILITY_UNLIMITED,
+            }
             if self.independent:
                 add_joint_rules(self.kind)
                 add_joint_rules(self.selection)
@@ -157,11 +162,11 @@ class AtlasStopFields(QWidget):
                     initial = MORPHOSPACE_STABILITY_UNLIMITED
                 label = "Deformetrica tolerance"
                 gradient = DEFAULT_GRADIENT_TOLERANCE
-                if selected == DEFORMETRICA_CONVERGENCE:
+                if base_mode(selected) == DEFORMETRICA_CONVERGENCE:
                     self.tolerance.setCurrentIndex(
                         self.tolerance.findData(review.atlas_joint_tolerance)
                     )
-                elif selected == GRADIENT_CONVERGENCE:
+                elif base_mode(selected) == GRADIENT_CONVERGENCE:
                     gradient = review.atlas_joint_tolerance
                 self.gradient.setText(str(gradient))
             else:
@@ -185,14 +190,13 @@ class AtlasStopFields(QWidget):
                 self.selection.addItem("Run to iteration limit", ITERATION_TARGET)
             self.tolerance_label.setText(label)
             self.tolerance.setAccessibleName(label)
-            self.selection.addItem(
-                "Morphospace stability · no iteration limit", MORPHOSPACE_STABILITY_UNLIMITED,
-            )
+            for mode, choice in self._choices.items():
+                self.selection.addItem(f"{RULE_LABELS[mode]} · no iteration limit", choice)
             self.selection.setCurrentIndex(self.selection.findData(selected or initial))
         self.sync()
 
     def joint_tolerance(self):
-        mode = self.selection.currentData()
+        mode = base_mode(self.selection.currentData())
         if mode == GRADIENT_CONVERGENCE:
             return gradient_value(self.gradient.text())
         if mode == DEFORMETRICA_CONVERGENCE:
@@ -200,17 +204,25 @@ class AtlasStopFields(QWidget):
         return None
 
     def valid(self):
-        return self.selection.currentData() not in (
+        return base_mode(self.selection.currentData()) not in (
             GRADIENT_CONVERGENCE, DEFORMETRICA_CONVERGENCE,
         ) or self.joint_tolerance() is not None
+
+    def _set_unlimited(self, checked: bool) -> None:
+        mode = self.kind.currentData()
+        if mode in self._choices:
+            if checked:
+                self._uncapped.add(mode)
+            else:
+                self._uncapped.discard(mode)
+            self.apply()
 
     def apply(self) -> None:
         mode = self.kind.currentData()
         if mode == DIFFEOFORGE_TOLERANCE:
             mode = self.tolerance.currentData()
-        elif mode == MORPHOSPACE_STABILITY and self.unlimited.isChecked():
-            mode = MORPHOSPACE_STABILITY_UNLIMITED
-        index = self.selection.findData(mode)
+        choice = self._choices[mode] if mode in self._uncapped else mode
+        index = self.selection.findData(choice)
         if index >= 0:
             self.selection.setCurrentIndex(index)
         if self.independent and mode == DEFORMETRICA_CONVERGENCE:
@@ -220,27 +232,32 @@ class AtlasStopFields(QWidget):
         self.limit_value.setText(f"{limit:,}" if limit is not None else "")
 
     def sync(self) -> None:
-        mode = self.selection.currentData()
-        quality = mode in (MORPHOSPACE_STABILITY, MORPHOSPACE_STABILITY_UNLIMITED)
+        choice = self.selection.currentData()
+        mode = base_mode(choice)
+        quality = mode == MORPHOSPACE_STABILITY
+        unlimited = mode != choice
         native = mode in (*NATIVE_PRESETS, OPTIMIZER_CONVERGENCE)
         with (
             QSignalBlocker(self.kind),
             QSignalBlocker(self.tolerance),
             QSignalBlocker(self.unlimited),
         ):
-            kind = DIFFEOFORGE_TOLERANCE if native else MORPHOSPACE_STABILITY if quality else mode
+            kind = DIFFEOFORGE_TOLERANCE if native else mode
             self.kind.setCurrentIndex(self.kind.findData(kind))
             if native:
                 self.tolerance.setCurrentIndex(self.tolerance.findData(mode))
-            if quality:
-                self.unlimited.setChecked(mode == MORPHOSPACE_STABILITY_UNLIMITED)
+            if unlimited:
+                self._uncapped.add(mode)
+            else:
+                self._uncapped.discard(mode)
+            self.unlimited.setChecked(unlimited)
             self.form.setRowVisible(self.tolerance, native or mode == DEFORMETRICA_CONVERGENCE)
             self.form.setRowVisible(self.gradient, mode == GRADIENT_CONVERGENCE)
-            self.form.setRowVisible(self.unlimited, quality)
+            self.form.setRowVisible(self.unlimited, mode in self._choices)
             for field in self.quality_values:
                 self.form.setRowVisible(field, quality)
             self.form.setRowVisible(
                 self.limit_value,
-                bool(self.limit_value.text()) and mode != MORPHOSPACE_STABILITY_UNLIMITED,
+                bool(self.limit_value.text()) and not unlimited,
             )
         self.setEnabled(self.selection.isEnabledTo(self))

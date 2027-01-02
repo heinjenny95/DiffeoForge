@@ -133,6 +133,7 @@
                    "checkpoint_sha256", "source_log_sha256", "joint_policy"],
       "properties": {
         "mode": {"enum": ["morphospace_stability", "morphospace_stability_unlimited",
+                          "deformetrica_convergence_unlimited", "gradient_convergence_unlimited",
                           "deformetrica_convergence", "gradient_convergence", "iteration_target"]},
         "checkpoint_iteration": {"type": "integer", "minimum": 0},
         "additional_iterations": {"type": ["integer", "null"], "minimum": 1},
@@ -170,11 +171,16 @@
           },
           "else": {"not": {"required": ["tolerance"]}},
           "dependentSchemas": {
-            "unlimited_iterations": {"properties": {"mode": {"const": "morphospace_stability"}}}
+            "unlimited_iterations": {"properties": {"mode": {
+              "enum": ["morphospace_stability", "deformetrica_convergence", "gradient_convergence"]
+            }}}
           }
         }
       },
-      "if": {"properties": {"mode": {"const": "morphospace_stability_unlimited"}}},
+      "if": {"properties": {"mode": {
+        "enum": ["morphospace_stability_unlimited", "deformetrica_convergence_unlimited",
+                 "gradient_convergence_unlimited"]
+      }}},
       "then": {"properties": {
         "additional_iterations": {"type": "null"},
         "joint_policy": {"required": ["unlimited_iterations"]}

@@ -244,8 +244,9 @@ DEFORMETRICA_PARAMETER_GUIDANCE: dict[str, ParameterGuidance] = {
     "maximum_iterations": ParameterGuidance(
         summary=(
             "The iteration budget for gradient ascent. New joint atlases check morphospace "
-            "stability without a limit by default. Clear “No joint iteration limit” in Review "
-            "to use this cap. Other stopping rules always use the limit."
+            "stability without a limit by default. In Review, select “No joint iteration limit” "
+            "for open-ended convergence or stability checks, or clear it to use this cap. "
+            "A fixed iteration target always needs a limit."
         ),
         sections=(
             (

@@ -94,7 +94,11 @@
       },
       "if": {"properties": {"primary": {"enum": ["deformetrica_convergence", "gradient_convergence"]}}},
       "then": {"properties": {"tolerance": {"type": "number"}}},
-      "else": {"properties": {"tolerance": {"type": "null"}}}
+      "else": {
+        "properties": {"tolerance": {"type": "null"}},
+        "if": {"properties": {"primary": {"const": "iteration_target"}}},
+        "then": {"properties": {"maximum_iterations": {"type": "integer"}}}
+      }
     },
     "morphospace_progress": {
       "type": "object",

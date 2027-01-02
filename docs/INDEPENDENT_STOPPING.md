@@ -83,9 +83,10 @@ Choose `deformetrica_convergence` with `tolerance: 1.0e-4` or
 `tolerance: 1.0e-6`, `gradient_convergence` with its positive finite
 `tolerance` (standard gradient threshold 1e-6), or
 `iteration_target` without a tolerance. The cap comes from
-`optimization.max_iterations`. Only the morphospace mode accepts
-`unlimited_iterations: true`. To cap an explicitly written stability policy,
-omit that key from the block. The absence of the flag **in a saved policy**
+`optimization.max_iterations`. The two convergence modes and morphospace
+stability accept `unlimited_iterations: true`. Omit that key for a capped
+policy. A fixed iteration target always requires a count.
+The absence of the flag **in a saved policy**
 continues to mean bounded. This differs from creating a new joint atlas
 with no policy at all. Individual fits keep their own budgets.
 The internal `monitor: false` control is for
@@ -111,15 +112,18 @@ diffeoforge analyse-snapshot RUN --iteration 19
 diffeoforge resume RUN --joint-stop deformetrica_convergence --joint-tolerance 1e-6 --iteration-limit 2000 --run-id joint-b
 diffeoforge resume RUN --joint-stop morphospace_stability --run-id joint-c
 diffeoforge resume RUN --joint-stop morphospace_stability --iteration-limit 2000 --run-id joint-d
+diffeoforge init MESHES --units unitless --joint-stop deformetrica_convergence --joint-tolerance 1e-4 --unlimited
+diffeoforge resume RUN --joint-stop gradient_convergence --joint-tolerance 1e-6 --unlimited --run-id joint-e
 ```
 
 When choosing stability for the first time, both the API and CLI default
-to open-ended measurement. The explicit CLI flag `--unlimited` is also
-accepted on resume. For a new full-cohort configuration use
+to open-ended measurement. For either convergence rule, request an open-ended
+joint fit explicitly with `--unlimited` or pass `unlimited_iterations=True`
+to `choose_atlas_stop`. For a new full-cohort configuration use
 `diffeoforge init MESHES --units unitless --iteration-limit 2000`
 or pass `joint_iteration_limit=2000` to `initialize_project` to set a cap.
 Use `unlimited_iterations=False` in the Python policy writer to
-choose the configured cap. Selecting an already recorded stability policy
+choose the configured cap. Selecting an already recorded policy
 again in the writer preserves its limit unless a change is specified.
 Resuming an interrupted run without a policy change preserves its choice.
 

@@ -266,8 +266,15 @@ on the observed pace. It cannot predict convergence. To interrupt, choose
 **Cancel safely** and wait for the recorded stop. Any run can also stop for
 technical reasons.
 
-The two convergence rules also have a hard iteration limit. To see which
-other rules have already been met, expand **Stopping criteria**. A secondary
+For **Deformetrica convergence** or **Gradient convergence**, select
+**No joint iteration limit** to let the chosen test determine when to
+finish. These two rules start with a limit unless you choose otherwise.
+Check the rule, tolerance and limit together before starting or continuing.
+An open-ended fit can take a long time. Keep **Fixed iteration limit** for
+experiments that must reach a specific count. The pilot and individual
+initialization fits keep their own budgets.
+
+To see which other rules have already been met, expand **Stopping criteria**. A secondary
 hit saves the exact accepted state and leaves the primary decision unchanged.
 Look in the run's `output/Stopping criteria summary.csv` for the first hits
 and their measured values. An unavailable value is marked `NA`. Reaching a

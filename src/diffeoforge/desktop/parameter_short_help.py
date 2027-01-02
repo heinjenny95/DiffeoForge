@@ -35,7 +35,7 @@ SHORT_HELP = {
     ),
     "maximum_iterations": (
         "New joint atlases check morphospace stability without a limit by default. "
-        "Clear “No joint iteration limit” in Review to use this cap."
+        "In Review, “No joint iteration limit” is optional for stability and convergence."
     ),
     "initial_step_size": (
         "Initial optimizer step. Too large may trigger more line-search attempts; too small can"

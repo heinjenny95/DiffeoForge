@@ -513,7 +513,7 @@ def run_reference_execution_worker(
             failure = read_failure(run_directory)
             if failure:
                 raise RuntimeError(f"{failure['message']} [{failure['reason']}]")
-            if joint and policy.get("unlimited_iterations"):
+            if joint and stop_mode == MORPHOSPACE_STABILITY and policy.get("unlimited_iterations"):
                 ledger = read_stopping_report(run_directory) or {}
                 end = ledger.get("terminal") or {}
                 problem = {
