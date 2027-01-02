@@ -146,6 +146,9 @@ def test_mac_live_cancel_requires_request_and_interruption(tmp_path, monkeypatch
 
 @pytest.mark.parametrize(("version", "label", "short", "build"), [
     ("0.0.0.dev300", "v300", "0.0.300", "300"),
+    ("1.0.0rc1", "v1.0.0rc1", "1.0.0", "1.0.0fc1"),
+    ("1.0.0rc2", "v1.0.0rc2", "1.0.0", "1.0.0fc2"),
+    ("1.12.3rc255", "v1.12.3rc255", "1.12.3", "1.12.3fc255"),
     ("1.0.0", "v1.0.0", "1.0.0", "1.0.0"),
     ("1.0.1", "v1.0.1", "1.0.1", "1.0.1"),
 ])
@@ -176,11 +179,33 @@ def test_mac_bundle_identity(version, label, short, build, tmp_path, monkeypatch
 
 
 @pytest.mark.parametrize("version", [
-    "300", "0.0.0.dev", "0.0.0.dev01", "1.0.0rc1", "1.0.0+local", "1.0", "1.0.０",
+    "300", "0.0.0.dev", "0.0.0.dev01", "1.0.0rc0", "1.0.0+local", "1.0", "1.0.０",
+    "1.0.0rc256", "1.0.0rc01", "1.0.0rc１", "1.0.0fc1", "1.0.0rc1-r7",
 ])
 def test_mac_package_rejects_ambiguous_labels(version):
     with pytest.raises(ValueError, match="Unsupported macOS"):
         mac_version(version)
+
+
+@pytest.mark.parametrize(("host", "chip"), [("arm64", "AppleSilicon"), ("x86_64", "Intel")])
+def test_r7_mac_package_and_bounded_production_check(host, chip):
+    from diffeoforge.config import load_config, validate_schema
+    from diffeoforge.reference_atlas_stop import validate_atlas_stop
+
+    builder = _qualification_script("build-package.py")
+    image, _ = builder.package_identity(mac_version("1.0.0rc1"), host)
+    assert image == f"DiffeoForge-v1.0.0rc1-r7-macOS-{chip}.dmg"
+    assert "-r7" not in builder.package_identity(mac_version("1.0.0rc2"), host)[0]
+    fixture = load_config(ROOT.parents[1] / "examples/minimal-atlas.yaml")
+    builder.production_fixture(fixture)
+    validate_schema(fixture)
+    validate_atlas_stop(fixture, subject_count=5)
+    assert fixture["runtime"]["precision"] == "float64"
+    assert fixture["model"]["deformation"]["use_rk2"] is True
+    policy = fixture["project"]["atlas_stop"]
+    assert policy["mode"] == "iteration_target" and policy["version"] == 3
+    assert "unlimited_iterations" not in policy
+    assert fixture["optimization"]["max_iterations"] == 2
 
 
 @pytest.mark.parametrize("entry,module,method", [
@@ -197,6 +222,7 @@ def test_frozen_mac_entrypoints_configure_then_use_the_correct_parent_protocol(
     calls = []
     bootstrap, target = ModuleType("macos_bootstrap"), ModuleType(module)
     bootstrap.configure_runtime_path = lambda: calls.append("configure")
+    bootstrap.offer_compiler_setup = lambda: calls.append("prerequisites")
     setattr(target, method, lambda: calls.append("main"))
     monkeypatch.setitem(sys.modules, "macos_bootstrap", bootstrap)
     monkeypatch.setitem(sys.modules, module, target)
@@ -205,7 +231,8 @@ def test_frozen_mac_entrypoints_configure_then_use_the_correct_parent_protocol(
         runpy.run_path(str(ROOT / entry), run_name="__main__")
     except SystemExit as exit_event:
         assert exit_event.code is None
-    assert calls == ["configure", "main"]
+    expected = ["prerequisites"] if entry == "diffeoforge_desktop.py" else []
+    assert calls == ["configure", *expected, "main"]
 
 
 def test_frozen_mac_mesh_worker_forwards_filter_arguments(monkeypatch):
@@ -231,6 +258,33 @@ def bootstrap():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.mark.parametrize(("args", "responses", "commands"), [
+    (["--smoke"], [], []),
+    (["--version"], [], []),
+    ([], [0, 0], ["xcode-select", "xcrun"]),
+    ([], [1, 1], ["xcode-select", "osascript"]),
+    ([], [1, 0, 0], ["xcode-select", "osascript", "xcode-select"]),
+    ([], [0, 1, 0, 1, 0], ["xcode-select", "xcrun", "osascript", "xcode-select", "osascript"]),
+])
+def test_mac_compiler_setup_only_opens_with_consent(monkeypatch, args, responses, commands):
+    module = bootstrap()
+    calls = []
+
+    def invoke(cmd, **kwargs):
+        calls.append(cmd)
+        return SimpleNamespace(returncode=responses[len(calls) - 1])
+
+    monkeypatch.setattr(module.subprocess, "run", invoke)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "argv", ["DiffeoForge", *args])
+    module.offer_compiler_setup()
+    assert [Path(cmd[0]).name for cmd in calls] == commands
+    for i, cmd in enumerate(calls):
+        if "--install" in cmd:
+            assert calls[i - 1][0] == "/usr/bin/osascript" and responses[i - 1] == 0
 
 
 def test_moved_mac_application_discovers_its_own_reference_environment(tmp_path, monkeypatch):

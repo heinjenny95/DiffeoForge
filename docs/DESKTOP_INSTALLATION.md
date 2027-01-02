@@ -102,9 +102,19 @@ unconfirmed**. Inspect the run details before drawing timing conclusions.
    silicon, the interface runs natively and computation requires Rosetta 2.
    Confirm Rosetta is available for your macOS version. If prompted, install
    it before computing.
-4. KeOps needs Apple's Command Line Tools. If compiler setup fails, run
-   `xcode-select --install` in Terminal and reopen the app when installation
-   finishes. Building the first CPU kernels can take several minutes.
+4. KeOps needs Apple's Command Line Tools. From the r7 test package,
+   opening the installed app in Finder offers **Open Installer** if the
+   tools are missing. Complete Apple's installation before computing.
+   If your Mac is managed, ask IT to provide the tools. Building the
+   first CPU kernels can take several minutes.
+
+The r7 test images identify the application as 1.0.0rc1. The Finder
+version is 1.0.0 with build 1.0.0fc1. The disk image name includes both
+the candidate label and r7. Use a fresh project for a Mac tutorial run.
+Mac verification includes a two-iteration Float64 RK2 CPU atlas with
+KeOps on public synthetic meshes as well as the historical example.
+This short run checks execution and checkpoint creation. It cannot
+establish morphospace stability or biological equivalence.
 
 ## Check the installation
 

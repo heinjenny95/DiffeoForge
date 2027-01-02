@@ -226,6 +226,13 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: "3.12"
+      - name: Check Cairo build prerequisites
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          if ! command -v pkg-config >/dev/null; then brew install pkgconf; fi
+          if ! pkg-config --exists cairo; then brew install cairo; fi
+          pkg-config --modversion cairo
       - name: Install external verification tools only
         run: python -m pip install -e '.[analysis]'
       - name: Fetch the exact already-built candidate
@@ -265,6 +272,13 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: "3.12"
+      - name: Check Cairo build prerequisites
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          if ! command -v pkg-config >/dev/null; then brew install pkgconf; fi
+          if ! pkg-config --exists cairo; then brew install cairo; fi
+          pkg-config --modversion cairo
       - name: Install qualification tools
         run: python -m pip install -e '.[analysis]'
       - name: Native reference setup and actual public-mesh execution
@@ -302,6 +316,13 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: "3.12"
+      - name: Check Cairo build prerequisites
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          if ! command -v pkg-config >/dev/null; then brew install pkgconf; fi
+          if ! pkg-config --exists cairo; then brew install cairo; fi
+          pkg-config --modversion cairo
       - name: Install desktop builder and test tools
         run: |
           python -m venv "$RUNNER_TEMP/mac-builder"

@@ -4,7 +4,7 @@ message: >-
   For a source checkout, include the commit. Cite the Deformetrica version
   used for fitting separately.
 title: DiffeoForge
-version: "0.0.0.dev303"
+version: "1.0.0rc1"
 type: software
 authors:
   - family-names: Hein

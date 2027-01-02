@@ -20,7 +20,10 @@ from diffeoforge.config import load_config
 from diffeoforge.desktop.mesh_filter_evidence import run_mesh_filter_probe
 from diffeoforge.desktop.reference_execution_controller import ReferenceExecutionController
 from diffeoforge.desktop.reference_prelaunch import DesktopReferenceLaunchRequest
-from diffeoforge.runs import execute_run, prepare_resume_run, prepare_run
+from diffeoforge.reference_atlas_stop import ITERATION_TARGET, independent_policy
+from diffeoforge.reference_final_export_recovery import checkpoint_iteration
+from diffeoforge.reference_production import PROFILE
+from diffeoforge.runs import EXECUTION_CHECKPOINT_PATH, execute_run, prepare_resume_run, prepare_run
 
 if not __debug__:
     raise RuntimeError("Mac qualification requires assertions. Disable -O and PYTHONOPTIMIZE.")
@@ -29,6 +32,8 @@ if not __debug__:
 def package_identity(identity, host):
     """Derive the only supported image name from the local checkout and runner."""
     label = identity.label
+    if label == "v1.0.0rc1":
+        label += "-r7"
     architecture = {"arm64": "AppleSilicon", "x86_64": "Intel"}.get(host)
     if architecture is None:
         raise ValueError(f"Unsupported macOS host architecture {host!r}")
@@ -137,6 +142,16 @@ def reference_request(path, destination, native, identifier):
     )
 
 
+def production_fixture(config):
+    """Exercise the current CPU solver on public meshes with a bounded target."""
+    config["runtime"].update(
+        production_profile=PROFILE, precision="float64", kernel_backend="keops"
+    )
+    config["model"]["deformation"]["use_rk2"] = True
+    config["project"]["atlas_stop"] = independent_policy(ITERATION_TARGET)
+    config["optimization"].update(max_iterations=2, save_every_n_iterations=1)
+
+
 def reference_check(repository, root, native, worker):
     """Production frozen worker, normal export, checkpoint successor and cancellation."""
     meshes = root / "Example Käfer/meshes"
@@ -147,21 +162,24 @@ def reference_check(repository, root, native, worker):
     base["runtime"].update(threads=1, launcher={"type": "native", "executable": str(native)})
     results = {}
     for name, kernel, cap in (("worker-keops", "keops", 100), ("varifold", "keops", 100),
-                              ("checkpoint", "keops", 2)):
+                              ("checkpoint", "keops", 2), ("production", "keops", 2)):
         config = json.loads(json.dumps(base))
         config["runtime"]["kernel_backend"] = kernel
         config["optimization"].update(max_iterations=cap, save_every_n_iterations=1)
         if name == "varifold":
             config["model"]["attachment"]["type"] = "varifold"
+        if name == "production":
+            production_fixture(config)
         path = root / f"{name}.yaml"
         path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
         destination = root / "runs" / name
-        if name == "worker-keops":
+        if name in ("worker-keops", "production"):
             request = reference_request(path, destination, native, name)
             request.verify_launch_inputs()
             result = ReferenceExecutionController(request, worker_command=(str(worker),)).run()
             assert result.completed and result.exit_code == 0, (result.outcome, result.stderr)
-            results["production_worker"] = dict(outcome=result.outcome, exit_code=result.exit_code)
+            key = "production_worker" if name == "worker-keops" else "production_f64_worker"
+            results[key] = dict(outcome=result.outcome, exit_code=result.exit_code)
         else:
             prepared = prepare_run(path, run_id=name)
             if execute_run(prepared) != 0:
@@ -169,6 +187,17 @@ def reference_check(repository, root, native, worker):
         saved = json.loads((destination / "result.json").read_text())
         assert saved["status"] == "completed" and saved["return_code"] == 0
         results[name] = {"status": saved["status"], "return_code": saved["return_code"]}
+        if name == "production":
+            effective = json.loads((destination / "manifest.json").read_text())["effective_config"]
+            assert effective["runtime"]["production_profile"] == PROFILE
+            assert effective["runtime"]["precision"] == "float64"
+            assert effective["runtime"]["kernel_backend"] == "keops"
+            assert effective["model"]["deformation"]["use_rk2"] is True
+            assert effective["project"]["atlas_stop"] == config["project"]["atlas_stop"]
+            iteration = checkpoint_iteration(destination / EXECUTION_CHECKPOINT_PATH)
+            assert iteration == cap, iteration
+            results[name].update(profile=PROFILE, precision="float64", rk2=True, kernel=kernel,
+                                 iteration=iteration, policy=effective["project"]["atlas_stop"])
     parent = root / "runs/checkpoint"
     before = inventory(parent)
     continued = prepare_resume_run(parent, run_id="checkpoint-plus300", additional_iterations=300)
@@ -259,6 +288,12 @@ def main():
     app = staging / app.name
     (staging / "Applications").symlink_to("/Applications")
     shutil.copyfile(repository / "distribution/macos/README-macOS.txt", staging / "README.txt")
+    license_path = (app / "Contents/Resources/ReferenceRuntime/lib/python3.8/site-packages"
+                    / "deformetrica-4.3.0.dist-info/LICENSE.txt")
+    if digest(license_path) != "1f5feae769411dee522b7830c3fb307947455d1ca327dde544931b92d6cc8c7c":
+        raise RuntimeError("The bundled Deformetrica license has changed")
+    shutil.copyfile(license_path, staging / "Deformetrica-LICENSE.txt")
+    shutil.copyfile(repository / "LICENSE", staging / "DiffeoForge-LICENSE.txt")
     shutil.copytree(repository / "examples/synthetic", staging / "Example/synthetic")
     example = load_config(repository / "examples/minimal-atlas.yaml")
     example["runtime"]["launcher"]["executable"] = (

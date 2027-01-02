@@ -1,23 +1,24 @@
-DiffeoForge - macOS colleague test build
+DiffeoForge for macOS
+Internal test build for education, research or evaluation
 
-Requires macOS 15 or newer. Choose AppleSilicon for M-series Macs or Intel for Intel Macs.
-The package contains the version identified by the DMG filename, supervised workers
-and an isolated Deformetrica
-4.3.0 / Python 3.8 / Torch 1.6 CPU environment. On Apple Silicon the reference
-environment uses Rosetta 2. The application interface itself uses the selected
-native architecture. This build uses CPU computation.
-The Rosetta 2 reference runtime on Apple Silicon is supported through macOS 27.
+Choose Apple menu > About This Mac. Check the chip and macOS version.
+Use the AppleSilicon image for an Apple M-series chip, or Intel for an Intel processor.
+The minimum system is macOS 15. The app includes Deformetrica 4.3.0 with Python
+3.8 and Torch 1.6. Calculations run on the CPU. Review Deformetrica-LICENSE.txt
+and DiffeoForge-LICENSE.txt in this disk image before using the software.
 
 INSTALL
 1. Open the DMG and drag DiffeoForge.app to Applications.
-2. Launch the installed application, not the copy in the DMG.
-3. These colleague test builds are ad-hoc signed, not Apple-notarized. If macOS
-   blocks the first launch, use System Settings > Privacy & Security > Open Anyway
-   for this verified application. Do not disable Gatekeeper globally.
-4. Apple Silicon requires Apple's Rosetta 2. If not already installed, macOS
-   normally offers its installation when the Intel reference interpreter starts.
-5. The KeOps CPU backend needs Apple's Command Line Tools (clang compiler). If
-   absent, install them with `xcode-select --install`, then reopen DiffeoForge.
+2. Eject the disk image. Open DiffeoForge in Applications.
+3. This test build has an ad hoc signature and lacks Apple notarization. If
+   macOS blocks launch, confirm the file and checksum with the distributor
+   or your IT team. Leave system security protections enabled.
+4. If DiffeoForge asks for Apple Command Line Tools, choose Open Installer.
+   Complete Apple's setup before starting a pilot. If setup is unavailable,
+   ask your administrator for Command Line Tools for Xcode.
+5. On an M-series Mac, accept Apple's Rosetta installation prompt if needed.
+   The interface runs natively and the Intel calculation engine uses Rosetta.
+   Rosetta and Command Line Tools may require an internet connection.
 
 FIRST CHECK
 In Deformetrica setup, use Existing alignment > Open alignment viewer to inspect
@@ -45,5 +46,4 @@ chip, macOS version, exact error and diagnostic log if anything fails. CPU runs 
 be slower than an NVIDIA-accelerated Windows run. Numerical completion and anatomy
 approval remain separate.
 
-The archive includes package hashes, source/build identity and third-party notices.
-This package is intended for colleague testing.
+The distributor keeps the build evidence and a matching SHA-256 checksum.
