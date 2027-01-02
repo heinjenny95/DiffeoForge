@@ -25,6 +25,19 @@ map ranges and rotation. If the binding fails, the saved figures remain
 available. The triangle edges show the display mesh. They do not measure
 the resolution of the original specimen or the deformation field.
 
+In **Movies**, select one component to see the same animation from two
+opposite sides. Drag either model to rotate the pair. Pause or move the
+slider to inspect a particular frame. The animation uses the same verified
+samples and linear interpolation as the saved movies. Clear **Interactive 3D**
+or choose **All components** to watch the original movies. These also remain
+available when the interactive samples cannot be verified.
+
+**Show mesh edges** starts checked and applies across interactive **Maps**,
+**PC shapes** and **Movies**. Clear it for smooth shading. The mesh coordinates,
+camera and animation position stay the same. Exporting the interactive movie
+as an MP4 uses the current camera, zoom and edge setting. The original movies
+and ZIP contents remain unchanged.
+
 The previous complete bundle stays visible during background preparation. The
 new bundle replaces it only after every medium verifies. Current-media and ZIP
 exports use that complete bundle; export is disabled while a view is pending.

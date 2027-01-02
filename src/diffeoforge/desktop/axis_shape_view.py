@@ -181,9 +181,13 @@ def read_axis_maps(directory, records, source_run, sources, pc, signed):
             if hi > lo
             else np.full_like(local, 0.5 if signed else 0)
         )
-        colors = colormaps["coolwarm" if signed else "viridis"](normalized, bytes=True)
+        cmap = colormaps["coolwarm" if signed else "viridis"]
+        colors = cmap(normalized, bytes=True)
+        vertex_levels = (np.clip((values[ids] - lo) / (hi - lo), 0, 1) if hi > lo
+                         else np.full(len(ids), 0.5 if signed else 0.0))
         # Match the saved map: the endpoint vertices on the inventoried display topology.
-        layers.append(SurfaceLayer(endpoint[ids].copy(), shape.indices, face_colors=colors))
+        layers.append(SurfaceLayer(endpoint[ids].copy(), shape.indices, face_colors=colors,
+                                   vertex_colors=cmap(vertex_levels, bytes=True)))
     ramp = colormaps["coolwarm" if signed else "viridis"](np.linspace(0, 1, 21), bytes=True)
     return layers, center, scale, (lo, hi, ramp)
 
@@ -208,9 +212,18 @@ class AxisShapeView(QWidget):
         self._captions = ()
         self._keys = ()
         self._map_scale = None
+        self._mesh_edges = True
         self._home_rotation = camera_rotation(-0.55, 0.30)
         self._rotation = self._home_rotation.copy()
         self._zoom = 1.0
+
+    def set_mesh_edges(self, enabled):
+        self._mesh_edges = enabled
+        self._keys = ()
+        for frame in self._frames:
+            frame.clear()
+        self.update()
+        self.frame_changed.emit()
 
     def set_project_rotation(self, rotation):
         self.clear()
@@ -305,6 +318,7 @@ class AxisShapeView(QWidget):
                 navigation=self._drag is not None,
                 margin=12,
                 background="transparent",
+                smooth=not self._mesh_edges,
             )
             key = (
                 self._key,
@@ -313,6 +327,7 @@ class AxisShapeView(QWidget):
                 self._rotation.tobytes(),
                 self._zoom,
                 scene.navigation,
+                scene.smooth,
             )
             keys.append(key)
             image = frame.request(key, scene)

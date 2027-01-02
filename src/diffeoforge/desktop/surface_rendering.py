@@ -41,6 +41,7 @@ class SurfaceLayer:
     wire_width: float = 1.05
     directional_shading: bool = False
     mesh_edges: bool = False
+    vertex_colors: np.ndarray | None = None
 
 
 @dataclass(frozen=True)
@@ -56,6 +57,7 @@ class SurfaceScene:
     navigation: bool = False
     margin: float = 72.0
     background: str = "#f7f9f9"
+    smooth: bool = False
 
 
 def _directional_shades(normals: np.ndarray, rgba: tuple[int, int, int, int]):
@@ -75,6 +77,10 @@ def _directional_shades(normals: np.ndarray, rgba: tuple[int, int, int, int]):
 
 def render_surface_scene(scene: SurfaceScene, cancelled: threading.Event) -> QImage | None:
     """Rasterize immutable geometry; use every supplied face/edge in a settled view."""
+    if scene.smooth:
+        from diffeoforge.desktop.axis_smooth import smooth_frame
+
+        return None if cancelled.is_set() else smooth_frame(scene)
     image = QImage(max(1, scene.width), max(1, scene.height), QImage.Format.Format_ARGB32)
     image.fill(QColor(scene.background))
     painter = QPainter(image)

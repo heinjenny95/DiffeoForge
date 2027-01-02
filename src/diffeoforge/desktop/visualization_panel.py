@@ -33,6 +33,8 @@ from PySide6.QtWidgets import (
 )
 
 from diffeoforge.desktop.appearance import canvas_palette
+from diffeoforge.desktop.axis_movie_data import SCORES
+from diffeoforge.desktop.axis_movie_view import AxisMovieView
 from diffeoforge.desktop.axis_shape_view import AxisShapeView, project_axis_source
 from diffeoforge.desktop.info_disclosure import InfoDisclosure
 from diffeoforge.desktop.media_comparison import MoviePreview, VideoComparison
@@ -354,6 +356,12 @@ class VisualizationPanel(QWidget):
         self.tabs.setObjectName("visualizationTabs")
         self.tabs.setUsesScrollButtons(True)
         self.mesh_view_controls = QWidget()
+        self.show_mesh_edges = QCheckBox("Show mesh edges")
+        self.show_mesh_edges.setToolTip(
+            "Show the display triangles in all interactive PC views, or clear for smooth shading."
+        )
+        self.show_mesh_edges.setChecked(True)
+        heading.addWidget(self.show_mesh_edges)
         view_controls = QHBoxLayout(self.mesh_view_controls)
         view_controls.setContentsMargins(0, 0, 0, 0)
         view_controls.addWidget(
@@ -371,7 +379,6 @@ class VisualizationPanel(QWidget):
         self.mesh_size.setValue(90)
         self.mesh_size.setMaximumWidth(130)
         self.mesh_size.valueChanged.connect(self._show_plot)
-        self.tabs.currentChanged.connect(self._tab_changed)
         layout.addWidget(self.tabs, 1)
         self.plot_combo, self.plot_view, plot_tools = self._picture_tab("2D scores", "Axes")
         plot_tools.addStretch()
@@ -467,8 +474,22 @@ class VisualizationPanel(QWidget):
         self.video_combo.currentIndexChanged.connect(self._select_video)
         self._add_field(video_tools, "Component", self.video_combo)
         video_tools.addStretch()
+        self.interactive_movies = QCheckBox("Interactive 3D")
+        self.interactive_movies.setToolTip(
+            "Rotate both views together and export the selected camera. "
+            "Clear to play or export the saved six-view MP4."
+        )
+        self.interactive_movies.setChecked(True)
+        self.interactive_movies.hide()
+        self.interactive_movies.toggled.connect(self._select_video)
+        video_tools.addWidget(self.interactive_movies)
         video_layout.addLayout(video_tools)
         self.video_notice = self._notice(video_layout)
+        self.axis_movie = AxisMovieView()
+        self.axis_movie.hide()
+        video_layout.addWidget(self.axis_movie, 1)
+        self.axis_movie.failed.connect(self._movie_view_failed)
+        self.axis_movie.state_changed.connect(self._movie_state_changed)
         self.video = MoviePreview()
         self.video.setMinimumHeight(220)
         video_layout.addWidget(self.video, 1)
@@ -489,18 +510,22 @@ class VisualizationPanel(QWidget):
         self.play.clicked.connect(self._play_pause)
         self.slider = QSlider(Qt.Orientation.Horizontal)
         self.slider.sliderMoved.connect(self._seek_video)
+        self.slider.actionTriggered.connect(self._slider_action)
+        self.axis_movie.position_changed.connect(self.slider.setValue)
         self.player.positionChanged.connect(
-            lambda value: (
-                self.slider.setValue(value) if self.video_combo.currentData() != "all" else None
-            )
+            lambda value: self.slider.setValue(value) if not self.video.isHidden() else None
         )
         self.player.durationChanged.connect(
-            lambda value: (
-                self.slider.setRange(0, value) if self.video_combo.currentData() != "all" else None
-            )
+            lambda value: self.slider.setRange(0, value) if not self.video.isHidden() else None
         )
-        self.video_comparison.position_changed.connect(self.slider.setValue)
-        self.video_comparison.duration_changed.connect(lambda value: self.slider.setRange(0, value))
+        self.video_comparison.position_changed.connect(
+            lambda value: self.slider.setValue(value)
+            if not self.video_comparison.isHidden() else None
+        )
+        self.video_comparison.duration_changed.connect(
+            lambda value: self.slider.setRange(0, value)
+            if not self.video_comparison.isHidden() else None
+        )
         self.player.errorOccurred.connect(
             lambda _error, text: self._video_failed(text)
         )
@@ -517,6 +542,9 @@ class VisualizationPanel(QWidget):
         self.morphospace.ready_changed.connect(self._update_export_state)
         self.morphospace.canvas.specimen_clicked.connect(self._open_specimen_row)
         self.tabs.addTab(self.morphospace, "3D scores")
+        for canvas in (self.axis_shapes, self.map_pair, self.axis_movie):
+            self.show_mesh_edges.toggled.connect(canvas.set_mesh_edges)
+        self.tabs.currentChanged.connect(self._tab_changed)
         layout.addLayout(actions)
         self._show_map_pair()
         self._tab_changed(0)
@@ -542,7 +570,8 @@ class VisualizationPanel(QWidget):
             "Click a specimen to compare its original and reconstructed mesh.",
             "Compare the mean shape with the two endpoints of a component.",
             "Surface displacement from the mean, in model coordinate units.",
-            "Shape change along one component in six synchronized views.",
+            "Follow one component from −2 SD through the mean to +2 SD. "
+            "Drag to rotate both views. Clear Interactive 3D for the saved six views.",
             "Drag to rotate PC1–PC3. Click a specimen to compare its fit.",
         )
         self.view_description.setText(
@@ -558,6 +587,10 @@ class VisualizationPanel(QWidget):
             self.export_current.setText(labels[index])
         if index == 2:
             self._show_map_pair()
+        if index == 3 and not self.axis_movie.isHidden():
+            self._load_axis_movie()
+        else:
+            self.axis_movie.pause()
         self._update_export_state()
 
     def _axis_count(self):
@@ -593,12 +626,14 @@ class VisualizationPanel(QWidget):
         self._tab_changed(self.tabs.currentIndex())
 
     def _update_export_state(self, *_args):
+        index = self.tabs.currentIndex()
+        interactive = {1: self.axis_shapes, 2: self.map_pair, 3: self.axis_movie}
+        self.show_mesh_edges.setVisible(index in interactive and not interactive[index].isHidden())
         enabled = (self.directory is not None and not self._view_preparing
                    and self._export_future is None)
         self.export.setEnabled(enabled and self._zip_record is not None)
         ready = False
         if enabled:
-            index = self.tabs.currentIndex()
             if index == 0:
                 ready = bool(self._items and self.plot_view.scene().items())
             elif index in (1, 2):
@@ -607,7 +642,8 @@ class VisualizationPanel(QWidget):
                 ready = (native_view.ready if not native_view.isHidden()
                          else bool(view.scene().items()))
             elif index == 3:
-                ready = self.video_combo.currentData() is not None
+                ready = (self.video_combo.currentData() is not None if self.axis_movie.isHidden()
+                         else self.axis_movie.ready)
             elif index == 4:
                 ready = self.morphospace.canvas.data is not None
         self.export_current.setEnabled(ready)
@@ -647,6 +683,8 @@ class VisualizationPanel(QWidget):
 
     def clear(self):
         self.cancel.hide()
+        self.axis_movie.clear()
+        self.axis_movie.hide()
         self.player.stop()
         self.player.setSource(QUrl())
         self.video_comparison.clear()
@@ -727,6 +765,7 @@ class VisualizationPanel(QWidget):
         ) or (None, None)
         self.axis_shapes.set_project_rotation(rotation)
         self.map_pair.set_project_rotation(rotation)
+        self.axis_movie.set_project_rotation(rotation)
         self._source_run = Path(metadata["source_run"])
         self._map_sources = tuple(metadata.get("sources", ()))
         self._specimen_labels = metadata.get("specimen_labels", [])
@@ -1099,19 +1138,61 @@ class VisualizationPanel(QWidget):
         self._update_export_state()
 
     def _video_failed(self, message):
+        if not self.axis_movie.isHidden():
+            return
         self.video_notice.setText(f"Video unavailable · {message}")
         self.video_notice.show()
 
+    def _movie_view_failed(self, message):
+        self.interactive_movies.setChecked(False)
+        self.video_notice.setToolTip(message)
+        self.video_notice.setText("Interactive animation unavailable. Showing the saved six views.")
+        self.video_notice.show()
+
+    def _movie_state_changed(self):
+        if not self.axis_movie.isHidden():
+            self.play.setEnabled(self.axis_movie.ready)
+            self.slider.setEnabled(self.axis_movie.ready)
+            self._playback_changed()
+            self._update_export_state()
+
+    def _load_axis_movie(self):
+        directory, records = self._axis_source or (self.directory, self._records)
+        pc = int(self.video_combo.currentText().removeprefix("PC"))
+        self.axis_movie.load(directory, records, self._source_run, self._map_sources, pc)
+        self._movie_state_changed()
+
     def _select_video(self):
         self.video_notice.hide()
+        self.video_notice.setToolTip("")
         self.player.stop()
         self.video.clear()
         path = self.video_combo.currentData()
-        self.play.setEnabled(path is not None)
+        self.axis_movie.clear()
+        _, records = self._axis_source or (self.directory, self._records)
+        available = (
+            isinstance(path, Path)
+            and bool(re.fullmatch(r"PC[1-9]\d*", self.video_combo.currentText()))
+            and "native-display-samples/samples.json" in records
+            and "proxy-source-vertex-ids.npy" in records and "rendering.json" in records
+        )
+        self.interactive_movies.setVisible(available)
+        active = available and self.interactive_movies.isChecked()
+        self.axis_movie.setVisible(active)
+        self.play.setEnabled(path is not None and not active)
+        self.slider.setEnabled(path is not None and not active)
         all_videos = path == "all"
-        self.video.setVisible(not all_videos)
+        self.video.setVisible(not all_videos and not active)
         self.video_comparison.setVisible(all_videos)
+        self.slider.setRange(0, len(SCORES) - 1 if active else 0)
         self.slider.setValue(0)
+        if active:
+            self.player.setSource(QUrl())
+            self.video_comparison.clear()
+            if self.tabs.currentIndex() == 3:
+                self._load_axis_movie()
+            self._update_export_state()
+            return
         if all_videos:
             self.player.setSource(QUrl())
             self.video_comparison.load(
@@ -1129,8 +1210,14 @@ class VisualizationPanel(QWidget):
             self.player.pause()
         self._update_export_state()
 
+    def _slider_action(self, action):
+        if not self.axis_movie.isHidden() and action != QSlider.SliderAction.SliderMove.value:
+            self.axis_movie.seek(self.slider.sliderPosition())
+
     def _seek_video(self, position):
-        if self.video_combo.currentData() == "all":
+        if not self.axis_movie.isHidden():
+            self.axis_movie.seek(position)
+        elif self.video_combo.currentData() == "all":
             self.video_comparison.seek(position)
         else:
             self.player.setPosition(position)
@@ -1141,6 +1228,9 @@ class VisualizationPanel(QWidget):
         super().hideEvent(event)
 
     def _play_pause(self):
+        if not self.axis_movie.isHidden():
+            self.axis_movie.toggle()
+            return
         if self.video_combo.currentData() == "all":
             self.video_comparison.toggle()
             return
@@ -1150,6 +1240,9 @@ class VisualizationPanel(QWidget):
             self.player.play()
 
     def _playback_changed(self):
+        if not self.axis_movie.isHidden():
+            self.play.setText("Pause" if self.axis_movie.playing else "Play")
+            return
         players = self.video_comparison.players
         player = players[0] if players and self.video_combo.currentData() == "all" else self.player
         playing = player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
@@ -1196,6 +1289,19 @@ class VisualizationPanel(QWidget):
         name = "morphospace.png"
         try:
             if index == 3:
+                if not self.axis_movie.isHidden():
+                    self.axis_movie.pause()
+                    options = self.axis_movie.export_options()
+                    destination, _ = QFileDialog.getSaveFileName(
+                        self, "Export animation", f"PC{options['movie'].pc}-mesh.mp4", "MP4 (*.mp4)"
+                    )
+                    if destination:
+                        target = Path(destination)
+                        self._start_export(
+                            target if target.suffix else target.with_suffix(".mp4"),
+                            animation=options, replace_existing=bool(target.suffix),
+                        )
+                    return
                 source = self.video_combo.currentData()
                 if source == "all":
                     return self._export_video_comparison()
@@ -1269,8 +1375,15 @@ class VisualizationPanel(QWidget):
             p for p in (self.base_directory, self.directory, self._source_run) if p is not None
         )
         selected_view = kwargs.pop("mesh_view", None)
+        animation = kwargs.pop("animation", None)
         comparison = kwargs.pop("comparison", None)
-        if comparison is not None:
+        if animation is not None:
+            from diffeoforge.desktop.axis_movie_export import export_axis_movie
+
+            self._export_future = _EXPORTS.submit(
+                export_axis_movie, target, protected=protected, **animation, **kwargs
+            )
+        elif comparison is not None:
             from diffeoforge.desktop.video_export import export_video_comparison
 
             self._export_future = _EXPORTS.submit(

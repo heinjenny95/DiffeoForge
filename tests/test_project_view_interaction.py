@@ -140,6 +140,27 @@ def test_restore_preserves_interactive_endpoints_and_home_camera(gallery, restor
     assert shapes[-2:] == (2, False) and maps[-2:] == (2, True)
 
 
+def test_mesh_edges_follow_the_interactive_views_without_resetting_camera(gallery):
+    panel, _, _ = gallery
+    edges = panel.show_mesh_edges
+    assert edges.isVisible() and edges.isChecked()
+    panel.map_pair._rotation = ROTATION.copy()
+    panel.map_pair._zoom = 1.5
+    edges.setChecked(False)
+    for widget in (panel.map_pair, panel.axis_shapes, panel.axis_movie):
+        assert not widget._mesh_edges
+    panel.tabs.setCurrentIndex(1)
+    assert edges.isVisible() and not edges.isChecked()
+    panel.interactive_shapes.setChecked(False)
+    assert edges.isHidden()
+    panel.tabs.setCurrentIndex(2)
+    assert edges.isVisible()
+    edges.setChecked(True)
+    assert panel.map_pair._mesh_edges and panel.axis_movie._mesh_edges
+    np.testing.assert_array_equal(panel.map_pair._rotation, ROTATION)
+    assert panel.map_pair._zoom == 1.5
+
+
 def test_opt_out_keeps_the_oriented_saved_plates(gallery):
     panel, base, run = gallery
     panel.interactive_shapes.setChecked(False)
