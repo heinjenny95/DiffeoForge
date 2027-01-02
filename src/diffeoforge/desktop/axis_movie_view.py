@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtGui import QPainter
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QApplication, QWidget
 
 from diffeoforge.desktop.appearance import canvas_palette
 from diffeoforge.desktop.axis_movie_data import FPS, SCORES, read_axis_movie
@@ -16,8 +16,13 @@ class _Worker:
     """Keep the offscreen context on a single thread, including disposal."""
 
     def __init__(self):
-        self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pc-movie")
+        self.pool = None
         self.renderer = None
+
+    def submit(self, function, *args):
+        if self.pool is None:
+            self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pc-movie")
+        return self.pool.submit(function, *args)
 
     def render(self, movie, index, rotation, zoom, background, mesh_edges):
         if self.renderer is None:
@@ -29,9 +34,11 @@ class _Worker:
             self.renderer.close()
             self.renderer = None
 
-    def close(self):
-        self.pool.submit(self.release)
-        self.pool.shutdown(wait=False)
+    def close(self, *, wait=False):
+        pool, self.pool = self.pool, None
+        if pool is not None:
+            pool.submit(self.release)
+            pool.shutdown(wait=wait)
 
 
 class AxisMovieView(QWidget):
@@ -49,6 +56,7 @@ class AxisMovieView(QWidget):
         )
         self._worker = _Worker()
         self.destroyed.connect(self._worker.close)
+        QApplication.instance().aboutToQuit.connect(self._shutdown)
         self._clock = QTimer(self)
         self._clock.setTimerType(Qt.TimerType.PreciseTimer)
         self._clock.setInterval(round(1000 / FPS))
@@ -61,6 +69,16 @@ class AxisMovieView(QWidget):
         self._zoom = 1.0
         self._mesh_edges = True
         self._frame = self._target = 0
+
+    def _shutdown(self):
+        # A top-level window may outlive the Qt event loop and Python's executor
+        # shutdown. Finalize OpenGL on its owning thread before either disappears.
+        self._clock.stop()
+        self._poll.stop()
+        if self._future is not None:
+            self._future.cancel()
+        self._key = self._future = self._movie = self._image = None
+        self._worker.close(wait=True)
 
     def set_mesh_edges(self, enabled):
         self._mesh_edges = enabled
@@ -92,7 +110,7 @@ class AxisMovieView(QWidget):
         if self._future is not None:
             self._future.cancel()
         if self._key is not None:
-            self._worker.pool.submit(self._worker.release)
+            self._worker.submit(self._worker.release)
         self._key = self._future = self._movie = self._image = self._drag = None
         self._target = self._frame = 0
         self.update()
@@ -107,7 +125,7 @@ class AxisMovieView(QWidget):
             return
         self.clear()
         self._key = directory, pc
-        self._future = self._worker.pool.submit(
+        self._future = self._worker.submit(
             read_axis_movie, directory, records, source_run, sources, pc
         )
         self._poll.start()
@@ -131,7 +149,7 @@ class AxisMovieView(QWidget):
             canvas_palette(self).base().color(),
             self._mesh_edges,
         )
-        self._future = self._worker.pool.submit(self._worker.render, self._movie, *self._pending)
+        self._future = self._worker.submit(self._worker.render, self._movie, *self._pending)
         self._poll.start()
 
     def _receive(self):

@@ -2,7 +2,7 @@
 
 import time
 from pathlib import Path
-from threading import Event
+from threading import Event, get_ident
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -72,6 +72,22 @@ def movies(tmp_path, monkeypatch):
     panel.close()
     panel.deleteLater()
     app.sendPostedEvents(panel, QEvent.Type.DeferredDelete)
+
+
+def test_shutdown_releases_renderer_on_its_thread_before_widget_destruction(movies):
+    panel, _ = movies
+    view = panel.axis_movie
+    owner = view._worker.submit(get_ident).result(timeout=5)
+    released = []
+    view._worker.renderer.close = lambda: released.append(get_ident())
+    view.toggle()
+    view.seek(15)
+    view._shutdown()
+    assert not view.playing and not view.ready
+    assert released == [owner] and owner != get_ident()
+    assert view._worker.pool is None
+    view._worker.close()
+    assert released == [owner]
 
 
 def test_play_seek_pause_and_tab_retention(movies):
