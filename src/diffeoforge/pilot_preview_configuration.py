@@ -40,6 +40,8 @@ def _atlas_supported(config):
 def mark_atlas(config, *, grid=True):
     """Opt a newly created desktop atlas into sampled accepted gradients."""
     project = config["project"].get("parameter_provenance")
+    if project is not None:
+        project.pop("pilot_transport", None)
     if project is not None and _atlas_supported(config):
         project["pilot_live_preview"] = dict(GRID_ATLAS_DECLARATION if grid else ATLAS_DECLARATION)
 

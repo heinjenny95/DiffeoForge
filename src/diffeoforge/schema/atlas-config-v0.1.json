@@ -229,6 +229,7 @@
           "dependentRequired": {"guard_pointer_policy": ["finite_accepted_guard"]},
           "properties": {
             "guard_pointer_policy": {"const": "atomic-windows-retry-v1"},
+            "pilot_transport": {"const": "keops-heun-2d-v1"},
             "execution_profile": {"enum": ["fused-varifold-f64-v1", "local-residual-varifold-f64-v2", "fused-current-f64-v1"]},
             "python_child_isolation": {"enum": [
               {"version": "bounded-child-pythonpath-isolation-v1"}

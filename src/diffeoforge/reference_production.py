@@ -32,9 +32,13 @@ def matching_controls(field, expected):
 
 def validate(config):
     from diffeoforge.config import ConfigurationError
+    from diffeoforge.pilot_transport import eligible, selected
     from diffeoforge.reference_surface_blocks import PROFILES as blocks
 
     runtime = config.get("runtime", {})
+    if "pilot_transport" in config.get("project", {}).get("parameter_provenance", {}):
+        if not selected(config) or not eligible(config):
+            raise ConfigurationError("Invalid pilot transport for this numerical configuration")
     if "surface_reduction" in runtime and (
         not active(config) or runtime["surface_reduction"] not in blocks
     ):
@@ -74,7 +78,13 @@ def default_stop(config, count, *, historical=False):
 
 
 def shooting_source(config):
-    return adapter_source({"runtime": config.get("runtime", {})})
+    from diffeoforge.pilot_transport import PROFILE as transport
+    from diffeoforge.pilot_transport import selected
+
+    settings = {"runtime": config.get("runtime", {})}
+    if selected(config):
+        settings["project"] = {"parameter_provenance": {"pilot_transport": transport}}
+    return adapter_source(settings)
 
 
 def verify_source(run, config, *, exact=False):
@@ -96,7 +106,12 @@ def verify_source(run, config, *, exact=False):
 
 def native_source(config):
     """Return a self-contained implementation for the pinned native process."""
-    from diffeoforge import reference_production_native, reference_rk2, reference_surface_blocks
+    from diffeoforge import (
+        pilot_transport,
+        reference_production_native,
+        reference_rk2,
+        reference_surface_blocks,
+    )
 
     if not active(config):
         return ""
@@ -116,7 +131,7 @@ def native_source(config):
         + reference_production_native.SOURCE
         + dense
         + reference_surface_blocks.native_source(config)
-        + reference_rk2.SOURCE
+        + pilot_transport.rk2_source(config)
         + "\ninstall()\n"
         + reference_rk2.DOUBLE_EXPORT
         + batch

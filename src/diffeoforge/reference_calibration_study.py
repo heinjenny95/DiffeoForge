@@ -912,8 +912,10 @@ def _render_stage(
                 candidate_directory / "optimizer-coordinates.npy"
             )
         from diffeoforge.pilot_preview_configuration import mark as mark_live_preview
+        from diffeoforge.pilot_transport import mark as mark_transport
 
         mark_live_preview(config, manifest)
+        mark_transport(config, manifest)
         config_path = output / "atlas.yaml"
         _write_yaml(config_path, config, overwrite=False)
         records.append(

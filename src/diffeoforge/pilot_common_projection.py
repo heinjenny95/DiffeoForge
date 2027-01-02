@@ -111,6 +111,7 @@ def _eligible_basis(basis, accepted):
 def basis_configuration(parent, reference):
     """Use this verified basis's global settings for both projection stages."""
     cfg = load_config(_candidate(parent, reference).config_path)
+    cfg["project"].get("parameter_provenance", {}).pop("pilot_transport", None)
     if parent.attachment_comparison.get("regional_objective"):
         from diffeoforge.reference_finite_accepted_guard import clear_runtime_markers
 

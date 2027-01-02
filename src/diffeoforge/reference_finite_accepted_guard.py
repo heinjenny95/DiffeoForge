@@ -76,7 +76,7 @@ def clear_runtime_markers(config):
         # Float64 applies only to this regional adaptive optimization.
         config["runtime"]["precision"] = "float32"
     for name in (
-        "finite_accepted_guard", "pilot_review", "pilot_live_preview",
+        "finite_accepted_guard", "pilot_review", "pilot_live_preview", "pilot_transport",
         "surface_gather", "regional_conditioning", "python_child_isolation",
         "execution_profile", "guard_pointer_policy",
     ):

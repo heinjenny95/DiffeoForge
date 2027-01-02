@@ -1,5 +1,16 @@
 # Development continuity
 
+## Guided pilot checks
+
+Use the verified effective surface reduction when checking a completed
+transfer or a cohort probe against its frozen plan. Preserve all explicit
+settings. A valid transfer receipt can still report larger local distances
+and require a new comparison with the approved individual fit.
+
+The [initial GPU comparison](SAFEGUARDED_ASCENT.md#gpu-transport-during-the-initial-pilot-comparison)
+has a separate transport schedule. Preserve it for that candidate and
+its restart. Keep the display observer independent of this choice.
+
 ## Large surfaces after dev303
 
 Keep the aligned triangles for scientific work. New fit searches use

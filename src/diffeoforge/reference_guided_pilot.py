@@ -344,6 +344,7 @@ def _batch(
         template=cohort["template"],
         subject_pattern=cohort["subject_pattern"],
     )
+    config["project"]["parameter_provenance"].pop("pilot_transport", None)
     config["project"]["parameter_provenance"]["attachment_selection"].update(state="comparing")
     if strategy is not None:
         config["project"]["parameter_provenance"]["attachment_selection"]["workflow"] = (

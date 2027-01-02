@@ -41,6 +41,30 @@ CPU checks cover full direct products, analytical backward assembly and
 routing. Verify native CUDA, memory use and stability trajectories in
 isolation before deploying a new solver profile.
 
+## GPU transport during the initial pilot comparison
+
+For a new guided Current/Varifold pair on one specimen, the candidate
+records `pilot_transport = keops-heun-2d-v1` before its configuration is
+sealed. This requires the single-process Float64 KeOps path with RK2,
+fixed template and controls, zero initial momenta and gradient ascent.
+The marker participates in the generated adapter and optimizer signature.
+Earlier candidates keep their original code on retry and resume.
+
+The two velocities in each Heun interval use the two-dimensional KeOps
+grid for 4,096 to 32,768 template vertices and 32 to 512 control points.
+This distributes the long sums over vertices in the reverse pass. All
+vertices participate. The shooting equations, attachment, line search,
+acceptance tests and iteration budget are unchanged. Other shapes use
+the native convolution. CUDA failures propagate to the caller.
+
+The schedule stays with the saved fit for replay. New shared-model,
+joint and atlas stages use their own settings. For qualification, compare
+the accepted steps, reconstruction, controls, momenta and residuals on
+the same hardware. Check that the restored gradient and next step agree
+with an uninterrupted reference. Record device and preview settings
+alongside the timing. A match on one device does not establish bitwise
+reproducibility on another.
+
 ## Joint CUDA integration
 
 New version 3 production atlases on CUDA use `loss-screened-ranges-v1`.
