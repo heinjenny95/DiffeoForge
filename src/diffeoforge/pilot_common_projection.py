@@ -207,6 +207,7 @@ def prepare(snapshot, choice, directory):
     """Stage verified copies only. A published contract belongs to exactly one experiment."""
     from diffeoforge.guided_feedback import region_state
     from diffeoforge.pilot_preview_configuration import DECLARATION, supported_single
+    from diffeoforge.pilot_transport import mark_single
 
     root = Path(directory).resolve()
     with study.calibration_verification_scope():
@@ -272,6 +273,7 @@ def prepare(snapshot, choice, directory):
             )
             if supported_single(cfg, 1):
                 prov["pilot_live_preview"] = dict(DECLARATION)
+            mark_single(cfg, name)
             study._write_yaml(stage / "projection.yaml", cfg, overwrite=False)
             data = dict(
                 version=VERSION,
@@ -450,6 +452,7 @@ def _evidence(root, run, stage, d, *, budget=BUDGET):
 
     from diffeoforge.guided_refinement import load_field
     from diffeoforge.pilot_common_model import physics
+    from diffeoforge.pilot_transport import profile
     from diffeoforge.reference_calibration_metrics import (
         _collect_reference_calibration_metrics_from_report,
     )
@@ -481,6 +484,14 @@ def _evidence(root, run, stage, d, *, budget=BUDGET):
     expected = reconcile_prepared_surface(run, load_config(root / "projection.yaml"), config)
     if physics(config) != physics(expected):
         raise ValueError("The transfer changed the common model or optimizer settings")
+    # A new original-target fit may follow a projection sealed by an older release.
+    # Its transport is bound by its own study, not inherited from the earlier fit.
+    child = original_directory(root) if stage == "original" else None
+    if child is not None:
+        (candidate,) = study.load_reference_calibration_study(child).candidates
+        expected = load_config(candidate.config_path)
+    if profile(config) != profile(expected):
+        raise ValueError("The transfer changed the prepared pilot transport")
     if not all(config["optimization"][k] for k in ("freeze_template", "freeze_control_points")):
         raise ValueError("The transfer must keep the template and common controls frozen")
     m = _collect_reference_calibration_metrics_from_report(report)

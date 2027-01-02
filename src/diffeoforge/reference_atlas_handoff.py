@@ -38,6 +38,8 @@ EARLY_CHECK = "early-atlas-check.json"
 REVIEW = "early-atlas-review.json"
 REVIEW_CHOICE = "early-atlas-review-choice.json"
 DIRECT_JOINT_VERSION = "direct-joint-start-v1"
+INITIALIZER_TRANSPORT = "keops-heun-2d-initializer-v1"
+_INDIVIDUAL_FLOW_CALL = "local_model.exponential = _df_initializer['individual'](model.exponential)"
 _DIRECT_JOINT_LIMITATION = (
     "The saved joint pilot fields initialize their ordered specimens. Other specimens "
     "start with zero momenta and are fitted directly in the shared optimization. "
@@ -77,6 +79,55 @@ def initialization(config):
             raise ConfigurationError("Cold individual fitting cannot reuse a pilot atlas handoff.")
         return cold
     return value if value and value.get("method") in {METHOD, REFINEMENT_METHOD} else None
+
+
+def _supports_initializer_transport(config, plan):
+    from diffeoforge.reference_production import active
+
+    rt = config["runtime"]
+    model = config["model"]
+    return (
+        plan["method"] == METHOD
+        and not direct_joint_start_enabled(plan)
+        and len(plan["pilot_indices"]) < len(plan["subject_labels"])
+        and active(config)
+        and rt.get("device") == "cuda"
+        and rt.get("kernel_backend") == "keops"
+        and rt.get("processes") == 1
+        and rt.get("precision") == "float64"
+        and config["optimization"]["method"] == "gradient_ascent"
+        and model["deformation"].get("use_rk2")
+        and model["attachment"]["type"] in ("current", "varifold")
+        and "pilot_transport" not in config["project"]["parameter_provenance"]
+    )
+
+
+def _initializer_source():
+    from diffeoforge.pilot_transport import accelerated_rk2_source
+
+    return accelerated_rk2_source() + _SERIAL_FLOW
+
+
+def _initializer_binding():
+    return {
+        "profile": INITIALIZER_TRANSPORT,
+        "source_sha256": hashlib.sha256(_initializer_source().encode()).hexdigest(),
+    }
+
+
+def mark_initializer_transport(config):
+    """Seal the individual transport only when writing a new pilot handoff."""
+    plan = initialization(config)
+    if plan and _supports_initializer_transport(config, plan):
+        plan["initializer_transport"] = _initializer_binding()
+
+
+def _verify_initializer_transport(config, plan):
+    if "initializer_transport" in plan and (
+        not _supports_initializer_transport(config, plan)
+        or plan["initializer_transport"] != _initializer_binding()
+    ):
+        raise ConfigurationError("Incompatible individual atlas initializer transport.")
 
 
 def verify_learned_seed(seed, template, controls, momenta):
@@ -325,6 +376,7 @@ def _direct_joint_configuration(source, path):
         raise ConfigurationError("Direct joint start requires an unused saved pilot handoff.")
     for key in _SCREEN_KEYS:
         plan.pop(key, None)
+    plan.pop("initializer_transport", None)
     plan["early_review_enabled"] = False
     plan["limitation"] = _DIRECT_JOINT_LIMITATION
     plan["direct_joint_start"] = {
@@ -494,6 +546,7 @@ def verify_individual_pilot_start(config, config_path, plan):
 
     if plan["method"] != METHOD:
         return
+    _verify_initializer_transport(config, plan)
     result = config["project"]["parameter_provenance"]["recommendation"]["calibration_result"]
     path = Path(config_path).resolve()
     root = path.parent.parent
@@ -528,6 +581,7 @@ def verify_individual_pilot_start(config, config_path, plan):
             "pilot_indices", "subject_labels", "subject_sha256",
         )
     if (not original or any(original.get(key) != plan.get(key) for key in identity)
+            or original.get("initializer_transport") != plan.get("initializer_transport")
             or model != _pilot_model_parameters(canonical)
             or any(config["optimization"].get(key) != canonical["optimization"].get(key)
                    for key in ("freeze_template", "freeze_control_points"))):
@@ -553,9 +607,17 @@ def verify_prepared_learned_seed(run, manifest):
                 "method", "source_run_manifest_sha256", "template_sha256",
                 "control_points_sha256", "initial_momenta_sha256", "pilot_momenta_sha256",
                 "source_momenta_sha256", "pilot_indices", "pilot_subject_labels",
-                "subject_labels", "subject_sha256",
+                "subject_labels", "subject_sha256", "initializer_transport",
             ))):
         raise ConfigurationError("Prepared model or seed differs from the saved handoff.")
+    _verify_initializer_transport(config, seed)
+    if "initializer_transport" in seed:
+        path = run / "engine/sitecustomize.py"
+        body = path.read_text(encoding="utf-8") if path.is_file() else ""
+        if (body.count(_INDIVIDUAL_FLOW_CALL) != 1
+                or f"exec({_initializer_source()!r}, _df_initializer)" not in body
+                or protected.get("engine/sitecustomize.py") != sha256_file(path)):
+            raise ConfigurationError("Prepared individual atlas initializer transport changed.")
     for prefix, digests in (
         ("input/template/", [seed["template_sha256"]]),
         ("input/control-points/", [seed["control_points_sha256"]]),
@@ -1032,6 +1094,7 @@ def adapter_source(config, *, resume_hashes=None):
     plan = initialization(config)
     if not plan:
         return ""
+    _verify_initializer_transport(config, plan)
     early_review_enabled(plan)
     if config["optimization"]["method"] != "gradient_ascent":
         raise ConfigurationError("Preserved-pilot initialization requires GradientAscent.")
@@ -1057,6 +1120,14 @@ def adapter_source(config, *, resume_hashes=None):
     policy = config["project"].get("atlas_stop", {})
     individual_tolerance = policy.get("project_convergence_tolerance")
     adapter = ADAPTER
+    if "initializer_transport" in plan:
+        adapter = (
+            "\n_df_initializer = {}\n"
+            f"exec({_initializer_source()!r}, _df_initializer)\n"
+            + _ADAPTER_START
+            + f"        {_INDIVIDUAL_FLOW_CALL}\n"
+            + _ADAPTER_END
+        )
     if individual_tolerance is not None:
         adapter = adapter.replace("convergence_tolerance=self.convergence_tolerance,",
                                   f"convergence_tolerance={individual_tolerance!r},")
@@ -1144,9 +1215,29 @@ def _df_screen_initial_fits(estimator, labels, pilot):
 """
 
 
+_SERIAL_FLOW = """
+import copy
+import weakref
+from functools import partial
+
+import torch
+
+
+def individual(original):
+    # Never install a class-wide override or retain a graph through a bound
+    # method cycle. The atlas and its screen keep the original exponential.
+    if (not original.use_rk2_for_shoot or not original.use_rk2_for_flow
+            or original.dense_mode or original.flow.__module__ != "_df_production"):
+        raise RuntimeError("Expected the production sparse RK2 atlas flow")
+    local = copy.copy(original)
+    local.flow = partial(heun_flow, weakref.proxy(local))
+    return local
+"""
+
+
 # Runs in the pinned reference interpreter. Both initialization stages use
 # the estimator and arithmetic installed by the run's numerical profile.
-ADAPTER = NATIVE_GENERATIONS + """
+_ADAPTER_START = NATIVE_GENERATIONS + """
 import copy as _df_copy
 import hashlib as _df_hashlib
 import json as _df_json
@@ -1244,7 +1335,8 @@ def _df_atlas_update(self, *args, **kwargs):
                      index + 1, len(labels), label,
                      "fixed initial basis" if cold else "fixed pilot basis")
         local_model = _df_copy.copy(model)
-        local_model.fixed_effects = dict(model.fixed_effects)
+"""
+_ADAPTER_END = """        local_model.fixed_effects = dict(model.fixed_effects)
         local_model.fixed_effects["momenta"] = model.get_momenta()[index:index + 1].copy()
         local_model.number_of_subjects = 1
         local_model.number_of_processes = 1
@@ -1364,3 +1456,5 @@ def _df_early_joint_update(self, labels, before, *args, **kwargs):
 
 _df_ga.update = _df_atlas_update
 """
+
+ADAPTER = _ADAPTER_START + _ADAPTER_END

@@ -250,10 +250,9 @@ def render_engine_file_bytes(
         raise ConfigurationError("Complete the automatic pilot method comparison before execution")
     validate_reference_config(config)
     validate_engine_parameters(config)
-    from diffeoforge.pilot_transport import selected as pilot_transport
+    from diffeoforge.pilot_transport import validate_subjects
 
-    if pilot_transport(config) and len(staged_subjects) != 1:
-        raise ConfigurationError("Pilot transport requires a single specimen")
+    validate_subjects(config, staged_subjects, staged_momenta)
     rendered = {
         "model.xml": _model_xml(config, staged_template, staged_control_points, staged_momenta),
         "data_set.xml": _dataset_xml(config, staged_subjects),

@@ -78,12 +78,11 @@ def default_stop(config, count, *, historical=False):
 
 
 def shooting_source(config):
-    from diffeoforge.pilot_transport import PROFILE as transport
-    from diffeoforge.pilot_transport import selected
+    from diffeoforge.pilot_transport import profile, selected
 
     settings = {"runtime": config.get("runtime", {})}
     if selected(config):
-        settings["project"] = {"parameter_provenance": {"pilot_transport": transport}}
+        settings["project"] = {"parameter_provenance": {"pilot_transport": profile(config)}}
     return adapter_source(settings)
 
 
@@ -157,10 +156,14 @@ def implementation(config):
 
 def fingerprint(config):
     """Exact execution identity. The separate optimizer signature permits a new stop."""
+    from diffeoforge.pilot_transport import PROFILE as screening
+
     settings = {key: config.get(key) for key in ("model", "optimization", "runtime")}
     project = config.get("project", {})
     settings["stop"] = project.get("atlas_stop")
     provenance = project.get("parameter_provenance", {})
+    if "pilot_transport" in provenance and provenance["pilot_transport"] != screening:
+        settings["pilot_transport"] = provenance["pilot_transport"]
     for key in ("execution_profile", "regional_fit", "regional_conditioning", "surface_gather"):
         settings[key] = provenance.get(key)
     settings["implementation"] = implementation(config)

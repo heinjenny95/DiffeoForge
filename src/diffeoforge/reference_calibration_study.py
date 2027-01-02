@@ -3953,6 +3953,13 @@ def _final_configuration(
         not retry or recorded and "atlas_stop" in existing["project"]
     ):
         default_stop(config, len(calibration["full_cohort_initialization"]["subject_labels"]))
+    if "full_cohort_initialization" in calibration:
+        from diffeoforge.reference_atlas_handoff import learned_seed, mark_initializer_transport
+
+        # A retry reconstructs the original handoff, including a historical
+        # choice of the ordinary transport even on an eligible CUDA machine.
+        if not retry or recorded and "initializer_transport" in (learned_seed(existing) or {}):
+            mark_initializer_transport(config)
     validate_schema(config)
     if retry:
         from diffeoforge.reference_atlas_handoff import INITIAL_SCREEN_VERSION, initialization

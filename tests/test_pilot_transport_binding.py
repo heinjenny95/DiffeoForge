@@ -9,6 +9,7 @@ import pytest
 from test_guided_pilot import approve, run_batch
 from test_reference_calibration_study import _project
 
+from diffeoforge import pilot_preview_configuration as preview
 from diffeoforge import pilot_transport as transport
 from diffeoforge import reference_attachment_comparison as methods
 from diffeoforge import reference_calibration_study as study
@@ -54,7 +55,7 @@ def test_sealed_pair_and_successors(tmp_path, monkeypatch):
     assert len(pair.candidates) == 2
     for candidate in pair.candidates:
         config = load_config(candidate.config_path)
-        assert transport.selected(config)
+        assert transport.profile(config) == transport.PROFILE
         evidence = SimpleNamespace(manifest={"effective_config": config})
         resumed = _configuration(candidate, evidence)
         assert transport.selected(resumed)
@@ -69,7 +70,8 @@ def test_sealed_pair_and_successors(tmp_path, monkeypatch):
     completed = run_batch(pair, monkeypatch)
     reviewed = approve(approve(completed, "guided-current"), "guided-varifold")
     next_pair = guided.next_action(reviewed.study_directory, "adaptive_tie")
-    assert all(not transport.selected(load_config(c.config_path)) for c in next_pair.candidates)
+    assert all(transport.profile(load_config(c.config_path)) == transport.SINGLE_PROFILE
+               for c in next_pair.candidates)
     reopened = study.load_reference_calibration_study(pair.study_directory)
     assert all(transport.selected(load_config(c.config_path)) for c in reopened.candidates)
 
@@ -161,3 +163,81 @@ def test_no_binding_from_preview_or_non_screening_stages(screen):
     manifest["inputs"]["subjects"].append({})
     transport.mark(config, manifest)
     assert not transport.selected(config)
+
+
+@pytest.mark.parametrize("warm", [False, True])
+def test_joint_transport_requires_ordered_pilot_labels(screen, warm):
+    config, manifest = screen
+    prov = config["project"]["parameter_provenance"]
+    plan = prov["recommendation"]["calibration_plan"]
+    subjects = plan["selected_pilot_subjects"]
+    labels = sorted((s["filename"] for s in subjects), key=Path)
+    assert len(labels) >= 2
+    manifest["inputs"]["subjects"] = list(reversed(subjects))
+    manifest["attachment_comparison"]["guided"].update(phase="joint", target=None)
+    config["optimization"].update(freeze_template=False, freeze_control_points=False)
+    deform = config["model"]["deformation"]
+    if warm:
+        deform.update(initial_control_points="controls.txt", initial_momenta="momenta.txt",
+                      initial_momenta_subjects=labels)
+    preview.mark(config, manifest)
+    transport.mark(config, manifest)
+    assert transport.profile(config) == transport.JOINT_PROFILE
+    assert prov["pilot_live_preview"] == preview.GRID_ATLAS_DECLARATION
+    paths = [Path(name) for name in labels]
+    rendered = render_engine_file_bytes(
+        config, Path("t.vtk"), paths, Path("controls.txt"), Path("momenta.txt") if warm else None
+    )
+    assert repr(prod.native_source(config)).encode() in rendered["sitecustomize.py"]
+    assert repr(prod.native_source(config)) in prod.shooting_source(config)
+    with pytest.raises(ConfigurationError, match="Staged momenta"):
+        render_engine_file_bytes(
+            config, Path("t.vtk"), paths, Path("controls.txt"),
+            None if warm else Path("unexpected.txt")
+        )
+    for changed in (paths[:1], paths[::-1], paths + [Path("extra.vtk")]):
+        with pytest.raises(ConfigurationError, match="declared pilot subjects"):
+            render_engine_file_bytes(config, Path("t.vtk"), changed)
+    if warm:
+        deform["initial_momenta_subjects"] = labels[::-1]
+        with pytest.raises(ConfigurationError, match="pilot transport"):
+            prod.validate(config)
+    manifest["inputs"]["subjects"] = subjects[:-1]
+    transport.mark(config, manifest)
+    assert not transport.selected(config)
+
+
+def test_regular_projection_and_warm_successors(screen):
+    config, manifest = screen
+    target = "specimen.vtk"
+    manifest["inputs"]["subjects"] = [dict(filename=target)]
+    guided_info = manifest["attachment_comparison"]["guided"]
+    guided_info.update(phase="validate", goal="next_form", target=target)
+    transport.mark(config, manifest)
+    assert transport.profile(config) == transport.SINGLE_PROFILE
+    source = transport.rk2_source(config)
+    transport.mark_single(config, target)
+    assert transport.profile(config) == transport.SINGLE_PROFILE
+    prov = config["project"]["parameter_provenance"]
+    prov["recommendation"]["calibration_plan"]["execution_scope"] = "single_specimen_probe"
+    deform = config["model"]["deformation"]
+    deform.update(initial_control_points="controls.txt", initial_momenta="momenta.txt",
+                  initial_momenta_subjects=[target])
+    for phase, goal in (("validate", "form_model_check"), ("refine", "common_continue")):
+        guided_info.update(phase=phase, goal=goal)
+        transport.mark(config, manifest)
+        assert transport.profile(config) == transport.SINGLE_PROFILE
+        assert transport.rk2_source(config) == source
+        rendered = render_engine_file_bytes(
+            config, Path("t.vtk"), [Path(target)], Path("controls.txt"), Path("momenta.txt")
+        )
+        assert repr(prod.native_source(config)).encode() in rendered["sitecustomize.py"]
+    with pytest.raises(ConfigurationError, match="different subjects"):
+        render_engine_file_bytes(config, Path("t.vtk"), [Path("another.vtk")])
+    transport.mark_single(config, "another.vtk")
+    assert not transport.selected(config)
+    for field in ("regional_fit", "finite_accepted_guard", "surface_gather"):
+        prov[field] = {}
+        transport.mark(config, manifest)
+        assert not transport.selected(config)
+        del prov[field]

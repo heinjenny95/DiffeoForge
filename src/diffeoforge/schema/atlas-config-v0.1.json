@@ -229,7 +229,9 @@
           "dependentRequired": {"guard_pointer_policy": ["finite_accepted_guard"]},
           "properties": {
             "guard_pointer_policy": {"const": "atomic-windows-retry-v1"},
-            "pilot_transport": {"const": "keops-heun-2d-v1"},
+            "pilot_transport": {"enum": [
+              "keops-heun-2d-v1", "keops-heun-2d-single-v1", "keops-heun-2d-joint-v1"
+            ]},
             "execution_profile": {"enum": ["fused-varifold-f64-v1", "local-residual-varifold-f64-v2", "fused-current-f64-v1"]},
             "python_child_isolation": {"enum": [
               {"version": "bounded-child-pythonpath-isolation-v1"}
@@ -924,6 +926,15 @@
                                    "control_points_sha256", "limitation"],
                       "properties": {
                         "method": {"enum": ["learned_pilot_template_and_controls_zero_full_cohort_momenta", "preserved_pilot_momenta_fixed_basis_initialization", "preserved_atlas_momenta_fixed_basis_refinement"]},
+                        "initializer_transport": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": ["profile", "source_sha256"],
+                          "properties": {
+                            "profile": {"const": "keops-heun-2d-initializer-v1"},
+                            "source_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+                          }
+                        },
                         "source_run_directory": {"type": "string", "minLength": 1},
                         "source_run_manifest_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
                         "template_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
@@ -988,6 +999,12 @@
                         "limitation": {"type": "string", "minLength": 1}
                       },
                       "allOf": [{
+                        "if": {"required": ["initializer_transport"]},
+                        "then": {
+                          "properties": {"method": {"const": "preserved_pilot_momenta_fixed_basis_initialization"}},
+                          "not": {"required": ["direct_joint_start"]}
+                        }
+                      }, {
                         "if": {"required": ["direct_joint_start"]},
                         "then": {
                           "required": ["early_review_enabled", "early_review_approved", "completed_initialization_indices"],

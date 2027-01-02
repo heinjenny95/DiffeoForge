@@ -41,7 +41,7 @@ CPU checks cover full direct products, analytical backward assembly and
 routing. Verify native CUDA, memory use and stability trajectories in
 isolation before deploying a new solver profile.
 
-## GPU transport during the initial pilot comparison
+## GPU transport in the pilot and atlas initialization
 
 For a new guided Current/Varifold pair on one specimen, the candidate
 records `pilot_transport = keops-heun-2d-v1` before its configuration is
@@ -57,8 +57,21 @@ vertices participate. The shooting equations, attachment, line search,
 acceptance tests and iteration budget are unchanged. Other shapes use
 the native convolution. CUDA failures propagate to the caller.
 
-The schedule stays with the saved fit for replay. New shared-model,
-joint and atlas stages use their own settings. For qualification, compare
+Other eligible guided fits and shared-model transfers record
+`keops-heun-2d-single-v1`. A serial joint pilot records
+`keops-heun-2d-joint-v1` and checks the ordered pilot subjects against
+the staged inputs. Warm starts must match the initial momenta to the
+same subjects. Regional corrections and guarded L-BFGS retain their
+existing implementations.
+
+For eligible new handoffs that preserve pilot momenta, the initialization
+plan records `keops-heun-2d-initializer-v1` and the source digest. Only
+the remaining individual fits use this schedule. Each gets a private
+copy of the flow. The shared atlas keeps its own grouped integration.
+Direct joint starts skip the individual fits. Retries and restarts keep
+the recorded choice, including the absence of a marker on older runs.
+
+For qualification, compare
 the accepted steps, reconstruction, controls, momenta and residuals on
 the same hardware. Check that the restored gradient and next step agree
 with an uninterrupted reference. Record device and preview settings

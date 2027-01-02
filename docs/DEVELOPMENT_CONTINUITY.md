@@ -7,9 +7,10 @@ transfer or a cohort probe against its frozen plan. Preserve all explicit
 settings. A valid transfer receipt can still report larger local distances
 and require a new comparison with the approved individual fit.
 
-The [initial GPU comparison](SAFEGUARDED_ASCENT.md#gpu-transport-during-the-initial-pilot-comparison)
-has a separate transport schedule. Preserve it for that candidate and
-its restart. Keep the display observer independent of this choice.
+Keep the [CUDA transport schedule](SAFEGUARDED_ASCENT.md#gpu-transport-in-the-pilot-and-atlas-initialization)
+bound to each prepared fit and its restart. The serial atlas initializer has
+a separate binding and leaves the joint solver unchanged. The display
+observer is independent of these choices.
 
 ## Large surfaces after dev303
 
@@ -53,11 +54,11 @@ outputs separate from scientific results.
 
 ## Joint atlas display after dev303
 
-New supported desktop atlases request a single accepted template with
+New supported joint pilots and desktop atlases request a single accepted template with
 up to four simultaneous reconstructions. The desktop selects examples
 for shape contrast and keeps the full numerical cohort unchanged.
-Joint pilots retain their existing selector. Sealed version 3 and 4
-publishers retain their original bytes. See the [display limits and
+Sealed version 3 and 4 publishers retain their original bytes and
+older joint pilots retain their selector. See the [display limits and
 selection rules](PILOT_LIVE_RESOLUTION.md#full-atlas). Check packaged
 rendering and native timing separately on an idle host.
 
