@@ -75,20 +75,24 @@ def _source(approved, cancel):
 
 def _momenta(seed, approved, config, assets):
     from diffeoforge.guided_refinement import load_field
+    from diffeoforge.reference_surface_blocks import reconcile_prepared_surface
 
     if seed["target"] != approved["target"] or not projection._eligible_basis(seed, approved):
         raise ValueError("A diagnostic must start from this specimen's own direct field")
     parent = verify_reference(seed)
     candidate = projection._candidate(parent, seed)
-    field = load_field(study.calibration_candidate_run_directory(candidate))
+    run = study.calibration_candidate_run_directory(candidate)
+    field = load_field(run)
     manifest = field.run_report.manifest
+    effective = manifest["effective_config"]
+    expected = reconcile_prepared_surface(run, config, effective)
     inputs = {r["role"]: r["geometry"]["sha256"] for r in manifest["inputs"]
               if r["role"] in {"template", "subject"}}
     controls = controls_for(parent.attachment_comparison, seed["candidate_id"])
     grid = np.loadtxt(assets["controls"][0], ndmin=2)
     if (inputs != dict(template=assets["template"][1], subject=assets["original"][1])
             or controls["sha256"] != assets["controls"][1]
-            or direct_field_physics(manifest["effective_config"]) != direct_field_physics(config)
+            or direct_field_physics(effective) != direct_field_physics(expected)
             or field.subject_labels != (approved["target"],)
             or field.control_points.shape != grid.shape
             or not matching_controls(field, grid)

@@ -452,6 +452,7 @@ def _evidence(root, run, stage, d, *, budget=BUDGET):
     from diffeoforge.reference_calibration_metrics import (
         _collect_reference_calibration_metrics_from_report,
     )
+    from diffeoforge.reference_surface_blocks import reconcile_prepared_surface
 
     force_sha = d["assets"]["approved" if stage == "projection" else "original"]["sha256"]
     field = load_field(run)
@@ -476,7 +477,8 @@ def _evidence(root, run, stage, d, *, budget=BUDGET):
             "The native result did not preserve its declared target, controls or budget"
         )
     config = report.manifest["effective_config"]
-    if physics(config) != physics(load_config(root / "projection.yaml")):
+    expected = reconcile_prepared_surface(run, load_config(root / "projection.yaml"), config)
+    if physics(config) != physics(expected):
         raise ValueError("The transfer changed the common model or optimizer settings")
     if not all(config["optimization"][k] for k in ("freeze_template", "freeze_control_points")):
         raise ValueError("The transfer must keep the template and common controls frozen")
