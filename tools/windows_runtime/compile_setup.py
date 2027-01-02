@@ -13,7 +13,7 @@ from pathlib import Path
 from prepare_inputs import HERE, LICENSE, digest, verified
 
 SETUP = HERE.parents[1] / "distribution/windows/DiffeoForge.iss"
-SETUP_REVISION = "r6"
+SETUP_REVISION = "r7"
 CUDA_LICENSE = "b9ee12782ca117b887588d99ae1b8c24deb59105e05417fe28ffbd7a55896dd1"
 
 

@@ -11,7 +11,7 @@ runtime depends on the package.
 
 ## Windows
 
-**Use the file ending in `Windows-x64-Auto-with-Deformetrica-Setup-r6.exe`.**
+**Use the file ending in `Windows-x64-Auto-with-Deformetrica-Setup-r7.exe`.**
 It includes the desktop, Deformetrica 4.3.0, Python and the CPU libraries.
 Use an Intel or AMD x64 PC running Windows 11 or Windows 10 build 19041 or newer.
 
@@ -22,9 +22,9 @@ lets you change the folder and shortcuts. Setup may ask you to review a
 previous installation folder. The test installer is unsigned. If your
 organisation blocks it, consult IT and leave Windows protections enabled.
 
-If you already use r3, r4 or r5, let active jobs finish, close DiffeoForge and
+If you already use r3 through r6, let active jobs finish, close DiffeoForge and
 run the new setup from the same account. Keep the existing engines and
-projects. Setup r6 verifies and reuses a compatible GPU environment from r4 or r5.
+projects. Setup r7 verifies and reuses a compatible GPU environment from r4 through r6.
 The app version remains 1.0.0rc1. The installer window and Windows Installed
 apps show the setup revision.
 

@@ -308,7 +308,7 @@ begin
   SetTestPage(wpPreparing);
   Check(Pos('1060', SupportDetails.Text) > 0, 'specific Windows error');
 #ifdef CudaLicenseFile
-  Check(Pos('setup r6', SupportDetails.Text) > 0, 'support revision');
+  Check(Pos('setup r7', SupportDetails.Text) > 0, 'support revision');
 #endif
   Check(SupportDetails.Visible and CopyButton.Visible and SettingsButton.Visible, 'IT actions');
   Check((SupportDetails.Height > ScaleY(35)) and
@@ -445,7 +445,7 @@ def test_compiled_resume_logic(tmp_path, checks, automatic):
     probe = _fixture(checks)
     if automatic:
         probe = (
-            '#define CudaLicenseFile "fixture"\n#define SetupRevision "r6"\n'
+            '#define CudaLicenseFile "fixture"\n#define SetupRevision "r7"\n'
             '#define DesktopPayloadBytes 698000000\n' + probe
         )
     (tmp_path / "probe.iss").write_text(probe, encoding="utf-8-sig")

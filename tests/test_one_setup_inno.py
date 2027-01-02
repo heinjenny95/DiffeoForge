@@ -167,8 +167,8 @@ def test_optional_iscc_syntax_and_wrong_digest(tmp_path):
     for defines, success in [
         ([], True),
         ([*runtime, f"/DReferenceRuntimeSha256={digest}"], True),
-        ([*automatic, "/DSetupRevision=r6", "/DDesktopPayloadBytes=698000000"], True),
-        ([*automatic, "/DSetupRevision=r6"], False),
+        ([*automatic, "/DSetupRevision=r7", "/DDesktopPayloadBytes=698000000"], True),
+        ([*automatic, "/DSetupRevision=r7"], False),
         ([*automatic, "/DDesktopPayloadBytes=698000000"], False),
         ([*runtime, "/DReferenceRuntimeSha256=" + "0" * 64], False),
         (runtime, False),

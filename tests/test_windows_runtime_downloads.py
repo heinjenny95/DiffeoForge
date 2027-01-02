@@ -87,7 +87,7 @@ def test_automatic_installer_revision_and_disk_check(tool, tmp_path, monkeypatch
     import compile_setup
 
     output = tmp_path / "output"
-    name = "DiffeoForge-1.0.0rc1-Windows-x64-Auto-with-Deformetrica-Setup-r6.exe"
+    name = "DiffeoForge-1.0.0rc1-Windows-x64-Auto-with-Deformetrica-Setup-r7.exe"
     fixture = tmp_path / "fixture"
     fixture.write_bytes(b"fixture")
     digest = sha(fixture.read_bytes())
@@ -106,7 +106,7 @@ def test_automatic_installer_revision_and_disk_check(tool, tmp_path, monkeypatch
     footprint = 1234 + helper.stat().st_size + 3 * fixture.stat().st_size
 
     def fake_compiler(command, **kwargs):
-        assert "/DSetupRevision=r6" in command
+        assert "/DSetupRevision=r7" in command
         assert f"/DOutputBaseFilename={name[:-4]}" in command
         assert f"/DDesktopPayloadBytes={footprint}" in command
         (output / name).write_bytes(b"fixture")
@@ -118,7 +118,7 @@ def test_automatic_installer_revision_and_disk_check(tool, tmp_path, monkeypatch
         output=output,
     ))
     result = json.loads((output / "build.json").read_bytes())
-    assert result["setup_revision"] == "r6" and result["filename"] == name
+    assert result["setup_revision"] == "r7" and result["filename"] == name
     assert result["desktop_payload_bytes"] == footprint
     for script in ("install-gpu.py", "warm-kernels.py"):
         payload = compile_setup.SETUP.with_name(script).read_bytes()

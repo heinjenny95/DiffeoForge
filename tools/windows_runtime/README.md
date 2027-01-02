@@ -1,4 +1,4 @@
-# Internal Windows setup r6
+# Internal Windows setup r7
 
 Use [Desktop installation](../../docs/DESKTOP_INSTALLATION.md) for the laptop
 test. These steps build its single installer. The desktop freeze and the
@@ -55,7 +55,7 @@ and Linux image sizes in `RequiredBytes` and its test fixture before
 changing those payloads. Allow extra space for the Linux filesystem,
 caches and any Windows components.
 
-The r6 installer retains the r4 GPU package identity and installation
+The r7 installer retains the r4 GPU package identity and installation
 path. It tests a matching existing environment before reuse. A change
 to the installer revision alone must preserve the engine paths saved
 in existing projects.
