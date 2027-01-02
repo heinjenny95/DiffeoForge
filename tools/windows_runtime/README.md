@@ -1,4 +1,4 @@
-# Internal Windows setup r5
+# Internal Windows setup r6
 
 Use [Desktop installation](../../docs/DESKTOP_INSTALLATION.md) for the laptop
 test. These steps build its single installer. The desktop freeze and the
@@ -45,8 +45,7 @@ python tools/windows_runtime/compile_setup.py --plan $plan --plan-sha256 $planHa
 
 Keep `build.json` with the internal build records. The EXE contains the
 runtime archive, PowerShell helper and license. Setup checks the archive
-again at import and verifies Deformetrica and CPU computation. The first
-pilot can spend several minutes compiling local kernels.
+again at import and verifies Deformetrica and CPU computation.
 
 Setup checks available storage for the desktop, temporary archive and
 unpacked runtime on their respective drives. The compiler helper sets
@@ -56,7 +55,7 @@ and Linux image sizes in `RequiredBytes` and its test fixture before
 changing those payloads. Allow extra space for the Linux filesystem,
 caches and any Windows components.
 
-The r5 installer retains the r4 GPU package identity and installation
+The r6 installer retains the r4 GPU package identity and installation
 path. It tests a matching existing environment before reuse. A change
 to the installer revision alone must preserve the engine paths saved
 in existing projects.
@@ -70,6 +69,22 @@ Deformetrica reductions (float32 and float64) must pass in staging and
 at the final path before writing the receipt. Keep the package identity in
 `reference_runtime.py` synchronized with the pin set. Existing projects
 keep their engine even when installed hardware changes.
+
+After those checks, the automatic installer runs `warm-kernels.py` in the
+managed WSL account. It selects the final GPU environment on GPU success
+and the CPU environment otherwise. It exercises three-dimensional Float64
+deformations, gradients and both surface attachments. The CUDA path uses
+the production fused Current and Varifold formulas. The CPU path requests
+the native Varifold derivatives. Each check compares synthetic values and,
+where applicable, derivatives with direct CPU expressions. Do not copy
+compiled libraries across machines or package a user cache.
+
+The helper allows 20 minutes for compilation. Timeout or failure leaves
+the verified engine available and reports incomplete preparation. Require
+both the success marker and a zero exit status. Test with empty managed
+caches and repeat with the same account. Check the first Current and
+Varifold pilot and joint atlas logs for unexpected `Compiling libKeOps`
+lines and confirm the worker reported the intended device.
 
 Before public distribution, verify installation on clean Windows including WSL
 activation, restart and retry, a pilot, an atlas and reopening its QC. Test

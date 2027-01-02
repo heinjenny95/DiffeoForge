@@ -46,6 +46,9 @@ var
   SimulatedSilent: Boolean;
   Posted: Integer;
   CheckCount, FirstCode, NextCode, LastOffer, OfferCount: Integer;
+  KernelCalls, KernelExit: Integer;
+  ProbeMode, ProbeArgs, ProbeFile: String;
+  OmitKernelMarker: Boolean;
 
 function FakeQuery(Root: Integer; Key, Name: String; var Value: String): Boolean;
 begin
@@ -202,7 +205,9 @@ end;
 FAKE_RUNTIME = r"""
 procedure TryOptionalGPU;
 begin
-  GPUOutcome := 'device';
+#ifdef CudaLicenseFile
+  GPUOutcome := ProbeMode;
+#endif
 end;
 
 function StorageIssue: String;
@@ -224,6 +229,26 @@ begin
   LastOffer := Step;
   OfferCount := OfferCount + 1;
   Result := '';
+end;
+"""
+
+FAKE_KERNEL_EXEC = r"""
+procedure ProbeExtract(Name: String);
+begin
+  ProbeFile := Name;
+end;
+
+function ProbeRun(Tool, Params, Directory: String; var ExitCode: Integer): Boolean;
+begin
+  KernelCalls := KernelCalls + 1;
+  ProbeArgs := Params;
+  ExitCode := KernelExit;
+  KernelOutput('DF_PROGRESS=Preparing test kernels', False, True);
+  if OmitKernelMarker then begin
+    KernelOutput('DF_KERNELS=ready', True, False);
+    KernelOutput('DF_KERNELS=ready?', False, False);
+  end else KernelOutput('DF_KERNELS=ready', False, False);
+  Result := True;
 end;
 """
 
@@ -276,12 +301,14 @@ begin
     'existing installation and extracted archive');
   FirstCode := MissingComputeService;
   NextCode := 0;
+  ProbeMode := 'device';
   Check((TestPrepare(RestartFlag) <> '') and not RestartFlag and
     (OfferCount = 0) and (IssueCode = MissingComputeService), 'service failure');
+  Check(KernelCalls = 0, 'no warmup before runtime verification');
   SetTestPage(wpPreparing);
   Check(Pos('1060', SupportDetails.Text) > 0, 'specific Windows error');
 #ifdef CudaLicenseFile
-  Check(Pos('setup r5', SupportDetails.Text) > 0, 'support revision');
+  Check(Pos('setup r6', SupportDetails.Text) > 0, 'support revision');
 #endif
   Check(SupportDetails.Visible and CopyButton.Visible and SettingsButton.Visible, 'IT actions');
   Check((SupportDetails.Height > ScaleY(35)) and
@@ -294,6 +321,34 @@ begin
   Check((Posted = 1) and not RetryRequested, 'no retry loop');
   Check((TestPrepare(RestartFlag) = '') and (CheckCount = 2) and
     (IssueCode = 0) and (OfferCount = 0), 'retry after repair');
+#ifdef CudaLicenseFile
+  Check((KernelCalls = 1) and (ProbeFile = 'warm-kernels.py') and KernelsReady,
+    'CPU warmup after repair');
+  Check(ProbeArgs = '-d DiffeoForge-Reference-4.3 --exec /opt/diffeoforge/reference/bin/python ' +
+    '-I -B ./warm-kernels.py cpu', 'automatic CPU warmup arguments');
+  SetTestPage(wpFinished);
+  Check(Pos('CPU kernels are ready', WizardForm.FinishedLabel.Caption) > 0, 'CPU warmup status');
+  ProbeMode := 'ready';
+  Check((TestPrepare(RestartFlag) = '') and (KernelCalls = 2) and KernelsReady,
+    'GPU warmup');
+  Check(Pos('./warm-kernels.py gpu', ProbeArgs) > 0, 'GPU warmup arguments');
+  SetTestPage(wpFinished);
+  Check(Pos('GPU kernels are ready', WizardForm.FinishedLabel.Caption) > 0, 'GPU warmup status');
+  KernelExit := 1;
+  Check((TestPrepare(RestartFlag) = '') and not KernelsReady, 'nonzero exit overrides marker');
+  SetTestPage(wpFinished);
+  Check((Pos('first fit', WizardForm.FinishedLabel.Caption) > 0) and
+    (Pos('kernels are ready', WizardForm.FinishedLabel.Caption) = 0), 'warmup deferred');
+  KernelExit := 0;
+  OmitKernelMarker := True;
+  Check((TestPrepare(RestartFlag) = '') and not KernelsReady, 'missing warmup marker');
+  OmitKernelMarker := False;
+  ProbeMode := 'skip';
+  Check((TestPrepare(RestartFlag) = '') and KernelsReady and
+    (Pos('./warm-kernels.py cpu', ProbeArgs) > 0), 'skip GPU prepares CPU kernels');
+#else
+  Check((KernelCalls = 0) and (ProbeFile = ''), 'legacy CPU installer has no warmup payload');
+#endif
   CheckCount := 0;
   FirstCode := WslUpdateNeeded;
   Check((TestPrepare(RestartFlag) = '') and not RestartFlag and
@@ -310,6 +365,16 @@ end;
 
 def _fixture(checks):
     code = SCRIPT.split("[Code]", 1)[1].split("function OfferWindowsStep", 1)[0]
+    # Keep the real warmup and status logic, but simulate file extraction and WSL.
+    kernel = "procedure KernelOutput" + SCRIPT.split("procedure KernelOutput", 1)[1].split(
+        "function RequiredBytes", 1
+    )[0]
+    entry = "procedure PrepareKernels;"
+    kernel = kernel.replace(entry, FAKE_KERNEL_EXEC + entry)
+    kernel = kernel.replace("ExtractTemporaryFile(", "ProbeExtract(")
+    kernel = kernel.replace("ExecAndLogOutput(", "ProbeRun(")
+    kernel = kernel.replace("SW_HIDE, ewWaitUntilTerminated, Code, @KernelOutput", "Code")
+    code += kernel
     code += (
         "function RequiredBytes"
         + SCRIPT.split("function RequiredBytes", 1)[1].split("function StorageIssue", 1)[0]
@@ -380,7 +445,7 @@ def test_compiled_resume_logic(tmp_path, checks, automatic):
     probe = _fixture(checks)
     if automatic:
         probe = (
-            '#define CudaLicenseFile "fixture"\n#define SetupRevision "r5"\n'
+            '#define CudaLicenseFile "fixture"\n#define SetupRevision "r6"\n'
             '#define DesktopPayloadBytes 698000000\n' + probe
         )
     (tmp_path / "probe.iss").write_text(probe, encoding="utf-8-sig")

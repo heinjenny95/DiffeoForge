@@ -147,6 +147,7 @@ Name: "skipgpu"; Description: "Skip the optional NVIDIA download (keep existing 
 Source: "install-reference-runtime.ps1"; DestDir: "{app}\runtime"; Flags: ignoreversion
 #ifdef CudaLicenseFile
 Source: "install-gpu.py"; Flags: dontcopy noencryption
+Source: "warm-kernels.py"; Flags: dontcopy noencryption
 #endif
 Source: "{#ReferenceRuntimeArchive}"; DestName: "diffeoforge-reference-runtime.tar.gz"; Flags: dontcopy noencryption nocompression
 #endif
@@ -200,6 +201,7 @@ var
   StepsDone: Integer;
   SavedChoices: TArrayOfString;
   GPUOutcome: String;
+  KernelsReady: Boolean;
 
 procedure GetSystemTimeAsFileTime(var Value: Int64);
   external 'GetSystemTimeAsFileTime@kernel32.dll stdcall';
@@ -490,6 +492,12 @@ begin
     else if GPUOutcome = 'download' then Details := 'CPU ready. The GPU download failed verification or could not finish. Check your connection and retry Setup.'
     else if GPUOutcome = 'conflict' then Details := 'CPU ready. An existing GPU folder could not be verified and was left untouched.'
     else Details := 'CPU ready. The GPU check failed. Check your NVIDIA driver and rerun Setup to retry.';
+    if not KernelsReady then
+      Details := Details + #13#10 + 'Kernel preparation was incomplete. The first fit may take a few extra minutes.'
+    else if GPUOutcome = 'ready' then
+      Details := Details + #13#10 + 'GPU kernels are ready for pilot and atlas fits.'
+    else
+      Details := Details + #13#10 + 'CPU kernels are ready for pilot and atlas fits.';
     WizardForm.FinishedLabel.Caption := Details + #13#10 + 'Open DiffeoForge to get started.';
     WizardForm.FinishedLabel.AdjustHeight;
   end;
@@ -703,6 +711,52 @@ begin
 #endif
 end;
 
+procedure KernelOutput(const Line: String; const Error, FirstLine: Boolean);
+begin
+  if Error then Exit;
+  if Pos('DF_PROGRESS=', Line) = 1 then begin
+    Log(Line);
+    RuntimeProgress.SetText(Copy(Line, 13, 110),
+      'Preparing the first fit on this PC. This may take several minutes.');
+  end;
+  if Line = 'DF_KERNELS=ready' then KernelsReady := True;
+end;
+
+procedure PrepareKernels;
+var
+  Device: String;
+  Code: Integer;
+begin
+#ifdef CudaLicenseFile
+  KernelsReady := False;
+  if GPUOutcome = 'ready' then Device := 'gpu' else Device := 'cpu';
+  try
+    RuntimeProgress.SetText('Preparing pilot and atlas calculations...',
+      'Setup will reuse kernels already compiled on this PC.');
+    RuntimeProgress.Show;
+    try
+      RuntimeProgress.Animate;
+      ExtractTemporaryFile('warm-kernels.py');
+      if not ExecAndLogOutput(ExpandConstant('{sys}\wsl.exe'),
+        '-d DiffeoForge-Reference-4.3 --exec /opt/diffeoforge/reference/bin/python -I -B ./warm-kernels.py ' + Device,
+        ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code, @KernelOutput) then
+        KernelsReady := False
+      else if Code <> 0 then begin
+        Log(Format('Kernel preparation exit code %d.', [Code]));
+        KernelsReady := False;
+      end;
+    finally
+      RuntimeProgress.Hide;
+    end;
+  except
+    Log(GetExceptionMessage);
+    KernelsReady := False;
+  end;
+  if KernelsReady then Log('Kernels ready for ' + Device)
+  else Log('Incomplete kernel preparation for ' + Device);
+#endif
+end;
+
 function RequiredBytes(const Drive, AppDrive, TempDrive, EngineDrive: String;
   NeedDesktop, NeedArchive, NeedImage: Boolean): Int64;
 begin
@@ -777,6 +831,7 @@ begin
       0: begin
         Result := '';
         TryOptionalGPU;
+        PrepareKernels;
       end;
       WslMissing: Result := OfferWindowsStep(1);
       PlatformDisabled: Result := OfferWindowsStep(2);

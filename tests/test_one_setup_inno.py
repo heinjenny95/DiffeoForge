@@ -57,7 +57,7 @@ def test_runtime_is_checked_before_copying_the_desktop():
     assert prepare.count("Result := ''") == 1
     assert "0: begin\n        Result := '';\n        TryOptionalGPU;" in prepare
     assert prepare.count("TryOptionalGPU") == 1
-    gpu = CODE.split("procedure TryOptionalGPU;", 1)[1].split("function RequiredBytes")[0]
+    gpu = CODE.split("procedure TryOptionalGPU;", 1)[1].split("procedure KernelOutput")[0]
     assert gpu.index("WizardIsTaskSelected('skipgpu')") < gpu.index("ExecAndLogOutput(")
     assert "except" in gpu and "GPUOutcome := 'check'" in gpu
     for symbol, number in [
@@ -69,6 +69,24 @@ def test_runtime_is_checked_before_copying_the_desktop():
         assert f"{symbol}: Result := " in prepare
     assert "GetExceptionMessage" in prepare and "{log}" in prepare
     assert "Result := RuntimeDiagnostic" in prepare
+
+
+def test_automatic_setup_prepares_local_kernels_after_selecting_the_engine():
+    files = SCRIPT.split("[Files]", 1)[1].split("[Icons]", 1)[0]
+    automatic = files.split("#ifdef CudaLicenseFile", 1)[1].split("#endif", 1)[0]
+    assert 'Source: "warm-kernels.py"; Flags: dontcopy noencryption' in automatic
+    assert files.index("warm-kernels.py") < files.index("{#ReferenceRuntimeArchive}")
+    prepare = CODE.split("function PrepareToInstall", 1)[1]
+    assert prepare.count("PrepareKernels;") == 1
+    assert prepare.index("TryOptionalGPU;") < prepare.index("PrepareKernels;") < prepare.index(
+        "WslMissing:"
+    )
+    kernel = CODE.split("procedure PrepareKernels;", 1)[1].split("function RequiredBytes", 1)[0]
+    assert kernel.index("#ifdef CudaLicenseFile") < kernel.index("ExecAndLogOutput(")
+    assert r"{sys}\wsl.exe" in kernel
+    assert "SW_HIDE, ewWaitUntilTerminated" in kernel and "@KernelOutput" in kernel
+    progress = CODE.split("procedure KernelOutput", 1)[1].split("procedure PrepareKernels;", 1)[0]
+    assert "Pos('DF_PROGRESS=', Line) = 1" in progress and "RuntimeProgress.SetText" in progress
 
 
 def test_only_confirmed_windows_prerequisites_can_elevate_after_explicit_opt_in():
@@ -149,8 +167,8 @@ def test_optional_iscc_syntax_and_wrong_digest(tmp_path):
     for defines, success in [
         ([], True),
         ([*runtime, f"/DReferenceRuntimeSha256={digest}"], True),
-        ([*automatic, "/DSetupRevision=r5", "/DDesktopPayloadBytes=698000000"], True),
-        ([*automatic, "/DSetupRevision=r5"], False),
+        ([*automatic, "/DSetupRevision=r6", "/DDesktopPayloadBytes=698000000"], True),
+        ([*automatic, "/DSetupRevision=r6"], False),
         ([*automatic, "/DDesktopPayloadBytes=698000000"], False),
         ([*runtime, "/DReferenceRuntimeSha256=" + "0" * 64], False),
         (runtime, False),

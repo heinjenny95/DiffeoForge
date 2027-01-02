@@ -11,7 +11,7 @@ runtime depends on the package.
 
 ## Windows
 
-**Use the file ending in `Windows-x64-Auto-with-Deformetrica-Setup-r5.exe`.**
+**Use the file ending in `Windows-x64-Auto-with-Deformetrica-Setup-r6.exe`.**
 It includes the desktop, Deformetrica 4.3.0, Python and the CPU libraries.
 Use an Intel or AMD x64 PC running Windows 11 or Windows 10 build 19041 or newer.
 
@@ -22,9 +22,9 @@ lets you change the folder and shortcuts. Setup may ask you to review a
 previous installation folder. The test installer is unsigned. If your
 organisation blocks it, consult IT and leave Windows protections enabled.
 
-If you already use r3 or r4, let active jobs finish, close DiffeoForge and
+If you already use r3, r4 or r5, let active jobs finish, close DiffeoForge and
 run the new setup from the same account. Keep the existing engines and
-projects. Setup r5 can verify and reuse the GPU environment installed by r4.
+projects. Setup r6 verifies and reuses a compatible GPU environment from r4 or r5.
 The app version remains 1.0.0rc1. The installer window and Windows Installed
 apps show the setup revision.
 
@@ -35,13 +35,22 @@ Setup checks the packages and tests two calculations on the GPU. The final
 screen reports whether acceleration is ready. If the download or GPU test
 fails, the CPU engine remains usable. Run Setup again to retry.
 
+**Preparing the first fit** can take several minutes. Setup compiles small
+calculation routines (kernels) for Current and Varifold on this PC. It uses
+the verified NVIDIA engine when available and the CPU engine otherwise.
+The four progress steps use synthetic data. You can leave Setup running.
+It reuses kernels already available on this PC. At the end, Setup reports
+whether preparation finished. If preparation was incomplete, the first fit
+may take longer while the engine builds missing kernels.
+
 Open DiffeoForge and leave **Automatic** selected for a **new project**.
 The app tests the GPU before choosing an engine. If that check fails, it
 chooses the CPU and explains why. **Require NVIDIA GPU kernels** stops
 project creation if the check fails. **CPU only** skips GPU probing.
 Existing projects keep their recorded engine. A running fit never switches
-devices automatically. The first fit can take several minutes to compile
-local kernels. Removing the desktop leaves the engines in place.
+devices automatically. Switching engines, clearing the cache or using
+different calculations can require additional compilation. Removing the
+desktop leaves the engines in place.
 
 ### Check which device is running
 

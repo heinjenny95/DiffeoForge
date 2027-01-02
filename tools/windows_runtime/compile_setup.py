@@ -13,7 +13,7 @@ from pathlib import Path
 from prepare_inputs import HERE, LICENSE, digest, verified
 
 SETUP = HERE.parents[1] / "distribution/windows/DiffeoForge.iss"
-SETUP_REVISION = "r5"
+SETUP_REVISION = "r6"
 CUDA_LICENSE = "b9ee12782ca117b887588d99ae1b8c24deb59105e05417fe28ffbd7a55896dd1"
 
 
@@ -114,6 +114,7 @@ def compile_setup(args):
     command = [args.compiler.resolve(), "/Qp"]
     command.extend(f"/D{key}={value}" for key, value in defines.items())
     sources = [SETUP, runtime_helper, SETUP.with_name("install-gpu.py"),
+               SETUP.with_name("warm-kernels.py"),
                terms, args.cuda_license, args.license]
     hashes = {p.name: digest(p) for p in sources}
     with (args.output / "compiler.log").open("xb") as log:
